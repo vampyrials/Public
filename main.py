@@ -777,62 +777,111 @@ def _run_launch_check_sync(token_address: str, chain_id: str | None) -> dict[str
     return lc.check(token_address, chain=chain_id)
 
 
-def format_launch_check_telegram(r: dict[str, Any]) -> str:
-    """Компактная, понятная ончейн-карточка launch-check для Telegram (без FUD, только факты)."""
+ONCHAIN_SUMMARY_PROMPT = (
+    "Ты переводишь технический ончейн-отчёт launch-check на сверхкороткий, понятный русский язык для крипто-трейдера. "
+    "ПРАВИЛА:\n"
+    "- НИКАКИХ длинных хэшей транзакций (0x691062...) и адресов пулов.\n"
+    "- НИКАКИХ дублей (не повторяй один и тот же факт дважды).\n"
+    "- НИКАКОГО FUD, паники или советов «скип/покупай» — только сухие цифры.\n"
+    "- БЕЗ markdown-звёздочек **.\n"
+    "Уложи весь перевод ровно в 2–4 короткие строки со значком • в начале каждой строки, например:\n"
+    "• Дев: держит 0%, продал 31.9% в пул через 10с после старта\n"
+    "• Ранние (первые 3м): 54 кошелька взяли 56.6% (фреш-бандлов: 0, снайперов: 2), сейчас у них осталось 28.5%\n"
+    "• Контракт / LP: ловушек и сливов ликвидности не найдено"
+)
+
+
+async def format_launch_check_telegram(
+    client: httpx.AsyncClient,
+    cfg: Config,
+    r: dict[str, Any],
+    stats: BotRuntimeStats | None = None,
+) -> str:
+    """Компактная, понятная ончейн-карточка launch-check на русском (без простыней и хэшей)."""
     import verdict as lc_verdict
 
     sym = html.escape(str(r.get("symbol") or "TOKEN"))
     chain = html.escape(str(r.get("chain") or "").upper())
     addr = html.escape(str(r.get("address") or ""))
 
-    lines = [f"🕵️‍♂️ <b>Onchain Launch-Check: ${sym}</b> | <b>{chain}</b>"]
+    lines = [f"🕵️‍♂️ <b>Ончейн-проверка: ${sym}</b> | <b>{chain}</b>"]
 
-    verdict_line = r.get("verdict")
-    if not verdict_line:
-        unresolved_share = (r.get("launch") or {}).get("funding_unresolved_share", 0.0)
-        verdict_line = lc_verdict.main_verdict(
-            r.get("flags", []),
-            launch_checks_ran=bool(r.get("launch")),
-            notes=r.get("notes"),
-            unresolved_funder_share=unresolved_share,
-        )
-    if verdict_line:
-        lines.append(f"📌 <b>Итог чейна:</b> {html.escape(str(verdict_line))}")
+    unresolved_share = (r.get("launch") or {}).get("funding_unresolved_share", 0.0)
+    verdict_line = r.get("verdict") or lc_verdict.main_verdict(
+        r.get("flags", []),
+        launch_checks_ran=bool(r.get("launch")),
+        notes=r.get("notes"),
+        unresolved_funder_share=unresolved_share,
+    )
 
     launch = r.get("launch") or {}
-    if launch:
-        creator_addr = str(launch.get("creator") or "")
-        creator_share = float(r.get("creator_share") or 0.0) * 100.0
-        early_buyers = launch.get("early_buyers")
-        early_share = launch.get("early_bought_share")
-
-        short_dev = f"{creator_addr[:6]}...{creator_addr[-4:]}" if len(creator_addr) > 12 else creator_addr
-        lines.append(f"👤 <b>Дев:</b> <code>{html.escape(short_dev)}</code> • держит <b>{creator_share:.1f}%</b>")
-        if early_buyers is not None and early_share is not None:
-            lines.append(
-                f"⚡ <b>Первые {launch.get('window_s', 180)}с:</b> {early_buyers} кошельков взяли <b>{early_share * 100:.1f}%</b>"
-            )
-
-    serial = r.get("serial") or {}
-    if serial.get("siblings_30d"):
-        lines.append(
-            f"♻️ <b>История дева (30д):</b> запускал ещё {serial['siblings_30d']} монет(ы)"
-        )
-
+    creator_share = float(r.get("creator_share") or 0.0) * 100.0
+    early_buyers = launch.get("early_buyers")
+    early_share = launch.get("early_bought_share")
     flags_list = r.get("flags") or []
-    if flags_list:
+    serial = r.get("serial") or {}
+
+    # Сжимаем и переводим сырые английские флаги через быструю модель (без дублей и 0x-хэшей)
+    translated_bullets: str | None = None
+    if cfg.openai_api_key:
+        early_pct_str = f"{early_share * 100:.1f}%" if early_share is not None else "N/A"
+        raw_facts = (
+            f"Verdict: {verdict_line}\n"
+            f"Creator holds now: {creator_share:.1f}%\n"
+            f"Early buyers (first {launch.get('window_s', 180)}s): {early_buyers} wallets took {early_pct_str}\n"
+            f"Creator other coins (30d): {serial.get('siblings_30d', 0)}\n"
+            f"Flags:\n" + ("\n".join(f"- {f}" for f in flags_list[:8]) if flags_list else "None")
+        )
+        # Используем быструю резервную модель (gemini-3.5-flash-lite) для мгновенного перевода за <1 сек
+        fast_cfg = Config(
+            telegram_bot_token=cfg.telegram_bot_token,
+            telegram_chat_id=cfg.telegram_chat_id,
+            chains=cfg.chains,
+            poll_interval_seconds=cfg.poll_interval_seconds,
+            seen_tokens_file=cfg.seen_tokens_file,
+            gmgn_url_template=cfg.gmgn_url_template,
+            max_age_minutes=cfg.max_age_minutes,
+            min_liquidity_usd=cfg.min_liquidity_usd,
+            min_mcap_usd=cfg.min_mcap_usd,
+            max_mcap_usd=cfg.max_mcap_usd,
+            min_price_change_h1=cfg.min_price_change_h1,
+            enable_ai_audit=cfg.enable_ai_audit,
+            openai_api_key=cfg.openai_api_key,
+            openai_base_url=cfg.openai_base_url,
+            openai_model=cfg.openai_fallback_model or cfg.openai_model,
+            openai_fallback_model=cfg.openai_model,
+            health_port=cfg.health_port,
+            max_runtime_minutes=cfg.max_runtime_minutes,
+            enable_launch_check=cfg.enable_launch_check,
+        )
+        tmp_stats = stats or BotRuntimeStats()
+        summary = await call_llm_with_fallback(
+            client, fast_cfg, ONCHAIN_SUMMARY_PROMPT, raw_facts, tmp_stats
+        )
+        if summary and not summary.startswith("⚠️"):
+            translated_bullets = summary.replace("**", "").strip()
+
+    if translated_bullets:
         lines.append("")
-        lines.append("🚩 <b>Ончейн-флаги:</b>")
-        for f in flags_list[:6]:
-            lines.append(f"• {html.escape(str(f))}")
+        lines.append(html.escape(translated_bullets))
     else:
-        lines.append("✅ <b>Ончейн-флаги:</b> бандлов, ловушек контракта и сливов LP не найдено")
+        # Фоллбэк без ИИ: только базовые цифры
+        if launch:
+            lines.append(f"👤 <b>Дев держит:</b> {creator_share:.1f}%")
+            if early_buyers is not None and early_share is not None:
+                lines.append(
+                    f"⚡ <b>Первые {launch.get('window_s', 180)}с:</b> {early_buyers} кошельков взяли {early_share * 100:.1f}%"
+                )
+        if flags_list:
+            lines.append(f"🚩 <b>Флагов:</b> {len(flags_list)} (см. детали в логах)")
+        else:
+            lines.append("✅ Бандлов, ловушек контракта и сливов LP не найдено")
 
     holders = (r.get("holders") or {}).get("top") or []
     people_top = [x for x in holders if str(x.get("kind", "")).startswith("person")][:5]
     if people_top:
         top_str = " · ".join(f"{float(x['share']) * 100:.1f}%" for x in people_top)
-        lines.append(f"🐋 <b>Топ-5 холдеров (люди):</b> {top_str}")
+        lines.append(f"\n🐋 <b>Топ-5 холдеров (люди):</b> {top_str}")
 
     lines.append(f"📋 <code>{addr}</code>")
     return "\n".join(lines)
@@ -885,7 +934,7 @@ async def run_and_reply_launch_check(
                 asyncio.to_thread(_run_launch_check_sync, token_address, norm_chain or None),
                 timeout=120.0,
             )
-            report_html = format_launch_check_telegram(result)
+            report_html = await format_launch_check_telegram(client, cfg, result)
             await send_telegram_message(
                 client,
                 cfg,
