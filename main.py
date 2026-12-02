@@ -34,6 +34,8 @@ LAUNCH_CHECK_SUPPORTED_CHAINS = {
     "solana",
 }
 _LAUNCH_CHECK_SEMAPHORE = asyncio.Semaphore(2)
+_LAUNCH_CHECK_CACHE: dict[str, tuple[float, str]] = {}
+_LAUNCH_CHECK_IN_FLIGHT: dict[str, asyncio.Task[Any]] = {}
 
 # Настройка логирования
 logging.basicConfig(
@@ -896,7 +898,7 @@ async def run_and_reply_launch_check(
     chat_id: str | None = None,
     manual: bool = False,
 ) -> None:
-    """Асинхронно запускает ончейн-проверку launch-check и отправляет результат реплаем в Telegram."""
+    """Асинхронно запускает ончейн-проверку launch-check (с кэшем 10 мин) и отправляет результат в Telegram."""
     if not LAUNCH_CHECK_DIR.exists():
         if manual:
             await send_telegram_message(
@@ -905,6 +907,15 @@ async def run_and_reply_launch_check(
         return
 
     norm_chain = chain_id.lower() if chain_id else ""
+    if not norm_chain:
+        # Быстро узнаём сеть через DexScreener за 0.3 сек, чтобы launch-check не перебирал сети
+        tdata = await request_json_safe(
+            client, "GET", DEX_TOKENS_URL.format(address=token_address), timeout=8.0, max_retries=1
+        )
+        pairs = (tdata or {}).get("pairs") if isinstance(tdata, dict) else None
+        if isinstance(pairs, list) and pairs:
+            norm_chain = str(pairs[0].get("chainId") or "").lower()
+
     if norm_chain == "solana" and not os.getenv("HELIUS_API_KEY") and not os.getenv("RPC_SOLANA"):
         if manual:
             await send_telegram_message(
@@ -927,42 +938,84 @@ async def run_and_reply_launch_check(
             )
         return
 
-    async with _LAUNCH_CHECK_SEMAPHORE:
+    cache_key = f"{norm_chain}:{token_address.lower()}"
+    cached = _LAUNCH_CHECK_CACHE.get(cache_key)
+    if cached and (time.monotonic() - cached[0] < 600.0):
+        await send_telegram_message(
+            client,
+            cfg,
+            cached[1],
+            chat_id=chat_id,
+            reply_to_message_id=reply_to_message_id,
+        )
+        return
+
+    # Если этот же контракт уже проверяется в фоне, ждём его вместо двойной нагрузки на RPC
+    existing_task = _LAUNCH_CHECK_IN_FLIGHT.get(cache_key)
+    if existing_task and not existing_task.done():
         try:
-            logger.info("🕵️‍♂️ Старт ончейн launch-check для %s (%s)...", token_address, norm_chain or "auto")
-            result = await asyncio.wait_for(
-                asyncio.to_thread(_run_launch_check_sync, token_address, norm_chain or None),
-                timeout=120.0,
-            )
-            report_html = await format_launch_check_telegram(client, cfg, result)
+            await existing_task
+        except Exception:
+            pass
+        cached = _LAUNCH_CHECK_CACHE.get(cache_key)
+        if cached:
             await send_telegram_message(
                 client,
                 cfg,
-                report_html,
+                cached[1],
                 chat_id=chat_id,
                 reply_to_message_id=reply_to_message_id,
             )
-            logger.info("✅ Ончейн launch-check для %s отправлен в Telegram.", token_address)
-        except asyncio.TimeoutError:
-            logger.warning("⏱ Ончейн launch-check для %s превысил таймаут 120 сек.", token_address)
-            if manual:
-                await send_telegram_message(
-                    client,
-                    cfg,
-                    f"⏱ Ончейн-проверка <code>{html.escape(token_address)}</code> превысила лимит 120 сек (медленный публичный RPC).",
-                    chat_id=chat_id,
-                    reply_to_message_id=reply_to_message_id,
-                )
-        except Exception as exc:
-            logger.warning("Ошибка ончейн launch-check для %s: %s", token_address, exc)
-            if manual:
-                await send_telegram_message(
-                    client,
-                    cfg,
-                    f"⚠️ Ошибка launch-check для <code>{html.escape(token_address)}</code>:\n<code>{html.escape(str(exc)[:300])}</code>",
-                    chat_id=chat_id,
-                    reply_to_message_id=reply_to_message_id,
-                )
+            return
+
+    timeout_sec = 240.0 if manual else 180.0
+
+    async def _execute() -> str:
+        async with _LAUNCH_CHECK_SEMAPHORE:
+            logger.info("🕵️‍♂️ Старт ончейн launch-check для %s (%s)...", token_address, norm_chain or "auto")
+            result = await asyncio.wait_for(
+                asyncio.to_thread(_run_launch_check_sync, token_address, norm_chain or None),
+                timeout=timeout_sec,
+            )
+            report_html = await format_launch_check_telegram(client, cfg, result)
+            _LAUNCH_CHECK_CACHE[cache_key] = (time.monotonic(), report_html)
+            return report_html
+
+    task = asyncio.create_task(_execute())
+    _LAUNCH_CHECK_IN_FLIGHT[cache_key] = task
+    try:
+        report_html = await task
+        await send_telegram_message(
+            client,
+            cfg,
+            report_html,
+            chat_id=chat_id,
+            reply_to_message_id=reply_to_message_id,
+        )
+        logger.info("✅ Ончейн launch-check для %s отправлен в Telegram.", token_address)
+    except asyncio.TimeoutError:
+        logger.warning("⏱ Ончейн launch-check для %s превысил таймаут %.0f сек.", token_address, timeout_sec)
+        if manual:
+            await send_telegram_message(
+                client,
+                cfg,
+                f"⏱ Ончейн-проверка <code>{html.escape(token_address)}</code> превысила лимит {int(timeout_sec)} сек (перегружен публичный RPC).",
+                chat_id=chat_id,
+                reply_to_message_id=reply_to_message_id,
+            )
+    except Exception as exc:
+        logger.warning("Ошибка ончейн launch-check для %s: %s", token_address, exc)
+        if manual:
+            await send_telegram_message(
+                client,
+                cfg,
+                f"⚠️ Ошибка launch-check для <code>{html.escape(token_address)}</code>:\n<code>{html.escape(str(exc)[:300])}</code>",
+                chat_id=chat_id,
+                reply_to_message_id=reply_to_message_id,
+            )
+    finally:
+        if _LAUNCH_CHECK_IN_FLIGHT.get(cache_key) is task:
+            _LAUNCH_CHECK_IN_FLIGHT.pop(cache_key, None)
 
 
 async def send_telegram_message(
