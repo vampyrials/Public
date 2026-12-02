@@ -36,6 +36,7 @@ RISK_MANAGER_SYSTEM_PROMPT = (
     "ВАЖНЫЕ ПРАВИЛА ОЦЕНКИ:\n"
     "- Отсутствие Telegram-канала НЕ является красным флагом и НЕ должно упоминаться в минусах (на западном рынке проекты сидят в X/Twitter, а к ТГ относятся скептически).\n"
     "- Если парсер указал, что сайт работает на JS/SPA (React/Next.js) и проверить CA без браузера нельзя — НЕ утверждай, что контракта на сайте нет.\n"
+    "- НИКОГДА не угадывай год/дату твита по его цифровому ID — доверяй ТОЛЬКО дате, которую посчитал скрипт. Ссылка на свежий вирусный твит (/status/...) — это НОРМАЛЬНЫЙ источник мема на Solana/Elysium, а не «фейк».\n"
     "- Для свежих мемкоинов с капой $15K–$500K средний чек $20–$150 и оборот Vol/Liq в 2–10x — это НОРМАЛЬНАЯ живая торговля ритейлом, НЕ называй это накруткой или красным флагом. Подозревай Wash Trading ТОЛЬКО если Vol/Liq > 20x при микрочеке < $10.\n"
     "- Оценивай скептически реальные риски: LARP (подделка под чужой бренд/сайт), "
     "возраст домена (свежерег), мёртвый 5-минутный объём после пампа, резкий слив продаж или тонкую ликвидность.\n"
@@ -463,8 +464,19 @@ async def run_ai_audit(
 
     twitter_url = links.get("twitter") or "нет"
     twitter_note = ""
-    if "/status/" in twitter_url:
-        twitter_note = " (⚠️ ссылка ведёт на отдельный твит/пост, а не на профиль проекта!)"
+    tweet_match = re.search(r"/status/(\d+)", twitter_url)
+    if tweet_match:
+        try:
+            tweet_id = int(tweet_match.group(1))
+            tweet_ts_ms = (tweet_id >> 22) + 1288834974657
+            tweet_dt = datetime.fromtimestamp(tweet_ts_ms / 1000.0, tz=timezone.utc)
+            age_h = max(0.0, (datetime.now(timezone.utc) - tweet_dt).total_seconds() / 3600.0)
+            if age_h < 48:
+                twitter_note = f" (свежий твит-первоисточник мема: опубликован {age_h:.1f} ч назад, {tweet_dt.strftime('%Y-%m-%d')})"
+            else:
+                twitter_note = f" (твит от {tweet_dt.strftime('%Y-%m-%d')}, возраст {age_h / 24.0:.0f} дн.)"
+        except Exception:
+            twitter_note = " (ссылка на твит)"
 
     quant_report = compute_quant_forensics(pair, profile)
 
