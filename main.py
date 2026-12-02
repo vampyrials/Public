@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 import html
 import json
 import logging
+import os
 import re
 import signal
 import sys
@@ -17,6 +18,22 @@ import httpx
 from bs4 import BeautifulSoup
 
 from config import Config
+
+# Подключаем встроенный ончейн-скилл launch-check (Gkisokay/crypto-skills)
+LAUNCH_CHECK_DIR = Path(__file__).resolve().parent / "launch_check_pkg"
+if LAUNCH_CHECK_DIR.exists() and str(LAUNCH_CHECK_DIR) not in sys.path:
+    sys.path.insert(0, str(LAUNCH_CHECK_DIR))
+
+LAUNCH_CHECK_SUPPORTED_CHAINS = {
+    "elysium",
+    "ethereum",
+    "base",
+    "bsc",
+    "robinhood",
+    "hyperevm",
+    "solana",
+}
+_LAUNCH_CHECK_SEMAPHORE = asyncio.Semaphore(2)
 
 # Настройка логирования
 logging.basicConfig(
@@ -750,14 +767,164 @@ def build_telegram_payload(
     return "\n".join(lines), {"inline_keyboard": inline_keyboard}
 
 
+def _run_launch_check_sync(token_address: str, chain_id: str | None) -> dict[str, Any]:
+    """Синхронный запуск ончейн-скилла launch-check (вызывается в отдельном потоке)."""
+    import launch_check as lc
+    import creator as cr
+
+    lc.FUNDING_BUDGET_S = 15
+    cr.HISTORY_BUDGET_S = 10
+    return lc.check(token_address, chain=chain_id)
+
+
+def format_launch_check_telegram(r: dict[str, Any]) -> str:
+    """Компактная, понятная ончейн-карточка launch-check для Telegram (без FUD, только факты)."""
+    import verdict as lc_verdict
+
+    sym = html.escape(str(r.get("symbol") or "TOKEN"))
+    chain = html.escape(str(r.get("chain") or "").upper())
+    addr = html.escape(str(r.get("address") or ""))
+
+    lines = [f"🕵️‍♂️ <b>Onchain Launch-Check: ${sym}</b> | <b>{chain}</b>"]
+
+    verdict_line = r.get("verdict")
+    if not verdict_line:
+        unresolved_share = (r.get("launch") or {}).get("funding_unresolved_share", 0.0)
+        verdict_line = lc_verdict.main_verdict(
+            r.get("flags", []),
+            launch_checks_ran=bool(r.get("launch")),
+            notes=r.get("notes"),
+            unresolved_funder_share=unresolved_share,
+        )
+    if verdict_line:
+        lines.append(f"📌 <b>Итог чейна:</b> {html.escape(str(verdict_line))}")
+
+    launch = r.get("launch") or {}
+    if launch:
+        creator_addr = str(launch.get("creator") or "")
+        creator_share = float(r.get("creator_share") or 0.0) * 100.0
+        early_buyers = launch.get("early_buyers")
+        early_share = launch.get("early_bought_share")
+
+        short_dev = f"{creator_addr[:6]}...{creator_addr[-4:]}" if len(creator_addr) > 12 else creator_addr
+        lines.append(f"👤 <b>Дев:</b> <code>{html.escape(short_dev)}</code> • держит <b>{creator_share:.1f}%</b>")
+        if early_buyers is not None and early_share is not None:
+            lines.append(
+                f"⚡ <b>Первые {launch.get('window_s', 180)}с:</b> {early_buyers} кошельков взяли <b>{early_share * 100:.1f}%</b>"
+            )
+
+    serial = r.get("serial") or {}
+    if serial.get("siblings_30d"):
+        lines.append(
+            f"♻️ <b>История дева (30д):</b> запускал ещё {serial['siblings_30d']} монет(ы)"
+        )
+
+    flags_list = r.get("flags") or []
+    if flags_list:
+        lines.append("")
+        lines.append("🚩 <b>Ончейн-флаги:</b>")
+        for f in flags_list[:6]:
+            lines.append(f"• {html.escape(str(f))}")
+    else:
+        lines.append("✅ <b>Ончейн-флаги:</b> бандлов, ловушек контракта и сливов LP не найдено")
+
+    holders = (r.get("holders") or {}).get("top") or []
+    people_top = [x for x in holders if str(x.get("kind", "")).startswith("person")][:5]
+    if people_top:
+        top_str = " · ".join(f"{float(x['share']) * 100:.1f}%" for x in people_top)
+        lines.append(f"🐋 <b>Топ-5 холдеров (люди):</b> {top_str}")
+
+    lines.append(f"📋 <code>{addr}</code>")
+    return "\n".join(lines)
+
+
+async def run_and_reply_launch_check(
+    client: httpx.AsyncClient,
+    cfg: Config,
+    chain_id: str,
+    token_address: str,
+    reply_to_message_id: int | None = None,
+    chat_id: str | None = None,
+    manual: bool = False,
+) -> None:
+    """Асинхронно запускает ончейн-проверку launch-check и отправляет результат реплаем в Telegram."""
+    if not LAUNCH_CHECK_DIR.exists():
+        if manual:
+            await send_telegram_message(
+                client, cfg, "⚠️ Модуль launch-check не найден.", chat_id=chat_id, reply_to_message_id=reply_to_message_id
+            )
+        return
+
+    norm_chain = chain_id.lower() if chain_id else ""
+    if norm_chain == "solana" and not os.getenv("HELIUS_API_KEY") and not os.getenv("RPC_SOLANA"):
+        if manual:
+            await send_telegram_message(
+                client,
+                cfg,
+                "⚠️ Для ончейн <code>launch-check</code> на <b>Solana</b> нужен бесплатный <code>HELIUS_API_KEY</code> с helius.dev (1M кредитов/мес бесплатно). На Elysium/Base/BSC работает без ключей.",
+                chat_id=chat_id,
+                reply_to_message_id=reply_to_message_id,
+            )
+        return
+
+    if norm_chain and norm_chain not in LAUNCH_CHECK_SUPPORTED_CHAINS:
+        if manual:
+            await send_telegram_message(
+                client,
+                cfg,
+                f"⚠️ Сеть <code>{html.escape(norm_chain)}</code> пока не поддерживается в launch-check.",
+                chat_id=chat_id,
+                reply_to_message_id=reply_to_message_id,
+            )
+        return
+
+    async with _LAUNCH_CHECK_SEMAPHORE:
+        try:
+            logger.info("🕵️‍♂️ Старт ончейн launch-check для %s (%s)...", token_address, norm_chain or "auto")
+            result = await asyncio.wait_for(
+                asyncio.to_thread(_run_launch_check_sync, token_address, norm_chain or None),
+                timeout=120.0,
+            )
+            report_html = format_launch_check_telegram(result)
+            await send_telegram_message(
+                client,
+                cfg,
+                report_html,
+                chat_id=chat_id,
+                reply_to_message_id=reply_to_message_id,
+            )
+            logger.info("✅ Ончейн launch-check для %s отправлен в Telegram.", token_address)
+        except asyncio.TimeoutError:
+            logger.warning("⏱ Ончейн launch-check для %s превысил таймаут 120 сек.", token_address)
+            if manual:
+                await send_telegram_message(
+                    client,
+                    cfg,
+                    f"⏱ Ончейн-проверка <code>{html.escape(token_address)}</code> превысила лимит 120 сек (медленный публичный RPC).",
+                    chat_id=chat_id,
+                    reply_to_message_id=reply_to_message_id,
+                )
+        except Exception as exc:
+            logger.warning("Ошибка ончейн launch-check для %s: %s", token_address, exc)
+            if manual:
+                await send_telegram_message(
+                    client,
+                    cfg,
+                    f"⚠️ Ошибка launch-check для <code>{html.escape(token_address)}</code>:\n<code>{html.escape(str(exc)[:300])}</code>",
+                    chat_id=chat_id,
+                    reply_to_message_id=reply_to_message_id,
+                )
+
+
 async def send_telegram_message(
     client: httpx.AsyncClient,
     cfg: Config,
     text: str,
     reply_markup: dict[str, Any] | None = None,
     chat_id: str | None = None,
-) -> bool:
-    """Отправляет HTML-сообщение в Telegram."""
+    reply_to_message_id: int | None = None,
+) -> int | None:
+    """Отправляет HTML-сообщение в Telegram. Возвращает message_id при успехе."""
     url = f"https://api.telegram.org/bot{cfg.telegram_bot_token}/sendMessage"
     payload: dict[str, Any] = {
         "chat_id": chat_id or cfg.telegram_chat_id,
@@ -767,11 +934,15 @@ async def send_telegram_message(
     }
     if reply_markup:
         payload["reply_markup"] = reply_markup
+    if reply_to_message_id:
+        payload["reply_to_message_id"] = reply_to_message_id
 
     resp = await request_json_safe(
         client, "POST", url, json_body=payload, timeout=10.0, max_retries=2
     )
-    return bool(resp and resp.get("ok"))
+    if resp and resp.get("ok"):
+        return int((resp.get("result") or {}).get("message_id") or 1)
+    return None
 
 
 def select_best_pair(pairs: list[dict[str, Any]], chain_id: str, token_address: str) -> dict[str, Any] | None:
@@ -894,11 +1065,23 @@ async def poll_once(
             twitter_tg_line=twitter_tg_line,
         )
 
-        sent_ok = await send_telegram_message(client, cfg, msg_html, reply_markup)
-        if sent_ok:
+        sent_msg_id = await send_telegram_message(client, cfg, msg_html, reply_markup)
+        if sent_msg_id:
             store.mark_sent(chain_id, token_address)
             stats.alerts_sent += 1
             logger.info("🚀 Алерт по $%s (%s) отправлен в Telegram!", symbol, token_address)
+
+            # Запускаем ончейн launch-check в фоне (не блокирует основной поллинг 15 сек)
+            if cfg.enable_launch_check and chain_id in LAUNCH_CHECK_SUPPORTED_CHAINS:
+                asyncio.create_task(
+                    run_and_reply_launch_check(
+                        client=client,
+                        cfg=cfg,
+                        chain_id=chain_id,
+                        token_address=token_address,
+                        reply_to_message_id=sent_msg_id,
+                    )
+                )
         else:
             logger.error("Не удалось отправить алерт по $%s в Telegram.", symbol)
             session_checked_cache.pop(cache_key, None)
@@ -928,8 +1111,9 @@ async def telegram_commands_loop(
         json_body={
             "commands": [
                 {"command": "status", "description": "Статус бота, аптайм и текущие фильтры"},
+                {"command": "check", "description": "Ончейн launch-check любого контракта (/check 0x...)"},
                 {"command": "chains", "description": "Посмотреть или изменить сети (/chains elysium,solana)"},
-                {"command": "ai", "description": "Вкл/выкл AI-аудит (/ai on или /ai off)"},
+                {"command": "ai", "description": "Вкл/выкл AI-сводку (/ai on или /ai off)"},
                 {"command": "pause", "description": "Поставить сканирование на паузу"},
                 {"command": "resume", "description": "Возобновить сканирование"},
                 {"command": "help", "description": "Список всех команд управления"},
@@ -988,6 +1172,43 @@ async def telegram_commands_loop(
                     )
                     await send_telegram_message(client, cfg, reply, chat_id=chat_id)
 
+                elif cmd == "/check":
+                    if not arg:
+                        await send_telegram_message(
+                            client,
+                            cfg,
+                            "🕵️‍♂️ Укажи контракт токена после команды:\n"
+                            "<code>/check 0x77C2443929c325d34D917fbFec64168362058565</code>\n"
+                            "или с указанием сети:\n"
+                            "<code>/check 0x... elysium</code>",
+                            chat_id=chat_id,
+                        )
+                    else:
+                        cparts = arg.split()
+                        target_ca = cparts[0].strip()
+                        target_chain = cparts[1].strip().lower() if len(cparts) > 1 else ""
+                        if not target_chain and not target_ca.startswith("0x"):
+                            target_chain = "solana"
+                        msg_id = int(msg.get("message_id") or 0) or None
+                        await send_telegram_message(
+                            client,
+                            cfg,
+                            f"⏳ Запускаю ончейн <b>launch-check</b> для <code>{html.escape(target_ca)}</code> (обычно 30–90 сек)...",
+                            chat_id=chat_id,
+                            reply_to_message_id=msg_id,
+                        )
+                        asyncio.create_task(
+                            run_and_reply_launch_check(
+                                client=client,
+                                cfg=cfg,
+                                chain_id=target_chain,
+                                token_address=target_ca,
+                                reply_to_message_id=msg_id,
+                                chat_id=chat_id,
+                                manual=True,
+                            )
+                        )
+
                 elif cmd == "/chains":
                     if arg:
                         new_chains = {c.strip().lower() for c in arg.replace(" ", ",").split(",") if c.strip()}
@@ -1032,8 +1253,9 @@ async def telegram_commands_loop(
                     help_text = (
                         "📱 <b>Управление ботом с телефона:</b>\n\n"
                         "/status — проверить, жив ли бот, аптайм и статистику\n"
+                        "/check &lt;CA&gt; — пробить любой токен через ончейн <b>launch-check</b> (бандлы, дев, LP)\n"
                         "/chains — текущие сети (или <code>/chains elysium,solana</code>)\n"
-                        "/ai — переключить AI-аудит вкл/выкл\n"
+                        "/ai — переключить AI-сводку вкл/выкл\n"
                         "/pause — приостановить алерты\n"
                         "/resume — возобновить алерты"
                     )

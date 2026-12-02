@@ -6,6 +6,7 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY config.py main.py ./
+COPY launch_check_pkg ./launch_check_pkg
 
 ENV PYTHONUNBUFFERED=1
 ENV PORT=8000

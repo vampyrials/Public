@@ -59,6 +59,7 @@ class Config:
     # Cloud / 24-7 Runtime
     health_port: int
     max_runtime_minutes: float
+    enable_launch_check: bool
 
     @classmethod
     def from_env(cls) -> Config:
@@ -103,6 +104,7 @@ class Config:
             ).strip(),
             health_port=health_port,
             max_runtime_minutes=_get_float("MAX_RUNTIME_MINUTES", 0.0),
+            enable_launch_check=_get_bool("ENABLE_LAUNCH_CHECK", True),
         )
 
     def validate(self) -> None:
