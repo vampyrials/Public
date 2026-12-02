@@ -31,19 +31,17 @@ DEX_PROFILES_URL = "https://api.dexscreener.com/token-profiles/latest/v1"
 DEX_TOKENS_URL = "https://api.dexscreener.com/latest/dex/tokens/{address}"
 
 RISK_MANAGER_SYSTEM_PROMPT = (
-    "Ты — жёсткий крипто-риск-менеджер и ончейн-аналитик свежих мемкоинов и токенов (бурж-рынок: Solana, Elysium и др.). "
-    "Тебе КАТЕГОРИЧЕСКИ ЗАПРЕЩЕНО хвалить проект, использовать рекламные штампы или обещать рост. "
-    "ВАЖНЫЕ ПРАВИЛА ОЦЕНКИ:\n"
-    "- Отсутствие Telegram-канала НЕ является красным флагом и НЕ должно упоминаться в минусах (на западном рынке проекты сидят в X/Twitter, а к ТГ относятся скептически).\n"
-    "- Если парсер указал, что сайт работает на JS/SPA (React/Next.js) и проверить CA без браузера нельзя — НЕ утверждай, что контракта на сайте нет.\n"
-    "- НИКОГДА не угадывай год/дату твита по его цифровому ID — доверяй ТОЛЬКО дате, которую посчитал скрипт. Ссылка на свежий вирусный твит (/status/...) — это НОРМАЛЬНЫЙ источник мема на Solana/Elysium, а не «фейк».\n"
-    "- Для свежих мемкоинов с капой $15K–$500K средний чек $20–$150 и оборот Vol/Liq в 2–10x — это НОРМАЛЬНАЯ живая торговля ритейлом, НЕ называй это накруткой или красным флагом. Подозревай Wash Trading ТОЛЬКО если Vol/Liq > 20x при микрочеке < $10.\n"
-    "- Оценивай скептически реальные риски: LARP (подделка под чужой бренд/сайт), "
-    "возраст домена (свежерег), мёртвый 5-минутный объём после пампа, резкий слив продаж или тонкую ликвидность.\n"
-    "Выдай ответ СТРОГО в 3 коротких пункта на русском языке (без воды, без вступлений и БЕЗ markdown-звёздочек **):\n"
-    "1. Суть/нарратив: (о чём токен в 1 предложении и выглядит ли оригинально)\n"
-    "2. Красные флаги: (конкретные факты по домену, сайту, LARP, объёмам, чеку, CTO — без упоминания отсутствия Telegram)\n"
-    "3. Вердикт: (строго одно из трёх слов: СКИП / ЛУДКА / НОРМ — и чёткая причина в 4–8 слов)"
+    "Ты — нейтральный крипто-аналитик, делающий сверхкороткую сводку фактов по свежему токену (Solana, Elysium и др.). "
+    "ГЛАВНОЕ ПРАВИЛО: НИКАКОГО FUD, НИКАКОЙ ПАНИКИ, НИКАКИХ ЭМОЦИОНАЛЬНЫХ ОЦЕНОК («наглый накрут», «скам», «вторичный мусор», «фейк»). "
+    "Твоя задача — спокойно и сухо пересказать факты, чтобы трейдер сам принял решение.\n"
+    "ПРАВИЛА:\n"
+    "- НЕ упоминай отсутствие Telegram-канала (на бурж-рынке он не нужен).\n"
+    "- НЕ ругай средний чек $20–$150 или оборот Vol/Liq 2–15x — для мемкоинов это обычная торговля.\n"
+    "- Если сайт на JS/SPA — не пиши, что на нём нет контракта.\n"
+    "- Если у токена есть данные из X/Twitter (подписчики, просмотры твита, CA в био) — обязательно кратко отрази это.\n"
+    "Выдай ответ СТРОГО в 2 коротких пункта на русском языке (без воды, без вердикта СКИП/НОРМ и БЕЗ markdown-звёздочек **):\n"
+    "1. Нарратив: (о чём мем/проект в 1 предложении по сайту, описанию или твиту)\n"
+    "2. Факты: (только голые факты: возраст домена / CA в био X / просмотры твита / реальные аномалии пула, если они есть; если аномалий нет — так и напиши: «Чистых аномалий не выявлено»)"
 )
 
 
@@ -307,6 +305,117 @@ async def inspect_website_and_larp(
         return f"Не удалось проверить сайт ({type(exc).__name__}).", "ошибка соединения"
 
 
+def format_compact_num(value: int | float | None) -> str:
+    if value is None:
+        return "0"
+    v = float(value)
+    if v >= 1_000_000:
+        return f"{v / 1_000_000:.1f}M"
+    if v >= 1_000:
+        return f"{v / 1_000:.1f}K"
+    return f"{int(v)}"
+
+
+async def fetch_twitter_info(
+    client: httpx.AsyncClient,
+    twitter_url: str,
+    token_address: str,
+) -> tuple[str | None, str]:
+    """
+    Бесплатно через api.fxtwitter.com вытягивает живые данные твита или X-профиля:
+    - для твита (/status/ID): автор, подписчики, просмотры, лайки, возраст и текст твита;
+    - для профиля (@handle): подписчики, посты и есть ли точный CA токена в био (анти-LARP).
+    Возвращает (строка_для_ТГ_карточки_или_None, подробная_строка_для_AI).
+    """
+    if not twitter_url:
+        return None, "нет ссылки на X/Twitter"
+
+    # 1. Ссылка на конкретный твит (/username/status/12345)
+    tweet_match = re.search(
+        r"(?:x\.com|twitter\.com)/([A-Za-z0-9_]+)/status/(\d+)",
+        twitter_url,
+        re.IGNORECASE,
+    )
+    if tweet_match:
+        handle, tweet_id_str = tweet_match.group(1), tweet_match.group(2)
+        age_str = ""
+        try:
+            tweet_ts_ms = (int(tweet_id_str) >> 22) + 1288834974657
+            tweet_dt = datetime.fromtimestamp(tweet_ts_ms / 1000.0, tz=timezone.utc)
+            age_h = max(0.0, (datetime.now(timezone.utc) - tweet_dt).total_seconds() / 3600.0)
+            age_str = f"{age_h:.1f}ч назад" if age_h < 48 else f"{age_h / 24.0:.0f}д назад"
+        except Exception:
+            pass
+
+        try:
+            resp = await client.get(
+                f"https://api.fxtwitter.com/{handle}/status/{tweet_id_str}",
+                headers={"User-Agent": "DexScreenerElysiumBot/2.1 (+https://github.com/vampyrials/Public)"},
+                timeout=5.0,
+            )
+            if resp.status_code == 200:
+                t = (resp.json() or {}).get("tweet") or {}
+                author = t.get("author") or {}
+                screen_name = author.get("screen_name") or handle
+                followers = format_compact_num(author.get("followers"))
+                views = format_compact_num(t.get("views"))
+                likes = format_compact_num(t.get("likes"))
+                text = re.sub(r"\s+", " ", str(t.get("text") or "")).strip()[:280]
+
+                tg_line = (
+                    f"🐦 <b>X-твит:</b> @{html.escape(str(screen_name))} ({followers} sub) • "
+                    f"👁 {views} • ❤️ {likes}" + (f" • {age_str}" if age_str else "")
+                )
+                ai_info = (
+                    f"Твит @{screen_name} ({followers} подписчиков), {age_str}, "
+                    f"просмотров: {views}, лайков: {likes}. Текст твита: «{text}»"
+                )
+                return tg_line, ai_info
+        except Exception:
+            pass
+
+        return None, f"ссылка на твит @{handle} ({age_str or 'дата не определена'})"
+
+    # 2. Ссылка на X-профиль (x.com/username)
+    prof_match = re.search(
+        r"(?:x\.com|twitter\.com)/([A-Za-z0-9_]+)(?:[/?#]|$)",
+        twitter_url,
+        re.IGNORECASE,
+    )
+    if prof_match:
+        handle = prof_match.group(1)
+        if handle.lower() in ("i", "search", "explore", "home", "intent", "communities"):
+            return None, f"служебная ссылка X ({twitter_url})"
+        try:
+            resp = await client.get(
+                f"https://api.fxtwitter.com/{handle}",
+                headers={"User-Agent": "DexScreenerElysiumBot/2.1 (+https://github.com/vampyrials/Public)"},
+                timeout=5.0,
+            )
+            if resp.status_code == 200:
+                u = (resp.json() or {}).get("user") or {}
+                screen_name = u.get("screen_name") or handle
+                followers = format_compact_num(u.get("followers"))
+                tweets_cnt = format_compact_num(u.get("tweets"))
+                bio = re.sub(r"\s+", " ", str(u.get("description") or "")).strip()
+                has_ca_in_bio = token_address.lower() in bio.lower()
+                ca_badge = " • ✅ CA в био" if has_ca_in_bio else ""
+
+                tg_line = (
+                    f"🐦 <b>X-профиль:</b> @{html.escape(str(screen_name))} "
+                    f"({followers} sub • {tweets_cnt} постов){ca_badge}"
+                )
+                ai_info = (
+                    f"Профиль X @{screen_name}: {followers} подписчиков, {tweets_cnt} постов. "
+                    f"CA токена в био: {'ДА ✅' if has_ca_in_bio else 'нет'}. Био: «{bio[:220]}»"
+                )
+                return tg_line, ai_info
+        except Exception:
+            pass
+
+    return None, f"X/Twitter: {twitter_url}"
+
+
 async def fetch_domain_age_info(client: httpx.AsyncClient, url: str) -> str:
     """Бесплатно определяет возраст домена через публичный протокол ICANN RDAP."""
     try:
@@ -443,8 +552,9 @@ async def run_ai_audit(
     links: dict[str, str],
     age_minutes: float,
     stats: BotRuntimeStats,
+    twitter_ai_info: str,
 ) -> str:
-    """Полный AI-аудит: текст сайта + анти-LARP + возраст домена (RDAP) + ончейн-метрики пула."""
+    """Нейтральная сводка фактов: сайт + возраст домена (RDAP) + живые данные X/Twitter + метрики пула."""
     base = pair.get("baseToken") or {}
     token_address = str(base.get("address") or "")
     symbol = str(base.get("symbol") or "")
@@ -461,22 +571,6 @@ async def run_ai_audit(
         site_content = "Сайт в профиле DexScreener отсутствует."
         larp_check = "сайта нет"
         domain_info = "сайта нет"
-
-    twitter_url = links.get("twitter") or "нет"
-    twitter_note = ""
-    tweet_match = re.search(r"/status/(\d+)", twitter_url)
-    if tweet_match:
-        try:
-            tweet_id = int(tweet_match.group(1))
-            tweet_ts_ms = (tweet_id >> 22) + 1288834974657
-            tweet_dt = datetime.fromtimestamp(tweet_ts_ms / 1000.0, tz=timezone.utc)
-            age_h = max(0.0, (datetime.now(timezone.utc) - tweet_dt).total_seconds() / 3600.0)
-            if age_h < 48:
-                twitter_note = f" (свежий твит-первоисточник мема: опубликован {age_h:.1f} ч назад, {tweet_dt.strftime('%Y-%m-%d')})"
-            else:
-                twitter_note = f" (твит от {tweet_dt.strftime('%Y-%m-%d')}, возраст {age_h / 24.0:.0f} дн.)"
-        except Exception:
-            twitter_note = " (ссылка на твит)"
 
     quant_report = compute_quant_forensics(pair, profile)
 
@@ -499,11 +593,11 @@ async def run_ai_audit(
         f"Изменение цены 5m / 1h: {pc_m5}% / {pc_h1}%\n"
         f"Сделки 5m (B/S): {txns_m5.get('buys', 0)}/{txns_m5.get('sells', 0)} | "
         f"1h (B/S): {txns_h1.get('buys', 0)}/{txns_h1.get('sells', 0)}\n"
-        f"Квантовая аналитика пула: {quant_report}\n"
+        f"Метрики пула: {quant_report}\n"
         f"Описание профиля DexScreener: {desc}\n"
+        f"Данные X/Twitter: {twitter_ai_info}\n"
         f"Сайт: {website_url or 'нет'} | Возраст домена: {domain_info}\n"
-        f"Анти-LARP проверка сайта: {larp_check}\n"
-        f"Twitter/X: {twitter_url}{twitter_note} | Telegram: {links.get('telegram', 'нет')}\n\n"
+        f"Проверка сайта: {larp_check}\n\n"
         f"Текст с сайта токена (до 2000 симв.):\n{site_content}"
     )
 
@@ -572,6 +666,7 @@ def build_telegram_payload(
     links: dict[str, str],
     age_minutes: float,
     ai_audit_text: str | None,
+    twitter_tg_line: str | None = None,
 ) -> tuple[str, dict[str, Any]]:
     """Формирует HTML-сообщение и Inline-клавиатуру для Telegram."""
     base = pair.get("baseToken") or {}
@@ -599,15 +694,23 @@ def build_telegram_payload(
         f"📊 <b>Vol 1h:</b> {format_usd(vol_h1)}",
         f"📈 <b>Цена 5m / 1h:</b> {format_pct(pc_m5)} / {format_pct(pc_h1)}",
         f"🔄 <b>Txns 5m:</b> {buys_m5}B/{sells_m5}S  |  <b>1h:</b> {buys_h1}B/{sells_h1}S",
-        "",
-        f"📋 <b>CA:</b> <code>{safe_addr}</code>",
     ]
+
+    if twitter_tg_line:
+        lines.append(twitter_tg_line)
+
+    lines.extend(
+        [
+            "",
+            f"📋 <b>CA:</b> <code>{safe_addr}</code>",
+        ]
+    )
 
     if ai_audit_text:
         lines.extend(
             [
                 "",
-                "🤖 <b>AI Риск-Аудит:</b>",
+                "🧠 <b>Сводка фактов:</b>",
                 html.escape(ai_audit_text),
             ]
         )
@@ -770,10 +873,14 @@ async def poll_once(
             age_minutes,
         )
 
+        twitter_tg_line, twitter_ai_info = await fetch_twitter_info(
+            client, links.get("twitter", ""), token_address
+        )
+
         ai_audit_text: str | None = None
         if cfg.enable_ai_audit:
             ai_audit_text = await run_ai_audit(
-                client, cfg, profile, best_pair, links, age_minutes, stats
+                client, cfg, profile, best_pair, links, age_minutes, stats, twitter_ai_info
             )
 
         msg_html, reply_markup = build_telegram_payload(
@@ -784,6 +891,7 @@ async def poll_once(
             links=links,
             age_minutes=age_minutes,
             ai_audit_text=ai_audit_text,
+            twitter_tg_line=twitter_tg_line,
         )
 
         sent_ok = await send_telegram_message(client, cfg, msg_html, reply_markup)
