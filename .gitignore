@@ -3,4 +3,5 @@
 __pycache__/
 *.pyc
 *.tmp
+*.csv
 .DS_Store

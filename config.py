@@ -61,6 +61,12 @@ class Config:
     max_runtime_minutes: float
     enable_launch_check: bool
 
+    # FOMO Smart-Money Integration
+    fomo_kols_file: Path
+    fomo_api_key: str
+    enable_fomo_radar: bool
+    min_fomo_buy_usd: float
+
     @classmethod
     def from_env(cls) -> Config:
         raw_chains = os.getenv("CHAINS", "elysium")
@@ -77,6 +83,11 @@ class Config:
         # PORT задаётся облаками (Render / Koyeb) автоматически, либо через HEALTH_PORT
         port_raw = os.getenv("PORT") or os.getenv("HEALTH_PORT") or "0"
         health_port = int(port_raw.strip()) if port_raw.strip().isdigit() else 0
+
+        fomo_file_raw = os.getenv("FOMO_KOLS_FILE", "fomo_kols.json").strip()
+        fomo_path = Path(fomo_file_raw)
+        if not fomo_path.is_absolute():
+            fomo_path = base_dir / fomo_path
 
         return cls(
             telegram_bot_token=os.getenv("TELEGRAM_BOT_TOKEN", "").strip(),
@@ -105,6 +116,10 @@ class Config:
             health_port=health_port,
             max_runtime_minutes=_get_float("MAX_RUNTIME_MINUTES", 0.0),
             enable_launch_check=_get_bool("ENABLE_LAUNCH_CHECK", True),
+            fomo_kols_file=fomo_path,
+            fomo_api_key=os.getenv("FOMO_API_KEY", "").strip(),
+            enable_fomo_radar=_get_bool("ENABLE_FOMO_RADAR", True),
+            min_fomo_buy_usd=_get_float("MIN_FOMO_BUY_USD", 40.0),
         )
 
     def validate(self) -> None:

@@ -42,21 +42,21 @@ jobs:
           OPENAI_FALLBACK_MODEL: gemini-3.5-flash-lite
           ENABLE_AI_AUDIT: "true"
           ENABLE_LAUNCH_CHECK: "true"
+          ENABLE_FOMO_RADAR: "true"
+          FOMO_API_KEY: ${{ secrets.FOMO_API_KEY }}
           HELIUS_API_KEY: ${{ secrets.HELIUS_API_KEY }}
           PUBLICNODE_TOKEN: ${{ secrets.PUBLICNODE_TOKEN }}
           CHAINS: ${{ vars.CHAINS || 'elysium' }}
           MAX_RUNTIME_MINUTES: "325"
         run: python main.py
 
-      - name: Save seen_tokens.json state to repo
+      - name: Save seen_tokens.json and fomo_kols.json state to repo
         if: always()
         run: |
-          if [ -f seen_tokens.json ]; then
-            git config user.name "github-actions[bot]"
-            git config user.email "github-actions[bot]@users.noreply.github.com"
-            git add seen_tokens.json
-            git diff --staged --quiet || (git pull --rebase && git commit -m "chore: sync seen_tokens.json [skip ci]" && git push)
-          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add seen_tokens.json fomo_kols.json 2>/dev/null || true
+          git diff --staged --quiet || (git pull --rebase && git commit -m "chore: sync state [skip ci]" && git push)
 
       - name: Trigger next 24/7 cycle immediately
         if: always()

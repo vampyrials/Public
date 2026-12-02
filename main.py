@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from datetime import datetime, timezone
 import html
 import json
@@ -18,6 +19,7 @@ import httpx
 from bs4 import BeautifulSoup
 
 from config import Config
+from fomo_tracker import ElysiumFomoRadar, FomoDirectory
 
 # Подключаем встроенный ончейн-скилл launch-check (Gkisokay/crypto-skills)
 LAUNCH_CHECK_DIR = Path(__file__).resolve().parent / "launch_check_pkg"
@@ -36,6 +38,7 @@ LAUNCH_CHECK_SUPPORTED_CHAINS = {
 _LAUNCH_CHECK_SEMAPHORE = asyncio.Semaphore(2)
 _LAUNCH_CHECK_CACHE: dict[str, tuple[float, str]] = {}
 _LAUNCH_CHECK_IN_FLIGHT: dict[str, asyncio.Task[Any]] = {}
+_FOMO_DIR: FomoDirectory | None = None
 
 # Настройка логирования
 logging.basicConfig(
@@ -686,6 +689,7 @@ def build_telegram_payload(
     age_minutes: float,
     ai_audit_text: str | None,
     twitter_tg_line: str | None = None,
+    fomo_buyers: dict[str, float] | None = None,
 ) -> tuple[str, dict[str, Any]]:
     """Формирует HTML-сообщение и Inline-клавиатуру для Telegram."""
     base = pair.get("baseToken") or {}
@@ -718,6 +722,13 @@ def build_telegram_payload(
     if twitter_tg_line:
         lines.append(twitter_tg_line)
 
+    if fomo_buyers:
+        fb_str = ", ".join(
+            f'<a href="https://fomo.family/profile/{html.escape(h, quote=True)}">@{html.escape(h)}</a> ({format_usd(u)})'
+            for h, u in list(fomo_buyers.items())[:5]
+        )
+        lines.append(f"💎 <b>С FOMO заходили:</b> {fb_str}")
+
     lines.extend(
         [
             "",
@@ -736,8 +747,10 @@ def build_telegram_payload(
 
     dex_url = str(pair.get("url") or f"https://dexscreener.com/{chain_id}/{token_address}")
     gmgn_url = cfg.gmgn_url_template.format(chain=chain_id, address=token_address)
+    fomo_token_url = f"https://fomo.family/tokens/{chain_id}/{token_address}"
 
     link_anchors = [
+        f'<a href="{html.escape(fomo_token_url, quote=True)}">FOMO</a>',
         f'<a href="{html.escape(dex_url, quote=True)}">DexScreener</a>',
         f'<a href="{html.escape(gmgn_url, quote=True)}">GMGN</a>',
     ]
@@ -751,6 +764,7 @@ def build_telegram_payload(
     lines.extend(["", "🔗 " + " • ".join(link_anchors)])
 
     row1 = [
+        {"text": "🟣 FOMO", "url": fomo_token_url},
         {"text": "📊 DexScreener", "url": dex_url},
         {"text": "🦎 GMGN", "url": gmgn_url},
     ]
@@ -835,26 +849,10 @@ async def format_launch_check_telegram(
             f"Flags:\n" + ("\n".join(f"- {f}" for f in flags_list[:8]) if flags_list else "None")
         )
         # Используем быструю резервную модель (gemini-3.5-flash-lite) для мгновенного перевода за <1 сек
-        fast_cfg = Config(
-            telegram_bot_token=cfg.telegram_bot_token,
-            telegram_chat_id=cfg.telegram_chat_id,
-            chains=cfg.chains,
-            poll_interval_seconds=cfg.poll_interval_seconds,
-            seen_tokens_file=cfg.seen_tokens_file,
-            gmgn_url_template=cfg.gmgn_url_template,
-            max_age_minutes=cfg.max_age_minutes,
-            min_liquidity_usd=cfg.min_liquidity_usd,
-            min_mcap_usd=cfg.min_mcap_usd,
-            max_mcap_usd=cfg.max_mcap_usd,
-            min_price_change_h1=cfg.min_price_change_h1,
-            enable_ai_audit=cfg.enable_ai_audit,
-            openai_api_key=cfg.openai_api_key,
-            openai_base_url=cfg.openai_base_url,
+        fast_cfg = replace(
+            cfg,
             openai_model=cfg.openai_fallback_model or cfg.openai_model,
             openai_fallback_model=cfg.openai_model,
-            health_port=cfg.health_port,
-            max_runtime_minutes=cfg.max_runtime_minutes,
-            enable_launch_check=cfg.enable_launch_check,
         )
         tmp_stats = stats or BotRuntimeStats()
         summary = await call_llm_with_fallback(
@@ -880,6 +878,20 @@ async def format_launch_check_telegram(
             lines.append("✅ Бандлов, ловушек контракта и сливов LP не найдено")
 
     holders = (r.get("holders") or {}).get("top") or []
+    # Проверяем пересечение холдеров с базой 471 FOMO-китов
+    if _FOMO_DIR is not None and holders:
+        fomo_holders: list[str] = []
+        for x in holders:
+            h_addr = str(x.get("address") or "")
+            matched = _FOMO_DIR.lookup_wallet(h_addr)
+            if matched:
+                h_name = html.escape(str(matched["handle"]))
+                fomo_holders.append(
+                    f'<a href="https://fomo.family/profile/{html.escape(str(matched["handle"]), quote=True)}">@{h_name}</a> ({float(x["share"]) * 100:.1f}%)'
+                )
+        if fomo_holders:
+            lines.append(f"\n💎 <b>Топы FOMO в холдерах:</b> {' · '.join(fomo_holders[:6])}")
+
     people_top = [x for x in holders if str(x.get("kind", "")).startswith("person")][:5]
     if people_top:
         top_str = " · ".join(f"{float(x['share']) * 100:.1f}%" for x in people_top)
@@ -1068,17 +1080,154 @@ def select_best_pair(pairs: list[dict[str, Any]], chain_id: str, token_address: 
     )
 
 
+async def process_fomo_radar_buys(
+    client: httpx.AsyncClient,
+    cfg: Config,
+    fomo_radar: ElysiumFomoRadar,
+    stats: BotRuntimeStats,
+) -> None:
+    """Обрабатывает живые ончейн-покупки 400+ топов FOMO на Elysium и шлёт алерты."""
+    if stats.paused or not cfg.enable_fomo_radar or "elysium" not in cfg.chains:
+        return
+
+    events = await fomo_radar.poll_new_buys(client)
+    for ev in events:
+        token_address = str(ev["token_address"])
+        trader = ev["trader"]
+        handle = str(trader["handle"])
+        dedupe_key = (handle.lower(), token_address.lower())
+        if dedupe_key in fomo_radar._recent_alerts:
+            continue
+
+        token_data = await request_json_safe(
+            client, "GET", DEX_TOKENS_URL.format(address=token_address), timeout=10.0
+        )
+        pairs = (token_data or {}).get("pairs") if isinstance(token_data, dict) else None
+        if not isinstance(pairs, list) or not pairs:
+            continue
+
+        best_pair = select_best_pair(pairs, "elysium", token_address)
+        if not best_pair:
+            continue
+
+        price_usd = float(best_pair.get("priceUsd") or 0.0)
+        liq_usd = float((best_pair.get("liquidity") or {}).get("usd") or 0.0)
+        buy_usd = float(ev["token_amount"]) * price_usd
+
+        # Отсекаем мелкую пыль (< MIN_FOMO_BUY_USD) и пустые пулы (< $3K ликвидности)
+        if buy_usd < cfg.min_fomo_buy_usd or liq_usd < 3000.0:
+            continue
+
+        fomo_radar._recent_alerts[dedupe_key] = time.monotonic()
+        buyers_map = fomo_radar.token_buyers.setdefault(token_address.lower(), {})
+        buyers_map[handle] = buyers_map.get(handle, 0.0) + buy_usd
+
+        base = best_pair.get("baseToken") or {}
+        symbol = html.escape(str(base.get("symbol") or "TOKEN"))
+        name = html.escape(str(base.get("name") or ""))
+        mcap = best_pair.get("marketCap") or best_pair.get("fdv")
+        vol_h1 = (best_pair.get("volume") or {}).get("h1")
+        pc_m5 = (best_pair.get("priceChange") or {}).get("m5")
+        pc_h1 = (best_pair.get("priceChange") or {}).get("h1")
+        created_ms = best_pair.get("pairCreatedAt")
+        age_min = (
+            max(0.0, (time.time() * 1000.0 - float(created_ms)) / 60_000.0)
+            if created_ms
+            else 0.0
+        )
+
+        followers = format_compact_num(trader.get("followers") or 0)
+        pnl_30d = trader.get("pnl_30d") or trader.get("pnl_7d") or trader.get("pnl_all")
+        pnl_badge = f" • PnL {format_usd(float(pnl_30d))}" if pnl_30d and float(pnl_30d) > 0 else ""
+
+        combo_count = len(buyers_map)
+        header = (
+            f"🔥🔥 <b>FOMO КОМБО ({combo_count} кита в монете!): ${symbol}</b>"
+            if combo_count >= 2
+            else f"🐋 <b>FOMO SMART BUY: ${symbol}</b> ({name})"
+        )
+
+        fomo_prof_url = f"https://fomo.family/profile/{html.escape(handle, quote=True)}"
+        lines = [
+            header,
+            f'👤 <a href="{fomo_prof_url}"><b>@{html.escape(handle)}</b></a> ({followers} sub{pnl_badge}) купил на <b>{format_usd(buy_usd)}</b>',
+        ]
+        if combo_count >= 2:
+            others_str = ", ".join(
+                f"@{html.escape(h)} ({format_usd(u)})" for h, u in list(buyers_map.items())[:6]
+            )
+            lines.append(f"💎 <b>Все с FOMO внутри:</b> {others_str}")
+
+        lines.extend(
+            [
+                "",
+                f"💰 <b>MCap:</b> {format_usd(mcap)}  |  💧 <b>Liq:</b> {format_usd(liq_usd)}  |  ⏱ <b>{age_min:.0f}м</b>",
+                f"📊 <b>Vol 1h:</b> {format_usd(vol_h1)}  |  📈 <b>5m/1h:</b> {format_pct(pc_m5)} / {format_pct(pc_h1)}",
+            ]
+        )
+
+        links = extract_links({}, best_pair)
+        twitter_tg_line, _ = await fetch_twitter_info(
+            client, links.get("twitter", ""), token_address
+        )
+        if twitter_tg_line:
+            lines.append(twitter_tg_line)
+
+        lines.extend(["", f"📋 <b>CA:</b> <code>{html.escape(token_address)}</code>"])
+
+        dex_url = str(best_pair.get("url") or f"https://dexscreener.com/elysium/{token_address}")
+        gmgn_url = cfg.gmgn_url_template.format(chain="elysium", address=token_address)
+        fomo_token_url = f"https://fomo.family/tokens/elysium/{token_address}"
+
+        row1 = [
+            {"text": "🟣 FOMO", "url": fomo_token_url},
+            {"text": "📊 DexScreener", "url": dex_url},
+            {"text": "🦎 GMGN", "url": gmgn_url},
+        ]
+        row2: list[dict[str, str]] = [
+            {"text": f"👤 @{handle}", "url": f"https://fomo.family/profile/{handle}"}
+        ]
+        if links.get("twitter"):
+            row2.append({"text": "🐦 X / Twitter", "url": links["twitter"]})
+        if links.get("website"):
+            row2.append({"text": "🌐 Сайт", "url": links["website"]})
+
+        sent_id = await send_telegram_message(
+            client, cfg, "\n".join(lines), {"inline_keyboard": [row1, row2]}
+        )
+        if sent_id:
+            stats.alerts_sent += 1
+            logger.info("🐋 Отправлен FOMO BUY алерт: @%s -> $%s ($%.0f)", handle, symbol, buy_usd)
+            if cfg.enable_launch_check and combo_count == 1:
+                asyncio.create_task(
+                    run_and_reply_launch_check(
+                        client=client,
+                        cfg=cfg,
+                        chain_id="elysium",
+                        token_address=token_address,
+                        reply_to_message_id=sent_id,
+                    )
+                )
+
+
 async def poll_once(
     client: httpx.AsyncClient,
     cfg: Config,
     store: SeenTokensStore,
     session_checked_cache: dict[str, float],
     stats: BotRuntimeStats,
+    fomo_radar: ElysiumFomoRadar | None = None,
 ) -> None:
-    """Один цикл опроса DexScreener token-profiles."""
+    """Один цикл опроса DexScreener token-profiles + живой радар FOMO-кошельков."""
     stats.cycles += 1
     if stats.paused:
         return
+
+    if fomo_radar is not None:
+        try:
+            await process_fomo_radar_buys(client, cfg, fomo_radar, stats)
+        except Exception as exc:
+            logger.warning("Ошибка в цикле FOMO-радара: %s", exc)
 
     profiles = await request_json_safe(client, "GET", DEX_PROFILES_URL, timeout=10.0)
     if not isinstance(profiles, list):
@@ -1156,6 +1305,11 @@ async def poll_once(
                 client, cfg, profile, best_pair, links, age_minutes, stats, twitter_ai_info
             )
 
+        fomo_buyers = (
+            fomo_radar.token_buyers.get(token_address.lower())
+            if fomo_radar is not None
+            else None
+        )
         msg_html, reply_markup = build_telegram_payload(
             cfg=cfg,
             chain_id=chain_id,
@@ -1165,6 +1319,7 @@ async def poll_once(
             age_minutes=age_minutes,
             ai_audit_text=ai_audit_text,
             twitter_tg_line=twitter_tg_line,
+            fomo_buyers=fomo_buyers,
         )
 
         sent_msg_id = await send_telegram_message(client, cfg, msg_html, reply_markup)
@@ -1212,8 +1367,10 @@ async def telegram_commands_loop(
         f"{base_tg}/setMyCommands",
         json_body={
             "commands": [
-                {"command": "status", "description": "Статус бота, аптайм и текущие фильтры"},
+                {"command": "status", "description": "Статус бота, аптайм и база FOMO"},
                 {"command": "check", "description": "Ончейн launch-check любого контракта (/check 0x...)"},
+                {"command": "addfomo", "description": "Добавить чела с FOMO (/addfomo realred)"},
+                {"command": "fomo", "description": "Радар FOMO-кошельков (/fomo on или /fomo off)"},
                 {"command": "chains", "description": "Посмотреть или изменить сети (/chains elysium,solana)"},
                 {"command": "ai", "description": "Вкл/выкл AI-сводку (/ai on или /ai off)"},
                 {"command": "pause", "description": "Поставить сканирование на паузу"},
@@ -1256,14 +1413,19 @@ async def telegram_commands_loop(
                         if cfg.enable_ai_audit
                         else "ВЫКЛ"
                     )
+                    fomo_cnt = len(_FOMO_DIR.by_handle) if _FOMO_DIR else 0
+                    fomo_evm_cnt = len(_FOMO_DIR.by_evm) if _FOMO_DIR else 0
+                    fomo_sol_cnt = len(_FOMO_DIR.by_solana) if _FOMO_DIR else 0
+                    fomo_state = "ВКЛ 🐋" if cfg.enable_fomo_radar else "ВЫКЛ"
                     reply = (
                         f"📡 <b>Статус скринера:</b> {state_str}\n"
                         f"⏱ <b>Аптайм:</b> {format_uptime(time.time() - stats.started_at)}\n"
                         f"🌐 <b>Сети:</b> <code>{', '.join(sorted(cfg.chains))}</code>\n"
-                        f"🤖 <b>AI-аудит:</b> {ai_str}\n"
+                        f"🟣 <b>FOMO Радар:</b> {fomo_state} ({fomo_cnt} топов: {fomo_evm_cnt} EVM / {fomo_sol_cnt} SOL)\n"
+                        f"🤖 <b>AI-сводка:</b> {ai_str}\n"
                         f"🧠 <b>Последняя модель:</b> <code>{html.escape(stats.last_model_used)}</code>\n\n"
                         f"🔎 <b>Фильтры:</b>\n"
-                        f"• Возраст: до {cfg.max_age_minutes:.0f} мин\n"
+                        f"• Возраст: до {cfg.max_age_minutes:.0f} мин | Мин. FOMO buy: ${cfg.min_fomo_buy_usd:.0f}\n"
                         f"• Liq: от ${cfg.min_liquidity_usd:,.0f}\n"
                         f"• MCap: ${cfg.min_mcap_usd:,.0f} – ${cfg.max_mcap_usd:,.0f}\n"
                         f"• Импульс 1h: &gt; {cfg.min_price_change_h1:.0f}%\n\n"
@@ -1273,6 +1435,57 @@ async def telegram_commands_loop(
                         f"• Отправлено алертов: {stats.alerts_sent} (всего в базе: {len(store._sent)})"
                     )
                     await send_telegram_message(client, cfg, reply, chat_id=chat_id)
+
+                elif cmd == "/addfomo":
+                    if not arg or _FOMO_DIR is None:
+                        await send_telegram_message(
+                            client,
+                            cfg,
+                            "🟣 Кинь ник или ссылку на профиль FOMO:\n"
+                            "<code>/addfomo realred</code>\n"
+                            "или\n"
+                            "<code>/addfomo https://fomo.family/profile/wrld_sol</code>",
+                            chat_id=chat_id,
+                        )
+                    else:
+                        msg_id = int(msg.get("message_id") or 0) or None
+                        await send_telegram_message(
+                            client,
+                            cfg,
+                            f"🔍 Ищу кошельки FOMO для <code>{html.escape(arg)}</code>...",
+                            chat_id=chat_id,
+                            reply_to_message_id=msg_id,
+                        )
+                        _, res_text = await _FOMO_DIR.resolve_and_add_handle(
+                            client, arg, cfg.fomo_api_key
+                        )
+                        await send_telegram_message(
+                            client,
+                            cfg,
+                            res_text,
+                            chat_id=chat_id,
+                            reply_to_message_id=msg_id,
+                        )
+
+                elif cmd == "/fomo":
+                    if arg.lower() in ("on", "1", "true", "вкл"):
+                        cfg.enable_fomo_radar = True
+                        await send_telegram_message(client, cfg, "🐋 Живой FOMO-радар покупок <b>ВКЛЮЧЁН</b>.", chat_id=chat_id)
+                    elif arg.lower() in ("off", "0", "false", "выкл"):
+                        cfg.enable_fomo_radar = False
+                        await send_telegram_message(client, cfg, "⏸ Живой FOMO-радар покупок <b>ВЫКЛЮЧЕН</b> (подсветка в /check остаётся).", chat_id=chat_id)
+                    else:
+                        fomo_cnt = len(_FOMO_DIR.by_handle) if _FOMO_DIR else 0
+                        st = "ВКЛЮЧЁН 🟢" if cfg.enable_fomo_radar else "ВЫКЛЮЧЕН ⏸"
+                        await send_telegram_message(
+                            client,
+                            cfg,
+                            f"🟣 <b>FOMO Smart-Money Радар:</b> {st}\n"
+                            f"• Под прицелом: <b>{fomo_cnt}</b> топ-трейдеров (вкл. @wrld_sol, @realred, @unipcs)\n"
+                            f"• Добавить нового: <code>/addfomo ник_или_ссылка</code>\n"
+                            f"• Переключить: <code>/fomo on</code> или <code>/fomo off</code>",
+                            chat_id=chat_id,
+                        )
 
                 elif cmd == "/check":
                     if not arg:
@@ -1355,7 +1568,9 @@ async def telegram_commands_loop(
                     help_text = (
                         "📱 <b>Управление ботом с телефона:</b>\n\n"
                         "/status — проверить, жив ли бот, аптайм и статистику\n"
-                        "/check &lt;CA&gt; — пробить любой токен через ончейн <b>launch-check</b> (бандлы, дев, LP)\n"
+                        "/check &lt;CA&gt; — пробить любой токен через ончейн <b>launch-check</b> + кто из FOMO внутри\n"
+                        "/addfomo &lt;ник/URL&gt; — добавить трейдера с fomo.family под прицел\n"
+                        "/fomo — статус FOMO-радара (или <code>/fomo on</code> / <code>/fomo off</code>)\n"
                         "/chains — текущие сети (или <code>/chains elysium,solana</code>)\n"
                         "/ai — переключить AI-сводку вкл/выкл\n"
                         "/pause — приостановить алерты\n"
@@ -1405,6 +1620,7 @@ async def start_health_server(port: int, stats: BotRuntimeStats) -> asyncio.Abst
 
 
 async def main() -> None:
+    global _FOMO_DIR
     try:
         cfg = Config.from_env()
         cfg.validate()
@@ -1415,6 +1631,8 @@ async def main() -> None:
     store = SeenTokensStore(cfg.seen_tokens_file)
     stats = BotRuntimeStats()
     session_checked_cache: dict[str, float] = {}
+    _FOMO_DIR = FomoDirectory(cfg.fomo_kols_file)
+    fomo_radar = ElysiumFomoRadar(_FOMO_DIR, min_buy_usd=cfg.min_fomo_buy_usd)
 
     stop_event = asyncio.Event()
     loop = asyncio.get_running_loop()
@@ -1459,7 +1677,7 @@ async def main() -> None:
 
                 cycle_start = time.monotonic()
                 try:
-                    await poll_once(client, cfg, store, session_checked_cache, stats)
+                    await poll_once(client, cfg, store, session_checked_cache, stats, fomo_radar)
                 except Exception as exc:
                     logger.exception("Непредвиденная ошибка в цикле опроса: %s", exc)
 
