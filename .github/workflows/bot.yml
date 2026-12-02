@@ -1,0 +1,62 @@
+name: 24-7 DexScreener Bot (Unlimited Free)
+
+on:
+  workflow_dispatch:
+  schedule:
+    # Страховочный крон каждые 6 часов на случай сбоя раннера GitHub
+    - cron: "0 */6 * * *"
+
+concurrency:
+  group: dexscreener-elysium-bot-singleton
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  screener:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run bot for 5.5 hours (with graceful handover)
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          OPENAI_BASE_URL: https://generativelanguage.googleapis.com/v1beta/openai
+          OPENAI_MODEL: gemini-3-flash-preview
+          OPENAI_FALLBACK_MODEL: gemini-3.5-flash-lite
+          ENABLE_AI_AUDIT: "true"
+          CHAINS: ${{ vars.CHAINS || 'elysium' }}
+          MAX_RUNTIME_MINUTES: "325"
+        run: python main.py
+
+      - name: Save seen_tokens.json state to repo
+        if: always()
+        run: |
+          if [ -f seen_tokens.json ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "github-actions[bot]@users.noreply.github.com"
+            git add seen_tokens.json
+            git diff --staged --quiet || (git pull --rebase && git commit -m "chore: sync seen_tokens.json [skip ci]" && git push)
+          fi
+
+      - name: Trigger next 24/7 cycle immediately
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT || secrets.GITHUB_TOKEN }}
+        run: gh workflow run bot.yml || true

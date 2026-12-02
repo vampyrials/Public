@@ -1,0 +1,116 @@
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from pathlib import Path
+from dotenv import load_dotenv
+
+# Загружаем переменные из .env, если файл существует
+load_dotenv()
+
+
+def _get_bool(key: str, default: bool = False) -> bool:
+    val = os.getenv(key)
+    if val is None:
+        return default
+    return val.strip().lower() in ("1", "true", "yes", "on")
+
+
+def _get_float(key: str, default: float) -> float:
+    val = os.getenv(key)
+    if val is None or not val.strip():
+        return default
+    return float(val.strip())
+
+
+def _get_int(key: str, default: int) -> int:
+    val = os.getenv(key)
+    if val is None or not val.strip():
+        return default
+    return int(val.strip())
+
+
+@dataclass
+class Config:
+    # Telegram
+    telegram_bot_token: str
+    telegram_chat_id: str
+
+    # DexScreener & Polling
+    chains: set[str]
+    poll_interval_seconds: int
+    seen_tokens_file: Path
+    gmgn_url_template: str
+
+    # Filters
+    max_age_minutes: float
+    min_liquidity_usd: float
+    min_mcap_usd: float
+    max_mcap_usd: float
+    min_price_change_h1: float
+
+    # AI Audit (Primary + Unlimited Fallback)
+    enable_ai_audit: bool
+    openai_api_key: str
+    openai_base_url: str
+    openai_model: str
+    openai_fallback_model: str
+
+    # Cloud / 24-7 Runtime
+    health_port: int
+    max_runtime_minutes: float
+
+    @classmethod
+    def from_env(cls) -> Config:
+        raw_chains = os.getenv("CHAINS", "elysium")
+        chains = {c.strip().lower() for c in raw_chains.split(",") if c.strip()}
+        if not chains:
+            chains = {"elysium"}
+
+        base_dir = Path(__file__).resolve().parent
+        seen_file_raw = os.getenv("SEEN_TOKENS_FILE", "seen_tokens.json").strip()
+        seen_path = Path(seen_file_raw)
+        if not seen_path.is_absolute():
+            seen_path = base_dir / seen_path
+
+        # PORT задаётся облаками (Render / Koyeb) автоматически, либо через HEALTH_PORT
+        port_raw = os.getenv("PORT") or os.getenv("HEALTH_PORT") or "0"
+        health_port = int(port_raw.strip()) if port_raw.strip().isdigit() else 0
+
+        return cls(
+            telegram_bot_token=os.getenv("TELEGRAM_BOT_TOKEN", "").strip(),
+            telegram_chat_id=os.getenv("TELEGRAM_CHAT_ID", "").strip(),
+            chains=chains,
+            poll_interval_seconds=max(5, _get_int("POLL_INTERVAL_SECONDS", 15)),
+            seen_tokens_file=seen_path,
+            gmgn_url_template=os.getenv(
+                "GMGN_URL_TEMPLATE", "https://gmgn.ai/{chain}/token/{address}"
+            ).strip(),
+            max_age_minutes=_get_float("MAX_AGE_MINUTES", 120.0),
+            min_liquidity_usd=_get_float("MIN_LIQUIDITY_USD", 10000.0),
+            min_mcap_usd=_get_float("MIN_MCAP_USD", 15000.0),
+            max_mcap_usd=_get_float("MAX_MCAP_USD", 500000.0),
+            min_price_change_h1=_get_float("MIN_PRICE_CHANGE_H1", -20.0),
+            enable_ai_audit=_get_bool("ENABLE_AI_AUDIT", False),
+            openai_api_key=os.getenv("OPENAI_API_KEY", "").strip(),
+            openai_base_url=os.getenv(
+                "OPENAI_BASE_URL",
+                "https://generativelanguage.googleapis.com/v1beta/openai",
+            ).rstrip("/"),
+            openai_model=os.getenv("OPENAI_MODEL", "gemini-3-flash-preview").strip(),
+            openai_fallback_model=os.getenv(
+                "OPENAI_FALLBACK_MODEL", "gemini-3.5-flash-lite"
+            ).strip(),
+            health_port=health_port,
+            max_runtime_minutes=_get_float("MAX_RUNTIME_MINUTES", 0.0),
+        )
+
+    def validate(self) -> None:
+        if not self.telegram_bot_token or not self.telegram_chat_id:
+            raise ValueError(
+                "Не заданы TELEGRAM_BOT_TOKEN или TELEGRAM_CHAT_ID в .env"
+            )
+        if self.enable_ai_audit and not self.openai_api_key:
+            raise ValueError(
+                "Включён ENABLE_AI_AUDIT=true, но не задан OPENAI_API_KEY в .env"
+            )

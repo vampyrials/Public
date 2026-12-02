@@ -1,0 +1,1027 @@
+from __future__ import annotations
+
+import asyncio
+from datetime import datetime, timezone
+import html
+import json
+import logging
+import re
+import signal
+import sys
+import time
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlparse
+
+import httpx
+from bs4 import BeautifulSoup
+
+from config import Config
+
+# Настройка логирования
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s | %(levelname)-7s | %(message)s",
+    datefmt="%Y-%m-%d %H:%M:%S",
+)
+logger = logging.getLogger("dexscreener-bot")
+logging.getLogger("httpx").setLevel(logging.WARNING)
+
+DEX_PROFILES_URL = "https://api.dexscreener.com/token-profiles/latest/v1"
+DEX_TOKENS_URL = "https://api.dexscreener.com/latest/dex/tokens/{address}"
+
+RISK_MANAGER_SYSTEM_PROMPT = (
+    "Ты — жёсткий крипто-риск-менеджер и ончейн-аналитик свежих мемкоинов и токенов. "
+    "Тебе КАТЕГОРИЧЕСКИ ЗАПРЕЩЕНО хвалить проект, использовать рекламные штампы или обещать рост. "
+    "Оценивай скептически: проверяй сигналы LARP (подделки под чужой бренд/сайт без упоминания контракта или тикера), "
+    "возраст домена (свежерег = риск), накрутку объёмов (Wash Trading, если Vol/Liq > 8x при мелком чеке) и перекос сделок. "
+    "Выдай ответ СТРОГО в 3 коротких пункта на русском языке (без воды и вступлений):\n"
+    "1. Суть/нарратив: (о чём токен в 1 предложении и выглядит ли оригинально)\n"
+    "2. Красные флаги: (конкретные факты по домену, сайту, LARP-проверке, объёмам, чеку, CTO)\n"
+    "3. Вердикт: (строго одно из трёх слов: СКИП / ЛУДКА / НОРМ — и чёткая причина в 4–8 слов)"
+)
+
+
+class BotRuntimeStats:
+    """Счётчики работы бота для удалённой проверки с телефона через /status."""
+
+    def __init__(self) -> None:
+        self.started_at: float = time.time()
+        self.cycles: int = 0
+        self.tokens_evaluated: int = 0
+        self.alerts_sent: int = 0
+        self.paused: bool = False
+        self.last_model_used: str = "-"
+
+
+class SeenTokensStore:
+    """Хранилище уже отправленных/отсеянных токенов (с сохранением на диск)."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self._sent: set[str] = self._load()
+
+    def _load(self) -> set[str]:
+        if not self.path.exists():
+            return set()
+        try:
+            raw = json.loads(self.path.read_text(encoding="utf-8"))
+            if isinstance(raw, list):
+                return {str(item).lower() for item in raw}
+        except Exception as exc:
+            logger.warning("Не удалось прочитать %s: %s. Начинаем с пустого списка.", self.path, exc)
+        return set()
+
+    def is_sent(self, chain_id: str, token_address: str) -> bool:
+        key = f"{chain_id.lower()}:{token_address.lower()}"
+        return key in self._sent or token_address.lower() in self._sent
+
+    def mark_sent(self, chain_id: str, token_address: str) -> None:
+        key = f"{chain_id.lower()}:{token_address.lower()}"
+        self._sent.add(key)
+        self._save()
+
+    def _save(self) -> None:
+        try:
+            tmp_path = self.path.with_suffix(".tmp")
+            tmp_path.write_text(
+                json.dumps(sorted(self._sent), ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+            tmp_path.replace(self.path)
+        except Exception as exc:
+            logger.error("Ошибка сохранения %s: %s", self.path, exc)
+
+
+def format_usd(value: float | None) -> str:
+    if value is None:
+        return "N/A"
+    if value >= 1_000_000:
+        return f"${value / 1_000_000:.2f}M"
+    if value >= 1_000:
+        return f"${value / 1_000:.1f}K"
+    return f"${value:.0f}"
+
+
+def format_pct(value: float | None) -> str:
+    if value is None:
+        return "0.0%"
+    sign = "+" if value > 0 else ""
+    return f"{sign}{value:.1f}%"
+
+
+def format_uptime(seconds: float) -> str:
+    sec = int(max(0, seconds))
+    days, rem = divmod(sec, 86400)
+    hours, rem = divmod(rem, 3600)
+    mins, _ = divmod(rem, 60)
+    if days > 0:
+        return f"{days}д {hours}ч {mins}м"
+    if hours > 0:
+        return f"{hours}ч {mins}м"
+    return f"{mins}м"
+
+
+def extract_links(profile: dict[str, Any], pair: dict[str, Any]) -> dict[str, str]:
+    """Извлекает ссылки на сайт, Twitter/X и Telegram из профиля и данных пары."""
+    result: dict[str, str] = {}
+
+    for link in profile.get("links") or []:
+        if not isinstance(link, dict):
+            continue
+        url = str(link.get("url") or "").strip()
+        if not url:
+            continue
+        ltype = str(link.get("type") or "").lower()
+        label = str(link.get("label") or "").lower()
+
+        if ltype == "twitter" or "x.com" in url.lower() or "twitter.com" in url.lower():
+            result.setdefault("twitter", url)
+        elif ltype == "telegram" or "t.me/" in url.lower():
+            result.setdefault("telegram", url)
+        elif label == "website" or (not ltype and url.startswith("http")):
+            result.setdefault("website", url)
+
+    info = pair.get("info") or {}
+    for web in info.get("websites") or []:
+        if isinstance(web, dict) and web.get("url"):
+            result.setdefault("website", str(web["url"]).strip())
+
+    for soc in info.get("socials") or []:
+        if not isinstance(soc, dict) or not soc.get("url"):
+            continue
+        url = str(soc["url"]).strip()
+        stype = str(soc.get("type") or "").lower()
+        if stype == "twitter":
+            result.setdefault("twitter", url)
+        elif stype == "telegram":
+            result.setdefault("telegram", url)
+
+    return result
+
+
+async def request_json_safe(
+    client: httpx.AsyncClient,
+    method: str,
+    url: str,
+    *,
+    headers: dict[str, str] | None = None,
+    json_body: dict[str, Any] | None = None,
+    timeout: float = 10.0,
+    max_retries: int = 2,
+) -> Any | None:
+    """Выполняет HTTP-запрос с обработкой таймаутов, 5xx и 429 Rate Limit."""
+    for attempt in range(1, max_retries + 2):
+        try:
+            resp = await client.request(
+                method,
+                url,
+                headers=headers,
+                json=json_body,
+                timeout=timeout,
+            )
+            if resp.status_code == 429:
+                retry_after = float(resp.headers.get("Retry-After", 4 * attempt))
+                logger.warning(
+                    "Rate limit (429) на %s. Пауза %.1f сек (попытка %d/%d)...",
+                    url,
+                    retry_after,
+                    attempt,
+                    max_retries + 1,
+                )
+                await asyncio.sleep(min(retry_after, 25.0))
+                continue
+
+            if resp.status_code >= 500:
+                logger.warning(
+                    "Ошибка сервера %d на %s (попытка %d/%d)",
+                    resp.status_code,
+                    url,
+                    attempt,
+                    max_retries + 1,
+                )
+                await asyncio.sleep(2 * attempt)
+                continue
+
+            resp.raise_for_status()
+            return resp.json()
+
+        except httpx.TimeoutException:
+            logger.warning("Таймаут запроса к %s (попытка %d/%d)", url, attempt, max_retries + 1)
+        except httpx.HTTPStatusError as exc:
+            body_preview = exc.response.text[:200] if exc.response else ""
+            logger.error("HTTP ошибка %s для %s: %s", exc.response.status_code, url, body_preview)
+            return None
+        except httpx.RequestError as exc:
+            logger.warning("Сетевая ошибка при запросе к %s: %s", url, exc)
+        except ValueError as exc:
+            logger.error("Некорректный JSON от %s: %s", url, exc)
+            return None
+
+        if attempt <= max_retries:
+            await asyncio.sleep(1.5 * attempt)
+
+    return None
+
+
+async def inspect_website_and_larp(
+    client: httpx.AsyncClient,
+    url: str,
+    token_address: str,
+    symbol: str,
+    name: str,
+) -> tuple[str, str]:
+    """
+    Скачивает сайт (таймаут 5 сек), вытаскивает чистый текст до 2000 символов
+    и проводит анти-LARP проверку (упомянут ли на сайте контракт или тикер токена).
+    """
+    try:
+        resp = await client.get(
+            url,
+            timeout=5.0,
+            follow_redirects=True,
+            headers={
+                "User-Agent": (
+                    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+                    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+                )
+            },
+        )
+        if resp.status_code == 429:
+            return "Не удалось проверить сайт (Cloudflare / Rate Limit 429).", "не удалось проверить"
+        if resp.status_code >= 400:
+            return f"Сайт вернул ошибку HTTP {resp.status_code}.", f"ошибка HTTP {resp.status_code}"
+
+        raw_html = resp.text
+        raw_lower = raw_html.lower()
+
+        has_ca = token_address.lower() in raw_lower or token_address[:10].lower() in raw_lower
+        has_symbol = bool(symbol) and symbol.lower() in raw_lower
+        has_name = bool(name) and len(name) >= 4 and name.lower() in raw_lower
+
+        soup = BeautifulSoup(raw_html, "html.parser")
+        for tag in soup(["script", "style", "noscript", "svg"]):
+            tag.decompose()
+
+        raw_text = soup.get_text(separator=" ", strip=True)
+        clean_text = re.sub(r"\s+", " ", raw_text).strip()
+
+        larp_signals: list[str] = []
+        if has_ca:
+            larp_signals.append("точный контракт (CA) найден в коде сайта ✅")
+        else:
+            larp_signals.append("контракт (CA) НЕ найден на сайте ⚠️")
+
+        if has_symbol or has_name:
+            larp_signals.append("тикер/название упоминается на сайте")
+        else:
+            larp_signals.append("НИ тикера, НИ названия на сайте нет (высокий риск LARP / чужой ссылки!) 🚨")
+
+        if not clean_text:
+            return (
+                "Пустой текстовый слой (чистая JS-SPA заглушка без SSR-текста).",
+                "; ".join(larp_signals),
+            )
+        return clean_text[:2000], "; ".join(larp_signals)
+
+    except httpx.TimeoutException:
+        return "Не удалось загрузить сайт (таймаут 5 сек).", "таймаут сайта"
+    except Exception as exc:
+        return f"Не удалось проверить сайт ({type(exc).__name__}).", "ошибка соединения"
+
+
+async def fetch_domain_age_info(client: httpx.AsyncClient, url: str) -> str:
+    """Бесплатно определяет возраст домена через публичный протокол ICANN RDAP."""
+    try:
+        host = (urlparse(url).hostname or "").lower().removeprefix("www.")
+        if not host or "." not in host:
+            return "не удалось определить домен"
+
+        parts = host.split(".")
+        root_domain = ".".join(parts[-2:]) if len(parts) >= 2 else host
+
+        resp = await client.get(
+            f"https://rdap.org/domain/{root_domain}",
+            timeout=4.0,
+            follow_redirects=True,
+        )
+        if resp.status_code != 200:
+            return f"RDAP недоступен для {root_domain} (HTTP {resp.status_code})"
+
+        data = resp.json()
+        for ev in data.get("events") or []:
+            if ev.get("eventAction") == "registration" and ev.get("eventDate"):
+                reg_str = str(ev["eventDate"])
+                reg_dt = datetime.fromisoformat(reg_str.replace("Z", "+00:00"))
+                age_days = (datetime.now(timezone.utc) - reg_dt).total_seconds() / 86400.0
+                if age_days < 1:
+                    return f"СВЕЖЕРЕГ 🚨 ({age_days * 24:.1f} ч назад, домен {root_domain})"
+                if age_days < 7:
+                    return f"Свежий домен ⚠️ ({age_days:.1f} дн. назад, {root_domain})"
+                return f"{age_days:.0f} дн. (зарегистрирован {reg_dt.strftime('%Y-%m-%d')}, {root_domain})"
+        return f"дата регистрации скрыта ({root_domain})"
+    except Exception:
+        return "не удалось проверить возраст домена"
+
+
+def compute_quant_forensics(pair: dict[str, Any], profile: dict[str, Any]) -> str:
+    """Вычисляет ончейн/пул-индикаторы накрутки объёма, среднего чека и давления продаж."""
+    liq_usd = float((pair.get("liquidity") or {}).get("usd") or 0.0)
+    mcap = float(pair.get("marketCap") or pair.get("fdv") or 0.0)
+    vol_h1 = float((pair.get("volume") or {}).get("h1") or 0.0)
+    vol_m5 = float((pair.get("volume") or {}).get("m5") or 0.0)
+
+    txns_h1 = (pair.get("txns") or {}).get("h1") or {}
+    txns_m5 = (pair.get("txns") or {}).get("m5") or {}
+    buys_h1, sells_h1 = int(txns_h1.get("buys") or 0), int(txns_h1.get("sells") or 0)
+    buys_m5, sells_m5 = int(txns_m5.get("buys") or 0), int(txns_m5.get("sells") or 0)
+    total_tx_h1 = buys_h1 + sells_h1
+
+    liq_mcap_ratio = (liq_usd / mcap * 100.0) if mcap > 0 else 0.0
+    vol_liq_ratio = (vol_h1 / liq_usd) if liq_usd > 0 else 0.0
+    avg_trade_usd = (vol_h1 / total_tx_h1) if total_tx_h1 > 0 else 0.0
+    buy_ratio_h1 = (buys_h1 / total_tx_h1 * 100.0) if total_tx_h1 > 0 else 0.0
+
+    flags: list[str] = []
+    if vol_liq_ratio > 8.0 and avg_trade_usd < 40.0:
+        flags.append("подозрение на Wash-Trading (высокий оборот мелкими чеками)")
+    if vol_m5 < 150.0 and vol_h1 > 10_000.0:
+        flags.append("импульс затух (5m объём почти мёртвый после стартовой свечи)")
+    if sells_m5 > buys_m5 * 1.5 and sells_m5 >= 5:
+        flags.append("активный слив в последние 5 минут (продаж сильно больше покупок)")
+    if liq_mcap_ratio < 8.0:
+        flags.append("тонкая ликвидность относительно капы (<8% Liq/MCap — высокий проскальзывание/риск дампа)")
+    if profile.get("cto"):
+        flags.append("флаг CTO (Community Takeover — оригинальный дев вышел)")
+
+    summary = (
+        f"Liq/MCap: {liq_mcap_ratio:.1f}% | Оборот Vol1h/Liq: {vol_liq_ratio:.1f}x | "
+        f"Средний чек 1h: ${avg_trade_usd:.0f} | Доля покупок 1h: {buy_ratio_h1:.0f}% | "
+        f"CTO: {'Да' if profile.get('cto') else 'Нет'}"
+    )
+    if flags:
+        summary += "\nАвто-детектор аномалий: " + "; ".join(flags)
+    return summary
+
+
+async def call_llm_with_fallback(
+    client: httpx.AsyncClient,
+    cfg: Config,
+    system_prompt: str,
+    user_prompt: str,
+    stats: BotRuntimeStats,
+) -> str:
+    """
+    Каскадный вызов ИИ: сначала умная reasoning-модель (gemini-3-flash-preview),
+    при исчерпании квоты (429) или перегрузке (503) — мгновенный фоллбэк на безлимитный
+    gemini-3.5-flash-lite, чтобы бот никогда не останавливался по лимитам.
+    """
+    api_url = f"{cfg.openai_base_url}/chat/completions"
+    headers = {
+        "Authorization": f"Bearer {cfg.openai_api_key}",
+        "Content-Type": "application/json",
+    }
+
+    models_chain = [cfg.openai_model]
+    if cfg.openai_fallback_model and cfg.openai_fallback_model not in models_chain:
+        models_chain.append(cfg.openai_fallback_model)
+
+    for model_name in models_chain:
+        payload = {
+            "model": model_name,
+            "temperature": 0.2,
+            "max_tokens": 1000,
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+        }
+        try:
+            resp = await client.post(api_url, headers=headers, json=payload, timeout=22.0)
+            if resp.status_code in (429, 500, 502, 503, 504):
+                logger.warning(
+                    "Модель %s вернула HTTP %d (лимит/перегрузка). Переключаемся на резервную...",
+                    model_name,
+                    resp.status_code,
+                )
+                continue
+            resp.raise_for_status()
+            data = resp.json()
+            content = data["choices"][0]["message"]["content"].strip()
+            if content:
+                stats.last_model_used = model_name
+                return content
+        except Exception as exc:
+            logger.warning("Ошибка вызова модели %s: %s", model_name, exc)
+            continue
+
+    return "⚠️ Не удалось получить AI-аудит (все модели временно недоступны)."
+
+
+async def run_ai_audit(
+    client: httpx.AsyncClient,
+    cfg: Config,
+    profile: dict[str, Any],
+    pair: dict[str, Any],
+    links: dict[str, str],
+    age_minutes: float,
+    stats: BotRuntimeStats,
+) -> str:
+    """Полный AI-аудит: текст сайта + анти-LARP + возраст домена (RDAP) + ончейн-метрики пула."""
+    base = pair.get("baseToken") or {}
+    token_address = str(base.get("address") or "")
+    symbol = str(base.get("symbol") or "")
+    name = str(base.get("name") or "")
+
+    website_url = links.get("website")
+    if website_url:
+        (site_result, domain_info) = await asyncio.gather(
+            inspect_website_and_larp(client, website_url, token_address, symbol, name),
+            fetch_domain_age_info(client, website_url),
+        )
+        site_content, larp_check = site_result
+    else:
+        site_content = "Сайт в профиле DexScreener отсутствует."
+        larp_check = "сайта нет"
+        domain_info = "сайта нет"
+
+    twitter_url = links.get("twitter") or "нет"
+    twitter_note = ""
+    if "/status/" in twitter_url:
+        twitter_note = " (⚠️ ссылка ведёт на отдельный твит/пост, а не на профиль проекта!)"
+
+    quant_report = compute_quant_forensics(pair, profile)
+
+    liq_usd = (pair.get("liquidity") or {}).get("usd")
+    mcap = pair.get("marketCap") or pair.get("fdv")
+    vol_h1 = (pair.get("volume") or {}).get("h1")
+    vol_m5 = (pair.get("volume") or {}).get("m5")
+    pc_m5 = (pair.get("priceChange") or {}).get("m5")
+    pc_h1 = (pair.get("priceChange") or {}).get("h1")
+    txns_h1 = (pair.get("txns") or {}).get("h1") or {}
+    txns_m5 = (pair.get("txns") or {}).get("m5") or {}
+    desc = profile.get("description") or "Нет описания"
+
+    user_prompt = (
+        f"Сеть: {pair.get('chainId')} | DEX: {pair.get('dexId')}\n"
+        f"Токен: {name} (${symbol}) | Контракт: {token_address}\n"
+        f"Возраст пары: {age_minutes:.1f} мин\n"
+        f"Market Cap / FDV: ${mcap} | Ликвидность: ${liq_usd}\n"
+        f"Объём 5m / 1h: ${vol_m5} / ${vol_h1}\n"
+        f"Изменение цены 5m / 1h: {pc_m5}% / {pc_h1}%\n"
+        f"Сделки 5m (B/S): {txns_m5.get('buys', 0)}/{txns_m5.get('sells', 0)} | "
+        f"1h (B/S): {txns_h1.get('buys', 0)}/{txns_h1.get('sells', 0)}\n"
+        f"Квантовая аналитика пула: {quant_report}\n"
+        f"Описание профиля DexScreener: {desc}\n"
+        f"Сайт: {website_url or 'нет'} | Возраст домена: {domain_info}\n"
+        f"Анти-LARP проверка сайта: {larp_check}\n"
+        f"Twitter/X: {twitter_url}{twitter_note} | Telegram: {links.get('telegram', 'нет')}\n\n"
+        f"Текст с сайта токена (до 2000 симв.):\n{site_content}"
+    )
+
+    return await call_llm_with_fallback(
+        client, cfg, RISK_MANAGER_SYSTEM_PROMPT, user_prompt, stats
+    )
+
+
+def evaluate_pair(
+    pair: dict[str, Any],
+    cfg: Config,
+) -> tuple[bool, str, float]:
+    """Проверяет пару по фильтрам из конфига. Возвращает (passed, reason, age_minutes)."""
+    created_at_ms = pair.get("pairCreatedAt")
+    if not created_at_ms:
+        return False, "отсутствует pairCreatedAt", 0.0
+
+    now_ms = time.time() * 1000.0
+    age_minutes = max(0.0, (now_ms - float(created_at_ms)) / 60_000.0)
+    if age_minutes > cfg.max_age_minutes:
+        return (
+            False,
+            f"возраст {age_minutes:.1f}м > MAX_AGE_MINUTES ({cfg.max_age_minutes:.0f}м)",
+            age_minutes,
+        )
+
+    liq_usd = float((pair.get("liquidity") or {}).get("usd") or 0.0)
+    if liq_usd < cfg.min_liquidity_usd:
+        return (
+            False,
+            f"ликвидность ${liq_usd:,.0f} < ${cfg.min_liquidity_usd:,.0f}",
+            age_minutes,
+        )
+
+    mcap_raw = pair.get("marketCap")
+    if mcap_raw is None:
+        mcap_raw = pair.get("fdv")
+    if mcap_raw is None:
+        return False, "отсутствует marketCap/fdv", age_minutes
+
+    mcap = float(mcap_raw)
+    if mcap < cfg.min_mcap_usd or mcap > cfg.max_mcap_usd:
+        return (
+            False,
+            f"капа ${mcap:,.0f} вне диапазона [${cfg.min_mcap_usd:,.0f} .. ${cfg.max_mcap_usd:,.0f}]",
+            age_minutes,
+        )
+
+    price_change = pair.get("priceChange") or {}
+    h1_change = float(price_change.get("h1") or 0.0)
+    if h1_change <= cfg.min_price_change_h1:
+        return (
+            False,
+            f"слив цены h1 ({h1_change:.1f}% <= {cfg.min_price_change_h1:.1f}%)",
+            age_minutes,
+        )
+
+    return True, "OK", age_minutes
+
+
+def build_telegram_payload(
+    cfg: Config,
+    chain_id: str,
+    token_address: str,
+    pair: dict[str, Any],
+    links: dict[str, str],
+    age_minutes: float,
+    ai_audit_text: str | None,
+) -> tuple[str, dict[str, Any]]:
+    """Формирует HTML-сообщение и Inline-клавиатуру для Telegram."""
+    base = pair.get("baseToken") or {}
+    symbol = html.escape(str(base.get("symbol") or "UNKNOWN"))
+    name = html.escape(str(base.get("name") or "Unknown Token"))
+    safe_addr = html.escape(token_address)
+    safe_chain = html.escape(chain_id.upper())
+
+    mcap = pair.get("marketCap") or pair.get("fdv")
+    liq_usd = (pair.get("liquidity") or {}).get("usd")
+    vol_h1 = (pair.get("volume") or {}).get("h1")
+    pc_m5 = (pair.get("priceChange") or {}).get("m5")
+    pc_h1 = (pair.get("priceChange") or {}).get("h1")
+
+    txns_m5 = (pair.get("txns") or {}).get("m5") or {}
+    txns_h1 = (pair.get("txns") or {}).get("h1") or {}
+    buys_h1, sells_h1 = txns_h1.get("buys", 0), txns_h1.get("sells", 0)
+    buys_m5, sells_m5 = txns_m5.get("buys", 0), txns_m5.get("sells", 0)
+
+    lines = [
+        f"🔥 <b>${symbol}</b> ({name}) | <b>{safe_chain}</b>",
+        f"⏱ Возраст пары: <b>{age_minutes:.0f} мин</b>",
+        "",
+        f"💰 <b>MCap:</b> {format_usd(mcap)}  |  💧 <b>Liq:</b> {format_usd(liq_usd)}",
+        f"📊 <b>Vol 1h:</b> {format_usd(vol_h1)}",
+        f"📈 <b>Цена 5m / 1h:</b> {format_pct(pc_m5)} / {format_pct(pc_h1)}",
+        f"🔄 <b>Txns 5m:</b> {buys_m5}B/{sells_m5}S  |  <b>1h:</b> {buys_h1}B/{sells_h1}S",
+        "",
+        f"📋 <b>CA:</b> <code>{safe_addr}</code>",
+    ]
+
+    if ai_audit_text:
+        lines.extend(
+            [
+                "",
+                "🤖 <b>AI Риск-Аудит:</b>",
+                html.escape(ai_audit_text),
+            ]
+        )
+
+    dex_url = str(pair.get("url") or f"https://dexscreener.com/{chain_id}/{token_address}")
+    gmgn_url = cfg.gmgn_url_template.format(chain=chain_id, address=token_address)
+
+    link_anchors = [
+        f'<a href="{html.escape(dex_url, quote=True)}">DexScreener</a>',
+        f'<a href="{html.escape(gmgn_url, quote=True)}">GMGN</a>',
+    ]
+    if links.get("website"):
+        link_anchors.append(f'<a href="{html.escape(links["website"], quote=True)}">Website</a>')
+    if links.get("twitter"):
+        link_anchors.append(f'<a href="{html.escape(links["twitter"], quote=True)}">Twitter/X</a>')
+    if links.get("telegram"):
+        link_anchors.append(f'<a href="{html.escape(links["telegram"], quote=True)}">Telegram</a>')
+
+    lines.extend(["", "🔗 " + " • ".join(link_anchors)])
+
+    row1 = [
+        {"text": "📊 DexScreener", "url": dex_url},
+        {"text": "🦎 GMGN", "url": gmgn_url},
+    ]
+    row2: list[dict[str, str]] = []
+    if links.get("website"):
+        row2.append({"text": "🌐 Сайт", "url": links["website"]})
+    if links.get("twitter"):
+        row2.append({"text": "🐦 Twitter / X", "url": links["twitter"]})
+    if links.get("telegram"):
+        row2.append({"text": "✈️ Telegram", "url": links["telegram"]})
+
+    inline_keyboard = [row1]
+    if row2:
+        inline_keyboard.append(row2)
+
+    return "\n".join(lines), {"inline_keyboard": inline_keyboard}
+
+
+async def send_telegram_message(
+    client: httpx.AsyncClient,
+    cfg: Config,
+    text: str,
+    reply_markup: dict[str, Any] | None = None,
+    chat_id: str | None = None,
+) -> bool:
+    """Отправляет HTML-сообщение в Telegram."""
+    url = f"https://api.telegram.org/bot{cfg.telegram_bot_token}/sendMessage"
+    payload: dict[str, Any] = {
+        "chat_id": chat_id or cfg.telegram_chat_id,
+        "text": text,
+        "parse_mode": "HTML",
+        "disable_web_page_preview": True,
+    }
+    if reply_markup:
+        payload["reply_markup"] = reply_markup
+
+    resp = await request_json_safe(
+        client, "POST", url, json_body=payload, timeout=10.0, max_retries=2
+    )
+    return bool(resp and resp.get("ok"))
+
+
+def select_best_pair(pairs: list[dict[str, Any]], chain_id: str, token_address: str) -> dict[str, Any] | None:
+    """Выбирает основной пул токена в нужной сети по наибольшей USD-ликвидности."""
+    matching = [
+        p
+        for p in pairs
+        if str(p.get("chainId") or "").lower() == chain_id.lower()
+        and str((p.get("baseToken") or {}).get("address") or "").lower() == token_address.lower()
+    ]
+    if not matching:
+        matching = [
+            p for p in pairs if str(p.get("chainId") or "").lower() == chain_id.lower()
+        ]
+    if not matching:
+        return None
+
+    return max(
+        matching,
+        key=lambda p: float((p.get("liquidity") or {}).get("usd") or 0.0),
+    )
+
+
+async def poll_once(
+    client: httpx.AsyncClient,
+    cfg: Config,
+    store: SeenTokensStore,
+    session_checked_cache: dict[str, float],
+    stats: BotRuntimeStats,
+) -> None:
+    """Один цикл опроса DexScreener token-profiles."""
+    stats.cycles += 1
+    if stats.paused:
+        return
+
+    profiles = await request_json_safe(client, "GET", DEX_PROFILES_URL, timeout=10.0)
+    if not isinstance(profiles, list):
+        return
+
+    now = time.monotonic()
+    expired_keys = [k for k, ts in session_checked_cache.items() if now - ts > 60.0]
+    for k in expired_keys:
+        session_checked_cache.pop(k, None)
+
+    for profile in profiles:
+        if not isinstance(profile, dict):
+            continue
+
+        chain_id = str(profile.get("chainId") or "").strip().lower()
+        token_address = str(profile.get("tokenAddress") or "").strip()
+
+        if not chain_id or not token_address:
+            continue
+        if chain_id not in cfg.chains:
+            continue
+        if store.is_sent(chain_id, token_address):
+            continue
+
+        cache_key = f"{chain_id}:{token_address.lower()}"
+        if cache_key in session_checked_cache:
+            continue
+        session_checked_cache[cache_key] = now
+
+        token_url = DEX_TOKENS_URL.format(address=token_address)
+        token_data = await request_json_safe(client, "GET", token_url, timeout=10.0)
+        if not isinstance(token_data, dict):
+            continue
+
+        pairs = token_data.get("pairs") or []
+        if not isinstance(pairs, list) or not pairs:
+            continue
+
+        best_pair = select_best_pair(pairs, chain_id, token_address)
+        if not best_pair:
+            continue
+
+        stats.tokens_evaluated += 1
+        symbol = (best_pair.get("baseToken") or {}).get("symbol", "???")
+        passed, reason, age_minutes = evaluate_pair(best_pair, cfg)
+
+        if not passed:
+            logger.info(
+                "Пропуск [%s] $%s (%s): %s",
+                chain_id,
+                symbol,
+                token_address[:10],
+                reason,
+            )
+            if "MAX_AGE_MINUTES" in reason:
+                store.mark_sent(chain_id, token_address)
+            continue
+
+        links = extract_links(profile, best_pair)
+        logger.info(
+            "✅ Найден токен [%s] $%s (%s), возраст %.1f мин! Запуск глубокого анализа...",
+            chain_id,
+            symbol,
+            token_address,
+            age_minutes,
+        )
+
+        ai_audit_text: str | None = None
+        if cfg.enable_ai_audit:
+            ai_audit_text = await run_ai_audit(
+                client, cfg, profile, best_pair, links, age_minutes, stats
+            )
+
+        msg_html, reply_markup = build_telegram_payload(
+            cfg=cfg,
+            chain_id=chain_id,
+            token_address=token_address,
+            pair=best_pair,
+            links=links,
+            age_minutes=age_minutes,
+            ai_audit_text=ai_audit_text,
+        )
+
+        sent_ok = await send_telegram_message(client, cfg, msg_html, reply_markup)
+        if sent_ok:
+            store.mark_sent(chain_id, token_address)
+            stats.alerts_sent += 1
+            logger.info("🚀 Алерт по $%s (%s) отправлен в Telegram!", symbol, token_address)
+        else:
+            logger.error("Не удалось отправить алерт по $%s в Telegram.", symbol)
+            session_checked_cache.pop(cache_key, None)
+
+        await asyncio.sleep(0.5)
+
+
+async def telegram_commands_loop(
+    client: httpx.AsyncClient,
+    cfg: Config,
+    store: SeenTokensStore,
+    stats: BotRuntimeStats,
+    stop_event: asyncio.Event,
+) -> None:
+    """
+    Позволяет управлять ботом и проверять его работу удалённо с телефона прямо в Telegram:
+    /status, /chains, /ai, /pause, /resume, /help
+    """
+    offset = 0
+    base_tg = f"https://api.telegram.org/bot{cfg.telegram_bot_token}"
+
+    # Регистрируем меню команд в Telegram, чтобы на телефоне была удобная кнопка «Меню»
+    await request_json_safe(
+        client,
+        "POST",
+        f"{base_tg}/setMyCommands",
+        json_body={
+            "commands": [
+                {"command": "status", "description": "Статус бота, аптайм и текущие фильтры"},
+                {"command": "chains", "description": "Посмотреть или изменить сети (/chains elysium,solana)"},
+                {"command": "ai", "description": "Вкл/выкл AI-аудит (/ai on или /ai off)"},
+                {"command": "pause", "description": "Поставить сканирование на паузу"},
+                {"command": "resume", "description": "Возобновить сканирование"},
+                {"command": "help", "description": "Список всех команд управления"},
+            ]
+        },
+    )
+
+    while not stop_event.is_set():
+        try:
+            resp = await client.get(
+                f"{base_tg}/getUpdates",
+                params={"offset": offset, "timeout": 20, "allowed_updates": '["message"]'},
+                timeout=28.0,
+            )
+            if resp.status_code != 200:
+                await asyncio.sleep(5.0)
+                continue
+
+            data = resp.json()
+            for upd in data.get("result") or []:
+                offset = max(offset, int(upd["update_id"]) + 1)
+                msg = upd.get("message") or {}
+                chat_id = str((msg.get("chat") or {}).get("id") or "")
+                text = str(msg.get("text") or "").strip()
+
+                # Отвечаем только владельцу чата из конфига
+                if not text.startswith("/") or chat_id != cfg.telegram_chat_id:
+                    continue
+
+                parts = text.split(maxsplit=1)
+                cmd = parts[0].split("@")[0].lower()
+                arg = parts[1].strip() if len(parts) > 1 else ""
+
+                if cmd in ("/start", "/status"):
+                    state_str = "⏸ НА ПАУЗЕ" if stats.paused else "🟢 РАБОТАЕТ 24/7"
+                    ai_str = (
+                        f"ВКЛ (<code>{html.escape(cfg.openai_model)}</code> → fallback <code>{html.escape(cfg.openai_fallback_model)}</code>)"
+                        if cfg.enable_ai_audit
+                        else "ВЫКЛ"
+                    )
+                    reply = (
+                        f"📡 <b>Статус скринера:</b> {state_str}\n"
+                        f"⏱ <b>Аптайм:</b> {format_uptime(time.time() - stats.started_at)}\n"
+                        f"🌐 <b>Сети:</b> <code>{', '.join(sorted(cfg.chains))}</code>\n"
+                        f"🤖 <b>AI-аудит:</b> {ai_str}\n"
+                        f"🧠 <b>Последняя модель:</b> <code>{html.escape(stats.last_model_used)}</code>\n\n"
+                        f"🔎 <b>Фильтры:</b>\n"
+                        f"• Возраст: до {cfg.max_age_minutes:.0f} мин\n"
+                        f"• Liq: от ${cfg.min_liquidity_usd:,.0f}\n"
+                        f"• MCap: ${cfg.min_mcap_usd:,.0f} – ${cfg.max_mcap_usd:,.0f}\n"
+                        f"• Импульс 1h: &gt; {cfg.min_price_change_h1:.0f}%\n\n"
+                        f"📊 <b>Статистика сессии:</b>\n"
+                        f"• Циклов опроса: {stats.cycles}\n"
+                        f"• Проверено новых пар: {stats.tokens_evaluated}\n"
+                        f"• Отправлено алертов: {stats.alerts_sent} (всего в базе: {len(store._sent)})"
+                    )
+                    await send_telegram_message(client, cfg, reply, chat_id=chat_id)
+
+                elif cmd == "/chains":
+                    if arg:
+                        new_chains = {c.strip().lower() for c in arg.replace(" ", ",").split(",") if c.strip()}
+                        if new_chains:
+                            cfg.chains = new_chains
+                            await send_telegram_message(
+                                client,
+                                cfg,
+                                f"✅ Активные сети обновлены: <code>{', '.join(sorted(cfg.chains))}</code>",
+                                chat_id=chat_id,
+                            )
+                    else:
+                        await send_telegram_message(
+                            client,
+                            cfg,
+                            f"🌐 Сейчас отслеживаются: <code>{', '.join(sorted(cfg.chains))}</code>\n"
+                            f"Чтобы изменить с телефона, отправь:\n<code>/chains elysium,solana,base</code>",
+                            chat_id=chat_id,
+                        )
+
+                elif cmd == "/ai":
+                    if arg.lower() in ("on", "1", "true", "вкл"):
+                        cfg.enable_ai_audit = True
+                        await send_telegram_message(client, cfg, "🤖 AI-аудит <b>ВКЛЮЧЁН</b>.", chat_id=chat_id)
+                    elif arg.lower() in ("off", "0", "false", "выкл"):
+                        cfg.enable_ai_audit = False
+                        await send_telegram_message(client, cfg, "🤖 AI-аудит <b>ВЫКЛЮЧЕН</b>.", chat_id=chat_id)
+                    else:
+                        cfg.enable_ai_audit = not cfg.enable_ai_audit
+                        st = "ВКЛЮЧЁН" if cfg.enable_ai_audit else "ВЫКЛЮЧЕН"
+                        await send_telegram_message(client, cfg, f"🤖 AI-аудит переключён: <b>{st}</b>.", chat_id=chat_id)
+
+                elif cmd == "/pause":
+                    stats.paused = True
+                    await send_telegram_message(client, cfg, "⏸ Сканирование поставлено на паузу. Для запуска жми /resume", chat_id=chat_id)
+
+                elif cmd == "/resume":
+                    stats.paused = False
+                    await send_telegram_message(client, cfg, "▶️ Сканирование снова активно!", chat_id=chat_id)
+
+                elif cmd == "/help":
+                    help_text = (
+                        "📱 <b>Управление ботом с телефона:</b>\n\n"
+                        "/status — проверить, жив ли бот, аптайм и статистику\n"
+                        "/chains — текущие сети (или <code>/chains elysium,solana</code>)\n"
+                        "/ai — переключить AI-аудит вкл/выкл\n"
+                        "/pause — приостановить алерты\n"
+                        "/resume — возобновить алерты"
+                    )
+                    await send_telegram_message(client, cfg, help_text, chat_id=chat_id)
+
+        except asyncio.CancelledError:
+            break
+        except Exception as exc:
+            logger.debug("Ошибка в цикле Telegram getUpdates: %s", exc)
+            await asyncio.sleep(5.0)
+
+
+async def start_health_server(port: int, stats: BotRuntimeStats) -> asyncio.AbstractServer | None:
+    """Лёгкий встроенный HTTP health-check сервер для бесплатных облаков (Koyeb / Render + UptimeRobot)."""
+    if port <= 0:
+        return None
+
+    async def handle_client(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        try:
+            await asyncio.wait_for(reader.read(1024), timeout=2.0)
+            body = json.dumps(
+                {
+                    "ok": True,
+                    "uptime_sec": int(time.time() - stats.started_at),
+                    "cycles": stats.cycles,
+                    "alerts_sent": stats.alerts_sent,
+                }
+            ).encode("utf-8")
+            response = (
+                b"HTTP/1.1 200 OK\r\n"
+                b"Content-Type: application/json\r\n"
+                + f"Content-Length: {len(body)}\r\n\r\n".encode("ascii")
+                + body
+            )
+            writer.write(response)
+            await writer.drain()
+        except Exception:
+            pass
+        finally:
+            writer.close()
+
+    server = await asyncio.start_server(handle_client, "0.0.0.0", port)
+    logger.info("Health-check сервер запущен на порту %d", port)
+    return server
+
+
+async def main() -> None:
+    try:
+        cfg = Config.from_env()
+        cfg.validate()
+    except Exception as exc:
+        logger.critical("Ошибка конфигурации: %s", exc)
+        sys.exit(1)
+
+    store = SeenTokensStore(cfg.seen_tokens_file)
+    stats = BotRuntimeStats()
+    session_checked_cache: dict[str, float] = {}
+
+    stop_event = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        try:
+            loop.add_signal_handler(sig, stop_event.set)
+        except NotImplementedError:
+            pass
+
+    logger.info(
+        "Старт скринера DexScreener | Сети: %s | Интервал: %d сек | AI: %s (primary=%s, fallback=%s) | В базе: %d",
+        ", ".join(sorted(cfg.chains)),
+        cfg.poll_interval_seconds,
+        "ВКЛ" if cfg.enable_ai_audit else "ВЫКЛ",
+        cfg.openai_model,
+        cfg.openai_fallback_model,
+        len(store._sent),
+    )
+
+    health_server = await start_health_server(cfg.health_port, stats)
+
+    limits = httpx.Limits(max_keepalive_connections=15, max_connections=30)
+    async with httpx.AsyncClient(
+        limits=limits,
+        headers={"Accept": "application/json", "User-Agent": "DexScreenerElysiumBot/2.0"},
+    ) as client:
+        tg_task = asyncio.create_task(
+            telegram_commands_loop(client, cfg, store, stats, stop_event)
+        )
+
+        try:
+            while not stop_event.is_set():
+                # Поддержка плановой ротации для бесплатного 24/7 воркера GitHub Actions
+                if cfg.max_runtime_minutes > 0:
+                    elapsed_min = (time.time() - stats.started_at) / 60.0
+                    if elapsed_min >= cfg.max_runtime_minutes:
+                        logger.info(
+                            "Достигнут плановый лимит сессии (%.1f мин). Сохраняем базу для бесшовного перезапуска...",
+                            elapsed_min,
+                        )
+                        break
+
+                cycle_start = time.monotonic()
+                try:
+                    await poll_once(client, cfg, store, session_checked_cache, stats)
+                except Exception as exc:
+                    logger.exception("Непредвиденная ошибка в цикле опроса: %s", exc)
+
+                elapsed = time.monotonic() - cycle_start
+                sleep_for = max(1.0, cfg.poll_interval_seconds - elapsed)
+                try:
+                    await asyncio.wait_for(stop_event.wait(), timeout=sleep_for)
+                except asyncio.TimeoutError:
+                    pass
+        finally:
+            stop_event.set()
+            tg_task.cancel()
+            await asyncio.gather(tg_task, return_exceptions=True)
+            if health_server:
+                health_server.close()
+                await health_server.wait_closed()
+
+    logger.info("Скринер корректно остановлен.")
+
+
+if __name__ == "__main__":
+    try:
+        asyncio.run(main())
+    except KeyboardInterrupt:
+        pass
