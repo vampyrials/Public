@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import json
 import logging
 import time
@@ -28,6 +29,8 @@ class TraderStatsEngine:
         self.path = path
         self.traders: dict[str, dict[str, Any]] = {}
         self.active_trades: dict[str, dict[str, Any]] = {}
+        self.recent_closed: list[dict[str, Any]] = []
+        self.last_digest_day: str = ""
         self._last_eval_monotonic: float = 0.0
         self.load()
 
@@ -39,6 +42,8 @@ class TraderStatsEngine:
             if isinstance(raw, dict):
                 self.traders = raw.get("traders") or {}
                 self.active_trades = raw.get("active_trades") or {}
+                self.recent_closed = raw.get("recent_closed") or []
+                self.last_digest_day = str(raw.get("last_digest_day") or "")
                 logger.info(
                     "Загружена статистика винрейтов: %d трейдеров, %d активных токенов на трекинге",
                     len(self.traders),
@@ -53,6 +58,8 @@ class TraderStatsEngine:
             payload = {
                 "traders": self.traders,
                 "active_trades": self.active_trades,
+                "recent_closed": self.recent_closed[-300:],
+                "last_digest_day": self.last_digest_day,
                 "updated_at": int(time.time()),
             }
             tmp.write_text(
@@ -223,10 +230,33 @@ class TraderStatsEngine:
                     all_done = False
 
             if all_done:
+                entries_list = list((trade.get("entries") or {}).values())
+                if entries_list:
+                    first_entry = min(entries_list, key=lambda e: float(e.get("entry_ts") or now_ts))
+                    base_mc = float(first_entry.get("entry_mcap") or 0.0)
+                    pmult = round(peak_mcap / base_mc, 2) if base_mc > 0 else 0.0
+                    self.recent_closed.append(
+                        {
+                            "chain_id": str(trade.get("chain_id") or "elysium"),
+                            "token_address": addr,
+                            "symbol": str(trade.get("symbol") or "TOKEN"),
+                            "entry_mcap": round(base_mc, 1),
+                            "peak_mcap": round(peak_mcap, 1),
+                            "peak_mult": min(pmult, 100.0),
+                            "buyers": [str(e.get("handle") or "") for e in entries_list if e.get("handle")][:5],
+                            "is_rug": bool(now_liq < 500.0 and pmult < 1.5),
+                            "closed_at": int(now_ts),
+                        }
+                    )
                 keys_to_prune.append(k)
 
         for k in keys_to_prune:
             self.active_trades.pop(k, None)
+
+        # Чистим журнал recent_closed старше 48 часов
+        cutoff_48h = now_ts - 48 * 3600.0
+        if self.recent_closed:
+            self.recent_closed = [x for x in self.recent_closed if float(x.get("closed_at") or 0.0) >= cutoff_48h]
 
         if finalized_count > 0 or keys_to_prune or live_best:
             self.save()
@@ -304,3 +334,74 @@ class TraderStatsEngine:
             key=lambda x: (x["wr2"], -x["n"]),
         )[:5]
         return top_snipers, auto_muted
+
+    def should_send_daily_digest(self, target_utc_hour: int = 20) -> bool:
+        """Возвращает True строго 1 раз в сутки (после target_utc_hour UTC, по умолчанию 20:00 UTC / 23:00 MSK)."""
+        now_utc = datetime.now(timezone.utc)
+        today_str = now_utc.strftime("%Y-%m-%d")
+        if self.last_digest_day == today_str:
+            return False
+        return now_utc.hour >= target_utc_hour
+
+    def mark_digest_sent(self) -> None:
+        self.last_digest_day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        self.save()
+
+    def get_daily_digest_data(self, window_hours: float = 24.0) -> dict[str, Any]:
+        """Собирает данные для ежедневного дайджеста за последние 24 часа."""
+        now_ts = time.time()
+        cutoff = now_ts - window_hours * 3600.0
+        items_by_addr: dict[str, dict[str, Any]] = {}
+
+        for item in self.recent_closed:
+            if float(item.get("closed_at") or 0.0) < cutoff:
+                continue
+            addr = str(item.get("token_address") or "").lower()
+            if not addr:
+                continue
+            prev = items_by_addr.get(addr)
+            if not prev or float(item.get("peak_mult") or 0.0) > float(prev.get("peak_mult") or 0.0):
+                items_by_addr[addr] = dict(item)
+
+        # Добавляем свежие активные сделки (если они уже дали заметный импульс или открыты сегодня)
+        for trade in self.active_trades.values():
+            entries_list = list((trade.get("entries") or {}).values())
+            if not entries_list:
+                continue
+            first_entry = min(entries_list, key=lambda e: float(e.get("entry_ts") or now_ts))
+            if float(first_entry.get("entry_ts") or 0.0) < cutoff:
+                continue
+            base_mc = float(first_entry.get("entry_mcap") or 0.0)
+            peak_mc = float(trade.get("peak_mcap") or 0.0)
+            if base_mc <= 0:
+                continue
+            pmult = round(min(peak_mc / base_mc, 100.0), 2)
+            addr = str(trade.get("token_address") or "").lower()
+            prev = items_by_addr.get(addr)
+            if not prev or pmult > float(prev.get("peak_mult") or 0.0):
+                items_by_addr[addr] = {
+                    "chain_id": str(trade.get("chain_id") or "elysium"),
+                    "token_address": addr,
+                    "symbol": str(trade.get("symbol") or "TOKEN"),
+                    "entry_mcap": round(base_mc, 1),
+                    "peak_mcap": round(peak_mc, 1),
+                    "peak_mult": pmult,
+                    "buyers": [str(e.get("handle") or "") for e in entries_list if e.get("handle")][:5],
+                    "is_rug": bool(float(trade.get("last_liq") or 0.0) < 500.0 and pmult < 1.5),
+                    "closed_at": int(now_ts),
+                }
+
+        all_items = list(items_by_addr.values())
+        top_runners = sorted(all_items, key=lambda x: float(x.get("peak_mult") or 0.0), reverse=True)[:5]
+        top_snipers, auto_muted = self.get_leaderboard(min_calls=5)
+
+        return {
+            "total_tokens": len(all_items),
+            "wins_2x": sum(1 for x in all_items if float(x.get("peak_mult") or 0.0) >= 2.0),
+            "wins_3x": sum(1 for x in all_items if float(x.get("peak_mult") or 0.0) >= 3.0),
+            "rugs": sum(1 for x in all_items if x.get("is_rug")),
+            "top_runners": top_runners,
+            "top_snipers": top_snipers[:5],
+            "auto_muted": auto_muted[:3],
+            "active_tracking": len(self.active_trades),
+        }

@@ -3,8 +3,9 @@ name: 24-7 DexScreener Bot (Unlimited Free)
 on:
   workflow_dispatch:
   schedule:
-    # Страховочный крон каждые 6 часов на случай сбоя раннера GitHub
-    - cron: "0 */6 * * *"
+    # Авто-эстафета каждые 3 часа: с concurrency (1 активный + 1 в очереди)
+    # бот перезапускается сам НАВСЕГДА даже без GH_PAT!
+    - cron: "0 */3 * * *"
 
 concurrency:
   group: dexscreener-elysium-bot-singleton

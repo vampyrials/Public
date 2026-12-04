@@ -1387,6 +1387,62 @@ async def process_fomo_radar_buys(
                 )
 
 
+def format_daily_digest_html(digest: dict[str, Any]) -> str:
+    """Формирует ежедневный дайджест итогов FOMO-радара для закрытой группы."""
+    date_str = datetime.now(timezone.utc).strftime("%d.%m.%Y")
+    total = int(digest.get("total_tokens") or 0)
+    w2 = int(digest.get("wins_2x") or 0)
+    w3 = int(digest.get("wins_3x") or 0)
+    rugs = int(digest.get("rugs") or 0)
+    active = int(digest.get("active_tracking") or 0)
+
+    lines = [
+        f"{_ui_emoji('combo')} <b>ЕЖЕДНЕВНЫЙ ДАЙДЖЕСТ FOMO • {date_str}</b>",
+        "",
+        f"{_ui_emoji('fomo')} <b>Итоги за 24ч:</b> монет отслежено: <b>{total}</b> (в работе: {active})",
+        f"• Дали <b>2x+</b>: <b>{w2}</b>  |  Дали <b>3x+</b>: <b>{w3}</b>  |  Рагов: <b>{rugs}</b>",
+    ]
+
+    runners = digest.get("top_runners") or []
+    if runners:
+        lines.extend(["", f"{_ui_emoji('gem')} <b>Лучшие иксы за сутки:</b>"])
+        for i, item in enumerate(runners, 1):
+            sym = html.escape(str(item.get("symbol") or "TOKEN"))
+            ch = str(item.get("chain_id") or "elysium")
+            addr = str(item.get("token_address") or "")
+            pm = float(item.get("peak_mult") or 0.0)
+            em = float(item.get("entry_mcap") or 0.0)
+            pk = float(item.get("peak_mcap") or 0.0)
+            buyers = [str(b) for b in (item.get("buyers") or [])[:3]]
+            b_str = ", ".join(f"@{html.escape(b)}" for b in buyers) if buyers else "-"
+            f_url = html.escape(_fomo_token_url(ch, addr), quote=True)
+            d_url = html.escape(f"https://dexscreener.com/{ch}/{addr}", quote=True)
+            lines.append(
+                f'{i}. <b>${sym}</b> — <b>{pm:.1f}x</b> ({format_usd(em)} → {format_usd(pk)}) • {b_str} '
+                f'[<a href="{f_url}">FOMO</a> • <a href="{d_url}">Dex</a>]'
+            )
+    else:
+        lines.extend(["", "<i>За последние 24ч завершённых входов FOMO пока не накопилось — трекер продолжает сбор.</i>"])
+
+    snipers = digest.get("top_snipers") or []
+    if snipers:
+        lines.extend(["", f"{_ui_emoji('vip')} <b>Топ-5 снайперов по реальному винрейту (2x+):</b>"])
+        for i, t in enumerate(snipers, 1):
+            p_url = html.escape(_fomo_profile_url(t["handle"]), quote=True)
+            lines.append(
+                f'{i}. <a href="{p_url}"><b>@{html.escape(t["handle"])}</b></a> — '
+                f'<b>WR {t["wr2"]*100:.0f}%</b> ({t["w2"]}/{t["n"]}) • avg {t["avg_mult"]:.1f}x'
+            )
+
+    muted = digest.get("auto_muted") or []
+    if muted:
+        m_str = ", ".join(f'@{html.escape(t["handle"])} ({t["wr2"]*100:.0f}%)' for t in muted)
+        lines.extend(["", f"🔇 <b>В авто-муте (только для КОМБО):</b> {m_str}"])
+
+    lines.extend(["", f"<i>Проверить рейтинг в любой момент: /top • стата трейдера: /stats &lt;ник&gt;</i>"])
+    return "\n".join(lines)
+
+
 async def poll_once(
     client: httpx.AsyncClient,
     cfg: Config,
@@ -1409,8 +1465,14 @@ async def poll_once(
     if _TRADER_STATS is not None:
         try:
             await _TRADER_STATS.evaluate_active_trades(client)
+            if _TRADER_STATS.should_send_daily_digest(target_utc_hour=20):
+                digest_html = format_daily_digest_html(_TRADER_STATS.get_daily_digest_data(24.0))
+                sent = await broadcast_alert(client, cfg, "combo", digest_html)
+                if sent:
+                    _TRADER_STATS.mark_digest_sent()
+                    logger.info("📰 Ежедневный дайджест FOMO отправлен!")
         except Exception as exc:
-            logger.debug("Ошибка авто-оценки винрейтов: %s", exc)
+            logger.debug("Ошибка авто-оценки винрейтов / дайджеста: %s", exc)
 
     profiles = await request_json_safe(client, "GET", DEX_PROFILES_URL, timeout=10.0)
     if not isinstance(profiles, list):
@@ -1557,6 +1619,7 @@ async def telegram_commands_loop(
         json_body={
             "commands": [
                 {"command": "status", "description": "Статус бота, группа, рефка и база FOMO"},
+                {"command": "digest", "description": "Собрать ежедневный дайджест итогов за 24ч"},
                 {"command": "top", "description": "Топ-10 FOMO-снайперов по реальному винрейту"},
                 {"command": "stats", "description": "Статистика конкретного чела (/stats realred)"},
                 {"command": "check", "description": "Ончейн launch-check любого контракта (/check 0x...)"},
@@ -1798,6 +1861,17 @@ async def telegram_commands_loop(
                                     chat_id=chat_id,
                                     message_thread_id=thread_id,
                                 )
+
+                elif cmd == "/digest":
+                    if _TRADER_STATS is None:
+                        await send_telegram_message(client, cfg, "⚠️ Движок статистики не инициализирован.", chat_id=chat_id, message_thread_id=thread_id)
+                    else:
+                        digest_html = format_daily_digest_html(_TRADER_STATS.get_daily_digest_data(24.0))
+                        if arg.lower() in ("post", "group", "send"):
+                            await broadcast_alert(client, cfg, "combo", digest_html)
+                            _TRADER_STATS.mark_digest_sent()
+                        else:
+                            await send_telegram_message(client, cfg, digest_html, chat_id=chat_id, message_thread_id=thread_id)
 
                 elif cmd == "/top":
                     if _TRADER_STATS is None:
