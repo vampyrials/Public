@@ -28,6 +28,7 @@ from fomo_tracker import (
     explorer_address_url,
     explorer_tx_url,
 )
+from group_ui import DEFAULT_EMOJI_FALLBACKS, GroupUIConfig
 from trader_stats import TraderStatsEngine
 
 # Подключаем встроенный ончейн-скилл launch-check (Gkisokay/crypto-skills)
@@ -49,6 +50,41 @@ _LAUNCH_CHECK_CACHE: dict[str, tuple[float, str]] = {}
 _LAUNCH_CHECK_IN_FLIGHT: dict[str, asyncio.Task[Any]] = {}
 _FOMO_DIR: FomoDirectory | None = None
 _TRADER_STATS: TraderStatsEngine | None = None
+_GROUP_UI: GroupUIConfig | None = None
+
+
+def _ui_emoji(slot: str) -> str:
+    if _GROUP_UI is not None:
+        return _GROUP_UI.emoji(slot)
+    return DEFAULT_EMOJI_FALLBACKS.get(slot, "🔥")
+
+
+def _fomo_token_url(chain_id: str, address: str) -> str:
+    if _GROUP_UI is not None:
+        return _GROUP_UI.fomo_token_url(chain_id, address)
+    return f"https://fomo.family/tokens/{chain_id}/{address}"
+
+
+def _fomo_profile_url(handle: str) -> str:
+    if _GROUP_UI is not None:
+        return _GROUP_UI.fomo_profile_url(handle)
+    return f"https://fomo.family/profile/{handle}"
+
+
+def _extract_custom_emoji(text: str, entities: list[dict[str, Any]]) -> tuple[str, str] | None:
+    """Извлекает (custom_emoji_id, fallback_char) из entities сообщения Telegram (UTF-16 offsets)."""
+    utf16 = text.encode("utf-16-le")
+    for ent in entities:
+        if ent.get("type") == "custom_emoji" and ent.get("custom_emoji_id"):
+            cid = str(ent["custom_emoji_id"])
+            off = int(ent.get("offset") or 0) * 2
+            length = int(ent.get("length") or 0) * 2
+            try:
+                fb = utf16[off : off + length].decode("utf-16-le").strip()
+            except Exception:
+                fb = ""
+            return cid, fb
+    return None
 
 # Настройка логирования
 logging.basicConfig(
@@ -721,12 +757,12 @@ def build_telegram_payload(
     buys_m5, sells_m5 = txns_m5.get("buys", 0), txns_m5.get("sells", 0)
 
     lines = [
-        f"🔥 <b>${symbol}</b> ({name}) | <b>{safe_chain}</b>",
+        f"{_ui_emoji('combo')} <b>${symbol}</b> ({name}) | <b>{safe_chain}</b>",
         f"⏱ Возраст пары: <b>{age_minutes:.0f} мин</b>",
     ]
     if has_v4_lp_trap:
         lines.append(
-            "🚨 <b>ОПАСНОСТЬ LP-РАГА (шаблон KALOS):</b> контракт токена сам управляет пулом v4 — дев может выдернуть 100% LP в $0 в 1 клик!"
+            f"{_ui_emoji('alert')} <b>ОПАСНОСТЬ LP-РАГА (шаблон KALOS):</b> контракт токена сам управляет пулом v4 — дев может выдернуть 100% LP в $0 в 1 клик!"
         )
     lines.extend(
         [
@@ -743,10 +779,10 @@ def build_telegram_payload(
 
     if fomo_buyers:
         fb_str = ", ".join(
-            f'<a href="https://fomo.family/profile/{html.escape(h, quote=True)}">@{html.escape(h)}</a> ({format_usd(u)})'
+            f'<a href="{html.escape(_fomo_profile_url(h), quote=True)}">@{html.escape(h)}</a> ({format_usd(u)})'
             for h, u in list(fomo_buyers.items())[:5]
         )
-        lines.append(f"💎 <b>С FOMO заходили:</b> {fb_str}")
+        lines.append(f"{_ui_emoji('gem')} <b>С FOMO заходили:</b> {fb_str}")
 
     lines.extend(
         [
@@ -759,14 +795,14 @@ def build_telegram_payload(
         lines.extend(
             [
                 "",
-                "🧠 <b>Сводка фактов:</b>",
+                f"{_ui_emoji('brain')} <b>Сводка фактов:</b>",
                 html.escape(ai_audit_text),
             ]
         )
 
     dex_url = str(pair.get("url") or f"https://dexscreener.com/{chain_id}/{token_address}")
     gmgn_url = cfg.gmgn_url_template.format(chain=chain_id, address=token_address)
-    fomo_token_url = f"https://fomo.family/tokens/{chain_id}/{token_address}"
+    fomo_token_url = _fomo_token_url(chain_id, token_address)
     expl_url = explorer_address_url(chain_id, token_address)
 
     link_anchors = [
@@ -853,7 +889,7 @@ async def format_launch_check_telegram(
     addr_raw = str(r.get("address") or "")
     addr = html.escape(addr_raw)
 
-    lines = [f"🕵️‍♂️ <b>Ончейн-проверка: ${sym}</b> | <b>{chain}</b>"]
+    lines = [f"{_ui_emoji('check')} <b>Ончейн-проверка: ${sym}</b> | <b>{chain}</b>"]
 
     # Берём полный официальный текстовый отчёт из launch_check.fmt(r) — включая
     # новые модули dump_explainer, creator_network, serial_launcher, flags, notes и cant_check!
@@ -913,18 +949,18 @@ async def format_launch_check_telegram(
             if matched:
                 h_name = html.escape(str(matched["handle"]))
                 fomo_holders.append(
-                    f'<a href="https://fomo.family/profile/{html.escape(str(matched["handle"]), quote=True)}">@{h_name}</a> ({float(x["share"]) * 100:.1f}%)'
+                    f'<a href="{html.escape(_fomo_profile_url(str(matched["handle"])), quote=True)}">@{h_name}</a> ({float(x["share"]) * 100:.1f}%)'
                 )
         if fomo_holders:
-            lines.append(f"💎 <b>Топы FOMO в холдерах:</b> {' · '.join(fomo_holders[:6])}")
+            lines.append(f"{_ui_emoji('gem')} <b>Топы FOMO в холдерах:</b> {' · '.join(fomo_holders[:6])}")
 
     people_top = [x for x in holders if str(x.get("kind", "")).startswith("person")][:5]
     if people_top:
         top_str = " · ".join(f"{float(x['share']) * 100:.1f}%" for x in people_top)
-        lines.append(f"🐋 <b>Топ-5 холдеров (люди):</b> {top_str}")
+        lines.append(f"{_ui_emoji('whale')} <b>Топ-5 холдеров (люди):</b> {top_str}")
 
     expl_token_url = explorer_address_url(chain_raw, addr_raw)
-    fomo_token_url = f"https://fomo.family/tokens/{chain_raw}/{addr_raw}"
+    fomo_token_url = _fomo_token_url(chain_raw, addr_raw)
     dex_token_url = f"https://dexscreener.com/{chain_raw}/{addr_raw}"
     gmgn_token_url = cfg.gmgn_url_template.format(chain=chain_raw or "elysium", address=addr_raw)
     lines.append(
@@ -944,14 +980,35 @@ async def run_and_reply_launch_check(
     token_address: str,
     reply_to_message_id: int | None = None,
     chat_id: str | None = None,
+    message_thread_id: int | None = None,
+    targets: list[tuple[str, int, int | None]] | None = None,
     manual: bool = False,
 ) -> None:
     """Асинхронно запускает ончейн-проверку launch-check (с кэшем 10 мин) и отправляет результат в Telegram."""
+    async def _deliver(msg_text: str) -> None:
+        if targets:
+            for t_chat, t_reply_id, t_thread_id in targets:
+                await send_telegram_message(
+                    client,
+                    cfg,
+                    msg_text,
+                    chat_id=t_chat,
+                    reply_to_message_id=t_reply_id,
+                    message_thread_id=t_thread_id,
+                )
+        else:
+            await send_telegram_message(
+                client,
+                cfg,
+                msg_text,
+                chat_id=chat_id,
+                reply_to_message_id=reply_to_message_id,
+                message_thread_id=message_thread_id,
+            )
+
     if not LAUNCH_CHECK_DIR.exists():
         if manual:
-            await send_telegram_message(
-                client, cfg, "⚠️ Модуль launch-check не найден.", chat_id=chat_id, reply_to_message_id=reply_to_message_id
-            )
+            await _deliver("⚠️ Модуль launch-check не найден.")
         return
 
     norm_chain = chain_id.lower() if chain_id else ""
@@ -966,36 +1023,22 @@ async def run_and_reply_launch_check(
 
     if norm_chain == "solana" and not os.getenv("HELIUS_API_KEY") and not os.getenv("RPC_SOLANA"):
         if manual:
-            await send_telegram_message(
-                client,
-                cfg,
-                "⚠️ Для ончейн <code>launch-check</code> на <b>Solana</b> нужен бесплатный <code>HELIUS_API_KEY</code> с helius.dev (1M кредитов/мес бесплатно). На Elysium/Base/BSC работает без ключей.",
-                chat_id=chat_id,
-                reply_to_message_id=reply_to_message_id,
+            await _deliver(
+                "⚠️ Для ончейн <code>launch-check</code> на <b>Solana</b> нужен бесплатный <code>HELIUS_API_KEY</code> с helius.dev (1M кредитов/мес бесплатно). На Elysium/Base/BSC работает без ключей."
             )
         return
 
     if norm_chain and norm_chain not in LAUNCH_CHECK_SUPPORTED_CHAINS:
         if manual:
-            await send_telegram_message(
-                client,
-                cfg,
-                f"⚠️ Сеть <code>{html.escape(norm_chain)}</code> пока не поддерживается в launch-check.",
-                chat_id=chat_id,
-                reply_to_message_id=reply_to_message_id,
+            await _deliver(
+                f"⚠️ Сеть <code>{html.escape(norm_chain)}</code> пока не поддерживается в launch-check."
             )
         return
 
     cache_key = f"{norm_chain}:{token_address.lower()}"
     cached = _LAUNCH_CHECK_CACHE.get(cache_key)
     if cached and (time.monotonic() - cached[0] < 600.0):
-        await send_telegram_message(
-            client,
-            cfg,
-            cached[1],
-            chat_id=chat_id,
-            reply_to_message_id=reply_to_message_id,
-        )
+        await _deliver(cached[1])
         return
 
     # Если этот же контракт уже проверяется в фоне, ждём его вместо двойной нагрузки на RPC
@@ -1007,13 +1050,7 @@ async def run_and_reply_launch_check(
             pass
         cached = _LAUNCH_CHECK_CACHE.get(cache_key)
         if cached:
-            await send_telegram_message(
-                client,
-                cfg,
-                cached[1],
-                chat_id=chat_id,
-                reply_to_message_id=reply_to_message_id,
-            )
+            await _deliver(cached[1])
             return
 
     timeout_sec = 420.0 if manual else 180.0
@@ -1033,33 +1070,19 @@ async def run_and_reply_launch_check(
     _LAUNCH_CHECK_IN_FLIGHT[cache_key] = task
     try:
         report_html = await task
-        await send_telegram_message(
-            client,
-            cfg,
-            report_html,
-            chat_id=chat_id,
-            reply_to_message_id=reply_to_message_id,
-        )
+        await _deliver(report_html)
         logger.info("✅ Ончейн launch-check для %s отправлен в Telegram.", token_address)
     except asyncio.TimeoutError:
         logger.warning("⏱ Ончейн launch-check для %s превысил таймаут %.0f сек.", token_address, timeout_sec)
         if manual:
-            await send_telegram_message(
-                client,
-                cfg,
-                f"⏱ Ончейн-проверка <code>{html.escape(token_address)}</code> превысила лимит {int(timeout_sec)} сек (перегружен публичный RPC).",
-                chat_id=chat_id,
-                reply_to_message_id=reply_to_message_id,
+            await _deliver(
+                f"⏱ Ончейн-проверка <code>{html.escape(token_address)}</code> превысила лимит {int(timeout_sec)} сек (перегружен публичный RPC)."
             )
     except Exception as exc:
         logger.warning("Ошибка ончейн launch-check для %s: %s", token_address, exc)
         if manual:
-            await send_telegram_message(
-                client,
-                cfg,
-                f"⚠️ Ошибка launch-check для <code>{html.escape(token_address)}</code>:\n<code>{html.escape(str(exc)[:300])}</code>",
-                chat_id=chat_id,
-                reply_to_message_id=reply_to_message_id,
+            await _deliver(
+                f"⚠️ Ошибка launch-check для <code>{html.escape(token_address)}</code>:\n<code>{html.escape(str(exc)[:300])}</code>"
             )
     finally:
         if _LAUNCH_CHECK_IN_FLIGHT.get(cache_key) is task:
@@ -1073,8 +1096,9 @@ async def send_telegram_message(
     reply_markup: dict[str, Any] | None = None,
     chat_id: str | None = None,
     reply_to_message_id: int | None = None,
+    message_thread_id: int | None = None,
 ) -> int | None:
-    """Отправляет HTML-сообщение в Telegram. Возвращает message_id при успехе."""
+    """Отправляет HTML-сообщение в Telegram (поддерживает Topics и <tg-emoji>). Возвращает message_id при успехе."""
     url = f"https://api.telegram.org/bot{cfg.telegram_bot_token}/sendMessage"
     payload: dict[str, Any] = {
         "chat_id": chat_id or cfg.telegram_chat_id,
@@ -1086,6 +1110,8 @@ async def send_telegram_message(
         payload["reply_markup"] = reply_markup
     if reply_to_message_id:
         payload["reply_to_message_id"] = reply_to_message_id
+    if message_thread_id:
+        payload["message_thread_id"] = message_thread_id
 
     resp = await request_json_safe(
         client, "POST", url, json_body=payload, timeout=10.0, max_retries=2
@@ -1093,6 +1119,43 @@ async def send_telegram_message(
     if resp and resp.get("ok"):
         return int((resp.get("result") or {}).get("message_id") or 1)
     return None
+
+
+async def broadcast_alert(
+    client: httpx.AsyncClient,
+    cfg: Config,
+    topic_slot: str,
+    text: str,
+    reply_markup: dict[str, Any] | None = None,
+) -> list[tuple[str, int, int | None]]:
+    """
+    Отправляет алерт в нужную ветку закрытой группы (combo / vip / feed)
+    и (если включено send_to_dm или группа ещё не настроена) в личку владельца.
+    Возвращает список (chat_id, message_id, message_thread_id) для прикрепления reply launch-check.
+    """
+    targets: list[tuple[str, int, int | None]] = []
+    has_group = bool(_GROUP_UI and _GROUP_UI.group_chat_id)
+    send_dm = True if (not has_group or _GROUP_UI is None) else _GROUP_UI.send_to_dm
+
+    if send_dm:
+        dm_id = await send_telegram_message(client, cfg, text, reply_markup=reply_markup)
+        if dm_id:
+            targets.append((cfg.telegram_chat_id, dm_id, None))
+
+    if has_group and _GROUP_UI is not None:
+        thread_id = _GROUP_UI.topics.get(topic_slot) or _GROUP_UI.topics.get("feed")
+        grp_id = await send_telegram_message(
+            client,
+            cfg,
+            text,
+            reply_markup=reply_markup,
+            chat_id=_GROUP_UI.group_chat_id,
+            message_thread_id=thread_id,
+        )
+        if grp_id:
+            targets.append((_GROUP_UI.group_chat_id, grp_id, thread_id))
+
+    return targets
 
 
 def select_best_pair(pairs: list[dict[str, Any]], chain_id: str, token_address: str) -> dict[str, Any] | None:
@@ -1216,14 +1279,17 @@ async def process_fomo_radar_buys(
         has_v4_lp_trap = await check_elysium_v4_lp_trap(client, token_address)
 
         if combo_count >= 2:
-            header = f"🔥🔥 <b>FOMO КОМБО ({combo_count} кита в монете!): ${symbol}</b>"
+            header = f"{_ui_emoji('combo')}{_ui_emoji('combo')} <b>FOMO КОМБО ({combo_count} кита в монете!): ${symbol}</b>"
+            topic_slot = "combo"
         elif is_vip:
-            header = f"⭐️ <b>VIP-СНАЙПЕР FOMO: ${symbol}</b> ({name})"
+            header = f"{_ui_emoji('vip')} <b>VIP-СНАЙПЕР FOMO: ${symbol}</b> ({name})"
+            topic_slot = "vip"
         else:
-            header = f"🐋 <b>FOMO SMART BUY: ${symbol}</b> ({name})"
+            header = f"{_ui_emoji('whale')} <b>FOMO SMART BUY: ${symbol}</b> ({name})"
+            topic_slot = "feed"
 
-        fomo_prof_url = f"https://fomo.family/profile/{html.escape(handle, quote=True)}"
-        vip_tag = " ⭐️" if is_vip else ""
+        fomo_prof_url = html.escape(_fomo_profile_url(handle), quote=True)
+        vip_tag = f" {_ui_emoji('vip')}" if is_vip else ""
         wr_badge = _TRADER_STATS.format_badge(handle) if _TRADER_STATS is not None else ""
         meta_parts = [f"{followers} sub"]
         if wr_badge:
@@ -1236,14 +1302,14 @@ async def process_fomo_radar_buys(
         ]
         if has_v4_lp_trap:
             lines.append(
-                "🚨 <b>ОПАСНОСТЬ LP-РАГА (шаблон KALOS):</b> контракт токена сам управляет пулом v4 — дев может выдернуть 100% LP в $0 в 1 клик!"
+                f"{_ui_emoji('alert')} <b>ОПАСНОСТЬ LP-РАГА (шаблон KALOS):</b> контракт токена сам управляет пулом v4 — дев может выдернуть 100% LP в $0 в 1 клик!"
             )
         if combo_count >= 2:
             others_str = ", ".join(
-                f'<a href="https://fomo.family/profile/{html.escape(h, quote=True)}">@{html.escape(h)}</a>{"⭐️" if h.lower() in VIP_FOMO_TRADERS else ""} ({format_usd(u)})'
+                f'<a href="{html.escape(_fomo_profile_url(h), quote=True)}">@{html.escape(h)}</a>{"⭐️" if h.lower() in VIP_FOMO_TRADERS else ""} ({format_usd(u)})'
                 for h, u in list(buyers_map.items())[:6]
             )
-            lines.append(f"💎 <b>Все с FOMO внутри:</b> {others_str}")
+            lines.append(f"{_ui_emoji('gem')} <b>Все с FOMO внутри:</b> {others_str}")
 
         lines.extend(
             [
@@ -1268,11 +1334,11 @@ async def process_fomo_radar_buys(
                 client, cfg, {}, best_pair, links, age_min, stats, twitter_ai_info
             )
             if ai_summary and not ai_summary.startswith("⚠️"):
-                lines.extend(["", "🧠 <b>Сводка фактов:</b>", html.escape(ai_summary.replace("**", ""))])
+                lines.extend(["", f"{_ui_emoji('brain')} <b>Сводка фактов:</b>", html.escape(ai_summary.replace("**", ""))])
 
         dex_url = str(best_pair.get("url") or f"https://dexscreener.com/elysium/{token_address}")
         gmgn_url = cfg.gmgn_url_template.format(chain="elysium", address=token_address)
-        fomo_token_url = f"https://fomo.family/tokens/elysium/{token_address}"
+        fomo_token_url = _fomo_token_url("elysium", token_address)
         tx_url = explorer_tx_url("elysium", str(ev.get("tx_hash") or ""))
         expl_url = explorer_address_url("elysium", token_address)
 
@@ -1295,7 +1361,7 @@ async def process_fomo_radar_buys(
             {"text": "🦎 GMGN", "url": gmgn_url},
         ]
         row2: list[dict[str, str]] = [
-            {"text": f"👤 @{handle}", "url": f"https://fomo.family/profile/{handle}"},
+            {"text": f"👤 @{handle}", "url": _fomo_profile_url(handle)},
             {"text": "🧾 Tx", "url": tx_url},
         ]
         if links.get("twitter"):
@@ -1303,12 +1369,12 @@ async def process_fomo_radar_buys(
         if links.get("website"):
             row2.append({"text": "🌐 Сайт", "url": links["website"]})
 
-        sent_id = await send_telegram_message(
-            client, cfg, "\n".join(lines), {"inline_keyboard": [row1, row2]}
+        sent_targets = await broadcast_alert(
+            client, cfg, topic_slot, "\n".join(lines), {"inline_keyboard": [row1, row2]}
         )
-        if sent_id:
+        if sent_targets:
             stats.alerts_sent += 1
-            logger.info("🐋 Отправлен FOMO BUY алерт: @%s -> $%s ($%.0f, milestone=%d)", handle, symbol, buy_usd, milestone)
+            logger.info("🐋 Отправлен FOMO BUY алерт: @%s -> $%s ($%.0f, milestone=%d, topic=%s)", handle, symbol, buy_usd, milestone, topic_slot)
             if cfg.enable_launch_check and milestone in (1, 2):
                 asyncio.create_task(
                     run_and_reply_launch_check(
@@ -1316,7 +1382,7 @@ async def process_fomo_radar_buys(
                         cfg=cfg,
                         chain_id="elysium",
                         token_address=token_address,
-                        reply_to_message_id=sent_id,
+                        targets=sent_targets,
                     )
                 )
 
@@ -1445,8 +1511,8 @@ async def poll_once(
             has_v4_lp_trap=has_v4_lp_trap,
         )
 
-        sent_msg_id = await send_telegram_message(client, cfg, msg_html, reply_markup)
-        if sent_msg_id:
+        sent_targets = await broadcast_alert(client, cfg, "feed", msg_html, reply_markup)
+        if sent_targets:
             store.mark_sent(chain_id, token_address)
             stats.alerts_sent += 1
             logger.info("🚀 Алерт по $%s (%s) отправлен в Telegram!", symbol, token_address)
@@ -1459,7 +1525,7 @@ async def poll_once(
                         cfg=cfg,
                         chain_id=chain_id,
                         token_address=token_address,
-                        reply_to_message_id=sent_msg_id,
+                        targets=sent_targets,
                     )
                 )
         else:
@@ -1490,10 +1556,14 @@ async def telegram_commands_loop(
         f"{base_tg}/setMyCommands",
         json_body={
             "commands": [
-                {"command": "status", "description": "Статус бота, аптайм и база FOMO"},
+                {"command": "status", "description": "Статус бота, группа, рефка и база FOMO"},
                 {"command": "top", "description": "Топ-10 FOMO-снайперов по реальному винрейту"},
                 {"command": "stats", "description": "Статистика конкретного чела (/stats realred)"},
                 {"command": "check", "description": "Ончейн launch-check любого контракта (/check 0x...)"},
+                {"command": "setup_group", "description": "Подключить закрытую группу с ветками (Topics)"},
+                {"command": "setref", "description": "Задать реферальный код FOMO (/setref код)"},
+                {"command": "setemoji", "description": "Настроить премиум-эмодзи бота (/setemoji)"},
+                {"command": "dm", "description": "Дублировать алерты в личку (/dm on|off)"},
                 {"command": "addfomo", "description": "Добавить чела с FOMO (/addfomo realred)"},
                 {"command": "fomo", "description": "Радар FOMO-кошельков (/fomo on или /fomo off)"},
                 {"command": "chains", "description": "Посмотреть или изменить сети (/chains elysium,solana)"},
@@ -1504,6 +1574,8 @@ async def telegram_commands_loop(
             ]
         },
     )
+
+    public_group_cmds = {"/check", "/top", "/stats", "/help"}
 
     while not stop_event.is_set():
         try:
@@ -1521,15 +1593,26 @@ async def telegram_commands_loop(
                 offset = max(offset, int(upd["update_id"]) + 1)
                 msg = upd.get("message") or {}
                 chat_id = str((msg.get("chat") or {}).get("id") or "")
+                from_user_id = str((msg.get("from") or {}).get("id") or "")
+                thread_id_raw = msg.get("message_thread_id")
+                thread_id = int(thread_id_raw) if thread_id_raw else None
                 text = str(msg.get("text") or "").strip()
 
-                # Отвечаем только владельцу чата из конфига
-                if not text.startswith("/") or chat_id != cfg.telegram_chat_id:
+                if not text.startswith("/"):
                     continue
+
+                is_owner = (from_user_id == cfg.telegram_chat_id) or (chat_id == cfg.telegram_chat_id)
+                is_private_group = bool(_GROUP_UI and _GROUP_UI.group_chat_id and chat_id == _GROUP_UI.group_chat_id)
 
                 parts = text.split(maxsplit=1)
                 cmd = parts[0].split("@")[0].lower()
                 arg = parts[1].strip() if len(parts) > 1 else ""
+
+                # Владелец может вызывать любые команды (в личке или в группе).
+                # Участники закрытой группы могут вызывать только /check, /top, /stats, /help.
+                if not is_owner:
+                    if not (is_private_group and cmd in public_group_cmds):
+                        continue
 
                 if cmd in ("/start", "/status"):
                     state_str = "⏸ НА ПАУЗЕ" if stats.paused else "🟢 РАБОТАЕТ 24/7"
@@ -1542,11 +1625,20 @@ async def telegram_commands_loop(
                     fomo_evm_cnt = len(_FOMO_DIR.by_evm) if _FOMO_DIR else 0
                     fomo_sol_cnt = len(_FOMO_DIR.by_solana) if _FOMO_DIR else 0
                     fomo_state = "ВКЛ 🐋" if cfg.enable_fomo_radar else "ВЫКЛ"
+                    grp_state = (
+                        f"ПОДКЛЮЧЕНА ({len(_GROUP_UI.topics)} веток) | DM: {'ВКЛ' if _GROUP_UI.send_to_dm else 'ВЫКЛ'}"
+                        if (_GROUP_UI and _GROUP_UI.group_chat_id)
+                        else "не подключена (добавь бота в группу и напиши /setup_group)"
+                    )
+                    ref_state = f"<code>?r={html.escape(_GROUP_UI.fomo_ref)}</code>" if (_GROUP_UI and _GROUP_UI.fomo_ref) else "не задан (/setref)"
+                    emoji_cnt = len(_GROUP_UI.custom_emojis) if _GROUP_UI else 0
                     reply = (
                         f"📡 <b>Статус скринера:</b> {state_str}\n"
                         f"⏱ <b>Аптайм:</b> {format_uptime(time.time() - stats.started_at)}\n"
                         f"🌐 <b>Сети:</b> <code>{', '.join(sorted(cfg.chains))}</code>\n"
                         f"🟣 <b>FOMO Радар:</b> {fomo_state} ({fomo_cnt} топов: {fomo_evm_cnt} EVM / {fomo_sol_cnt} SOL)\n"
+                        f"🔒 <b>Закрытая группа:</b> {grp_state}\n"
+                        f"🔗 <b>FOMO рефка:</b> {ref_state} | ✨ <b>Премиум-эмодзи:</b> {emoji_cnt}\n"
                         f"🤖 <b>AI-сводка:</b> {ai_str}\n"
                         f"🧠 <b>Последняя модель:</b> <code>{html.escape(stats.last_model_used)}</code>\n\n"
                         f"🔎 <b>Фильтры:</b>\n"
@@ -1559,22 +1651,168 @@ async def telegram_commands_loop(
                         f"• Проверено новых пар: {stats.tokens_evaluated}\n"
                         f"• Отправлено алертов: {stats.alerts_sent} (всего в базе: {len(store._sent)})"
                     )
-                    await send_telegram_message(client, cfg, reply, chat_id=chat_id)
+                    await send_telegram_message(client, cfg, reply, chat_id=chat_id, message_thread_id=thread_id)
+
+                elif cmd == "/setup_group":
+                    if _GROUP_UI is None:
+                        await send_telegram_message(client, cfg, "⚠️ Модуль группы не инициализирован.", chat_id=chat_id, message_thread_id=thread_id)
+                    elif chat_id == cfg.telegram_chat_id:
+                        await send_telegram_message(
+                            client,
+                            cfg,
+                            "🔒 <b>Как подключить закрытую группу с ветками:</b>\n"
+                            "1. Создай новую <b>Приватную группу</b> в Telegram.\n"
+                            "2. В настройках группы включи <b>Темы (Topics)</b>.\n"
+                            "3. Добавь этого бота как <b>Администратора</b> (с правом <b>Управление темами</b>).\n"
+                            "4. Напиши прямо в той группе команду <code>/setup_group</code> — бот сам создаст 4 ветки и привяжет группу!",
+                            chat_id=chat_id,
+                        )
+                    else:
+                        _, res_text = await _GROUP_UI.setup_forum_topics(client, cfg.telegram_bot_token, chat_id)
+                        await send_telegram_message(client, cfg, res_text, chat_id=chat_id, message_thread_id=thread_id)
+
+                elif cmd == "/setref":
+                    if _GROUP_UI is None:
+                        continue
+                    if not arg:
+                        cur = f"<code>{_GROUP_UI.fomo_ref}</code>" if _GROUP_UI.fomo_ref else "не задан"
+                        await send_telegram_message(
+                            client,
+                            cfg,
+                            f"🔗 Текущий реф-код FOMO: {cur}\n"
+                            f"Задать: <code>/setref твой_код</code>\n"
+                            f"Убрать: <code>/setref off</code>",
+                            chat_id=chat_id,
+                            message_thread_id=thread_id,
+                        )
+                    elif arg.lower() in ("off", "none", "clear", "удалить"):
+                        _GROUP_UI.fomo_ref = ""
+                        _GROUP_UI.save()
+                        await send_telegram_message(client, cfg, "✅ Реферальный код FOMO очищен.", chat_id=chat_id, message_thread_id=thread_id)
+                    else:
+                        clean_ref = arg.split("?r=")[-1].strip().split()[0]
+                        _GROUP_UI.fomo_ref = clean_ref
+                        _GROUP_UI.save()
+                        await send_telegram_message(
+                            client,
+                            cfg,
+                            f"✅ Реф-код FOMO сохранён: <code>?r={html.escape(clean_ref)}</code>\n"
+                            f"Теперь все ссылки и кнопки FOMO в алертах ведут по твоей рефке!",
+                            chat_id=chat_id,
+                            message_thread_id=thread_id,
+                        )
+
+                elif cmd == "/dm":
+                    if _GROUP_UI is None:
+                        continue
+                    if arg.lower() in ("on", "1", "true", "вкл"):
+                        _GROUP_UI.send_to_dm = True
+                        _GROUP_UI.save()
+                        await send_telegram_message(client, cfg, "✅ Дублирование алертов в твою личку <b>ВКЛЮЧЕНО</b>.", chat_id=chat_id, message_thread_id=thread_id)
+                    elif arg.lower() in ("off", "0", "false", "выкл"):
+                        if not _GROUP_UI.group_chat_id:
+                            await send_telegram_message(
+                                client,
+                                cfg,
+                                "⚠️ Сначала подключи закрытую группу через <code>/setup_group</code>, иначе алерты будет некуда слать.",
+                                chat_id=chat_id,
+                                message_thread_id=thread_id,
+                            )
+                        else:
+                            _GROUP_UI.send_to_dm = False
+                            _GROUP_UI.save()
+                            await send_telegram_message(
+                                client,
+                                cfg,
+                                "✅ Дублирование в личку <b>ВЫКЛЮЧЕНО</b> — алерты идут только в ветки закрытой группы.",
+                                chat_id=chat_id,
+                                message_thread_id=thread_id,
+                            )
+                    else:
+                        st = "ВКЛЮЧЕНО" if _GROUP_UI.send_to_dm else "ВЫКЛЮЧЕНО"
+                        await send_telegram_message(
+                            client,
+                            cfg,
+                            f"📩 Дублирование алертов в личку: <b>{st}</b>\nПереключить: <code>/dm on</code> или <code>/dm off</code>",
+                            chat_id=chat_id,
+                            message_thread_id=thread_id,
+                        )
+
+                elif cmd == "/setemoji":
+                    if _GROUP_UI is None:
+                        continue
+                    if not arg:
+                        slot_lines = [
+                            "✨ <b>Кастомные премиум-эмодзи бота (Bot API 9.4+):</b>",
+                            "",
+                        ]
+                        for s_key in DEFAULT_EMOJI_FALLBACKS:
+                            slot_lines.append(f"• <code>{s_key}</code> → {_GROUP_UI.emoji(s_key)}")
+                        slot_lines.extend(
+                            [
+                                "",
+                                "<b>Как поставить свой премиум-эмодзи:</b>",
+                                "Отправь команду, название слота и сам премиум-эмодзи из твоего пака:",
+                                "<code>/setemoji combo</code> + <i>твой премиум-эмодзи</i>",
+                                "<code>/setemoji vip</code> + <i>твой премиум-эмодзи</i>",
+                                "",
+                                "Сбросить всё на стандартные: <code>/setemoji reset</code>",
+                            ]
+                        )
+                        await send_telegram_message(client, cfg, "\n".join(slot_lines), chat_id=chat_id, message_thread_id=thread_id)
+                    elif arg.lower() in ("reset", "clear", "сброс"):
+                        _GROUP_UI.custom_emojis = {}
+                        _GROUP_UI.save()
+                        await send_telegram_message(client, cfg, "✅ Все премиум-эмодзи сброшены на стандартные.", chat_id=chat_id, message_thread_id=thread_id)
+                    else:
+                        slot = arg.split()[0].strip().lower()
+                        if slot not in DEFAULT_EMOJI_FALLBACKS:
+                            await send_telegram_message(
+                                client,
+                                cfg,
+                                f"⚠️ Неизвестный слот <code>{html.escape(slot)}</code>.\n"
+                                f"Доступные слоты: <code>{', '.join(DEFAULT_EMOJI_FALLBACKS.keys())}</code>",
+                                chat_id=chat_id,
+                                message_thread_id=thread_id,
+                            )
+                        else:
+                            extracted = _extract_custom_emoji(text, msg.get("entities") or [])
+                            if not extracted:
+                                await send_telegram_message(
+                                    client,
+                                    cfg,
+                                    f"⚠️ В сообщении не найден <b>Telegram Premium эмодзи</b>.\n"
+                                    f"Выбери именно кастомный/анимированный эмодзи из премиум-пака и отправь:\n"
+                                    f"<code>/setemoji {slot}</code> [премиум-эмодзи]",
+                                    chat_id=chat_id,
+                                    message_thread_id=thread_id,
+                                )
+                            else:
+                                cid, fb = extracted
+                                _GROUP_UI.set_custom_emoji(slot, cid, fb)
+                                await send_telegram_message(
+                                    client,
+                                    cfg,
+                                    f"✅ Премиум-эмодзи для слота <code>{slot}</code> сохранён!\n"
+                                    f"Превью в боте: {_GROUP_UI.emoji(slot)} <b>Вот так будет выглядеть в алертах</b>",
+                                    chat_id=chat_id,
+                                    message_thread_id=thread_id,
+                                )
 
                 elif cmd == "/top":
                     if _TRADER_STATS is None:
-                        await send_telegram_message(client, cfg, "⚠️ Движок статистики не инициализирован.", chat_id=chat_id)
+                        await send_telegram_message(client, cfg, "⚠️ Движок статистики не инициализирован.", chat_id=chat_id, message_thread_id=thread_id)
                     else:
                         top_snipers, auto_muted = _TRADER_STATS.get_leaderboard(min_calls=5)
                         out_lines = [
-                            f"🏆 <b>Топ FOMO-снайперов по реальному винрейту (2x+):</b>",
+                            "🏆 <b>Топ FOMO-снайперов по реальному винрейту (2x+):</b>",
                             f"<i>В базе: {len(_TRADER_STATS.traders)} трейдеров | На 6ч-трекинге сейчас: {len(_TRADER_STATS.active_trades)} монет</i>",
                             "",
                         ]
                         for i, t in enumerate(top_snipers, 1):
-                            vip_m = "⭐️" if t["wr2"] >= 0.30 else ""
+                            vip_m = f" {_ui_emoji('vip')}" if t["wr2"] >= 0.30 else ""
                             out_lines.append(
-                                f'{i}. <a href="https://fomo.family/profile/{html.escape(t["handle"], quote=True)}"><b>@{html.escape(t["handle"])}</b></a>{vip_m} — '
+                                f'{i}. <a href="{html.escape(_fomo_profile_url(t["handle"]), quote=True)}"><b>@{html.escape(t["handle"])}</b></a>{vip_m} — '
                                 f'<b>WR {t["wr2"]*100:.0f}%</b> ({t["w2"]}/{t["n"]}) • 3x: {t["w3"]} • avg {t["avg_mult"]:.1f}x • чек {format_usd(t["avg_usd"])}'
                             )
                         if auto_muted:
@@ -1583,7 +1821,7 @@ async def telegram_commands_loop(
                                 out_lines.append(
                                     f'• @{html.escape(t["handle"])} — WR {t["wr2"]*100:.0f}% ({t["w2"]}/{t["n"]}) • чек {format_usd(t["avg_usd"])}'
                                 )
-                        await send_telegram_message(client, cfg, "\n".join(out_lines), chat_id=chat_id)
+                        await send_telegram_message(client, cfg, "\n".join(out_lines), chat_id=chat_id, message_thread_id=thread_id)
 
                 elif cmd == "/stats":
                     if not arg or _TRADER_STATS is None:
@@ -1592,6 +1830,7 @@ async def telegram_commands_loop(
                             cfg,
                             "📊 Укажи ник трейдера: <code>/stats realred</code>",
                             chat_id=chat_id,
+                            message_thread_id=thread_id,
                         )
                     else:
                         rec = _TRADER_STATS.get_stats(arg)
@@ -1601,6 +1840,7 @@ async def telegram_commands_loop(
                                 cfg,
                                 f"По трейдеру <code>@{html.escape(arg.lstrip('@'))}</code> пока нет завершённых сделок в статистике.",
                                 chat_id=chat_id,
+                                message_thread_id=thread_id,
                             )
                         else:
                             n = int(rec["total_calls"])
@@ -1614,7 +1854,7 @@ async def telegram_commands_loop(
                             await send_telegram_message(
                                 client,
                                 cfg,
-                                f'📊 <b>Статистика <a href="https://fomo.family/profile/{html.escape(rec["handle"], quote=True)}">@{html.escape(rec["handle"])}</a></b>\n'
+                                f'📊 <b>Статистика <a href="{html.escape(_fomo_profile_url(rec["handle"]), quote=True)}">@{html.escape(rec["handle"])}</a></b>\n'
                                 f"• Статус в боте: <b>{tier_label}</b>\n"
                                 f"• Сделок учтено: <b>{n}</b>\n"
                                 f"• Винрейт 2x+: <b>{w2/n*100:.0f}%</b> ({w2}/{n})\n"
@@ -1622,6 +1862,7 @@ async def telegram_commands_loop(
                                 f"• Средний пик: <b>{avg_m:.1f}x</b> | Средний чек: <b>{format_usd(avg_u)}</b>\n"
                                 f"• Рагов (Liq &lt;$500): <b>{rugs}</b>",
                                 chat_id=chat_id,
+                                message_thread_id=thread_id,
                             )
 
                 elif cmd == "/addfomo":
@@ -1634,6 +1875,7 @@ async def telegram_commands_loop(
                             "или\n"
                             "<code>/addfomo https://fomo.family/profile/wrld_sol</code>",
                             chat_id=chat_id,
+                            message_thread_id=thread_id,
                         )
                     else:
                         msg_id = int(msg.get("message_id") or 0) or None
@@ -1643,6 +1885,7 @@ async def telegram_commands_loop(
                             f"🔍 Ищу кошельки FOMO для <code>{html.escape(arg)}</code>...",
                             chat_id=chat_id,
                             reply_to_message_id=msg_id,
+                            message_thread_id=thread_id,
                         )
                         _, res_text = await _FOMO_DIR.resolve_and_add_handle(
                             client, arg, cfg.fomo_api_key
@@ -1653,15 +1896,16 @@ async def telegram_commands_loop(
                             res_text,
                             chat_id=chat_id,
                             reply_to_message_id=msg_id,
+                            message_thread_id=thread_id,
                         )
 
                 elif cmd == "/fomo":
                     if arg.lower() in ("on", "1", "true", "вкл"):
                         cfg.enable_fomo_radar = True
-                        await send_telegram_message(client, cfg, "🐋 Живой FOMO-радар покупок <b>ВКЛЮЧЁН</b>.", chat_id=chat_id)
+                        await send_telegram_message(client, cfg, "🐋 Живой FOMO-радар покупок <b>ВКЛЮЧЁН</b>.", chat_id=chat_id, message_thread_id=thread_id)
                     elif arg.lower() in ("off", "0", "false", "выкл"):
                         cfg.enable_fomo_radar = False
-                        await send_telegram_message(client, cfg, "⏸ Живой FOMO-радар покупок <b>ВЫКЛЮЧЕН</b> (подсветка в /check остаётся).", chat_id=chat_id)
+                        await send_telegram_message(client, cfg, "⏸ Живой FOMO-радар покупок <b>ВЫКЛЮЧЕН</b> (подсветка в /check остаётся).", chat_id=chat_id, message_thread_id=thread_id)
                     else:
                         fomo_cnt = len(_FOMO_DIR.by_handle) if _FOMO_DIR else 0
                         st = "ВКЛЮЧЁН 🟢" if cfg.enable_fomo_radar else "ВЫКЛЮЧЕН ⏸"
@@ -1673,6 +1917,7 @@ async def telegram_commands_loop(
                             f"• Добавить нового: <code>/addfomo ник_или_ссылка</code>\n"
                             f"• Переключить: <code>/fomo on</code> или <code>/fomo off</code>",
                             chat_id=chat_id,
+                            message_thread_id=thread_id,
                         )
 
                 elif cmd == "/check":
@@ -1685,6 +1930,7 @@ async def telegram_commands_loop(
                             "или с указанием сети:\n"
                             "<code>/check 0x... elysium</code>",
                             chat_id=chat_id,
+                            message_thread_id=thread_id,
                         )
                     else:
                         cparts = arg.split()
@@ -1699,6 +1945,7 @@ async def telegram_commands_loop(
                             f"⏳ Запускаю ончейн <b>launch-check</b> для <code>{html.escape(target_ca)}</code> (свежие монеты ~30–60с, гиганты до 4–5 мин)...",
                             chat_id=chat_id,
                             reply_to_message_id=msg_id,
+                            message_thread_id=thread_id,
                         )
                         asyncio.create_task(
                             run_and_reply_launch_check(
@@ -1708,6 +1955,7 @@ async def telegram_commands_loop(
                                 token_address=target_ca,
                                 reply_to_message_id=msg_id,
                                 chat_id=chat_id,
+                                message_thread_id=thread_id,
                                 manual=True,
                             )
                         )
@@ -1722,6 +1970,7 @@ async def telegram_commands_loop(
                                 cfg,
                                 f"✅ Активные сети обновлены: <code>{', '.join(sorted(cfg.chains))}</code>",
                                 chat_id=chat_id,
+                                message_thread_id=thread_id,
                             )
                     else:
                         await send_telegram_message(
@@ -1730,43 +1979,55 @@ async def telegram_commands_loop(
                             f"🌐 Сейчас отслеживаются: <code>{', '.join(sorted(cfg.chains))}</code>\n"
                             f"Чтобы изменить с телефона, отправь:\n<code>/chains elysium,solana,base</code>",
                             chat_id=chat_id,
+                            message_thread_id=thread_id,
                         )
 
                 elif cmd == "/ai":
                     if arg.lower() in ("on", "1", "true", "вкл"):
                         cfg.enable_ai_audit = True
-                        await send_telegram_message(client, cfg, "🤖 AI-аудит <b>ВКЛЮЧЁН</b>.", chat_id=chat_id)
+                        await send_telegram_message(client, cfg, "🤖 AI-аудит <b>ВКЛЮЧЁН</b>.", chat_id=chat_id, message_thread_id=thread_id)
                     elif arg.lower() in ("off", "0", "false", "выкл"):
                         cfg.enable_ai_audit = False
-                        await send_telegram_message(client, cfg, "🤖 AI-аудит <b>ВЫКЛЮЧЕН</b>.", chat_id=chat_id)
+                        await send_telegram_message(client, cfg, "🤖 AI-аудит <b>ВЫКЛЮЧЕН</b>.", chat_id=chat_id, message_thread_id=thread_id)
                     else:
                         cfg.enable_ai_audit = not cfg.enable_ai_audit
                         st = "ВКЛЮЧЁН" if cfg.enable_ai_audit else "ВЫКЛЮЧЕН"
-                        await send_telegram_message(client, cfg, f"🤖 AI-аудит переключён: <b>{st}</b>.", chat_id=chat_id)
+                        await send_telegram_message(client, cfg, f"🤖 AI-аудит переключён: <b>{st}</b>.", chat_id=chat_id, message_thread_id=thread_id)
 
                 elif cmd == "/pause":
                     stats.paused = True
-                    await send_telegram_message(client, cfg, "⏸ Сканирование поставлено на паузу. Для запуска жми /resume", chat_id=chat_id)
+                    await send_telegram_message(client, cfg, "⏸ Сканирование поставлено на паузу. Для запуска жми /resume", chat_id=chat_id, message_thread_id=thread_id)
 
                 elif cmd == "/resume":
                     stats.paused = False
-                    await send_telegram_message(client, cfg, "▶️ Сканирование снова активно!", chat_id=chat_id)
+                    await send_telegram_message(client, cfg, "▶️ Сканирование снова активно!", chat_id=chat_id, message_thread_id=thread_id)
 
                 elif cmd == "/help":
-                    help_text = (
-                        "📱 <b>Управление ботом с телефона:</b>\n\n"
-                        "/status — проверить, жив ли бот, аптайм и статистику\n"
-                        "/top — топ-10 FOMO-снайперов по реальному винрейту и список авто-мута\n"
-                        "/stats &lt;ник&gt; — подробная статистика трейдера (<code>/stats realred</code>)\n"
-                        "/check &lt;CA&gt; — пробить любой токен через ончейн <b>launch-check</b> + кто из FOMO внутри\n"
-                        "/addfomo &lt;ник/URL&gt; — добавить трейдера с fomo.family под прицел\n"
-                        "/fomo — статус FOMO-радара (или <code>/fomo on</code> / <code>/fomo off</code>)\n"
-                        "/chains — текущие сети (или <code>/chains elysium,solana</code>)\n"
-                        "/ai — переключить AI-сводку вкл/выкл\n"
-                        "/pause — приостановить алерты\n"
-                        "/resume — возобновить алерты"
-                    )
-                    await send_telegram_message(client, cfg, help_text, chat_id=chat_id)
+                    if is_owner:
+                        help_text = (
+                            "📱 <b>Управление ботом (Админ):</b>\n\n"
+                            "/status — статус бота, группы, рефки и статистики\n"
+                            "/top — топ-10 FOMO-снайперов по реальному винрейту\n"
+                            "/stats &lt;ник&gt; — подробная статистика трейдера\n"
+                            "/check &lt;CA&gt; — ончейн <b>launch-check</b> + кто из FOMO внутри\n"
+                            "/setup_group — подключить закрытую группу с 4 ветками (Topics)\n"
+                            "/setref &lt;код&gt; — привязать свою рефку FOMO ко всем ссылкам\n"
+                            "/setemoji — настроить кастомные премиум-эмодзи бота\n"
+                            "/dm on|off — дублировать алерты в личку или слать только в группу\n"
+                            "/addfomo &lt;ник/URL&gt; — добавить трейдера с FOMO под прицел\n"
+                            "/fomo on|off — вкл/выкл живой FOMO-радар\n"
+                            "/chains — текущие сети (<code>/chains elysium,solana</code>)\n"
+                            "/ai — переключить AI-сводку\n"
+                            "/pause / /resume — пауза / запуск"
+                        )
+                    else:
+                        help_text = (
+                            "🕵️‍♂️ <b>Доступные команды в группе:</b>\n\n"
+                            "/check &lt;CA&gt; — пробить любой токен через ончейн <b>launch-check</b>\n"
+                            "/top — топ-10 FOMO-снайперов по реальному винрейту (2x+)\n"
+                            "/stats &lt;ник&gt; — статистика конкретного FOMO-трейдера"
+                        )
+                    await send_telegram_message(client, cfg, help_text, chat_id=chat_id, message_thread_id=thread_id)
 
         except asyncio.CancelledError:
             break
@@ -1810,7 +2071,7 @@ async def start_health_server(port: int, stats: BotRuntimeStats) -> asyncio.Abst
 
 
 async def main() -> None:
-    global _FOMO_DIR, _TRADER_STATS
+    global _FOMO_DIR, _TRADER_STATS, _GROUP_UI
     try:
         cfg = Config.from_env()
         cfg.validate()
@@ -1823,6 +2084,7 @@ async def main() -> None:
     session_checked_cache: dict[str, float] = {}
     _FOMO_DIR = FomoDirectory(cfg.fomo_kols_file)
     _TRADER_STATS = TraderStatsEngine(cfg.trader_stats_file)
+    _GROUP_UI = GroupUIConfig(cfg.group_config_file)
     fomo_radar = ElysiumFomoRadar(_FOMO_DIR, min_buy_usd=cfg.min_fomo_buy_usd)
 
     stop_event = asyncio.Event()
