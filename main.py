@@ -808,10 +808,13 @@ def _run_launch_check_sync(token_address: str, chain_id: str | None) -> dict[str
     import creator as cr
     import creator_network as cn
     import dump_explainer as de
+    import serial_launcher as sl
 
     lc.MAX_LOGS = 20_000
-    lc.FUNDING_BUDGET_S = 15
+    lc.FUNDING_BUDGET_S = 10
     cr.HISTORY_BUDGET_S = 10
+    sl.SERIAL_MAX_SECONDS = 15
+    sl.SOURCE_FUNDING_SECONDS = 8
     cn.CREATOR_NETWORK_SECONDS = 15
     de.DUMP_SECONDS = 15
     de.DUMP_LOG_CAP = 20_000
