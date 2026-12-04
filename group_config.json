@@ -3,7 +3,8 @@
   "topics": {
     "combo": 4,
     "check": 7,
-    "feed": 6
+    "feed": 6,
+    "vip": 5
   },
   "send_to_dm": true,
   "fomo_ref": "",
