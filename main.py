@@ -850,29 +850,28 @@ def _run_launch_check_sync(token_address: str, chain_id: str | None) -> dict[str
     import dump_explainer as de
     import serial_launcher as sl
 
-    lc.MAX_LOGS = 20_000
-    lc.FUNDING_BUDGET_S = 10
-    cr.HISTORY_BUDGET_S = 10
-    sl.SERIAL_MAX_SECONDS = 15
-    sl.SOURCE_FUNDING_SECONDS = 8
-    cn.CREATOR_NETWORK_SECONDS = 15
-    de.DUMP_SECONDS = 15
-    de.DUMP_LOG_CAP = 20_000
+    lc.MAX_LOGS = 35_000
+    lc.FUNDING_BUDGET_S = 25
+    cr.HISTORY_BUDGET_S = 15
+    sl.SERIAL_MAX_SECONDS = 20
+    sl.SOURCE_FUNDING_SECONDS = 12
+    cn.CREATOR_NETWORK_SECONDS = 20
+    de.DUMP_SECONDS = 30
+    de.DUMP_LOG_CAP = 30_000
     return lc.check(token_address, chain=chain_id)
 
 
 ONCHAIN_SUMMARY_PROMPT = (
-    "Ты точно переводишь официальный ончейн-отчёт launch-check (Gkisokay/crypto-skills) на сверхкороткий русский для трейдера. "
-    "СТРОГИЕ ПРАВИЛА ТОЧНОСТИ:\n"
-    "- НИЧЕГО НЕ ПРИДУМЫВАЙ и не искажай: если в отчёте написано, что ранние покупатели или история НЕ проверялись / skipped / couldn't check — так и пиши «не проверялось», а НЕ «покупателей не было»!\n"
-    "- НИКАКИХ длинных 0x-хэшей транзакций и адресов пулов (кроме сути).\n"
-    "- НИКАКИХ дублей и НИКАКОГО FUD/советов «скип/покупай» — только сухие факты из отчёта.\n"
-    "- БЕЗ markdown-звёздочек **.\n"
-    "Уложи перевод в 3–5 коротких строк со значком • в начале каждой строки:\n"
-    "• Дев и сетка: (сколько % держит, выходил ли/создавал ли сеть кошельков или другие монеты за 30д)\n"
-    "• Старт (первые 3м): (сколько кошельков взяли %, снайперы/бандлы, сколько осталось — или «не проверялось»)\n"
-    "• Контракт / LP / Дамп: (ловушки контракта, сожжена/залочена ли LP, и если есть dump_explainer — кто конкретно лил на падении)\n"
-    "• Ограничения: (только если в Couldn't check есть что-то важное, кратко в 1 строку)"
+    "Ты точно переводишь ончейн-отчёт launch-check на сверхкороткий и чистый русский для трейдера. "
+    "СТРОГИЕ ПРАВИЛА:\n"
+    "- НИЧЕГО НЕ ПРИДУМЫВАЙ и не искажай факты.\n"
+    "- НЕ пиши про «нет v2-роутера / симуляция продажи не запустилась» (на Uniswap v4 это норма).\n"
+    "- НЕ добавляй пункт «Ограничения» и НЕ жалуйся на таймауты/RPC — пиши ТОЛЬКО то, что реально проверено и важно для сделки.\n"
+    "- НИКАКИХ длинных 0x-хэшей, НИКАКОГО FUD и БЕЗ markdown-звёздочек **.\n"
+    "Уложи ответ строго в 3 коротких пункта со значком • в начале каждой строки:\n"
+    "• Дев: (сколько % держит, продавал/сжигал ли, возраст кошелька / число tx / другие запуски, если известно)\n"
+    "• Старт (первые 3м): (сколько кошельков взяли %, снайперы/бандлы, сколько осталось vs продано)\n"
+    "• Контракт / LP / Дамп: (ловушки контракта, контроль LP / хуки, и кто лил на дампе, если есть данные)"
 )
 
 
@@ -922,6 +921,10 @@ def format_elysium_snapshot_telegram(
         extra_dev = f" • {txs}+ tx" if txs >= 50 else (f" • {txs} tx" if txs else "")
         if deploys > 1:
             extra_dev += f", деплоев: {deploys}"
+        if snap.get("creator_funder"):
+            f_addr = str(snap["creator_funder"])
+            f_url = explorer_address_url("elysium", f_addr)
+            extra_dev += f' • спонсор: <a href="{html.escape(f_url, quote=True)}">{f_addr[:6]}..{f_addr[-4:]}</a>'
         lines.append(
             f'{_ui_emoji("user")} <b>Дев:</b> <a href="{html.escape(dev_url, quote=True)}">{html.escape(short_dev)}</a> — держит <b>{dev_pct:.2f}%</b>{extra_dev}'
         )
@@ -1057,8 +1060,14 @@ async def format_launch_check_telegram(
     if creator_addr:
         short_dev = f"{creator_addr[:6]}...{creator_addr[-4:]}" if len(creator_addr) > 12 else creator_addr
         dev_url = explorer_address_url(chain_raw, creator_addr)
+        funder_note = ""
+        if elysium_snap and elysium_snap.get("creator_funder"):
+            f_addr = str(elysium_snap["creator_funder"])
+            f_url = explorer_address_url("elysium", f_addr)
+            f_eth = float(elysium_snap.get("creator_funder_eth") or 0.0)
+            funder_note = f' • спонсор: <a href="{html.escape(f_url, quote=True)}">{f_addr[:6]}..{f_addr[-4:]}</a> ({f_eth:.2f})'
         lines.append(
-            f'\n{_ui_emoji("user")} <b>Кошелёк дева:</b> <a href="{html.escape(dev_url, quote=True)}">{html.escape(short_dev)}</a> ({creator_share:.1f}%)'
+            f'\n{_ui_emoji("user")} <b>Кошелёк дева:</b> <a href="{html.escape(dev_url, quote=True)}">{html.escape(short_dev)}</a> ({creator_share:.1f}%){funder_note}'
         )
 
     holders = (r.get("holders") or {}).get("top") or []

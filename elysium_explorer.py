@@ -107,14 +107,16 @@ async def fetch_elysium_deep_snapshot(
         is_proxy = str(s0.get("Proxy") or "0") == "1"
         contract_name = str(s0.get("ContractName") or "").strip()
 
-    # Шаг 2: если нашли дева — параллельно берём его баланс токена и историю транзакций
+    # Шаг 2: если нашли дева — параллельно берём его баланс токена и историю транзакций (с самого начала для поиска спонсора)
     creator_pct = 0.0
     creator_txs = 0
     creator_deploys = 0
+    creator_funder = ""
+    creator_funder_eth = 0.0
     if creator_addr:
         dev_bal_res, dev_tx_res = await asyncio.gather(
             _explorer_get(client, {"module": "account", "action": "tokenbalance", "contractaddress": ca, "address": creator_addr}),
-            _explorer_get(client, {"module": "account", "action": "txlist", "address": creator_addr, "page": 1, "offset": 50, "sort": "desc"}),
+            _explorer_get(client, {"module": "account", "action": "txlist", "address": creator_addr, "page": 1, "offset": 50, "sort": "asc"}),
         )
         try:
             dev_bal = int(dev_bal_res or 0)
@@ -128,6 +130,14 @@ async def fetch_elysium_deep_snapshot(
                 1 for tx in dev_tx_res
                 if not str(tx.get("to") or "").strip() and str(tx.get("contractAddress") or "").strip()
             )
+            for tx in dev_tx_res:
+                to_a = str(tx.get("to") or "").lower()
+                fr_a = str(tx.get("from") or "").lower()
+                val_wei = int(tx.get("value") or 0)
+                if to_a == creator_addr and fr_a and fr_a != creator_addr and val_wei > 0:
+                    creator_funder = fr_a
+                    creator_funder_eth = val_wei / 1e18
+                    break
 
     # Шаг 3: классифицируем топ-25 холдеров одним batch eth_getCode + пробиваем все топ-50 по базе FOMO
     holders_raw = holders_res if isinstance(holders_res, list) else []
@@ -199,6 +209,8 @@ async def fetch_elysium_deep_snapshot(
         "creator_pct": creator_pct,
         "creator_txs": creator_txs,
         "creator_deploys": creator_deploys,
+        "creator_funder": creator_funder,
+        "creator_funder_eth": creator_funder_eth,
         "total_supply": total_supply,
         "holders_fetched": len(holders_raw),
         "burn_pct": burn_pct,
