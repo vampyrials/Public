@@ -317,6 +317,7 @@ def check_solana(cc, mint, m):
         bought, slot_of, first_ts, handoffs, hand_times, peak_held = early_flows(txs, mint, kinds, t0)
         people = [w for w in sorted({w for w in owners if kinds.get(w) == "person"}) if bought.get(w, 0) > 0]
         r["launch"]["early_buyers"] = len(people)
+        r["launch"]["early_buyer_wallets"] = sorted(people)
         # the most early buyers held at once; per-wallet peaks can sum higher when tokens are resold in the window
         r["launch"]["early_bought_share"] = peak_held / launch_total if launch_total else 0
         buys = {w: (bought[w], first_ts.get(w, t0)) for w in people if bought.get(w, 0) > 0}
@@ -377,6 +378,11 @@ def check_solana(cc, mint, m):
             cc, call, rpc.url, r, mint, creator, t0, launch_total, txs, set([curve]) | set(pools)
         )
 
+    import creator_network as creator_network_checks
+    creator_network_checks.add_solana_creator_network(cc, call, r)
+    import dump_explainer as dump_checks
+    dump_checks.add_solana_dump_explainer(r)
+
     # top holders: the 20 largest token accounts, labeled by who owns them
     largest = call("getTokenLargestAccounts", [mint])["value"]
     accts = call("getMultipleAccounts", [[a["address"] for a in largest], {"encoding": "jsonParsed"}])["value"]
@@ -418,6 +424,10 @@ def check_solana(cc, mint, m):
     ] + sol_checks["cant_check"] + hp_cant + ([m["copycat_cant_check"]] if m and m.get("copycat_cant_check") else [])
     r["cant_check"].extend(trap_cant_check)
     r["cant_check"] += [x for x in creator_cant if x not in r["cant_check"]]
+    creator_network_cant = (r.get("creator_network") or {}).get("cant_check") or []
+    r["cant_check"] += [x for x in creator_network_cant if x not in r["cant_check"]]
+    dump_cant = (r.get("dump_explainer") or {}).get("cant_check") or []
+    r["cant_check"] += [x for x in dump_cant if x not in r["cant_check"]]
     return r
 
 

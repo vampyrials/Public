@@ -19,7 +19,15 @@ import httpx
 from bs4 import BeautifulSoup
 
 from config import Config
-from fomo_tracker import ElysiumFomoRadar, FomoDirectory, check_elysium_v4_lp_trap
+from fomo_tracker import (
+    ElysiumFomoRadar,
+    FomoDirectory,
+    MUTED_SOLO_TRADERS,
+    VIP_FOMO_TRADERS,
+    check_elysium_v4_lp_trap,
+    explorer_address_url,
+    explorer_tx_url,
+)
 
 # Подключаем встроенный ончейн-скилл launch-check (Gkisokay/crypto-skills)
 LAUNCH_CHECK_DIR = Path(__file__).resolve().parent / "launch_check_pkg"
@@ -757,11 +765,13 @@ def build_telegram_payload(
     dex_url = str(pair.get("url") or f"https://dexscreener.com/{chain_id}/{token_address}")
     gmgn_url = cfg.gmgn_url_template.format(chain=chain_id, address=token_address)
     fomo_token_url = f"https://fomo.family/tokens/{chain_id}/{token_address}"
+    expl_url = explorer_address_url(chain_id, token_address)
 
     link_anchors = [
         f'<a href="{html.escape(fomo_token_url, quote=True)}">FOMO</a>',
         f'<a href="{html.escape(dex_url, quote=True)}">DexScreener</a>',
         f'<a href="{html.escape(gmgn_url, quote=True)}">GMGN</a>',
+        f'<a href="{html.escape(expl_url, quote=True)}">Explorer</a>',
     ]
     if links.get("website"):
         link_anchors.append(f'<a href="{html.escape(links["website"], quote=True)}">Website</a>')
@@ -803,16 +813,17 @@ def _run_launch_check_sync(token_address: str, chain_id: str | None) -> dict[str
 
 
 ONCHAIN_SUMMARY_PROMPT = (
-    "Ты переводишь технический ончейн-отчёт launch-check на сверхкороткий, понятный русский язык для крипто-трейдера. "
-    "ПРАВИЛА:\n"
-    "- НИКАКИХ длинных хэшей транзакций (0x691062...) и адресов пулов.\n"
-    "- НИКАКИХ дублей (не повторяй один и тот же факт дважды).\n"
-    "- НИКАКОГО FUD, паники или советов «скип/покупай» — только сухие цифры.\n"
+    "Ты точно переводишь официальный ончейн-отчёт launch-check (Gkisokay/crypto-skills) на сверхкороткий русский для трейдера. "
+    "СТРОГИЕ ПРАВИЛА ТОЧНОСТИ:\n"
+    "- НИЧЕГО НЕ ПРИДУМЫВАЙ и не искажай: если в отчёте написано, что ранние покупатели или история НЕ проверялись / skipped / couldn't check — так и пиши «не проверялось», а НЕ «покупателей не было»!\n"
+    "- НИКАКИХ длинных 0x-хэшей транзакций и адресов пулов (кроме сути).\n"
+    "- НИКАКИХ дублей и НИКАКОГО FUD/советов «скип/покупай» — только сухие факты из отчёта.\n"
     "- БЕЗ markdown-звёздочек **.\n"
-    "Уложи весь перевод ровно в 2–4 короткие строки со значком • в начале каждой строки, например:\n"
-    "• Дев: держит 0%, продал 31.9% в пул через 10с после старта\n"
-    "• Ранние (первые 3м): 54 кошелька взяли 56.6% (фреш-бандлов: 0, снайперов: 2), сейчас у них осталось 28.5%\n"
-    "• Контракт / LP: ловушек и сливов ликвидности не найдено"
+    "Уложи перевод в 3–5 коротких строк со значком • в начале каждой строки:\n"
+    "• Дев и сетка: (сколько % держит, выходил ли/создавал ли сеть кошельков или другие монеты за 30д)\n"
+    "• Старт (первые 3м): (сколько кошельков взяли %, снайперы/бандлы, сколько осталось — или «не проверялось»)\n"
+    "• Контракт / LP / Дамп: (ловушки контракта, сожжена/залочена ли LP, и если есть dump_explainer — кто конкретно лил на падении)\n"
+    "• Ограничения: (только если в Couldn't check есть что-то важное, кратко в 1 строку)"
 )
 
 
@@ -822,42 +833,34 @@ async def format_launch_check_telegram(
     r: dict[str, Any],
     stats: BotRuntimeStats | None = None,
 ) -> str:
-    """Компактная, понятная ончейн-карточка launch-check на русском (без простыней и хэшей)."""
-    import verdict as lc_verdict
+    """Компактная, точная русская ончейн-карточка на основе полного официального отчёта launch_check.fmt(r)."""
+    import launch_check as lc
 
     sym = html.escape(str(r.get("symbol") or "TOKEN"))
-    chain = html.escape(str(r.get("chain") or "").upper())
-    addr = html.escape(str(r.get("address") or ""))
+    chain_raw = str(r.get("chain") or "").lower()
+    chain = html.escape(chain_raw.upper())
+    addr_raw = str(r.get("address") or "")
+    addr = html.escape(addr_raw)
 
     lines = [f"🕵️‍♂️ <b>Ончейн-проверка: ${sym}</b> | <b>{chain}</b>"]
 
-    unresolved_share = (r.get("launch") or {}).get("funding_unresolved_share", 0.0)
-    verdict_line = r.get("verdict") or lc_verdict.main_verdict(
-        r.get("flags", []),
-        launch_checks_ran=bool(r.get("launch")),
-        notes=r.get("notes"),
-        unresolved_funder_share=unresolved_share,
+    # Берём полный официальный текстовый отчёт из launch_check.fmt(r) — включая
+    # новые модули dump_explainer, creator_network, serial_launcher, flags, notes и cant_check!
+    full_official_report = lc.fmt(r)
+    # Вырезаем сырой список 12 адресов топ-холдеров из текста для ИИ (мы их красиво выводим ниже с FOMO-никами)
+    report_for_llm = re.sub(
+        r"Top holders[^\n]*:\n(?:\s+0x[0-9a-fA-F]+[^\n]*\n|\s+[1-9A-HJ-NP-Za-km-z]{32,44}[^\n]*\n)+",
+        "",
+        full_official_report,
     )
 
     launch = r.get("launch") or {}
+    creator_addr = str(launch.get("creator") or r.get("creator") or "")
     creator_share = float(r.get("creator_share") or 0.0) * 100.0
-    early_buyers = launch.get("early_buyers")
-    early_share = launch.get("early_bought_share")
     flags_list = r.get("flags") or []
-    serial = r.get("serial") or {}
 
-    # Сжимаем и переводим сырые английские флаги через быструю модель (без дублей и 0x-хэшей)
     translated_bullets: str | None = None
     if cfg.openai_api_key:
-        early_pct_str = f"{early_share * 100:.1f}%" if early_share is not None else "N/A"
-        raw_facts = (
-            f"Verdict: {verdict_line}\n"
-            f"Creator holds now: {creator_share:.1f}%\n"
-            f"Early buyers (first {launch.get('window_s', 180)}s): {early_buyers} wallets took {early_pct_str}\n"
-            f"Creator other coins (30d): {serial.get('siblings_30d', 0)}\n"
-            f"Flags:\n" + ("\n".join(f"- {f}" for f in flags_list[:8]) if flags_list else "None")
-        )
-        # Используем быструю резервную модель (gemini-3.5-flash-lite) для мгновенного перевода за <1 сек
         fast_cfg = replace(
             cfg,
             openai_model=cfg.openai_fallback_model or cfg.openai_model,
@@ -865,7 +868,7 @@ async def format_launch_check_telegram(
         )
         tmp_stats = stats or BotRuntimeStats()
         summary = await call_llm_with_fallback(
-            client, fast_cfg, ONCHAIN_SUMMARY_PROMPT, raw_facts, tmp_stats
+            client, fast_cfg, ONCHAIN_SUMMARY_PROMPT, report_for_llm[:4500], tmp_stats
         )
         if summary and not summary.startswith("⚠️"):
             translated_bullets = summary.replace("**", "").strip()
@@ -874,17 +877,20 @@ async def format_launch_check_telegram(
         lines.append("")
         lines.append(html.escape(translated_bullets))
     else:
-        # Фоллбэк без ИИ: только базовые цифры
         if launch:
             lines.append(f"👤 <b>Дев держит:</b> {creator_share:.1f}%")
-            if early_buyers is not None and early_share is not None:
-                lines.append(
-                    f"⚡ <b>Первые {launch.get('window_s', 180)}с:</b> {early_buyers} кошельков взяли {early_share * 100:.1f}%"
-                )
         if flags_list:
-            lines.append(f"🚩 <b>Флагов:</b> {len(flags_list)} (см. детали в логах)")
+            for fl in flags_list[:4]:
+                lines.append(f"• {html.escape(str(fl)[:160])}")
         else:
-            lines.append("✅ Бандлов, ловушек контракта и сливов LP не найдено")
+            lines.append("✅ По проверенным пунктам красных флагов не найдено")
+
+    if creator_addr:
+        short_dev = f"{creator_addr[:6]}...{creator_addr[-4:]}" if len(creator_addr) > 12 else creator_addr
+        dev_url = explorer_address_url(chain_raw, creator_addr)
+        lines.append(
+            f'\n👤 <b>Кошелёк дева:</b> <a href="{html.escape(dev_url, quote=True)}">{html.escape(short_dev)}</a> ({creator_share:.1f}%)'
+        )
 
     holders = (r.get("holders") or {}).get("top") or []
     # Проверяем пересечение холдеров с базой 471 FOMO-китов
@@ -899,13 +905,23 @@ async def format_launch_check_telegram(
                     f'<a href="https://fomo.family/profile/{html.escape(str(matched["handle"]), quote=True)}">@{h_name}</a> ({float(x["share"]) * 100:.1f}%)'
                 )
         if fomo_holders:
-            lines.append(f"\n💎 <b>Топы FOMO в холдерах:</b> {' · '.join(fomo_holders[:6])}")
+            lines.append(f"💎 <b>Топы FOMO в холдерах:</b> {' · '.join(fomo_holders[:6])}")
 
     people_top = [x for x in holders if str(x.get("kind", "")).startswith("person")][:5]
     if people_top:
         top_str = " · ".join(f"{float(x['share']) * 100:.1f}%" for x in people_top)
-        lines.append(f"\n🐋 <b>Топ-5 холдеров (люди):</b> {top_str}")
+        lines.append(f"🐋 <b>Топ-5 холдеров (люди):</b> {top_str}")
 
+    expl_token_url = explorer_address_url(chain_raw, addr_raw)
+    fomo_token_url = f"https://fomo.family/tokens/{chain_raw}/{addr_raw}"
+    dex_token_url = f"https://dexscreener.com/{chain_raw}/{addr_raw}"
+    gmgn_token_url = cfg.gmgn_url_template.format(chain=chain_raw or "elysium", address=addr_raw)
+    lines.append(
+        f'🔗 <a href="{html.escape(expl_token_url, quote=True)}">Explorer</a> • '
+        f'<a href="{html.escape(fomo_token_url, quote=True)}">FOMO</a> • '
+        f'<a href="{html.escape(dex_token_url, quote=True)}">DexScreener</a> • '
+        f'<a href="{html.escape(gmgn_token_url, quote=True)}">GMGN</a>'
+    )
     lines.append(f"📋 <code>{addr}</code>")
     return "\n".join(lines)
 
@@ -1134,13 +1150,20 @@ async def process_fomo_radar_buys(
 
         combo_count = len(buyers_map)
         sent_milestones = fomo_radar.alerted_milestones.setdefault(t_key, set())
+        h_low = handle.lower()
+        is_vip = h_low in VIP_FOMO_TRADERS
+        is_muted_solo = h_low in MUTED_SOLO_TRADERS
 
         # Анти-спам отсечки:
-        # - Одиночный вход шлём только при покупке >= MIN_FOMO_BUY_USD ($250),
-        #   а мелкие покупки ($50–$249) тихо накапливаются для КОМБО
-        # - КОМБО шлём ТОЛЬКО на отсечках 2, 5 и 10 китов (никаких 36 дублей подряд!)
+        # - VIP-снайперы (доказанный винрейт 30–50%): одиночный вход от $150+ с меткой ⭐️
+        # - Шумные трейдеры (RussianKitty и др.): не спамят в одиночку, но копятся для КОМБО
+        # - Остальные киты: одиночный вход от MIN_FOMO_BUY_USD ($250+)
+        # - КОМБО шлём строго на отсечках 2, 5 и 10 китов!
         if combo_count == 1:
-            if buy_usd < cfg.min_fomo_buy_usd or 1 in sent_milestones:
+            if is_muted_solo or 1 in sent_milestones:
+                continue
+            solo_floor = 150.0 if is_vip else cfg.min_fomo_buy_usd
+            if buy_usd < solo_floor:
                 continue
             milestone = 1
         else:
@@ -1170,16 +1193,18 @@ async def process_fomo_radar_buys(
 
         has_v4_lp_trap = await check_elysium_v4_lp_trap(client, token_address)
 
-        header = (
-            f"🔥🔥 <b>FOMO КОМБО ({combo_count} кита в монете!): ${symbol}</b>"
-            if combo_count >= 2
-            else f"🐋 <b>FOMO SMART BUY: ${symbol}</b> ({name})"
-        )
+        if combo_count >= 2:
+            header = f"🔥🔥 <b>FOMO КОМБО ({combo_count} кита в монете!): ${symbol}</b>"
+        elif is_vip:
+            header = f"⭐️ <b>VIP-СНАЙПЕР FOMO: ${symbol}</b> ({name})"
+        else:
+            header = f"🐋 <b>FOMO SMART BUY: ${symbol}</b> ({name})"
 
         fomo_prof_url = f"https://fomo.family/profile/{html.escape(handle, quote=True)}"
+        vip_tag = " ⭐️" if is_vip else ""
         lines = [
             header,
-            f'👤 <a href="{fomo_prof_url}"><b>@{html.escape(handle)}</b></a> ({followers} sub{pnl_badge}) купил на <b>{format_usd(buy_usd)}</b>',
+            f'👤 <a href="{fomo_prof_url}"><b>@{html.escape(handle)}</b></a>{vip_tag} ({followers} sub{pnl_badge}) купил на <b>{format_usd(buy_usd)}</b>',
         ]
         if has_v4_lp_trap:
             lines.append(
@@ -1187,7 +1212,8 @@ async def process_fomo_radar_buys(
             )
         if combo_count >= 2:
             others_str = ", ".join(
-                f"@{html.escape(h)} ({format_usd(u)})" for h, u in list(buyers_map.items())[:6]
+                f'<a href="https://fomo.family/profile/{html.escape(h, quote=True)}">@{html.escape(h)}</a>{"⭐️" if h.lower() in VIP_FOMO_TRADERS else ""} ({format_usd(u)})'
+                for h, u in list(buyers_map.items())[:6]
             )
             lines.append(f"💎 <b>Все с FOMO внутри:</b> {others_str}")
 
@@ -1200,7 +1226,7 @@ async def process_fomo_radar_buys(
         )
 
         links = extract_links({}, best_pair)
-        twitter_tg_line, _ = await fetch_twitter_info(
+        twitter_tg_line, twitter_ai_info = await fetch_twitter_info(
             client, links.get("twitter", ""), token_address
         )
         if twitter_tg_line:
@@ -1208,9 +1234,32 @@ async def process_fomo_radar_buys(
 
         lines.extend(["", f"📋 <b>CA:</b> <code>{html.escape(token_address)}</code>"])
 
+        # Добавляем нейтральную AI-сводку фактов и на первый FOMO-алерт по токену!
+        if cfg.enable_ai_audit and milestone in (1, 2):
+            ai_summary = await run_ai_audit(
+                client, cfg, {}, best_pair, links, age_min, stats, twitter_ai_info
+            )
+            if ai_summary and not ai_summary.startswith("⚠️"):
+                lines.extend(["", "🧠 <b>Сводка фактов:</b>", html.escape(ai_summary.replace("**", ""))])
+
         dex_url = str(best_pair.get("url") or f"https://dexscreener.com/elysium/{token_address}")
         gmgn_url = cfg.gmgn_url_template.format(chain="elysium", address=token_address)
         fomo_token_url = f"https://fomo.family/tokens/elysium/{token_address}"
+        tx_url = explorer_tx_url("elysium", str(ev.get("tx_hash") or ""))
+        expl_url = explorer_address_url("elysium", token_address)
+
+        link_anchors = [
+            f'<a href="{html.escape(fomo_token_url, quote=True)}">FOMO</a>',
+            f'<a href="{html.escape(dex_url, quote=True)}">DexScreener</a>',
+            f'<a href="{html.escape(gmgn_url, quote=True)}">GMGN</a>',
+            f'<a href="{html.escape(tx_url, quote=True)}">Tx покупки</a>',
+            f'<a href="{html.escape(expl_url, quote=True)}">Explorer</a>',
+        ]
+        if links.get("website"):
+            link_anchors.append(f'<a href="{html.escape(links["website"], quote=True)}">Website</a>')
+        if links.get("twitter"):
+            link_anchors.append(f'<a href="{html.escape(links["twitter"], quote=True)}">Twitter/X</a>')
+        lines.extend(["", "🔗 " + " • ".join(link_anchors)])
 
         row1 = [
             {"text": "🟣 FOMO", "url": fomo_token_url},
@@ -1218,10 +1267,11 @@ async def process_fomo_radar_buys(
             {"text": "🦎 GMGN", "url": gmgn_url},
         ]
         row2: list[dict[str, str]] = [
-            {"text": f"👤 @{handle}", "url": f"https://fomo.family/profile/{handle}"}
+            {"text": f"👤 @{handle}", "url": f"https://fomo.family/profile/{handle}"},
+            {"text": "🧾 Tx", "url": tx_url},
         ]
         if links.get("twitter"):
-            row2.append({"text": "🐦 X / Twitter", "url": links["twitter"]})
+            row2.append({"text": "🐦 X", "url": links["twitter"]})
         if links.get("website"):
             row2.append({"text": "🌐 Сайт", "url": links["website"]})
 

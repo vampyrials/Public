@@ -12,7 +12,7 @@ class Rule:
 
 # Ordered rows: add one row for each new flag family.
 # Severity order (1 highest): liquidity pulled/can pull; honeypot/sell blocked; snipers, BUNDLE,
-# SERIAL_NET, SELF_SEED, BUSY_CLUSTER and wallet farms; taxes/mint/freeze; rest.
+# SERIAL_NET, CREATOR_FEES_TO_FUNDERS, SELF_SEED, BUSY_CLUSTER, insider dumps and wallet farms; taxes/mint/freeze; rest.
 RULES = [
     Rule("LP_PULLED", r"^liquidity pulled\b", 1, "liquidity was pulled from a pool"),
     Rule("LP_CAN_PULL", r"^liquidity can be pulled\b", 1, "one wallet can remove most pool liquidity"),
@@ -22,10 +22,14 @@ RULES = [
     Rule("SNIPER_CLUSTER", r"^snipers:|they are mostly sniper bots", 3, "sniper bots took a large share at launch"),
     Rule("BUNDLE", r"^likely bundle:|^early group:|of supply in the first .+ of trading", 3, "a group of wallets took a large share at launch"),
     Rule("SERIAL_NET", r"^serial launcher:", 3, "a launch funding source is linked to other token launches"),
+    Rule("CREATOR_FEES_TO_FUNDERS", r"^the creator sent .+ to its funding wallets after claiming .+ in fees", 3,
+         "the creator sent claimed fees back to its funding wallets"),
     Rule("SELF_SEED", r"^the creator's funder(?:'s funder| and its funder)? also funded", 3,
          "the creator's funding side also funded the launch crowd"),
     Rule("BUSY_CLUSTER", r"^one busy wallet .* funded \d+ of \d+ first-window buyers", 3,
          "one busy wallet funded many first-window buyers"),
+    Rule("DUMP_BY_INSIDERS", r"^dump by insiders:", 3,
+         "creator-network, early-buyer or funded-cluster wallets drove the largest recent drop"),
     Rule("WALLET_FARM", r"in near-equal slices", 3, "a wallet farm holds a large share in equal slices"),
     Rule("TOKEN_CONTROL_TRAP", r"^selling loses about|^tax getter|^transfers pay|^transfer fee authority|^transfers use a fixed fee"
          r"|^mint authority is still set|^owner 0x[0-9a-f]+ can call|getter .* reports .* of total supply|^has .* functions;", 4,
@@ -74,6 +78,7 @@ def primary_flag(flags):
         return {"code": "NONE", "severity": None, "text": "", "verdict": ""}
 
     best = None
+    launch_priority = {"BUNDLE": 0, "SERIAL_NET": 1, "CREATOR_FEES_TO_FUNDERS": 2}
     for i, text in enumerate(flags):
         rule = _classify(text)
         if rule is None:
@@ -83,11 +88,12 @@ def primary_flag(flags):
             verdict_text += f" ({text})"
         row = {"code": rule.code, "severity": rule.severity, "text": text,
                "verdict": verdict_text}
-        if best is None or row["severity"] < best["severity"] or (
+        if (best is None or row["severity"] < best["severity"] or (
             row["severity"] == best["severity"]
-            and best["code"] == "SERIAL_NET"
-            and row["code"] == "BUNDLE"
-        ):
+            and row["code"] in launch_priority
+            and best["code"] in launch_priority
+            and launch_priority[row["code"]] < launch_priority[best["code"]]
+        )):
             row["index"] = i
             best = row
     if best:

@@ -58,6 +58,53 @@ IGNORED_ELYSIUM_TOKENS = {
     "0xba876237b0f021a6c6d852d6c26e107997cc5e81",  # WHYPE
 }
 
+# Подтверждённые топ-снайперы по реальной статистике Elysium (30–50% винрейт 2x–3x+):
+# их одиночные входы выделяются значком ⭐️ и проходят от $150+
+VIP_FOMO_TRADERS = {
+    "realred",
+    "saddamhodlssein",
+    "remusofmars",
+    "prevaile",
+    "0xsneakky",
+    "jebbas",
+    "cxcinvest",
+    "iruletrenches",
+}
+
+# Шумные лудоманы (много сделок с низким винрейтом): не шлют одиночные алерты,
+# но продолжают учитываться для подсчёта КОМБО
+MUTED_SOLO_TRADERS = {
+    "russiankitty",
+    "31337___",
+    "furiogiuntareal",
+}
+
+
+def explorer_address_url(chain_id: str, address: str) -> str:
+    c = (chain_id or "").lower()
+    if c == "elysium":
+        return f"https://elysium.kinetiq.xyz/explorer/address/{address}"
+    if c == "solana":
+        return f"https://solscan.io/account/{address}"
+    if c == "base":
+        return f"https://basescan.org/address/{address}"
+    if c == "bsc":
+        return f"https://bscscan.com/address/{address}"
+    return f"https://etherscan.io/address/{address}"
+
+
+def explorer_tx_url(chain_id: str, tx_hash: str) -> str:
+    c = (chain_id or "").lower()
+    if c == "elysium":
+        return f"https://elysium.kinetiq.xyz/explorer/tx/{tx_hash}"
+    if c == "solana":
+        return f"https://solscan.io/tx/{tx_hash}"
+    if c == "base":
+        return f"https://basescan.org/tx/{tx_hash}"
+    if c == "bsc":
+        return f"https://bscscan.com/tx/{tx_hash}"
+    return f"https://etherscan.io/tx/{tx_hash}"
+
 
 class FomoDirectory:
     """База верифицированных кошельков топ-трейдеров fomo.family (EVM + Solana)."""

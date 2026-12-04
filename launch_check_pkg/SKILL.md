@@ -1,6 +1,6 @@
 ---
 name: launch-check
-description: Check a new token before buying it, by reading its on-chain history. Opens with a one-line main risk, then reports the creator wallet (what it holds, when it sold, what else it launched), who bought in the first minutes (sniper bots vs a bundle, and whether one wallet funded them), wallet farms holding equal slices, whether liquidity was removed or can be, token and contract traps (honeypot, sell tax, owner mint, blacklist, pause; Solana mint/freeze authority and Token-2022 extensions), FDV far above liquidity, copycat tickers, real FDV after burns vs DexScreener, and the top holders labeled pool / burn / contract / person. Use when the user pastes a token contract address and asks "is this bundled", "is this a rug", "check this coin", "who's holding this", "insiders?", or wants a coin checked before a trade. Chains: Ethereum, Base, BNB Chain, Robinhood Chain, Elysium, HyperEVM, Solana.
+description: Check a new token before buying it, by reading its on-chain history. Opens with a one-line main risk, then reports the creator wallet (what it holds, when it sold, what else it launched), who bought in the first minutes (sniper bots vs a bundle, and whether one wallet funded them), who sold during its largest recent dump, wallet farms holding equal slices, whether liquidity was removed or can be, token and contract traps (honeypot, sell tax, owner mint, blacklist, pause; Solana mint/freeze authority and Token-2022 extensions), FDV far above liquidity, copycat tickers, real FDV after burns vs DexScreener, and the top holders labeled pool / burn / contract / person. Use when the user pastes a token contract address and asks "is this bundled", "is this a rug", "check this coin", "who's holding this", "insiders?", or wants a coin checked before a trade. Chains: Ethereum, Base, BNB Chain, Robinhood Chain, Elysium, HyperEVM, Solana.
 ---
 
 # Launch check
@@ -53,8 +53,8 @@ DexScreener yet, ask the user which chain it is on and pass `--chain`.
 1. Lead with the "Main risk:" line (line 2 of the report), then the red flags, in plain words, each with its number.
    The serial-launcher result is always directly under the verdict on EVM reports; include its coverage or couldn't-check line.
 2. Then the facts behind them: creator wallet and its share, the launch-window buyers, any funder cluster and what
-   those wallets hold now, real vs DexScreener FDV, top holders (people only when you talk about concentration;
-   pools, burns and contracts aren't people).
+   those wallets hold now, the dump-explainer block when present, real vs DexScreener FDV, top holders (people only
+   when you talk about concentration; pools, burns and contracts aren't people).
 3. Always end with what it couldn't check (the script lists these) and every "Note:" line that says a check didn't
    run. Never say a coin is "safe" or "clean", and never say buy or sell. "No red flags found by these checks" is the
    strongest thing you can say, and only when the launch and liquidity checks actually ran.
@@ -107,6 +107,27 @@ DexScreener yet, ask the user which chain it is on and pass `--chain`.
 - **Creator exit and history:** when the creator wallet sold or moved its tokens after launch (seconds after is the
   pattern to lead with; on EVM a move to another wallet under 1% of supply is only a note), and how many other coins it launched and where they are now. History stops at a time budget,
   so a serial launcher shows "at least" a number.
+- **Creator network:** the always-on card reads the newest 40 sent transactions for the creator and its first two
+  funder hops, and the newest 20 for up to six funded wallets, with one extra hop. It looks for repeated fee-claim calls, claimed fees sent back to creator or early-buyer funders,
+  and contracts deployed or controlled by the funding network, including owner and OpenZeppelin timelock roles when
+  readable.
+  The whole card has a 150-second budget and stops at 6,000 EVM RPC calls or 80 Solana RPC calls, so it can add up to
+  150 seconds to an EVM report; the card prints the budget and actual use. EVM history requires archive nonce state. A bridge/relay/exchange label is a traffic
+  heuristic, not a verified identity.
+- **Dump explained:** when the largest peak-to-trough fall in the last seven days is at least 30%, this one-line block
+  says how many wallets sold the token into a listed pool or known router during that window, how gross token sold
+  splits among creator-network wallets, funded clusters, other early buyers and everyone else, whether one seller or
+  a few dominated it, and whether liquidity was removed during the same window. `DUMP_BY_INSIDERS` is a red flag only
+  when the first three classes together account for at least half of gross sold volume. Otherwise this block does not
+  affect the verdict. The EVM stage has its own 90-second/1,200-call budget; a cutoff or unavailable source appears
+  once under "Couldn't check", never as a clean result. Solana currently reports that dump sellers could not be
+  checked because its bounded launch transaction reader cannot cover an arbitrary seven-day window.
+
+  These are gross token sends, not proceeds or net wallet positions. The window is the single largest seven-day
+  drop, not every decline, and hourly candles can put its endpoints up to an hour from the exact trade. Wallet classes
+  depend on creator-network, launch-window and cluster checks having run; funded-cluster membership takes precedence
+  over generic early-buyer membership so sold volume is counted once. Only listed pools, known routers and their swap
+  logs are covered.
 - **Contract traps (EVM):** a simulated sell that reverts (honeypot) or loses a measured share (sell tax), and owner
   functions that can mint, blacklist or pause. Lead with a failed sell. **Token traps (Solana):** mint or freeze
   authority still set, and Token-2022 extensions that can block transfers or take fees.
