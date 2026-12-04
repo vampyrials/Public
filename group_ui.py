@@ -9,7 +9,7 @@ import httpx
 
 logger = logging.getLogger("dexscreener-bot")
 
-# Дефолтные fallback-эмодзи (автоматически показываются, если премиум-эмодзи не задан или Premium истёк)
+# Дефолтные fallback-эмодзи (автоматически показываются, если Premium истёк или выбран /setemoji plain)
 DEFAULT_EMOJI_FALLBACKS: dict[str, str] = {
     "combo": "🔥",
     "vip": "⭐️",
@@ -19,6 +19,18 @@ DEFAULT_EMOJI_FALLBACKS: dict[str, str] = {
     "check": "🕵️‍♂️",
     "brain": "🧠",
     "fomo": "🟣",
+}
+
+# Встроенный тёмно-красный (Dark Red / Crimson) премиум-сет (Red Icons + Crimson)
+DARK_RED_PRESET_EMOJIS: dict[str, dict[str, str]] = {
+    "combo": {"id": "5987683322615041517", "fallback": "🔥"},
+    "vip": {"id": "5208551967080613879", "fallback": "👑"},
+    "whale": {"id": "5208581834283190025", "fallback": "💰"},
+    "gem": {"id": "5210834067888572224", "fallback": "♦️"},
+    "alert": {"id": "5208547264091426893", "fallback": "🔔"},
+    "check": {"id": "5208790831686779632", "fallback": "🔍"},
+    "brain": {"id": "5208874312966113483", "fallback": "⚙️"},
+    "fomo": {"id": "5208539760783558310", "fallback": "📣"},
 }
 
 
@@ -34,7 +46,7 @@ class GroupUIConfig:
         self.topics: dict[str, int] = {}  # combo, vip, feed, check
         self.send_to_dm: bool = True
         self.fomo_ref: str = ""
-        self.custom_emojis: dict[str, dict[str, str]] = {}  # slot -> {"id": "...", "fallback": "🔥"}
+        self.custom_emojis: dict[str, dict[str, str]] = dict(DARK_RED_PRESET_EMOJIS)
         self.load()
 
     def load(self) -> None:
@@ -49,7 +61,9 @@ class GroupUIConfig:
                 }
                 self.send_to_dm = bool(raw.get("send_to_dm", True))
                 self.fomo_ref = str(raw.get("fomo_ref") or "").strip()
-                self.custom_emojis = raw.get("custom_emojis") or {}
+                loaded_emojis = raw.get("custom_emojis")
+                if isinstance(loaded_emojis, dict) and loaded_emojis:
+                    self.custom_emojis = loaded_emojis
         except Exception as exc:
             logger.warning("Не удалось прочитать %s: %s", self.path, exc)
 
