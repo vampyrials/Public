@@ -12,7 +12,36 @@ import httpx
 logger = logging.getLogger("dexscreener-bot")
 
 ELYSIUM_RPC_URL = "https://rpc.elysium.kinetiq.xyz"
+ELYSIUM_V4_POOL_MANAGER_HEX = "e2e105d3f7209a9da11f83ccf3e7398a753823f1"
 ERC20_TRANSFER_TOPIC = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"
+
+
+async def check_elysium_v4_lp_trap(client: httpx.AsyncClient, token_addr: str) -> bool:
+    """
+    Мгновенная (0.2 сек) проверка шаблона рага KALOS / Bound / AKA на Elysium:
+    если внутри байткода самого токена зашит адрес Uniswap v4 PoolManager, значит сам контракт
+    токена владеет LP-позицией и дев может выдернуть 100% ликвидности в $0 одной транзакцией.
+    """
+    if not token_addr or not token_addr.lower().startswith("0x"):
+        return False
+    try:
+        resp = await client.post(
+            ELYSIUM_RPC_URL,
+            json={
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "eth_getCode",
+                "params": [token_addr, "latest"],
+            },
+            headers={"Content-Type": "application/json", "User-Agent": "launch-check/0.1"},
+            timeout=6.0,
+        )
+        if resp.status_code != 200:
+            return False
+        code = str((resp.json() or {}).get("result") or "").lower()
+        return ELYSIUM_V4_POOL_MANAGER_HEX in code
+    except Exception:
+        return False
 
 # Сигнатуры реальных DEX Swap событий (Uniswap v2, v3, v4, PancakeSwap v3),
 # чтобы на 100% отсекать скамерские рассылки фейк-аирдропов на кошельки топов
@@ -187,6 +216,8 @@ class ElysiumFomoRadar:
         self._recent_alerts: dict[tuple[str, str], float] = {}
         # token_lower -> dict[handle, usd_bought] (история входов FOMO-челов в токен за сессию для КОМБО)
         self.token_buyers: dict[str, dict[str, float]] = {}
+        # token_lower -> set of combo milestones already sent (e.g. {1, 2, 5, 10})
+        self.alerted_milestones: dict[str, set[int]] = {}
         self._decimals_cache: dict[str, int] = {}
 
     async def _rpc_call(self, client: httpx.AsyncClient, method: str, params: list[Any]) -> Any:

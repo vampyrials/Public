@@ -774,6 +774,13 @@ def lp_control_v4(rpc, token, ids, creator, frm, to, start_ts, manager=None, ids
         total = sum(held[pid].values())
         burned = (held[pid].get(ZERO, 0) + held[pid].get(DEAD, 0)) / total if total else 0.0
         if pid in ids_control:
+            # Anti-KALOS/Bound/AKA rug check: token contract itself owns the v4 LP position
+            tok_share = held[pid].get(token.lower(), 0) / total if total else 0.0
+            if tok_share >= 0.5:
+                flags.append(
+                    f"CRITICAL LP TRAP: The token contract itself ({token.lower()}) controls {tok_share:.1%} "
+                    f"of pool {pid}'s v4 liquidity — dev can pull 100% of LP to $0 in one transaction!"
+                )
             f, n = lp_findings(rpc, pid, creator, held[pid], total, burned, "v4")
             flags += f
             notes += n

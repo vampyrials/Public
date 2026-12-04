@@ -119,7 +119,7 @@ class Config:
             fomo_kols_file=fomo_path,
             fomo_api_key=os.getenv("FOMO_API_KEY", "").strip(),
             enable_fomo_radar=_get_bool("ENABLE_FOMO_RADAR", True),
-            min_fomo_buy_usd=_get_float("MIN_FOMO_BUY_USD", 40.0),
+            min_fomo_buy_usd=_get_float("MIN_FOMO_BUY_USD", 250.0),
         )
 
     def validate(self) -> None:

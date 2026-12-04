@@ -19,7 +19,7 @@ import httpx
 from bs4 import BeautifulSoup
 
 from config import Config
-from fomo_tracker import ElysiumFomoRadar, FomoDirectory
+from fomo_tracker import ElysiumFomoRadar, FomoDirectory, check_elysium_v4_lp_trap
 
 # Подключаем встроенный ончейн-скилл launch-check (Gkisokay/crypto-skills)
 LAUNCH_CHECK_DIR = Path(__file__).resolve().parent / "launch_check_pkg"
@@ -690,6 +690,7 @@ def build_telegram_payload(
     ai_audit_text: str | None,
     twitter_tg_line: str | None = None,
     fomo_buyers: dict[str, float] | None = None,
+    has_v4_lp_trap: bool = False,
 ) -> tuple[str, dict[str, Any]]:
     """Формирует HTML-сообщение и Inline-клавиатуру для Telegram."""
     base = pair.get("baseToken") or {}
@@ -712,12 +713,20 @@ def build_telegram_payload(
     lines = [
         f"🔥 <b>${symbol}</b> ({name}) | <b>{safe_chain}</b>",
         f"⏱ Возраст пары: <b>{age_minutes:.0f} мин</b>",
-        "",
-        f"💰 <b>MCap:</b> {format_usd(mcap)}  |  💧 <b>Liq:</b> {format_usd(liq_usd)}",
-        f"📊 <b>Vol 1h:</b> {format_usd(vol_h1)}",
-        f"📈 <b>Цена 5m / 1h:</b> {format_pct(pc_m5)} / {format_pct(pc_h1)}",
-        f"🔄 <b>Txns 5m:</b> {buys_m5}B/{sells_m5}S  |  <b>1h:</b> {buys_h1}B/{sells_h1}S",
     ]
+    if has_v4_lp_trap:
+        lines.append(
+            "🚨 <b>ОПАСНОСТЬ LP-РАГА (шаблон KALOS):</b> контракт токена сам управляет пулом v4 — дев может выдернуть 100% LP в $0 в 1 клик!"
+        )
+    lines.extend(
+        [
+            "",
+            f"💰 <b>MCap:</b> {format_usd(mcap)}  |  💧 <b>Liq:</b> {format_usd(liq_usd)}",
+            f"📊 <b>Vol 1h:</b> {format_usd(vol_h1)}",
+            f"📈 <b>Цена 5m / 1h:</b> {format_pct(pc_m5)} / {format_pct(pc_h1)}",
+            f"🔄 <b>Txns 5m:</b> {buys_m5}B/{sells_m5}S  |  <b>1h:</b> {buys_h1}B/{sells_h1}S",
+        ]
+    )
 
     if twitter_tg_line:
         lines.append(twitter_tg_line)
@@ -1114,13 +1123,32 @@ async def process_fomo_radar_buys(
         liq_usd = float((best_pair.get("liquidity") or {}).get("usd") or 0.0)
         buy_usd = float(ev["token_amount"]) * price_usd
 
-        # Отсекаем мелкую пыль (< MIN_FOMO_BUY_USD) и пустые пулы (< $3K ликвидности)
-        if buy_usd < cfg.min_fomo_buy_usd or liq_usd < 3000.0:
+        # Отсекаем совсем пыль (< $50) и пустые пулы (< $3K ликвидности)
+        if buy_usd < 50.0 or liq_usd < 3000.0:
             continue
 
         fomo_radar._recent_alerts[dedupe_key] = time.monotonic()
-        buyers_map = fomo_radar.token_buyers.setdefault(token_address.lower(), {})
+        t_key = token_address.lower()
+        buyers_map = fomo_radar.token_buyers.setdefault(t_key, {})
         buyers_map[handle] = buyers_map.get(handle, 0.0) + buy_usd
+
+        combo_count = len(buyers_map)
+        sent_milestones = fomo_radar.alerted_milestones.setdefault(t_key, set())
+
+        # Анти-спам отсечки:
+        # - Одиночный вход шлём только при покупке >= MIN_FOMO_BUY_USD ($250),
+        #   а мелкие покупки ($50–$249) тихо накапливаются для КОМБО
+        # - КОМБО шлём ТОЛЬКО на отсечках 2, 5 и 10 китов (никаких 36 дублей подряд!)
+        if combo_count == 1:
+            if buy_usd < cfg.min_fomo_buy_usd or 1 in sent_milestones:
+                continue
+            milestone = 1
+        else:
+            milestone = next((m for m in (10, 5, 2) if combo_count >= m), None)
+            if milestone is None or milestone in sent_milestones:
+                continue
+
+        sent_milestones.add(milestone)
 
         base = best_pair.get("baseToken") or {}
         symbol = html.escape(str(base.get("symbol") or "TOKEN"))
@@ -1140,7 +1168,8 @@ async def process_fomo_radar_buys(
         pnl_30d = trader.get("pnl_30d") or trader.get("pnl_7d") or trader.get("pnl_all")
         pnl_badge = f" • PnL {format_usd(float(pnl_30d))}" if pnl_30d and float(pnl_30d) > 0 else ""
 
-        combo_count = len(buyers_map)
+        has_v4_lp_trap = await check_elysium_v4_lp_trap(client, token_address)
+
         header = (
             f"🔥🔥 <b>FOMO КОМБО ({combo_count} кита в монете!): ${symbol}</b>"
             if combo_count >= 2
@@ -1152,6 +1181,10 @@ async def process_fomo_radar_buys(
             header,
             f'👤 <a href="{fomo_prof_url}"><b>@{html.escape(handle)}</b></a> ({followers} sub{pnl_badge}) купил на <b>{format_usd(buy_usd)}</b>',
         ]
+        if has_v4_lp_trap:
+            lines.append(
+                "🚨 <b>ОПАСНОСТЬ LP-РАГА (шаблон KALOS):</b> контракт токена сам управляет пулом v4 — дев может выдернуть 100% LP в $0 в 1 клик!"
+            )
         if combo_count >= 2:
             others_str = ", ".join(
                 f"@{html.escape(h)} ({format_usd(u)})" for h, u in list(buyers_map.items())[:6]
@@ -1197,8 +1230,8 @@ async def process_fomo_radar_buys(
         )
         if sent_id:
             stats.alerts_sent += 1
-            logger.info("🐋 Отправлен FOMO BUY алерт: @%s -> $%s ($%.0f)", handle, symbol, buy_usd)
-            if cfg.enable_launch_check and combo_count == 1:
+            logger.info("🐋 Отправлен FOMO BUY алерт: @%s -> $%s ($%.0f, milestone=%d)", handle, symbol, buy_usd, milestone)
+            if cfg.enable_launch_check and milestone in (1, 2):
                 asyncio.create_task(
                     run_and_reply_launch_check(
                         client=client,
@@ -1310,6 +1343,11 @@ async def poll_once(
             if fomo_radar is not None
             else None
         )
+        has_v4_lp_trap = (
+            await check_elysium_v4_lp_trap(client, token_address)
+            if chain_id == "elysium"
+            else False
+        )
         msg_html, reply_markup = build_telegram_payload(
             cfg=cfg,
             chain_id=chain_id,
@@ -1320,6 +1358,7 @@ async def poll_once(
             ai_audit_text=ai_audit_text,
             twitter_tg_line=twitter_tg_line,
             fomo_buyers=fomo_buyers,
+            has_v4_lp_trap=has_v4_lp_trap,
         )
 
         sent_msg_id = await send_telegram_message(client, cfg, msg_html, reply_markup)
