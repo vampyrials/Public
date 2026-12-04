@@ -63,6 +63,7 @@ class Config:
 
     # FOMO Smart-Money Integration
     fomo_kols_file: Path
+    trader_stats_file: Path
     fomo_api_key: str
     enable_fomo_radar: bool
     min_fomo_buy_usd: float
@@ -88,6 +89,11 @@ class Config:
         fomo_path = Path(fomo_file_raw)
         if not fomo_path.is_absolute():
             fomo_path = base_dir / fomo_path
+
+        stats_file_raw = os.getenv("TRADER_STATS_FILE", "trader_stats.json").strip()
+        stats_path = Path(stats_file_raw)
+        if not stats_path.is_absolute():
+            stats_path = base_dir / stats_path
 
         return cls(
             telegram_bot_token=os.getenv("TELEGRAM_BOT_TOKEN", "").strip(),
@@ -117,6 +123,7 @@ class Config:
             max_runtime_minutes=_get_float("MAX_RUNTIME_MINUTES", 0.0),
             enable_launch_check=_get_bool("ENABLE_LAUNCH_CHECK", True),
             fomo_kols_file=fomo_path,
+            trader_stats_file=stats_path,
             fomo_api_key=os.getenv("FOMO_API_KEY", "").strip(),
             enable_fomo_radar=_get_bool("ENABLE_FOMO_RADAR", True),
             min_fomo_buy_usd=_get_float("MIN_FOMO_BUY_USD", 250.0),

@@ -1,0 +1,1338 @@
+{
+  "traders": {
+    "russiankitty": {
+      "handle": "RussianKitty",
+      "total_calls": 37,
+      "wins_2x": 7,
+      "wins_3x": 2,
+      "rugs": 1,
+      "sum_peak_mult": 53.0,
+      "sum_buy_usd": 6426.0
+    },
+    "hihi33": {
+      "handle": "hihi33",
+      "total_calls": 14,
+      "wins_2x": 1,
+      "wins_3x": 0,
+      "rugs": 0,
+      "sum_peak_mult": 17.91,
+      "sum_buy_usd": 11474.0
+    },
+    "saulbadman": {
+      "handle": "SaulBadman",
+      "total_calls": 5,
+      "wins_2x": 0,
+      "wins_3x": 0,
+      "rugs": 1,
+      "sum_peak_mult": 6.86,
+      "sum_buy_usd": 14147.0
+    },
+    "wildkingsalmon": {
+      "handle": "Wildkingsalmon",
+      "total_calls": 1,
+      "wins_2x": 0,
+      "wins_3x": 0,
+      "rugs": 0,
+      "sum_peak_mult": 1.88,
+      "sum_buy_usd": 1900.0
+    },
+    "lingonberry": {
+      "handle": "LingonBerry",
+      "total_calls": 2,
+      "wins_2x": 0,
+      "wins_3x": 0,
+      "rugs": 0,
+      "sum_peak_mult": 2.02,
+      "sum_buy_usd": 3369.0
+    },
+    "anyway": {
+      "handle": "anyway",
+      "total_calls": 9,
+      "wins_2x": 2,
+      "wins_3x": 1,
+      "rugs": 0,
+      "sum_peak_mult": 38.82,
+      "sum_buy_usd": 2090.0
+    },
+    "cxcinvest": {
+      "handle": "CXCinvest",
+      "total_calls": 13,
+      "wins_2x": 3,
+      "wins_3x": 2,
+      "rugs": 0,
+      "sum_peak_mult": 21.74,
+      "sum_buy_usd": 8457.0
+    },
+    "jeff___86": {
+      "handle": "Jeff___86",
+      "total_calls": 2,
+      "wins_2x": 1,
+      "wins_3x": 0,
+      "rugs": 1,
+      "sum_peak_mult": 3.58,
+      "sum_buy_usd": 478.0
+    },
+    "furiogiuntareal": {
+      "handle": "FurioGiuntaReal",
+      "total_calls": 19,
+      "wins_2x": 4,
+      "wins_3x": 2,
+      "rugs": 0,
+      "sum_peak_mult": 28.64,
+      "sum_buy_usd": 8709.0
+    },
+    "0xlingard": {
+      "handle": "0xLingard",
+      "total_calls": 1,
+      "wins_2x": 0,
+      "wins_3x": 0,
+      "rugs": 0,
+      "sum_peak_mult": 1.81,
+      "sum_buy_usd": 2400.0
+    },
+    "lp1111": {
+      "handle": "LP1111",
+      "total_calls": 1,
+      "wins_2x": 0,
+      "wins_3x": 0,
+      "rugs": 0,
+      "sum_peak_mult": 1.76,
+      "sum_buy_usd": 103.0
+    },
+    "paul250889": {
+      "handle": "Paul250889",
+      "total_calls": 8,
+      "wins_2x": 0,
+      "wins_3x": 0,
+      "rugs": 0,
+      "sum_peak_mult": 10.14,
+      "sum_buy_usd": 2635.0
+    },
+    "31337___": {
+      "handle": "31337___",
+      "total_calls": 16,
+      "wins_2x": 4,
+      "wins_3x": 0,
+      "rugs": 0,
+      "sum_peak_mult": 24.71,
+      "sum_buy_usd": 13045.0
+    },
+    "xbtpika": {
+      "handle": "XbtPika",
+      "total_calls": 1,
+      "wins_2x": 0,
+      "wins_3x": 0,
+      "rugs": 0,
+      "sum_peak_mult": 1.02,
+      "sum_buy_usd": 2800.0
+    },
+    "notarandomuser": {
+      "handle": "NotARandomUser",
+      "total_calls": 1,
+      "wins_2x": 0,
+      "wins_3x": 0,
+      "rugs": 0,
+      "sum_peak_mult": 1.0,
+      "sum_buy_usd": 5700.0
+    },
+    "js2112": {
+      "handle": "Js2112",
+      "total_calls": 8,
+      "wins_2x": 2,
+      "wins_3x": 1,
+      "rugs": 0,
+      "sum_peak_mult": 14.08,
+      "sum_buy_usd": 5661.0
+    },
+    "btcwolf": {
+      "handle": "BTCwolf",
+      "total_calls": 2,
+      "wins_2x": 0,
+      "wins_3x": 0,
+      "rugs": 0,
+      "sum_peak_mult": 2.94,
+      "sum_buy_usd": 745.0
+    },
+    "nothingcapital_": {
+      "handle": "nothingcapital_",
+      "total_calls": 13,
+      "wins_2x": 1,
+      "wins_3x": 1,
+      "rugs": 0,
+      "sum_peak_mult": 18.57,
+      "sum_buy_usd": 1993.0
+    },
+    "topdoog": {
+      "handle": "topdoog",
+      "total_calls": 2,
+      "wins_2x": 0,
+      "wins_3x": 0,
+      "rugs": 0,
+      "sum_peak_mult": 2.85,
+      "sum_buy_usd": 1894.0
+    },
+    "jasonethgo": {
+      "handle": "Jasonethgo",
+      "total_calls": 1,
+      "wins_2x": 0,
+      "wins_3x": 0,
+      "rugs": 0,
+      "sum_peak_mult": 1.0,
+      "sum_buy_usd": 281.0
+    },
+    "belikewater00": {
+      "handle": "BeLikeWater00",
+      "total_calls": 2,
+      "wins_2x": 0,
+      "wins_3x": 0,
+      "rugs": 0,
+      "sum_peak_mult": 2.95,
+      "sum_buy_usd": 2146.0
+    },
+    "samisa_btc": {
+      "handle": "Samisa_btc",
+      "total_calls": 3,
+      "wins_2x": 1,
+      "wins_3x": 0,
+      "rugs": 1,
+      "sum_peak_mult": 4.64,
+      "sum_buy_usd": 3419.0
+    },
+    "kingoflagos": {
+      "handle": "kingoflagos",
+      "total_calls": 3,
+      "wins_2x": 1,
+      "wins_3x": 0,
+      "rugs": 0,
+      "sum_peak_mult": 4.52,
+      "sum_buy_usd": 918.0
+    },
+    "natan_benish": {
+      "handle": "Natan_benish",
+      "total_calls": 1,
+      "wins_2x": 1,
+      "wins_3x": 1,
+      "rugs": 0,
+      "sum_peak_mult": 6.35,
+      "sum_buy_usd": 140.0
+    },
+    "milliardi": {
+      "handle": "Milliardi",
+      "total_calls": 2,
+      "wins_2x": 2,
+      "wins_3x": 1,
+      "rugs": 0,
+      "sum_peak_mult": 9.12,
+      "sum_buy_usd": 293.0
+    },
+    "mirro7777": {
+      "handle": "Mirro7777",
+      "total_calls": 2,
+      "wins_2x": 2,
+      "wins_3x": 2,
+      "rugs": 0,
+      "sum_peak_mult": 10.14,
+      "sum_buy_usd": 292.0
+    },
+    "ogle": {
+      "handle": "ogle",
+      "total_calls": 1,
+      "wins_2x": 1,
+      "wins_3x": 1,
+      "rugs": 0,
+      "sum_peak_mult": 6.35,
+      "sum_buy_usd": 167.0
+    },
+    "aurelius0121": {
+      "handle": "Aurelius0121",
+      "total_calls": 1,
+      "wins_2x": 1,
+      "wins_3x": 1,
+      "rugs": 0,
+      "sum_peak_mult": 4.85,
+      "sum_buy_usd": 2200.0
+    },
+    "mrfernando88": {
+      "handle": "mrfernando88",
+      "total_calls": 2,
+      "wins_2x": 1,
+      "wins_3x": 1,
+      "rugs": 0,
+      "sum_peak_mult": 6.46,
+      "sum_buy_usd": 267.0
+    },
+    "spicyperuvian_": {
+      "handle": "SpicyPeruvian_",
+      "total_calls": 2,
+      "wins_2x": 1,
+      "wins_3x": 1,
+      "rugs": 0,
+      "sum_peak_mult": 6.05,
+      "sum_buy_usd": 2815.0
+    },
+    "derek518": {
+      "handle": "derek518",
+      "total_calls": 2,
+      "wins_2x": 1,
+      "wins_3x": 1,
+      "rugs": 1,
+      "sum_peak_mult": 4.16,
+      "sum_buy_usd": 1749.0
+    },
+    "gkisokay": {
+      "handle": "gkisokay",
+      "total_calls": 2,
+      "wins_2x": 2,
+      "wins_3x": 0,
+      "rugs": 0,
+      "sum_peak_mult": 5.16,
+      "sum_buy_usd": 924.0
+    },
+    "0xsneakky": {
+      "handle": "0xsneakky",
+      "total_calls": 11,
+      "wins_2x": 4,
+      "wins_3x": 1,
+      "rugs": 0,
+      "sum_peak_mult": 23.64,
+      "sum_buy_usd": 15599.0
+    },
+    "sockzt": {
+      "handle": "sockzt",
+      "total_calls": 1,
+      "wins_2x": 0,
+      "wins_3x": 0,
+      "rugs": 0,
+      "sum_peak_mult": 1.99,
+      "sum_buy_usd": 138.0
+    },
+    "insentos": {
+      "handle": "insentos",
+      "total_calls": 2,
+      "wins_2x": 2,
+      "wins_3x": 1,
+      "rugs": 0,
+      "sum_peak_mult": 6.11,
+      "sum_buy_usd": 260.0
+    },
+    "koosah": {
+      "handle": "koosah",
+      "total_calls": 3,
+      "wins_2x": 0,
+      "wins_3x": 0,
+      "rugs": 0,
+      "sum_peak_mult": 3.58,
+      "sum_buy_usd": 826.0
+    },
+    "conviction": {
+      "handle": "Conviction",
+      "total_calls": 2,
+      "wins_2x": 1,
+      "wins_3x": 0,
+      "rugs": 1,
+      "sum_peak_mult": 3.14,
+      "sum_buy_usd": 3800.0
+    },
+    "admiralfinest": {
+      "handle": "admiralfinest",
+      "total_calls": 2,
+      "wins_2x": 0,
+      "wins_3x": 0,
+      "rugs": 1,
+      "sum_peak_mult": 2.71,
+      "sum_buy_usd": 329.0
+    },
+    "error": {
+      "handle": "error",
+      "total_calls": 2,
+      "wins_2x": 1,
+      "wins_3x": 0,
+      "rugs": 0,
+      "sum_peak_mult": 4.1,
+      "sum_buy_usd": 309.0
+    },
+    "midcurver": {
+      "handle": "midcurver",
+      "total_calls": 2,
+      "wins_2x": 0,
+      "wins_3x": 0,
+      "rugs": 0,
+      "sum_peak_mult": 2.71,
+      "sum_buy_usd": 9431.0
+    },
+    "kingofgotham": {
+      "handle": "kingofgotham",
+      "total_calls": 1,
+      "wins_2x": 0,
+      "wins_3x": 0,
+      "rugs": 0,
+      "sum_peak_mult": 1.82,
+      "sum_buy_usd": 199.0
+    },
+    "avgjoescrypto": {
+      "handle": "AvgJoesCrypto",
+      "total_calls": 3,
+      "wins_2x": 2,
+      "wins_3x": 1,
+      "rugs": 1,
+      "sum_peak_mult": 11.35,
+      "sum_buy_usd": 1692.0
+    },
+    "unipcs": {
+      "handle": "unipcs",
+      "total_calls": 2,
+      "wins_2x": 1,
+      "wins_3x": 0,
+      "rugs": 0,
+      "sum_peak_mult": 3.07,
+      "sum_buy_usd": 1861.0
+    },
+    "rasmr": {
+      "handle": "rasmr",
+      "total_calls": 3,
+      "wins_2x": 0,
+      "wins_3x": 0,
+      "rugs": 2,
+      "sum_peak_mult": 3.95,
+      "sum_buy_usd": 3490.0
+    },
+    "fmpumpguy": {
+      "handle": "fmpumpguy",
+      "total_calls": 2,
+      "wins_2x": 0,
+      "wins_3x": 0,
+      "rugs": 2,
+      "sum_peak_mult": 2.58,
+      "sum_buy_usd": 236.0
+    },
+    "salem1299534": {
+      "handle": "Salem1299534",
+      "total_calls": 1,
+      "wins_2x": 0,
+      "wins_3x": 0,
+      "rugs": 1,
+      "sum_peak_mult": 1.0,
+      "sum_buy_usd": 119.0
+    },
+    "0xavast": {
+      "handle": "0xAvast",
+      "total_calls": 1,
+      "wins_2x": 0,
+      "wins_3x": 0,
+      "rugs": 1,
+      "sum_peak_mult": 1.0,
+      "sum_buy_usd": 139.0
+    },
+    "cardinalsaint2": {
+      "handle": "CardinalSaint2",
+      "total_calls": 2,
+      "wins_2x": 0,
+      "wins_3x": 0,
+      "rugs": 1,
+      "sum_peak_mult": 2.43,
+      "sum_buy_usd": 1263.0
+    },
+    "kitkatstan": {
+      "handle": "kitkatstan",
+      "total_calls": 1,
+      "wins_2x": 0,
+      "wins_3x": 0,
+      "rugs": 1,
+      "sum_peak_mult": 1.0,
+      "sum_buy_usd": 225.0
+    },
+    "survivor0_0": {
+      "handle": "Survivor0_0",
+      "total_calls": 7,
+      "wins_2x": 2,
+      "wins_3x": 0,
+      "rugs": 0,
+      "sum_peak_mult": 11.12,
+      "sum_buy_usd": 3544.0
+    },
+    "xbox360npc": {
+      "handle": "xbox360npc",
+      "total_calls": 4,
+      "wins_2x": 0,
+      "wins_3x": 0,
+      "rugs": 0,
+      "sum_peak_mult": 4.89,
+      "sum_buy_usd": 1746.0
+    },
+    "prevaile": {
+      "handle": "prevaile",
+      "total_calls": 7,
+      "wins_2x": 3,
+      "wins_3x": 0,
+      "rugs": 0,
+      "sum_peak_mult": 12.27,
+      "sum_buy_usd": 5472.0
+    },
+    "redemptionjizzy": {
+      "handle": "redemptionjizzy",
+      "total_calls": 10,
+      "wins_2x": 1,
+      "wins_3x": 1,
+      "rugs": 1,
+      "sum_peak_mult": 16.27,
+      "sum_buy_usd": 5416.0
+    },
+    "trenches_eth": {
+      "handle": "trenches_eth",
+      "total_calls": 4,
+      "wins_2x": 4,
+      "wins_3x": 1,
+      "rugs": 0,
+      "sum_peak_mult": 9.96,
+      "sum_buy_usd": 4168.0
+    },
+    "trustmebroski": {
+      "handle": "trustmebroski",
+      "total_calls": 7,
+      "wins_2x": 2,
+      "wins_3x": 0,
+      "rugs": 0,
+      "sum_peak_mult": 11.28,
+      "sum_buy_usd": 12680.0
+    },
+    "heat": {
+      "handle": "heat",
+      "total_calls": 1,
+      "wins_2x": 0,
+      "wins_3x": 0,
+      "rugs": 1,
+      "sum_peak_mult": 1.01,
+      "sum_buy_usd": 3900.0
+    },
+    "thedazzlenovak": {
+      "handle": "TheDazzleNovak",
+      "total_calls": 3,
+      "wins_2x": 1,
+      "wins_3x": 1,
+      "rugs": 1,
+      "sum_peak_mult": 8.23,
+      "sum_buy_usd": 20584.0
+    },
+    "nichequantelsa": {
+      "handle": "NicheQuantElsa",
+      "total_calls": 20,
+      "wins_2x": 5,
+      "wins_3x": 3,
+      "rugs": 2,
+      "sum_peak_mult": 42.9,
+      "sum_buy_usd": 4622.0
+    },
+    "notanicecat69": {
+      "handle": "notanicecat69",
+      "total_calls": 3,
+      "wins_2x": 0,
+      "wins_3x": 0,
+      "rugs": 1,
+      "sum_peak_mult": 4.63,
+      "sum_buy_usd": 6297.0
+    },
+    "iruletrenches": {
+      "handle": "iruletrenches",
+      "total_calls": 6,
+      "wins_2x": 2,
+      "wins_3x": 1,
+      "rugs": 0,
+      "sum_peak_mult": 11.68,
+      "sum_buy_usd": 4885.0
+    },
+    "jebbas": {
+      "handle": "Jebbas",
+      "total_calls": 24,
+      "wins_2x": 7,
+      "wins_3x": 6,
+      "rugs": 2,
+      "sum_peak_mult": 67.51,
+      "sum_buy_usd": 4733.0
+    },
+    "macfeurson": {
+      "handle": "macfeurson",
+      "total_calls": 2,
+      "wins_2x": 1,
+      "wins_3x": 1,
+      "rugs": 0,
+      "sum_peak_mult": 4.78,
+      "sum_buy_usd": 1380.0
+    },
+    "bystevenr": {
+      "handle": "bystevenr",
+      "total_calls": 2,
+      "wins_2x": 0,
+      "wins_3x": 0,
+      "rugs": 0,
+      "sum_peak_mult": 2.49,
+      "sum_buy_usd": 3700.0
+    },
+    "remusofmars": {
+      "handle": "remusofmars",
+      "total_calls": 7,
+      "wins_2x": 3,
+      "wins_3x": 1,
+      "rugs": 1,
+      "sum_peak_mult": 12.83,
+      "sum_buy_usd": 3484.0
+    },
+    "adamhodl": {
+      "handle": "AdamHODL",
+      "total_calls": 5,
+      "wins_2x": 1,
+      "wins_3x": 1,
+      "rugs": 0,
+      "sum_peak_mult": 39.91,
+      "sum_buy_usd": 7050.0
+    },
+    "facap": {
+      "handle": "facap",
+      "total_calls": 2,
+      "wins_2x": 0,
+      "wins_3x": 0,
+      "rugs": 0,
+      "sum_peak_mult": 3.08,
+      "sum_buy_usd": 3800.0
+    },
+    "tontheneko": {
+      "handle": "tontheneko",
+      "total_calls": 4,
+      "wins_2x": 0,
+      "wins_3x": 0,
+      "rugs": 0,
+      "sum_peak_mult": 4.7,
+      "sum_buy_usd": 2182.0
+    },
+    "cellar1544720": {
+      "handle": "Cellar1544720",
+      "total_calls": 3,
+      "wins_2x": 0,
+      "wins_3x": 0,
+      "rugs": 1,
+      "sum_peak_mult": 4.16,
+      "sum_buy_usd": 20277.0
+    },
+    "artofconviction": {
+      "handle": "ArtofConviction",
+      "total_calls": 2,
+      "wins_2x": 1,
+      "wins_3x": 0,
+      "rugs": 0,
+      "sum_peak_mult": 4.09,
+      "sum_buy_usd": 2175.0
+    },
+    "devwyd": {
+      "handle": "devwyd",
+      "total_calls": 2,
+      "wins_2x": 0,
+      "wins_3x": 0,
+      "rugs": 0,
+      "sum_peak_mult": 3.4,
+      "sum_buy_usd": 8500.0
+    },
+    "bogocoin": {
+      "handle": "bogocoin",
+      "total_calls": 11,
+      "wins_2x": 1,
+      "wins_3x": 1,
+      "rugs": 0,
+      "sum_peak_mult": 20.83,
+      "sum_buy_usd": 2416.0
+    },
+    "peezystartedwit10kwhynotu": {
+      "handle": "peezystartedwit10kwhynotu",
+      "total_calls": 7,
+      "wins_2x": 0,
+      "wins_3x": 0,
+      "rugs": 1,
+      "sum_peak_mult": 9.49,
+      "sum_buy_usd": 6333.0
+    },
+    "yutaaaa": {
+      "handle": "yutaaaa",
+      "total_calls": 1,
+      "wins_2x": 0,
+      "wins_3x": 0,
+      "rugs": 0,
+      "sum_peak_mult": 1.0,
+      "sum_buy_usd": 108.0
+    },
+    "lateniteonchain": {
+      "handle": "lateniteonchain",
+      "total_calls": 3,
+      "wins_2x": 0,
+      "wins_3x": 0,
+      "rugs": 1,
+      "sum_peak_mult": 3.96,
+      "sum_buy_usd": 5261.0
+    },
+    "basedshillbh": {
+      "handle": "BasedShillBH",
+      "total_calls": 6,
+      "wins_2x": 1,
+      "wins_3x": 0,
+      "rugs": 0,
+      "sum_peak_mult": 9.57,
+      "sum_buy_usd": 7625.0
+    },
+    "orangie": {
+      "handle": "orangie",
+      "total_calls": 1,
+      "wins_2x": 0,
+      "wins_3x": 0,
+      "rugs": 0,
+      "sum_peak_mult": 1.0,
+      "sum_buy_usd": 1200.0
+    },
+    "diddyoil": {
+      "handle": "diddyoil",
+      "total_calls": 7,
+      "wins_2x": 0,
+      "wins_3x": 0,
+      "rugs": 0,
+      "sum_peak_mult": 9.13,
+      "sum_buy_usd": 4525.0
+    },
+    "realred": {
+      "handle": "realred",
+      "total_calls": 8,
+      "wins_2x": 3,
+      "wins_3x": 2,
+      "rugs": 2,
+      "sum_peak_mult": 19.62,
+      "sum_buy_usd": 1906.0
+    },
+    "technologically": {
+      "handle": "technologically",
+      "total_calls": 4,
+      "wins_2x": 1,
+      "wins_3x": 1,
+      "rugs": 0,
+      "sum_peak_mult": 9.75,
+      "sum_buy_usd": 1349.0
+    },
+    "0xamiigo": {
+      "handle": "0xAMIIGO",
+      "total_calls": 2,
+      "wins_2x": 1,
+      "wins_3x": 0,
+      "rugs": 0,
+      "sum_peak_mult": 3.69,
+      "sum_buy_usd": 780.0
+    },
+    "bigslime": {
+      "handle": "bigslime",
+      "total_calls": 5,
+      "wins_2x": 2,
+      "wins_3x": 0,
+      "rugs": 0,
+      "sum_peak_mult": 8.92,
+      "sum_buy_usd": 3583.0
+    },
+    "dylansdegens": {
+      "handle": "dylansdegens",
+      "total_calls": 4,
+      "wins_2x": 1,
+      "wins_3x": 1,
+      "rugs": 2,
+      "sum_peak_mult": 10.77,
+      "sum_buy_usd": 6102.0
+    },
+    "bigwarzeth": {
+      "handle": "bigwarzeth",
+      "total_calls": 1,
+      "wins_2x": 0,
+      "wins_3x": 0,
+      "rugs": 0,
+      "sum_peak_mult": 1.04,
+      "sum_buy_usd": 217.0
+    },
+    "cryptojuggler3": {
+      "handle": "cryptojuggler3",
+      "total_calls": 1,
+      "wins_2x": 0,
+      "wins_3x": 0,
+      "rugs": 0,
+      "sum_peak_mult": 1.87,
+      "sum_buy_usd": 407.0
+    },
+    "visi235": {
+      "handle": "Visi235",
+      "total_calls": 1,
+      "wins_2x": 0,
+      "wins_3x": 0,
+      "rugs": 0,
+      "sum_peak_mult": 1.07,
+      "sum_buy_usd": 486.0
+    },
+    "pote_korea": {
+      "handle": "Pote_korea",
+      "total_calls": 1,
+      "wins_2x": 1,
+      "wins_3x": 1,
+      "rugs": 0,
+      "sum_peak_mult": 7.38,
+      "sum_buy_usd": 151.0
+    },
+    "kyle": {
+      "handle": "kyle",
+      "total_calls": 1,
+      "wins_2x": 1,
+      "wins_3x": 1,
+      "rugs": 0,
+      "sum_peak_mult": 8.12,
+      "sum_buy_usd": 1900.0
+    },
+    "econoar": {
+      "handle": "econoar",
+      "total_calls": 1,
+      "wins_2x": 1,
+      "wins_3x": 1,
+      "rugs": 0,
+      "sum_peak_mult": 8.12,
+      "sum_buy_usd": 124.0
+    },
+    "ekonomeest": {
+      "handle": "Ekonomeest",
+      "total_calls": 1,
+      "wins_2x": 1,
+      "wins_3x": 1,
+      "rugs": 0,
+      "sum_peak_mult": 5.17,
+      "sum_buy_usd": 165.0
+    },
+    "lorddror123": {
+      "handle": "lorddror123",
+      "total_calls": 1,
+      "wins_2x": 1,
+      "wins_3x": 1,
+      "rugs": 0,
+      "sum_peak_mult": 3.38,
+      "sum_buy_usd": 1100.0
+    },
+    "tikopumps": {
+      "handle": "tikopumps",
+      "total_calls": 1,
+      "wins_2x": 1,
+      "wins_3x": 1,
+      "rugs": 0,
+      "sum_peak_mult": 3.38,
+      "sum_buy_usd": 1200.0
+    },
+    "colintrades1": {
+      "handle": "colintrades1",
+      "total_calls": 1,
+      "wins_2x": 1,
+      "wins_3x": 1,
+      "rugs": 0,
+      "sum_peak_mult": 3.79,
+      "sum_buy_usd": 162.0
+    },
+    "brrrgrrrz": {
+      "handle": "brrrgrrrz",
+      "total_calls": 2,
+      "wins_2x": 2,
+      "wins_3x": 0,
+      "rugs": 0,
+      "sum_peak_mult": 5.33,
+      "sum_buy_usd": 2977.0
+    },
+    "runningclam": {
+      "handle": "RunningClam",
+      "total_calls": 2,
+      "wins_2x": 2,
+      "wins_3x": 0,
+      "rugs": 0,
+      "sum_peak_mult": 4.19,
+      "sum_buy_usd": 3472.0
+    },
+    "fancygrandskink": {
+      "handle": "FancyGrandSkink",
+      "total_calls": 1,
+      "wins_2x": 1,
+      "wins_3x": 0,
+      "rugs": 0,
+      "sum_peak_mult": 2.14,
+      "sum_buy_usd": 912.0
+    },
+    "pangboy": {
+      "handle": "pangboy",
+      "total_calls": 2,
+      "wins_2x": 0,
+      "wins_3x": 0,
+      "rugs": 0,
+      "sum_peak_mult": 2.84,
+      "sum_buy_usd": 12000.0
+    },
+    "alpinestar17": {
+      "handle": "alpinestar17",
+      "total_calls": 2,
+      "wins_2x": 1,
+      "wins_3x": 0,
+      "rugs": 1,
+      "sum_peak_mult": 3.39,
+      "sum_buy_usd": 216.0
+    },
+    "pianches": {
+      "handle": "pianches",
+      "total_calls": 1,
+      "wins_2x": 1,
+      "wins_3x": 0,
+      "rugs": 0,
+      "sum_peak_mult": 2.39,
+      "sum_buy_usd": 124.0
+    },
+    "smol_intern": {
+      "handle": "smol_intern",
+      "total_calls": 1,
+      "wins_2x": 1,
+      "wins_3x": 0,
+      "rugs": 0,
+      "sum_peak_mult": 2.3,
+      "sum_buy_usd": 124.0
+    },
+    "yeon__": {
+      "handle": "yeon__",
+      "total_calls": 1,
+      "wins_2x": 1,
+      "wins_3x": 0,
+      "rugs": 0,
+      "sum_peak_mult": 2.0,
+      "sum_buy_usd": 158.0
+    },
+    "397397": {
+      "handle": "397397",
+      "total_calls": 1,
+      "wins_2x": 1,
+      "wins_3x": 0,
+      "rugs": 0,
+      "sum_peak_mult": 2.0,
+      "sum_buy_usd": 130.0
+    },
+    "theveeman": {
+      "handle": "theveeman",
+      "total_calls": 3,
+      "wins_2x": 0,
+      "wins_3x": 0,
+      "rugs": 1,
+      "sum_peak_mult": 3.97,
+      "sum_buy_usd": 2994.0
+    },
+    "thegaschad": {
+      "handle": "TheGasChad",
+      "total_calls": 1,
+      "wins_2x": 0,
+      "wins_3x": 0,
+      "rugs": 0,
+      "sum_peak_mult": 1.77,
+      "sum_buy_usd": 117.0
+    },
+    "northpraetor": {
+      "handle": "NorthPraetor",
+      "total_calls": 1,
+      "wins_2x": 0,
+      "wins_3x": 0,
+      "rugs": 0,
+      "sum_peak_mult": 1.61,
+      "sum_buy_usd": 143.0
+    },
+    "bluntz_capital": {
+      "handle": "bluntz_capital",
+      "total_calls": 1,
+      "wins_2x": 0,
+      "wins_3x": 0,
+      "rugs": 0,
+      "sum_peak_mult": 1.61,
+      "sum_buy_usd": 124.0
+    },
+    "figaro": {
+      "handle": "figaro",
+      "total_calls": 1,
+      "wins_2x": 0,
+      "wins_3x": 0,
+      "rugs": 0,
+      "sum_peak_mult": 1.61,
+      "sum_buy_usd": 152.0
+    },
+    "coingurruu": {
+      "handle": "CoinGurruu",
+      "total_calls": 1,
+      "wins_2x": 0,
+      "wins_3x": 0,
+      "rugs": 0,
+      "sum_peak_mult": 1.61,
+      "sum_buy_usd": 146.0
+    },
+    "ether_monk": {
+      "handle": "ether_monk",
+      "total_calls": 4,
+      "wins_2x": 2,
+      "wins_3x": 0,
+      "rugs": 1,
+      "sum_peak_mult": 6.67,
+      "sum_buy_usd": 3859.0
+    },
+    "plebtoshi_xbt": {
+      "handle": "Plebtoshi_XBT",
+      "total_calls": 1,
+      "wins_2x": 0,
+      "wins_3x": 0,
+      "rugs": 0,
+      "sum_peak_mult": 1.37,
+      "sum_buy_usd": 715.0
+    },
+    "ericcryptoman": {
+      "handle": "EricCryptoman",
+      "total_calls": 1,
+      "wins_2x": 0,
+      "wins_3x": 0,
+      "rugs": 1,
+      "sum_peak_mult": 1.12,
+      "sum_buy_usd": 126.0
+    },
+    "quanterty": {
+      "handle": "Quanterty",
+      "total_calls": 1,
+      "wins_2x": 0,
+      "wins_3x": 0,
+      "rugs": 1,
+      "sum_peak_mult": 1.12,
+      "sum_buy_usd": 139.0
+    },
+    "paidinfullintel": {
+      "handle": "paidinfullintel",
+      "total_calls": 3,
+      "wins_2x": 0,
+      "wins_3x": 0,
+      "rugs": 1,
+      "sum_peak_mult": 3.0,
+      "sum_buy_usd": 1613.0
+    },
+    "bitmantw": {
+      "handle": "BitmanTW",
+      "total_calls": 17,
+      "wins_2x": 4,
+      "wins_3x": 1,
+      "rugs": 0,
+      "sum_peak_mult": 28.74,
+      "sum_buy_usd": 4673.0
+    },
+    "picadura": {
+      "handle": "picadura",
+      "total_calls": 2,
+      "wins_2x": 1,
+      "wins_3x": 0,
+      "rugs": 0,
+      "sum_peak_mult": 3.83,
+      "sum_buy_usd": 227.0
+    },
+    "rowdy": {
+      "handle": "Rowdy",
+      "total_calls": 1,
+      "wins_2x": 0,
+      "wins_3x": 0,
+      "rugs": 0,
+      "sum_peak_mult": 1.53,
+      "sum_buy_usd": 902.0
+    },
+    "supereasyboar": {
+      "handle": "SuperEasyBoar",
+      "total_calls": 1,
+      "wins_2x": 0,
+      "wins_3x": 0,
+      "rugs": 0,
+      "sum_peak_mult": 1.0,
+      "sum_buy_usd": 558.0
+    },
+    "ohmyjack": {
+      "handle": "OhMyJack",
+      "total_calls": 4,
+      "wins_2x": 0,
+      "wins_3x": 0,
+      "rugs": 0,
+      "sum_peak_mult": 5.11,
+      "sum_buy_usd": 2081.0
+    },
+    "legitloller": {
+      "handle": "LegitLoller",
+      "total_calls": 1,
+      "wins_2x": 0,
+      "wins_3x": 0,
+      "rugs": 0,
+      "sum_peak_mult": 1.41,
+      "sum_buy_usd": 980.0
+    },
+    "wileecoyote": {
+      "handle": "wileEcoyote",
+      "total_calls": 2,
+      "wins_2x": 0,
+      "wins_3x": 0,
+      "rugs": 1,
+      "sum_peak_mult": 2.8,
+      "sum_buy_usd": 4949.0
+    },
+    "cryptobud": {
+      "handle": "Cryptobud",
+      "total_calls": 1,
+      "wins_2x": 0,
+      "wins_3x": 0,
+      "rugs": 0,
+      "sum_peak_mult": 1.29,
+      "sum_buy_usd": 973.0
+    },
+    "dreamloaderxo": {
+      "handle": "dreamloaderxo",
+      "total_calls": 1,
+      "wins_2x": 0,
+      "wins_3x": 0,
+      "rugs": 0,
+      "sum_peak_mult": 1.03,
+      "sum_buy_usd": 411.0
+    },
+    "mdtrad3s": {
+      "handle": "MDTrad3s",
+      "total_calls": 1,
+      "wins_2x": 0,
+      "wins_3x": 0,
+      "rugs": 0,
+      "sum_peak_mult": 1.96,
+      "sum_buy_usd": 379.0
+    },
+    "xbrazilzz": {
+      "handle": "xbrazilzz",
+      "total_calls": 9,
+      "wins_2x": 1,
+      "wins_3x": 1,
+      "rugs": 0,
+      "sum_peak_mult": 13.41,
+      "sum_buy_usd": 5018.0
+    },
+    "rustyr": {
+      "handle": "RustyR",
+      "total_calls": 2,
+      "wins_2x": 1,
+      "wins_3x": 0,
+      "rugs": 0,
+      "sum_peak_mult": 3.11,
+      "sum_buy_usd": 1070.0
+    },
+    "saddamhodlssein": {
+      "handle": "SaddamHodlssein",
+      "total_calls": 6,
+      "wins_2x": 3,
+      "wins_3x": 1,
+      "rugs": 0,
+      "sum_peak_mult": 11.56,
+      "sum_buy_usd": 6482.0
+    },
+    "nadomac": {
+      "handle": "nadomac",
+      "total_calls": 1,
+      "wins_2x": 0,
+      "wins_3x": 0,
+      "rugs": 0,
+      "sum_peak_mult": 1.0,
+      "sum_buy_usd": 317.0
+    },
+    "bullrun_gravano": {
+      "handle": "Bullrun_Gravano",
+      "total_calls": 1,
+      "wins_2x": 1,
+      "wins_3x": 0,
+      "rugs": 0,
+      "sum_peak_mult": 2.24,
+      "sum_buy_usd": 919.0
+    },
+    "vascodicaprio": {
+      "handle": "vascodicaprio",
+      "total_calls": 5,
+      "wins_2x": 0,
+      "wins_3x": 0,
+      "rugs": 1,
+      "sum_peak_mult": 6.13,
+      "sum_buy_usd": 1971.0
+    },
+    "0xht": {
+      "handle": "0xHT",
+      "total_calls": 2,
+      "wins_2x": 0,
+      "wins_3x": 0,
+      "rugs": 0,
+      "sum_peak_mult": 2.51,
+      "sum_buy_usd": 471.0
+    },
+    "nap0liano": {
+      "handle": "naP0Liano",
+      "total_calls": 1,
+      "wins_2x": 1,
+      "wins_3x": 0,
+      "rugs": 0,
+      "sum_peak_mult": 2.03,
+      "sum_buy_usd": 97.0
+    },
+    "zcjq": {
+      "handle": "Zcjq",
+      "total_calls": 4,
+      "wins_2x": 2,
+      "wins_3x": 2,
+      "rugs": 1,
+      "sum_peak_mult": 12.08,
+      "sum_buy_usd": 6187.0
+    },
+    "0xnorya": {
+      "handle": "0xNorya",
+      "total_calls": 1,
+      "wins_2x": 0,
+      "wins_3x": 0,
+      "rugs": 0,
+      "sum_peak_mult": 1.33,
+      "sum_buy_usd": 2800.0
+    },
+    "edwardyyy": {
+      "handle": "Edwardyyy",
+      "total_calls": 1,
+      "wins_2x": 0,
+      "wins_3x": 0,
+      "rugs": 1,
+      "sum_peak_mult": 1.49,
+      "sum_buy_usd": 933.0
+    },
+    "cryptotalkman": {
+      "handle": "CryptoTalkMan",
+      "total_calls": 1,
+      "wins_2x": 0,
+      "wins_3x": 0,
+      "rugs": 0,
+      "sum_peak_mult": 1.21,
+      "sum_buy_usd": 667.0
+    },
+    "toshisandy": {
+      "handle": "toshisandy",
+      "total_calls": 4,
+      "wins_2x": 2,
+      "wins_3x": 0,
+      "rugs": 0,
+      "sum_peak_mult": 7.07,
+      "sum_buy_usd": 1407.0
+    },
+    "clark10x": {
+      "handle": "Clark10x",
+      "total_calls": 1,
+      "wins_2x": 0,
+      "wins_3x": 0,
+      "rugs": 0,
+      "sum_peak_mult": 1.76,
+      "sum_buy_usd": 7300.0
+    },
+    "zeri_term": {
+      "handle": "zeri_term",
+      "total_calls": 1,
+      "wins_2x": 0,
+      "wins_3x": 0,
+      "rugs": 0,
+      "sum_peak_mult": 1.69,
+      "sum_buy_usd": 4900.0
+    },
+    "monke365": {
+      "handle": "monke365",
+      "total_calls": 1,
+      "wins_2x": 0,
+      "wins_3x": 0,
+      "rugs": 0,
+      "sum_peak_mult": 1.7,
+      "sum_buy_usd": 9600.0
+    },
+    "kwa_": {
+      "handle": "KWA_",
+      "total_calls": 1,
+      "wins_2x": 1,
+      "wins_3x": 0,
+      "rugs": 0,
+      "sum_peak_mult": 2.13,
+      "sum_buy_usd": 1100.0
+    },
+    "omakaseonly": {
+      "handle": "OmakaseOnly",
+      "total_calls": 1,
+      "wins_2x": 0,
+      "wins_3x": 0,
+      "rugs": 1,
+      "sum_peak_mult": 1.35,
+      "sum_buy_usd": 151.0
+    },
+    "0xdetweiler": {
+      "handle": "0xdetweiler",
+      "total_calls": 2,
+      "wins_2x": 0,
+      "wins_3x": 0,
+      "rugs": 1,
+      "sum_peak_mult": 2.78,
+      "sum_buy_usd": 2797.0
+    },
+    "dumbcrayoneater": {
+      "handle": "DumbCrayonEater",
+      "total_calls": 1,
+      "wins_2x": 0,
+      "wins_3x": 0,
+      "rugs": 1,
+      "sum_peak_mult": 1.0,
+      "sum_buy_usd": 94.0
+    },
+    "the__solstice": {
+      "handle": "The__Solstice",
+      "total_calls": 1,
+      "wins_2x": 0,
+      "wins_3x": 0,
+      "rugs": 0,
+      "sum_peak_mult": 1.5,
+      "sum_buy_usd": 218.0
+    },
+    "fartmansacks": {
+      "handle": "FartmanSacks",
+      "total_calls": 1,
+      "wins_2x": 0,
+      "wins_3x": 0,
+      "rugs": 0,
+      "sum_peak_mult": 1.5,
+      "sum_buy_usd": 133.0
+    },
+    "carlwheezor": {
+      "handle": "carlwheezor",
+      "total_calls": 1,
+      "wins_2x": 0,
+      "wins_3x": 0,
+      "rugs": 1,
+      "sum_peak_mult": 1.01,
+      "sum_buy_usd": 108.0
+    },
+    "change": {
+      "handle": "change",
+      "total_calls": 1,
+      "wins_2x": 0,
+      "wins_3x": 0,
+      "rugs": 0,
+      "sum_peak_mult": 1.57,
+      "sum_buy_usd": 973.0
+    },
+    "g0at55": {
+      "handle": "g0at55",
+      "total_calls": 1,
+      "wins_2x": 0,
+      "wins_3x": 0,
+      "rugs": 0,
+      "sum_peak_mult": 1.27,
+      "sum_buy_usd": 500.0
+    },
+    "jotagezin": {
+      "handle": "jotagezin",
+      "total_calls": 1,
+      "wins_2x": 1,
+      "wins_3x": 1,
+      "rugs": 0,
+      "sum_peak_mult": 3.64,
+      "sum_buy_usd": 685.0
+    }
+  },
+  "active_trades": {},
+  "updated_at": 1796371813
+}

@@ -28,6 +28,7 @@ from fomo_tracker import (
     explorer_address_url,
     explorer_tx_url,
 )
+from trader_stats import TraderStatsEngine
 
 # Подключаем встроенный ончейн-скилл launch-check (Gkisokay/crypto-skills)
 LAUNCH_CHECK_DIR = Path(__file__).resolve().parent / "launch_check_pkg"
@@ -47,6 +48,7 @@ _LAUNCH_CHECK_SEMAPHORE = asyncio.Semaphore(2)
 _LAUNCH_CHECK_CACHE: dict[str, tuple[float, str]] = {}
 _LAUNCH_CHECK_IN_FLIGHT: dict[str, asyncio.Task[Any]] = {}
 _FOMO_DIR: FomoDirectory | None = None
+_TRADER_STATS: TraderStatsEngine | None = None
 
 # Настройка логирования
 logging.basicConfig(
@@ -1157,11 +1159,22 @@ async def process_fomo_radar_buys(
         buyers_map = fomo_radar.token_buyers.setdefault(t_key, {})
         buyers_map[handle] = buyers_map.get(handle, 0.0) + buy_usd
 
+        # Всегда фиксируем вход в движок авто-винрейтов (даже для приглушённых трейдеров!)
+        mcap_val = float(best_pair.get("marketCap") or best_pair.get("fdv") or 0.0)
+        sym_raw = str((best_pair.get("baseToken") or {}).get("symbol") or "TOKEN")
+        if _TRADER_STATS is not None and mcap_val > 0:
+            _TRADER_STATS.record_entry("elysium", token_address, sym_raw, handle, mcap_val, buy_usd)
+
         combo_count = len(buyers_map)
         sent_milestones = fomo_radar.alerted_milestones.setdefault(t_key, set())
-        h_low = handle.lower()
-        is_vip = h_low in VIP_FOMO_TRADERS
-        is_muted_solo = h_low in MUTED_SOLO_TRADERS
+        if _TRADER_STATS is not None:
+            tier = _TRADER_STATS.get_tier(handle, VIP_FOMO_TRADERS, MUTED_SOLO_TRADERS)
+            is_vip = tier == "vip"
+            is_muted_solo = tier == "muted"
+        else:
+            h_low = handle.lower()
+            is_vip = h_low in VIP_FOMO_TRADERS
+            is_muted_solo = h_low in MUTED_SOLO_TRADERS
 
         # Анти-спам отсечки:
         # - VIP-снайперы (доказанный винрейт 30–50%): одиночный вход от $150+ с меткой ⭐️
@@ -1211,9 +1224,15 @@ async def process_fomo_radar_buys(
 
         fomo_prof_url = f"https://fomo.family/profile/{html.escape(handle, quote=True)}"
         vip_tag = " ⭐️" if is_vip else ""
+        wr_badge = _TRADER_STATS.format_badge(handle) if _TRADER_STATS is not None else ""
+        meta_parts = [f"{followers} sub"]
+        if wr_badge:
+            meta_parts.append(wr_badge)
+        elif pnl_badge:
+            meta_parts.append(pnl_badge.lstrip(" •"))
         lines = [
             header,
-            f'👤 <a href="{fomo_prof_url}"><b>@{html.escape(handle)}</b></a>{vip_tag} ({followers} sub{pnl_badge}) купил на <b>{format_usd(buy_usd)}</b>',
+            f'👤 <a href="{fomo_prof_url}"><b>@{html.escape(handle)}</b></a>{vip_tag} ({" • ".join(meta_parts)}) купил на <b>{format_usd(buy_usd)}</b>',
         ]
         if has_v4_lp_trap:
             lines.append(
@@ -1320,6 +1339,12 @@ async def poll_once(
             await process_fomo_radar_buys(client, cfg, fomo_radar, stats)
         except Exception as exc:
             logger.warning("Ошибка в цикле FOMO-радара: %s", exc)
+
+    if _TRADER_STATS is not None:
+        try:
+            await _TRADER_STATS.evaluate_active_trades(client)
+        except Exception as exc:
+            logger.debug("Ошибка авто-оценки винрейтов: %s", exc)
 
     profiles = await request_json_safe(client, "GET", DEX_PROFILES_URL, timeout=10.0)
     if not isinstance(profiles, list):
@@ -1466,6 +1491,8 @@ async def telegram_commands_loop(
         json_body={
             "commands": [
                 {"command": "status", "description": "Статус бота, аптайм и база FOMO"},
+                {"command": "top", "description": "Топ-10 FOMO-снайперов по реальному винрейту"},
+                {"command": "stats", "description": "Статистика конкретного чела (/stats realred)"},
                 {"command": "check", "description": "Ончейн launch-check любого контракта (/check 0x...)"},
                 {"command": "addfomo", "description": "Добавить чела с FOMO (/addfomo realred)"},
                 {"command": "fomo", "description": "Радар FOMO-кошельков (/fomo on или /fomo off)"},
@@ -1533,6 +1560,69 @@ async def telegram_commands_loop(
                         f"• Отправлено алертов: {stats.alerts_sent} (всего в базе: {len(store._sent)})"
                     )
                     await send_telegram_message(client, cfg, reply, chat_id=chat_id)
+
+                elif cmd == "/top":
+                    if _TRADER_STATS is None:
+                        await send_telegram_message(client, cfg, "⚠️ Движок статистики не инициализирован.", chat_id=chat_id)
+                    else:
+                        top_snipers, auto_muted = _TRADER_STATS.get_leaderboard(min_calls=5)
+                        out_lines = [
+                            f"🏆 <b>Топ FOMO-снайперов по реальному винрейту (2x+):</b>",
+                            f"<i>В базе: {len(_TRADER_STATS.traders)} трейдеров | На 6ч-трекинге сейчас: {len(_TRADER_STATS.active_trades)} монет</i>",
+                            "",
+                        ]
+                        for i, t in enumerate(top_snipers, 1):
+                            vip_m = "⭐️" if t["wr2"] >= 0.30 else ""
+                            out_lines.append(
+                                f'{i}. <a href="https://fomo.family/profile/{html.escape(t["handle"], quote=True)}"><b>@{html.escape(t["handle"])}</b></a>{vip_m} — '
+                                f'<b>WR {t["wr2"]*100:.0f}%</b> ({t["w2"]}/{t["n"]}) • 3x: {t["w3"]} • avg {t["avg_mult"]:.1f}x • чек {format_usd(t["avg_usd"])}'
+                            )
+                        if auto_muted:
+                            out_lines.extend(["", "🔇 <b>Авто-мут (много шума / низкий WR):</b>"])
+                            for t in auto_muted:
+                                out_lines.append(
+                                    f'• @{html.escape(t["handle"])} — WR {t["wr2"]*100:.0f}% ({t["w2"]}/{t["n"]}) • чек {format_usd(t["avg_usd"])}'
+                                )
+                        await send_telegram_message(client, cfg, "\n".join(out_lines), chat_id=chat_id)
+
+                elif cmd == "/stats":
+                    if not arg or _TRADER_STATS is None:
+                        await send_telegram_message(
+                            client,
+                            cfg,
+                            "📊 Укажи ник трейдера: <code>/stats realred</code>",
+                            chat_id=chat_id,
+                        )
+                    else:
+                        rec = _TRADER_STATS.get_stats(arg)
+                        if not rec:
+                            await send_telegram_message(
+                                client,
+                                cfg,
+                                f"По трейдеру <code>@{html.escape(arg.lstrip('@'))}</code> пока нет завершённых сделок в статистике.",
+                                chat_id=chat_id,
+                            )
+                        else:
+                            n = int(rec["total_calls"])
+                            w2 = int(rec["wins_2x"])
+                            w3 = int(rec["wins_3x"])
+                            rugs = int(rec.get("rugs") or 0)
+                            avg_m = float(rec["sum_peak_mult"]) / n if n else 0.0
+                            avg_u = float(rec["sum_buy_usd"]) / n if n else 0.0
+                            tier = _TRADER_STATS.get_tier(rec["handle"], VIP_FOMO_TRADERS, MUTED_SOLO_TRADERS)
+                            tier_label = {"vip": "⭐️ VIP-СНАЙПЕР", "muted": "🔇 АВТО-МУТ (только КОМБО)", "normal": "🐋 ОБЫЧНЫЙ"}.get(tier, tier)
+                            await send_telegram_message(
+                                client,
+                                cfg,
+                                f'📊 <b>Статистика <a href="https://fomo.family/profile/{html.escape(rec["handle"], quote=True)}">@{html.escape(rec["handle"])}</a></b>\n'
+                                f"• Статус в боте: <b>{tier_label}</b>\n"
+                                f"• Сделок учтено: <b>{n}</b>\n"
+                                f"• Винрейт 2x+: <b>{w2/n*100:.0f}%</b> ({w2}/{n})\n"
+                                f"• Дали 3x+: <b>{w3}</b> ({w3/n*100:.0f}%)\n"
+                                f"• Средний пик: <b>{avg_m:.1f}x</b> | Средний чек: <b>{format_usd(avg_u)}</b>\n"
+                                f"• Рагов (Liq &lt;$500): <b>{rugs}</b>",
+                                chat_id=chat_id,
+                            )
 
                 elif cmd == "/addfomo":
                     if not arg or _FOMO_DIR is None:
@@ -1666,6 +1756,8 @@ async def telegram_commands_loop(
                     help_text = (
                         "📱 <b>Управление ботом с телефона:</b>\n\n"
                         "/status — проверить, жив ли бот, аптайм и статистику\n"
+                        "/top — топ-10 FOMO-снайперов по реальному винрейту и список авто-мута\n"
+                        "/stats &lt;ник&gt; — подробная статистика трейдера (<code>/stats realred</code>)\n"
                         "/check &lt;CA&gt; — пробить любой токен через ончейн <b>launch-check</b> + кто из FOMO внутри\n"
                         "/addfomo &lt;ник/URL&gt; — добавить трейдера с fomo.family под прицел\n"
                         "/fomo — статус FOMO-радара (или <code>/fomo on</code> / <code>/fomo off</code>)\n"
@@ -1718,7 +1810,7 @@ async def start_health_server(port: int, stats: BotRuntimeStats) -> asyncio.Abst
 
 
 async def main() -> None:
-    global _FOMO_DIR
+    global _FOMO_DIR, _TRADER_STATS
     try:
         cfg = Config.from_env()
         cfg.validate()
@@ -1730,6 +1822,7 @@ async def main() -> None:
     stats = BotRuntimeStats()
     session_checked_cache: dict[str, float] = {}
     _FOMO_DIR = FomoDirectory(cfg.fomo_kols_file)
+    _TRADER_STATS = TraderStatsEngine(cfg.trader_stats_file)
     fomo_radar = ElysiumFomoRadar(_FOMO_DIR, min_buy_usd=cfg.min_fomo_buy_usd)
 
     stop_event = asyncio.Event()

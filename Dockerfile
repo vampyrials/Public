@@ -5,7 +5,7 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY config.py main.py fomo_tracker.py fomo_kols.json ./
+COPY config.py main.py fomo_tracker.py trader_stats.py fomo_kols.json trader_stats.json ./
 COPY launch_check_pkg ./launch_check_pkg
 
 ENV PYTHONUNBUFFERED=1

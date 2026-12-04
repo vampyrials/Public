@@ -1,0 +1,306 @@
+from __future__ import annotations
+
+import json
+import logging
+import time
+from pathlib import Path
+from typing import Any
+
+import httpx
+
+logger = logging.getLogger("dexscreener-bot")
+
+DEX_TOKENS_BATCH_URL = "https://api.dexscreener.com/latest/dex/tokens/{addresses}"
+FINALIZE_AFTER_SECONDS = 6 * 3600.0  # 6 часов отслеживаем пик, затем фиксируем результат в рейтинг
+EVAL_INTERVAL_SECONDS = 300.0        # Раз в 5 минут обновляем пики активных сделок
+
+
+class TraderStatsEngine:
+    """
+    Самообучающийся движок авто-винрейтов FOMO-трейдеров:
+    - записывает каждую покупку FOMO-кошелька (entry_mcap, buy_usd);
+    - каждые 5 минут обновляет пик капы по самому ликвидному пулу на DexScreener;
+    - через 6 часов (или при раге ликвидности) фиксирует итог в статистику трейдера;
+    - динамически присваивает статус ⭐️ VIP (WR >= 30%) или 🔇 MUTE (WR <= 18% на 12+ сделках).
+    """
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self.traders: dict[str, dict[str, Any]] = {}
+        self.active_trades: dict[str, dict[str, Any]] = {}
+        self._last_eval_monotonic: float = 0.0
+        self.load()
+
+    def load(self) -> None:
+        if not self.path.exists():
+            return
+        try:
+            raw = json.loads(self.path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                self.traders = raw.get("traders") or {}
+                self.active_trades = raw.get("active_trades") or {}
+                logger.info(
+                    "Загружена статистика винрейтов: %d трейдеров, %d активных токенов на трекинге",
+                    len(self.traders),
+                    len(self.active_trades),
+                )
+        except Exception as exc:
+            logger.warning("Не удалось прочитать %s: %s", self.path, exc)
+
+    def save(self) -> None:
+        try:
+            tmp = self.path.with_suffix(".tmp")
+            payload = {
+                "traders": self.traders,
+                "active_trades": self.active_trades,
+                "updated_at": int(time.time()),
+            }
+            tmp.write_text(
+                json.dumps(payload, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+            tmp.replace(self.path)
+        except Exception as exc:
+            logger.error("Ошибка сохранения %s: %s", self.path, exc)
+
+    def record_entry(
+        self,
+        chain_id: str,
+        token_address: str,
+        symbol: str,
+        handle: str,
+        entry_mcap: float,
+        buy_usd: float,
+    ) -> None:
+        """Записывает вход FOMO-трейдера для последующего автоматического расчёта винрейта."""
+        if entry_mcap <= 0 or not handle:
+            return
+        t_key = f"{chain_id.lower()}:{token_address.lower()}"
+        h_key = handle.lower()
+        now_ts = time.time()
+
+        trade = self.active_trades.setdefault(
+            t_key,
+            {
+                "chain_id": chain_id.lower(),
+                "token_address": token_address.lower(),
+                "symbol": symbol,
+                "peak_mcap": entry_mcap,
+                "last_mcap": entry_mcap,
+                "last_liq": 0.0,
+                "last_checked_ts": now_ts,
+                "entries": {},
+            },
+        )
+        trade["peak_mcap"] = max(float(trade.get("peak_mcap") or 0.0), entry_mcap)
+
+        # Фиксируем только первый вход этого трейдера в этот токен в рамках окна
+        if h_key not in trade["entries"]:
+            trade["entries"][h_key] = {
+                "handle": handle,
+                "entry_mcap": entry_mcap,
+                "buy_usd": buy_usd,
+                "entry_ts": now_ts,
+                "finalized": False,
+            }
+            self.save()
+
+    def _finalize_entry(
+        self,
+        entry: dict[str, Any],
+        peak_mcap: float,
+        now_liq: float,
+    ) -> None:
+        if entry.get("finalized"):
+            return
+        entry["finalized"] = True
+
+        handle = str(entry.get("handle") or "")
+        h_key = handle.lower()
+        entry_mcap = float(entry.get("entry_mcap") or 0.0)
+        if not h_key or entry_mcap <= 0:
+            return
+
+        mult = max(0.0, peak_mcap / entry_mcap)
+        rec = self.traders.setdefault(
+            h_key,
+            {
+                "handle": handle,
+                "total_calls": 0,
+                "wins_2x": 0,
+                "wins_3x": 0,
+                "rugs": 0,
+                "sum_peak_mult": 0.0,
+                "sum_buy_usd": 0.0,
+            },
+        )
+        rec["handle"] = handle
+        rec["total_calls"] = int(rec.get("total_calls", 0)) + 1
+        if mult >= 2.0:
+            rec["wins_2x"] = int(rec.get("wins_2x", 0)) + 1
+        if mult >= 3.0:
+            rec["wins_3x"] = int(rec.get("wins_3x", 0)) + 1
+        if now_liq < 500.0 and mult < 1.5:
+            rec["rugs"] = int(rec.get("rugs", 0)) + 1
+        rec["sum_peak_mult"] = round(float(rec.get("sum_peak_mult", 0.0)) + min(mult, 50.0), 2)
+        rec["sum_buy_usd"] = round(float(rec.get("sum_buy_usd", 0.0)) + float(entry.get("buy_usd") or 0.0), 1)
+
+    async def evaluate_active_trades(self, client: httpx.AsyncClient, force: bool = False) -> int:
+        """Раз в 5 минут проверяет пики всех активных сделок на DexScreener и обновляет рейтинги."""
+        now_mono = time.monotonic()
+        if not force and (now_mono - self._last_eval_monotonic < EVAL_INTERVAL_SECONDS):
+            return 0
+        self._last_eval_monotonic = now_mono
+
+        if not self.active_trades:
+            return 0
+
+        # Собираем адреса токенов, у которых есть незавершённые входы
+        pending_keys = [
+            k
+            for k, t in self.active_trades.items()
+            if any(not e.get("finalized") for e in (t.get("entries") or {}).values())
+        ]
+        if not pending_keys:
+            self.active_trades.clear()
+            self.save()
+            return 0
+
+        addr_to_keys: dict[str, list[str]] = {}
+        for k in pending_keys:
+            addr = str(self.active_trades[k]["token_address"]).lower()
+            addr_to_keys.setdefault(addr, []).append(k)
+
+        live_best: dict[str, tuple[float, float]] = {}  # addr_lower -> (best_liq, mcap)
+        unique_addrs = list(addr_to_keys.keys())
+
+        for i in range(0, len(unique_addrs), 5):
+            chunk = unique_addrs[i : i + 5]
+            try:
+                resp = await client.get(
+                    DEX_TOKENS_BATCH_URL.format(addresses=",".join(chunk)),
+                    timeout=10.0,
+                )
+                if resp.status_code != 200:
+                    continue
+                for p in (resp.json() or {}).get("pairs") or []:
+                    base_addr = str((p.get("baseToken") or {}).get("address") or "").lower()
+                    if base_addr not in addr_to_keys:
+                        continue
+                    liq = float((p.get("liquidity") or {}).get("usd") or 0.0)
+                    mc = float(p.get("marketCap") or p.get("fdv") or 0.0)
+                    if liq > live_best.get(base_addr, (-1.0, 0.0))[0]:
+                        live_best[base_addr] = (liq, mc if liq >= 1000.0 else 0.0)
+            except Exception as exc:
+                logger.debug("Ошибка обновления пиков в TraderStatsEngine: %s", exc)
+
+        now_ts = time.time()
+        finalized_count = 0
+        keys_to_prune: list[str] = []
+
+        for k in pending_keys:
+            trade = self.active_trades[k]
+            addr = str(trade["token_address"]).lower()
+            now_liq, now_mc = live_best.get(addr, (float(trade.get("last_liq") or 0.0), float(trade.get("last_mcap") or 0.0)))
+
+            trade["last_liq"] = now_liq
+            trade["last_mcap"] = now_mc
+            trade["last_checked_ts"] = now_ts
+            if now_mc > 0:
+                trade["peak_mcap"] = max(float(trade.get("peak_mcap") or 0.0), now_mc)
+
+            peak_mcap = float(trade.get("peak_mcap") or 0.0)
+            all_done = True
+            for entry in (trade.get("entries") or {}).values():
+                if entry.get("finalized"):
+                    continue
+                age_s = now_ts - float(entry.get("entry_ts") or now_ts)
+                is_rugged = now_liq < 500.0 and age_s >= 900.0  # раг ликвидности спустя 15+ мин
+                if age_s >= FINALIZE_AFTER_SECONDS or is_rugged:
+                    self._finalize_entry(entry, peak_mcap, now_liq)
+                    finalized_count += 1
+                else:
+                    all_done = False
+
+            if all_done:
+                keys_to_prune.append(k)
+
+        for k in keys_to_prune:
+            self.active_trades.pop(k, None)
+
+        if finalized_count > 0 or keys_to_prune or live_best:
+            self.save()
+            if finalized_count > 0:
+                logger.info("📊 Зафиксировано %d сделок в авто-рейтинг винрейтов FOMO.", finalized_count)
+
+        return finalized_count
+
+    def get_stats(self, handle: str) -> dict[str, Any] | None:
+        return self.traders.get(handle.strip().lower().lstrip("@"))
+
+    def get_tier(self, handle: str, static_vips: set[str], static_muted: set[str]) -> str:
+        """
+        Динамически определяет тир трейдера:
+        - 'vip': WR 2x+ >= 30% при >= 5 сделках (или в базовом VIP-списке без провала)
+        - 'muted': WR 2x+ <= 18% при >= 12 сделках (или в базовом mute-списке без высокого WR)
+        - 'normal': обычный топ из базы
+        """
+        h = handle.strip().lower().lstrip("@")
+        rec = self.traders.get(h)
+        if rec and int(rec.get("total_calls", 0)) >= 5:
+            n = int(rec["total_calls"])
+            wr2 = int(rec.get("wins_2x", 0)) / n
+            if wr2 >= 0.30:
+                return "vip"
+            if n >= 12 and wr2 <= 0.18:
+                return "muted"
+            if h in static_vips and n < 10 and wr2 >= 0.25:
+                return "vip"
+            return "normal"
+
+        if h in static_vips:
+            return "vip"
+        if h in static_muted:
+            return "muted"
+        return "normal"
+
+    def format_badge(self, handle: str) -> str:
+        """Возвращает короткую плашку реального винрейта для алерта, напр.: 'WR 38% (3/8) • 2.5x'."""
+        rec = self.get_stats(handle)
+        if not rec:
+            return ""
+        n = int(rec.get("total_calls") or 0)
+        if n < 3:
+            return ""
+        w2 = int(rec.get("wins_2x") or 0)
+        wr = round(w2 / n * 100)
+        avg_m = float(rec.get("sum_peak_mult") or 0.0) / n
+        return f"WR {wr}% ({w2}/{n}) • avg {avg_m:.1f}x"
+
+    def get_leaderboard(self, min_calls: int = 5) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        """Возвращает (топ-10 снайперов, топ-5 авто-мута) для команды /top в Telegram."""
+        eligible: list[dict[str, Any]] = []
+        for rec in self.traders.values():
+            n = int(rec.get("total_calls") or 0)
+            if n < min_calls:
+                continue
+            w2 = int(rec.get("wins_2x") or 0)
+            w3 = int(rec.get("wins_3x") or 0)
+            eligible.append(
+                {
+                    "handle": rec["handle"],
+                    "n": n,
+                    "w2": w2,
+                    "w3": w3,
+                    "wr2": w2 / n,
+                    "wr3": w3 / n,
+                    "avg_mult": float(rec.get("sum_peak_mult") or 0.0) / n,
+                    "avg_usd": float(rec.get("sum_buy_usd") or 0.0) / n,
+                }
+            )
+        top_snipers = sorted(eligible, key=lambda x: (x["wr2"], x["wr3"], x["n"]), reverse=True)[:10]
+        auto_muted = sorted(
+            [x for x in eligible if x["n"] >= 12 and x["wr2"] <= 0.20],
+            key=lambda x: (x["wr2"], -x["n"]),
+        )[:5]
+        return top_snipers, auto_muted
