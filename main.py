@@ -759,7 +759,7 @@ def build_telegram_payload(
 
     lines = [
         f"{_ui_emoji('combo')} <b>${symbol}</b> ({name}) | <b>{safe_chain}</b>",
-        f"⏱ Возраст пары: <b>{age_minutes:.0f} мин</b>",
+        f"{_ui_emoji('time')} Возраст пары: <b>{age_minutes:.0f} мин</b>",
     ]
     if has_v4_lp_trap:
         lines.append(
@@ -768,10 +768,9 @@ def build_telegram_payload(
     lines.extend(
         [
             "",
-            f"💰 <b>MCap:</b> {format_usd(mcap)}  |  💧 <b>Liq:</b> {format_usd(liq_usd)}",
-            f"📊 <b>Vol 1h:</b> {format_usd(vol_h1)}",
-            f"📈 <b>Цена 5m / 1h:</b> {format_pct(pc_m5)} / {format_pct(pc_h1)}",
-            f"🔄 <b>Txns 5m:</b> {buys_m5}B/{sells_m5}S  |  <b>1h:</b> {buys_h1}B/{sells_h1}S",
+            f"{_ui_emoji('money')} <b>MCap:</b> {format_usd(mcap)}  |  <b>Liq:</b> {format_usd(liq_usd)}",
+            f"{_ui_emoji('news')} <b>Vol 1h:</b> {format_usd(vol_h1)}  |  <b>5m/1h:</b> {format_pct(pc_m5)} / {format_pct(pc_h1)}",
+            f"{_ui_emoji('fomo')} <b>Txns 5m:</b> {buys_m5}B/{sells_m5}S  |  <b>1h:</b> {buys_h1}B/{sells_h1}S",
         ]
     )
 
@@ -788,7 +787,7 @@ def build_telegram_payload(
     lines.extend(
         [
             "",
-            f"📋 <b>CA:</b> <code>{safe_addr}</code>",
+            f"{_ui_emoji('ca')} <b>CA:</b> <code>{safe_addr}</code>",
         ]
     )
 
@@ -819,7 +818,7 @@ def build_telegram_payload(
     if links.get("telegram"):
         link_anchors.append(f'<a href="{html.escape(links["telegram"], quote=True)}">Telegram</a>')
 
-    lines.extend(["", "🔗 " + " • ".join(link_anchors)])
+    lines.extend(["", f"{_ui_emoji('link')} " + " • ".join(link_anchors)])
 
     row1 = [
         {"text": "🟣 FOMO", "url": fomo_token_url},
@@ -898,9 +897,9 @@ def format_elysium_snapshot_telegram(
         age_str = ""
         if created_ms:
             age_h = max(0.0, (time.time() * 1000.0 - float(created_ms)) / 3_600_000.0)
-            age_str = f" • ⏱ {age_h / 24.0:.0f}д" if age_h >= 48 else f" • ⏱ {age_h:.1f}ч"
+            age_str = f" • {_ui_emoji('time')} {age_h / 24.0:.0f}д" if age_h >= 48 else f" • {_ui_emoji('time')} {age_h:.1f}ч"
         lines.append(
-            f"💰 <b>MCap:</b> {format_usd(mcap)}  |  💧 <b>Liq:</b> {format_usd(liq)}  |  📊 <b>Vol 24h:</b> {format_usd(vol24)} ({format_pct(pc24)}){age_str}"
+            f"{_ui_emoji('money')} <b>MCap:</b> {format_usd(mcap)}  |  <b>Liq:</b> {format_usd(liq)}  |  <b>Vol 24h:</b> {format_usd(vol24)} ({format_pct(pc24)}){age_str}"
         )
 
     if snap.get("has_v4_lp_trap"):
@@ -922,24 +921,24 @@ def format_elysium_snapshot_telegram(
         if deploys > 1:
             extra_dev += f", деплоев: {deploys}"
         lines.append(
-            f'👤 <b>Дев:</b> <a href="{html.escape(dev_url, quote=True)}">{html.escape(short_dev)}</a> — держит <b>{dev_pct:.2f}%</b>{extra_dev}'
+            f'{_ui_emoji("user")} <b>Дев:</b> <a href="{html.escape(dev_url, quote=True)}">{html.escape(short_dev)}</a> — держит <b>{dev_pct:.2f}%</b>{extra_dev}'
         )
     else:
-        lines.append("👤 <b>Дев:</b> не определён")
+        lines.append(f"{_ui_emoji('user')} <b>Дев:</b> не определён")
 
     # 2. Контракт и права
-    ver_str = "✅ верифицирован" if snap.get("is_verified") else "⚠️ код скрыт"
-    proxy_str = " • ⚠️ Proxy" if snap.get("is_proxy") else ""
+    ver_str = f"{_ui_emoji('ok')} верифицирован" if snap.get("is_verified") else f"{_ui_emoji('alert')} код скрыт"
+    proxy_str = f" • {_ui_emoji('alert')} Proxy" if snap.get("is_proxy") else ""
     owner_addr = snap.get("owner")
     if snap.get("owner_renounced") is True:
-        own_str = " • ✅ Owner renounced"
+        own_str = f" • {_ui_emoji('ok')} Owner renounced"
     elif owner_addr:
         own_url = explorer_address_url("elysium", owner_addr)
-        own_str = f' • ⚠️ Owner: <a href="{html.escape(own_url, quote=True)}">{owner_addr[:6]}..{owner_addr[-4:]}</a>'
+        own_str = f' • {_ui_emoji("alert")} Owner: <a href="{html.escape(own_url, quote=True)}">{owner_addr[:6]}..{owner_addr[-4:]}</a>'
     else:
         own_str = ""
-    trap_str = "" if snap.get("has_v4_lp_trap") else " • ✅ без v4 LP-ловушки"
-    lines.append(f"🛡 <b>Контракт:</b> {ver_str}{proxy_str}{own_str}{trap_str}")
+    trap_str = "" if snap.get("has_v4_lp_trap") else f" • {_ui_emoji('ok')} без v4 LP-ловушки"
+    lines.append(f"{_ui_emoji('shield')} <b>Контракт:</b> {ver_str}{proxy_str}{own_str}{trap_str}")
 
     # 3. Распределение холдеров (Топ-50)
     dist_parts: list[str] = []
@@ -951,7 +950,7 @@ def format_elysium_snapshot_telegram(
     if top10_p > 0:
         dist_parts.append(f"Топ-10 людей: <b>{top10_p:.1f}%</b>")
     if dist_parts:
-        lines.append(f"📊 <b>Балансы (Топ-{snap.get('holders_fetched', 50)}):</b> " + "  |  ".join(dist_parts))
+        lines.append(f"{_ui_emoji('news')} <b>Балансы (Топ-{snap.get('holders_fetched', 50)}):</b> " + "  |  ".join(dist_parts))
 
     # Крупные контракты-холдеры (вестинг / стейкинг / локеры > 3%)
     big_contracts = [(a, p) for a, p in (snap.get("contracts_top") or []) if p >= 3.0]
@@ -960,7 +959,7 @@ def format_elysium_snapshot_telegram(
         for c_addr, c_pct in big_contracts[:3]:
             c_url = explorer_address_url("elysium", c_addr)
             c_parts.append(f'<a href="{html.escape(c_url, quote=True)}">{c_addr[:6]}..{c_addr[-4:]}</a> (<b>{c_pct:.1f}%</b>)')
-        lines.append(f"🏦 <b>Крупные контракты/вестинги:</b> {' · '.join(c_parts)}")
+        lines.append(f"{_ui_emoji('bank')} <b>Крупные контракты/вестинги:</b> {' · '.join(c_parts)}")
 
     people_top = (snap.get("people_top") or [])[:5]
     if people_top:
@@ -982,12 +981,12 @@ def format_elysium_snapshot_telegram(
     dex_token_url = str((best_pair or {}).get("url") or f"https://dexscreener.com/elysium/{addr_raw}")
     gmgn_token_url = cfg.gmgn_url_template.format(chain="elysium", address=addr_raw)
     lines.append(
-        f'\n🔗 <a href="{html.escape(expl_token_url, quote=True)}">Explorer</a> • '
+        f'\n{_ui_emoji("link")} <a href="{html.escape(expl_token_url, quote=True)}">Explorer</a> • '
         f'<a href="{html.escape(fomo_token_url, quote=True)}">FOMO</a> • '
         f'<a href="{html.escape(dex_token_url, quote=True)}">DexScreener</a> • '
         f'<a href="{html.escape(gmgn_token_url, quote=True)}">GMGN</a>'
     )
-    lines.append(f"📋 <code>{addr}</code>")
+    lines.append(f"{_ui_emoji('ca')} <code>{addr}</code>")
     return "\n".join(lines)
 
 
@@ -1057,7 +1056,7 @@ async def format_launch_check_telegram(
         short_dev = f"{creator_addr[:6]}...{creator_addr[-4:]}" if len(creator_addr) > 12 else creator_addr
         dev_url = explorer_address_url(chain_raw, creator_addr)
         lines.append(
-            f'\n👤 <b>Кошелёк дева:</b> <a href="{html.escape(dev_url, quote=True)}">{html.escape(short_dev)}</a> ({creator_share:.1f}%)'
+            f'\n{_ui_emoji("user")} <b>Кошелёк дева:</b> <a href="{html.escape(dev_url, quote=True)}">{html.escape(short_dev)}</a> ({creator_share:.1f}%)'
         )
 
     holders = (r.get("holders") or {}).get("top") or []
@@ -1069,7 +1068,7 @@ async def format_launch_check_telegram(
                 f'<a href="{html.escape(explorer_address_url("elysium", a), quote=True)}">{a[:6]}..{a[-4:]}</a> ({p:.1f}%)'
                 for a, p in big_contracts[:2]
             ]
-            lines.append(f"🏦 <b>Крупные контракты:</b> {' · '.join(c_parts)}")
+            lines.append(f"{_ui_emoji('bank')} <b>Крупные контракты:</b> {' · '.join(c_parts)}")
         fomo_h = elysium_snap.get("fomo_holders") or []
         if fomo_h:
             fh_str = " · ".join(
@@ -1105,12 +1104,12 @@ async def format_launch_check_telegram(
     dex_token_url = f"https://dexscreener.com/{chain_raw}/{addr_raw}"
     gmgn_token_url = cfg.gmgn_url_template.format(chain=chain_raw or "elysium", address=addr_raw)
     lines.append(
-        f'🔗 <a href="{html.escape(expl_token_url, quote=True)}">Explorer</a> • '
+        f'{_ui_emoji("link")} <a href="{html.escape(expl_token_url, quote=True)}">Explorer</a> • '
         f'<a href="{html.escape(fomo_token_url, quote=True)}">FOMO</a> • '
         f'<a href="{html.escape(dex_token_url, quote=True)}">DexScreener</a> • '
         f'<a href="{html.escape(gmgn_token_url, quote=True)}">GMGN</a>'
     )
-    lines.append(f"📋 <code>{addr}</code>")
+    lines.append(f"{_ui_emoji('ca')} <code>{addr}</code>")
     return "\n".join(lines)
 
 
@@ -1463,7 +1462,7 @@ async def process_fomo_radar_buys(
             meta_parts.append(pnl_badge.lstrip(" •"))
         lines = [
             header,
-            f'👤 <a href="{fomo_prof_url}"><b>@{html.escape(handle)}</b></a>{vip_tag} ({" • ".join(meta_parts)}) купил на <b>{format_usd(buy_usd)}</b>',
+            f'{_ui_emoji("user")} <a href="{fomo_prof_url}"><b>@{html.escape(handle)}</b></a>{vip_tag} ({" • ".join(meta_parts)}) купил на <b>{format_usd(buy_usd)}</b>',
         ]
         if has_v4_lp_trap:
             lines.append(
@@ -1471,7 +1470,7 @@ async def process_fomo_radar_buys(
             )
         if combo_count >= 2:
             others_str = ", ".join(
-                f'<a href="{html.escape(_fomo_profile_url(h), quote=True)}">@{html.escape(h)}</a>{"⭐️" if h.lower() in VIP_FOMO_TRADERS else ""} ({format_usd(u)})'
+                f'<a href="{html.escape(_fomo_profile_url(h), quote=True)}">@{html.escape(h)}</a>{_ui_emoji("star") if h.lower() in VIP_FOMO_TRADERS else ""} ({format_usd(u)})'
                 for h, u in list(buyers_map.items())[:6]
             )
             lines.append(f"{_ui_emoji('gem')} <b>Все с FOMO внутри:</b> {others_str}")
@@ -1479,8 +1478,8 @@ async def process_fomo_radar_buys(
         lines.extend(
             [
                 "",
-                f"💰 <b>MCap:</b> {format_usd(mcap)}  |  💧 <b>Liq:</b> {format_usd(liq_usd)}  |  ⏱ <b>{age_min:.0f}м</b>",
-                f"📊 <b>Vol 1h:</b> {format_usd(vol_h1)}  |  📈 <b>5m/1h:</b> {format_pct(pc_m5)} / {format_pct(pc_h1)}",
+                f"{_ui_emoji('money')} <b>MCap:</b> {format_usd(mcap)}  |  <b>Liq:</b> {format_usd(liq_usd)}  |  {_ui_emoji('time')} <b>{age_min:.0f}м</b>",
+                f"{_ui_emoji('news')} <b>Vol 1h:</b> {format_usd(vol_h1)}  |  <b>5m/1h:</b> {format_pct(pc_m5)} / {format_pct(pc_h1)}",
             ]
         )
 
@@ -1491,7 +1490,7 @@ async def process_fomo_radar_buys(
         if twitter_tg_line:
             lines.append(twitter_tg_line)
 
-        lines.extend(["", f"📋 <b>CA:</b> <code>{html.escape(token_address)}</code>"])
+        lines.extend(["", f"{_ui_emoji('ca')} <b>CA:</b> <code>{html.escape(token_address)}</code>"])
 
         # Добавляем нейтральную AI-сводку фактов и на первый FOMO-алерт по токену!
         if cfg.enable_ai_audit and milestone in (1, 2):
@@ -1518,7 +1517,7 @@ async def process_fomo_radar_buys(
             link_anchors.append(f'<a href="{html.escape(links["website"], quote=True)}">Website</a>')
         if links.get("twitter"):
             link_anchors.append(f'<a href="{html.escape(links["twitter"], quote=True)}">Twitter/X</a>')
-        lines.extend(["", "🔗 " + " • ".join(link_anchors)])
+        lines.extend(["", f"{_ui_emoji('link')} " + " • ".join(link_anchors)])
 
         row1 = [
             {"text": "🟣 FOMO", "url": fomo_token_url},
@@ -1602,7 +1601,7 @@ def format_daily_digest_html(digest: dict[str, Any]) -> str:
     muted = digest.get("auto_muted") or []
     if muted:
         m_str = ", ".join(f'@{html.escape(t["handle"])} ({t["wr2"]*100:.0f}%)' for t in muted)
-        lines.extend(["", f"🔇 <b>В авто-муте (только для КОМБО):</b> {m_str}"])
+        lines.extend(["", f"{_ui_emoji('mute')} <b>В авто-муте (только для КОМБО):</b> {m_str}"])
 
     lines.extend(["", f"<i>Проверить рейтинг в любой момент: /top • стата трейдера: /stats &lt;ник&gt;</i>"])
     return "\n".join(lines)
@@ -1843,7 +1842,7 @@ async def telegram_commands_loop(
                         continue
 
                 if cmd in ("/start", "/status"):
-                    state_str = "⏸ НА ПАУЗЕ" if stats.paused else "🟢 РАБОТАЕТ 24/7"
+                    state_str = f"{_ui_emoji('mute')} НА ПАУЗЕ" if stats.paused else f"{_ui_emoji('ok')} РАБОТАЕТ 24/7"
                     ai_str = (
                         f"ВКЛ (<code>{html.escape(cfg.openai_model)}</code> → fallback <code>{html.escape(cfg.openai_fallback_model)}</code>)"
                         if cfg.enable_ai_audit
@@ -1852,7 +1851,7 @@ async def telegram_commands_loop(
                     fomo_cnt = len(_FOMO_DIR.by_handle) if _FOMO_DIR else 0
                     fomo_evm_cnt = len(_FOMO_DIR.by_evm) if _FOMO_DIR else 0
                     fomo_sol_cnt = len(_FOMO_DIR.by_solana) if _FOMO_DIR else 0
-                    fomo_state = "ВКЛ 🐋" if cfg.enable_fomo_radar else "ВЫКЛ"
+                    fomo_state = f"ВКЛ {_ui_emoji('whale')}" if cfg.enable_fomo_radar else "ВЫКЛ"
                     grp_state = (
                         f"ПОДКЛЮЧЕНА ({len(_GROUP_UI.topics)} веток) | DM: {'ВКЛ' if _GROUP_UI.send_to_dm else 'ВЫКЛ'}"
                         if (_GROUP_UI and _GROUP_UI.group_chat_id)
@@ -1861,20 +1860,20 @@ async def telegram_commands_loop(
                     ref_state = f"<code>?r={html.escape(_GROUP_UI.fomo_ref)}</code>" if (_GROUP_UI and _GROUP_UI.fomo_ref) else "не задан (/setref)"
                     emoji_cnt = len(_GROUP_UI.custom_emojis) if _GROUP_UI else 0
                     reply = (
-                        f"📡 <b>Статус скринера:</b> {state_str}\n"
-                        f"⏱ <b>Аптайм:</b> {format_uptime(time.time() - stats.started_at)}\n"
-                        f"🌐 <b>Сети:</b> <code>{', '.join(sorted(cfg.chains))}</code>\n"
-                        f"🟣 <b>FOMO Радар:</b> {fomo_state} ({fomo_cnt} топов: {fomo_evm_cnt} EVM / {fomo_sol_cnt} SOL)\n"
-                        f"🔒 <b>Закрытая группа:</b> {grp_state}\n"
-                        f"🔗 <b>FOMO рефка:</b> {ref_state} | ✨ <b>Премиум-эмодзи:</b> {emoji_cnt}\n"
-                        f"🤖 <b>AI-сводка:</b> {ai_str}\n"
-                        f"🧠 <b>Последняя модель:</b> <code>{html.escape(stats.last_model_used)}</code>\n\n"
-                        f"🔎 <b>Фильтры:</b>\n"
+                        f"{_ui_emoji('fomo')} <b>Статус скринера:</b> {state_str}\n"
+                        f"{_ui_emoji('time')} <b>Аптайм:</b> {format_uptime(time.time() - stats.started_at)}\n"
+                        f"{_ui_emoji('net')} <b>Сети:</b> <code>{', '.join(sorted(cfg.chains))}</code>\n"
+                        f"{_ui_emoji('gem')} <b>FOMO Радар:</b> {fomo_state} ({fomo_cnt} топов: {fomo_evm_cnt} EVM / {fomo_sol_cnt} SOL)\n"
+                        f"{_ui_emoji('shield')} <b>Закрытая группа:</b> {grp_state}\n"
+                        f"{_ui_emoji('link')} <b>FOMO рефка:</b> {ref_state} | {_ui_emoji('star')} <b>Премиум-эмодзи:</b> {emoji_cnt}\n"
+                        f"{_ui_emoji('brain')} <b>AI-сводка:</b> {ai_str}\n"
+                        f"{_ui_emoji('news')} <b>Последняя модель:</b> <code>{html.escape(stats.last_model_used)}</code>\n\n"
+                        f"{_ui_emoji('check')} <b>Фильтры:</b>\n"
                         f"• Возраст: до {cfg.max_age_minutes:.0f} мин | Мин. FOMO buy: ${cfg.min_fomo_buy_usd:.0f}\n"
                         f"• Liq: от ${cfg.min_liquidity_usd:,.0f}\n"
                         f"• MCap: ${cfg.min_mcap_usd:,.0f} – ${cfg.max_mcap_usd:,.0f}\n"
                         f"• Импульс 1h: &gt; {cfg.min_price_change_h1:.0f}%\n\n"
-                        f"📊 <b>Статистика сессии:</b>\n"
+                        f"{_ui_emoji('money')} <b>Статистика сессии:</b>\n"
                         f"• Циклов опроса: {stats.cycles}\n"
                         f"• Проверено новых пар: {stats.tokens_evaluated}\n"
                         f"• Отправлено алертов: {stats.alerts_sent} (всего в базе: {len(store._sent)})"
@@ -2044,18 +2043,18 @@ async def telegram_commands_loop(
                     else:
                         top_snipers, auto_muted = _TRADER_STATS.get_leaderboard(min_calls=5)
                         out_lines = [
-                            "🏆 <b>Топ FOMO-снайперов по реальному винрейту (2x+):</b>",
+                            f"{_ui_emoji('vip')} <b>Топ FOMO-снайперов по реальному винрейту (2x+):</b>",
                             f"<i>В базе: {len(_TRADER_STATS.traders)} трейдеров | На 6ч-трекинге сейчас: {len(_TRADER_STATS.active_trades)} монет</i>",
                             "",
                         ]
                         for i, t in enumerate(top_snipers, 1):
-                            vip_m = f" {_ui_emoji('vip')}" if t["wr2"] >= 0.30 else ""
+                            vip_m = f" {_ui_emoji('star')}" if t["wr2"] >= 0.30 else ""
                             out_lines.append(
                                 f'{i}. <a href="{html.escape(_fomo_profile_url(t["handle"]), quote=True)}"><b>@{html.escape(t["handle"])}</b></a>{vip_m} — '
                                 f'<b>WR {t["wr2"]*100:.0f}%</b> ({t["w2"]}/{t["n"]}) • 3x: {t["w3"]} • avg {t["avg_mult"]:.1f}x • чек {format_usd(t["avg_usd"])}'
                             )
                         if auto_muted:
-                            out_lines.extend(["", "🔇 <b>Авто-мут (много шума / низкий WR):</b>"])
+                            out_lines.extend(["", f"{_ui_emoji('mute')} <b>Авто-мут (много шума / низкий WR):</b>"])
                             for t in auto_muted:
                                 out_lines.append(
                                     f'• @{html.escape(t["handle"])} — WR {t["wr2"]*100:.0f}% ({t["w2"]}/{t["n"]}) • чек {format_usd(t["avg_usd"])}'
@@ -2089,11 +2088,15 @@ async def telegram_commands_loop(
                             avg_m = float(rec["sum_peak_mult"]) / n if n else 0.0
                             avg_u = float(rec["sum_buy_usd"]) / n if n else 0.0
                             tier = _TRADER_STATS.get_tier(rec["handle"], VIP_FOMO_TRADERS, MUTED_SOLO_TRADERS)
-                            tier_label = {"vip": "⭐️ VIP-СНАЙПЕР", "muted": "🔇 АВТО-МУТ (только КОМБО)", "normal": "🐋 ОБЫЧНЫЙ"}.get(tier, tier)
+                            tier_label = {
+                                "vip": f"{_ui_emoji('vip')} VIP-СНАЙПЕР",
+                                "muted": f"{_ui_emoji('mute')} АВТО-МУТ (только КОМБО)",
+                                "normal": f"{_ui_emoji('whale')} ОБЫЧНЫЙ",
+                            }.get(tier, tier)
                             await send_telegram_message(
                                 client,
                                 cfg,
-                                f'📊 <b>Статистика <a href="{html.escape(_fomo_profile_url(rec["handle"]), quote=True)}">@{html.escape(rec["handle"])}</a></b>\n'
+                                f'{_ui_emoji("news")} <b>Статистика <a href="{html.escape(_fomo_profile_url(rec["handle"]), quote=True)}">@{html.escape(rec["handle"])}</a></b>\n'
                                 f"• Статус в боте: <b>{tier_label}</b>\n"
                                 f"• Сделок учтено: <b>{n}</b>\n"
                                 f"• Винрейт 2x+: <b>{w2/n*100:.0f}%</b> ({w2}/{n})\n"

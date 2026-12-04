@@ -9,19 +9,32 @@ import httpx
 
 logger = logging.getLogger("dexscreener-bot")
 
-# Дефолтные fallback-эмодзи (автоматически показываются, если Premium истёк или выбран /setemoji plain)
+# Дефолтные fallback-эмодзи (автоматически показываются, если Premium истёк или выбран /setemoji reset)
 DEFAULT_EMOJI_FALLBACKS: dict[str, str] = {
     "combo": "🔥",
-    "vip": "⭐️",
-    "whale": "🐋",
-    "gem": "💎",
-    "alert": "🚨",
-    "check": "🕵️‍♂️",
-    "brain": "🧠",
-    "fomo": "🟣",
+    "vip": "👑",
+    "whale": "💰",
+    "gem": "♦️",
+    "alert": "🔔",
+    "check": "🔍",
+    "brain": "⚙️",
+    "fomo": "📣",
+    "user": "👤",
+    "shield": "🛡",
+    "ok": "✅",
+    "money": "💸",
+    "time": "⏰",
+    "link": "📎",
+    "ca": "🔖",
+    "net": "🌐",
+    "mute": "🔇",
+    "bank": "💳",
+    "star": "⭐️",
+    "news": "📰",
+    "cross": "❌",
 }
 
-# Встроенный тёмно-красный (Dark Red / Crimson) премиум-сет (Red Icons + Crimson)
+# Встроенный единый тёмно-красный (Dark Red / Crimson) премиум-сет (Red Icons + RedSymbols + Crimson)
 DARK_RED_PRESET_EMOJIS: dict[str, dict[str, str]] = {
     "combo": {"id": "5987683322615041517", "fallback": "🔥"},
     "vip": {"id": "5208551967080613879", "fallback": "👑"},
@@ -31,6 +44,19 @@ DARK_RED_PRESET_EMOJIS: dict[str, dict[str, str]] = {
     "check": {"id": "5208790831686779632", "fallback": "🔍"},
     "brain": {"id": "5208874312966113483", "fallback": "⚙️"},
     "fomo": {"id": "5208539760783558310", "fallback": "📣"},
+    "user": {"id": "5208667351377024963", "fallback": "👤"},
+    "shield": {"id": "5208440529859152164", "fallback": "🛡"},
+    "ok": {"id": "5208623044494393179", "fallback": "✅"},
+    "money": {"id": "5208804416668341457", "fallback": "💸"},
+    "time": {"id": "5998868151893232795", "fallback": "⏰"},
+    "link": {"id": "5996648710363156240", "fallback": "📎"},
+    "ca": {"id": "5999233855473585728", "fallback": "🔖"},
+    "net": {"id": "5996782150702075093", "fallback": "🌐"},
+    "mute": {"id": "5208681932790992918", "fallback": "🔇"},
+    "bank": {"id": "5208577126999035071", "fallback": "💳"},
+    "star": {"id": "5208524590959068829", "fallback": "⭐️"},
+    "news": {"id": "5208489870443447086", "fallback": "📰"},
+    "cross": {"id": "5990051709315977824", "fallback": "❌"},
 }
 
 
@@ -63,7 +89,9 @@ class GroupUIConfig:
                 self.fomo_ref = str(raw.get("fomo_ref") or "").strip()
                 loaded_emojis = raw.get("custom_emojis")
                 if isinstance(loaded_emojis, dict) and loaded_emojis:
-                    self.custom_emojis = loaded_emojis
+                    merged = dict(DARK_RED_PRESET_EMOJIS)
+                    merged.update(loaded_emojis)
+                    self.custom_emojis = merged
         except Exception as exc:
             logger.warning("Не удалось прочитать %s: %s", self.path, exc)
 
