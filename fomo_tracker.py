@@ -265,7 +265,47 @@ class ElysiumFomoRadar:
         self.token_buyers: dict[str, dict[str, float]] = {}
         # token_lower -> set of combo milestones already sent (e.g. {1, 2, 5, 10})
         self.alerted_milestones: dict[str, set[int]] = {}
+        # Smart Exit tracking: token_lower -> metadata of alerted tokens (6h window)
+        self.tracked_alerts: dict[str, dict[str, Any]] = {}
+        self._recent_exits: dict[tuple[str, str], float] = {}
+        self._last_block_range: tuple[int, int] | None = None
         self._decimals_cache: dict[str, int] = {}
+
+    def register_alert_for_exit_tracking(
+        self,
+        token_address: str,
+        symbol: str,
+        entry_mcap: float,
+        targets: list[tuple[str, int, int | None]],
+        buyer_wallet: str,
+        handle: str,
+    ) -> None:
+        """Запоминает алертованный токен и кошельки вошедших китов для отслеживания Smart Exit (продаж)."""
+        t_key = token_address.lower()
+        w_key = buyer_wallet.lower()
+        rec = self.tracked_alerts.get(t_key)
+        if rec is None:
+            rec = {
+                "symbol": symbol,
+                "entry_mcap": entry_mcap,
+                "targets": list(targets),
+                "buyers_wallets": {},
+                "exited_handles": set(),
+                "alerted_at": time.monotonic(),
+            }
+            self.tracked_alerts[t_key] = rec
+        else:
+            # Обновляем targets, чтобы реплаить на самый свежий алерт (напр. КОМБО)
+            if targets:
+                rec["targets"] = list(targets)
+        if w_key.startswith("0x") and len(w_key) == 42:
+            rec["buyers_wallets"][w_key] = handle
+
+    def add_buyer_to_tracked(self, token_address: str, buyer_wallet: str, handle: str) -> None:
+        rec = self.tracked_alerts.get(token_address.lower())
+        w_key = buyer_wallet.lower()
+        if rec is not None and w_key.startswith("0x") and len(w_key) == 42:
+            rec["buyers_wallets"][w_key] = handle
 
     async def _rpc_call(self, client: httpx.AsyncClient, method: str, params: list[Any]) -> Any:
         resp = await client.post(
@@ -316,10 +356,12 @@ class ElysiumFomoRadar:
             self.last_block = max(0, head - 120)
 
         if head <= self.last_block:
+            self._last_block_range = None
             return []
 
         from_block = max(self.last_block + 1, head - 2500)
         self.last_block = head
+        self._last_block_range = (from_block, head)
 
         try:
             logs = await self._rpc_call(
@@ -418,7 +460,128 @@ class ElysiumFomoRadar:
                     "token_amount": token_amount,
                     "tx_hash": tx_hash,
                     "trader": trader,
+                    "wallet": kol_addr,
                 }
             )
 
         return confirmed_events
+
+    async def poll_new_exits(self, client: httpx.AsyncClient) -> list[dict[str, Any]]:
+        """
+        Отслеживает продажи (Smart Exit) FOMO-китов, которые ранее заходили в алертованные токены.
+        Делает 1 лёгкий eth_getLogs только по активным алертованным токенам и их покупателям ($0).
+        """
+        if not self._last_block_range or not self.tracked_alerts:
+            return []
+
+        now = time.monotonic()
+        for k in [k for k, v in self.tracked_alerts.items() if now - float(v.get("alerted_at") or 0.0) > 6 * 3600.0]:
+            self.tracked_alerts.pop(k, None)
+        for k in [k for k, ts in self._recent_exits.items() if now - ts > 900.0]:
+            self._recent_exits.pop(k, None)
+
+        if not self.tracked_alerts:
+            return []
+
+        token_addrs = list(self.tracked_alerts.keys())
+        all_wallets: set[str] = set()
+        for rec in self.tracked_alerts.values():
+            all_wallets.update(rec.get("buyers_wallets", {}).keys())
+        if not all_wallets:
+            return []
+
+        topics_from = ["0x" + ("0" * 24) + w[2:] for w in all_wallets if w.startswith("0x") and len(w) == 42]
+        from_block, head = self._last_block_range
+
+        try:
+            logs = await self._rpc_call(
+                client,
+                "eth_getLogs",
+                [
+                    {
+                        "fromBlock": hex(from_block),
+                        "toBlock": hex(head),
+                        "address": token_addrs,
+                        "topics": [ERC20_TRANSFER_TOPIC, topics_from, None],
+                    }
+                ],
+            )
+        except Exception as exc:
+            logger.debug("ElysiumFomoRadar poll_new_exits eth_getLogs error: %s", exc)
+            return []
+
+        if not isinstance(logs, list) or not logs:
+            return []
+
+        grouped: dict[tuple[str, str, str], int] = {}
+        for lg in logs:
+            token_addr = str(lg.get("address") or "").lower()
+            rec = self.tracked_alerts.get(token_addr)
+            if not rec:
+                continue
+            topics = lg.get("topics") or []
+            if len(topics) < 3:
+                continue
+            seller_addr = "0x" + str(topics[1])[26:].lower()
+            if seller_addr not in rec.get("buyers_wallets", {}):
+                continue
+            tx_hash = str(lg.get("transactionHash") or "").lower()
+            raw_amt = int(str(lg.get("data") or "0x0"), 16)
+            if raw_amt > 0 and tx_hash:
+                grouped[(tx_hash, token_addr, seller_addr)] = (
+                    grouped.get((tx_hash, token_addr, seller_addr), 0) + raw_amt
+                )
+
+        if not grouped:
+            return []
+
+        receipt_cache: dict[str, dict[str, Any] | None] = {}
+        confirmed_exits: list[dict[str, Any]] = []
+
+        for (tx_hash, token_addr, seller_addr), raw_amt in grouped.items():
+            rec = self.tracked_alerts.get(token_addr)
+            if not rec:
+                continue
+            handle = str(rec["buyers_wallets"].get(seller_addr) or "")
+            if not handle:
+                continue
+            dedupe_key = (handle.lower(), token_addr)
+            if dedupe_key in self._recent_exits:
+                continue
+
+            if tx_hash not in receipt_cache:
+                try:
+                    receipt_cache[tx_hash] = await self._rpc_call(
+                        client, "eth_getTransactionReceipt", [tx_hash]
+                    )
+                except Exception:
+                    receipt_cache[tx_hash] = None
+
+            rcpt = receipt_cache.get(tx_hash)
+            if not isinstance(rcpt, dict):
+                continue
+
+            has_dex_swap = any(
+                (rl.get("topics") or [""])[0].lower() in DEX_SWAP_TOPICS
+                for rl in (rcpt.get("logs") or [])
+            )
+            if not has_dex_swap:
+                continue
+
+            decimals = await self._get_decimals(client, token_addr)
+            token_amount = raw_amt / (10 ** decimals)
+            self._recent_exits[dedupe_key] = now
+
+            confirmed_exits.append(
+                {
+                    "chain_id": "elysium",
+                    "token_address": token_addr,
+                    "token_amount": token_amount,
+                    "tx_hash": tx_hash,
+                    "handle": handle,
+                    "wallet": seller_addr,
+                    "alert_meta": rec,
+                }
+            )
+
+        return confirmed_exits

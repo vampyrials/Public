@@ -1385,6 +1385,7 @@ async def process_fomo_radar_buys(
         t_key = token_address.lower()
         buyers_map = fomo_radar.token_buyers.setdefault(t_key, {})
         buyers_map[handle] = buyers_map.get(handle, 0.0) + buy_usd
+        fomo_radar.add_buyer_to_tracked(token_address, str(ev.get("wallet") or ""), handle)
 
         # Всегда фиксируем вход в движок авто-винрейтов (даже для приглушённых трейдеров!)
         mcap_val = float(best_pair.get("marketCap") or best_pair.get("fdv") or 0.0)
@@ -1538,6 +1539,14 @@ async def process_fomo_radar_buys(
         )
         if sent_targets:
             stats.alerts_sent += 1
+            fomo_radar.register_alert_for_exit_tracking(
+                token_address=token_address,
+                symbol=str(base.get("symbol") or "TOKEN"),
+                entry_mcap=mcap_val,
+                targets=sent_targets,
+                buyer_wallet=str(ev.get("wallet") or ""),
+                handle=handle,
+            )
             logger.info("🐋 Отправлен FOMO BUY алерт: @%s -> $%s ($%.0f, milestone=%d, topic=%s)", handle, symbol, buy_usd, milestone, topic_slot)
             if cfg.enable_launch_check and milestone in (1, 2):
                 asyncio.create_task(
@@ -1549,6 +1558,89 @@ async def process_fomo_radar_buys(
                         targets=sent_targets,
                     )
                 )
+
+
+async def process_fomo_radar_exits(
+    client: httpx.AsyncClient,
+    cfg: Config,
+    fomo_radar: ElysiumFomoRadar,
+    stats: BotRuntimeStats,
+) -> None:
+    """Отслеживает продажи (Smart Exit) FOMO-китов по ранее алертованным монетам и шлёт реплай в ветку."""
+    if stats.paused or not cfg.enable_fomo_radar or "elysium" not in cfg.chains:
+        return
+
+    exit_events = await fomo_radar.poll_new_exits(client)
+    for ev in exit_events:
+        token_address = str(ev["token_address"])
+        handle = str(ev["handle"])
+        alert_meta = ev["alert_meta"]
+        targets = alert_meta.get("targets") or []
+        if not targets:
+            continue
+
+        token_data = await request_json_safe(
+            client, "GET", DEX_TOKENS_URL.format(address=token_address), timeout=10.0
+        )
+        pairs = (token_data or {}).get("pairs") if isinstance(token_data, dict) else None
+        if not isinstance(pairs, list) or not pairs:
+            continue
+
+        best_pair = select_best_pair(pairs, "elysium", token_address)
+        if not best_pair:
+            continue
+
+        price_usd = float(best_pair.get("priceUsd") or 0.0)
+        sell_usd = float(ev["token_amount"]) * price_usd
+        # Игнорируем мелкий фикс / пыль (< $150)
+        if sell_usd < 150.0:
+            continue
+
+        cur_mcap = float(best_pair.get("marketCap") or best_pair.get("fdv") or 0.0)
+        entry_mcap = float(alert_meta.get("entry_mcap") or 0.0)
+        sym = html.escape(str(alert_meta.get("symbol") or (best_pair.get("baseToken") or {}).get("symbol") or "TOKEN"))
+
+        exited_set = alert_meta.setdefault("exited_handles", set())
+        exited_set.add(handle.lower())
+        total_buyers = max(len(fomo_radar.token_buyers.get(token_address.lower(), {})), len(alert_meta.get("buyers_wallets", {})))
+        exited_cnt = len(exited_set)
+        remaining_cnt = max(0, total_buyers - exited_cnt)
+
+        mult_str = ""
+        if entry_mcap > 0 and cur_mcap > 0:
+            ratio = cur_mcap / entry_mcap
+            if ratio >= 1.0:
+                mult_str = f" (<b>{ratio:.1f}x</b> от входа {format_usd(entry_mcap)})"
+            else:
+                pct_drop = (ratio - 1.0) * 100.0
+                mult_str = f" (<b>{pct_drop:+.0f}%</b> от входа {format_usd(entry_mcap)})"
+
+        tx_url = explorer_tx_url("elysium", str(ev.get("tx_hash") or ""))
+        fomo_url = _fomo_token_url("elysium", token_address)
+        dex_url = str(best_pair.get("url") or f"https://dexscreener.com/elysium/{token_address}")
+        prof_url = _fomo_profile_url(handle)
+
+        text = (
+            f"{_ui_emoji('alert')} <b>SMART EXIT:</b> "
+            f'<a href="{html.escape(prof_url, quote=True)}"><b>@{html.escape(handle)}</b></a> '
+            f"фиксит <b>${sym}</b> на <b>{format_usd(sell_usd)}</b>\n"
+            f"{_ui_emoji('money')} <b>MCap сейчас:</b> {format_usd(cur_mcap)}{mult_str}\n"
+            f"{_ui_emoji('user')} <b>Из FOMO вышли:</b> {exited_cnt} из {total_buyers} (внутри ещё {remaining_cnt})\n"
+            f'{_ui_emoji("link")} <a href="{html.escape(tx_url, quote=True)}">Tx продажи</a> • '
+            f'<a href="{html.escape(fomo_url, quote=True)}">FOMO</a> • '
+            f'<a href="{html.escape(dex_url, quote=True)}">DexScreener</a>'
+        )
+
+        for t_chat, t_reply_id, t_thread_id in targets:
+            await send_telegram_message(
+                client,
+                cfg,
+                text,
+                chat_id=t_chat,
+                reply_to_message_id=t_reply_id,
+                message_thread_id=t_thread_id,
+            )
+        logger.info("🔔 Отправлен SMART EXIT алерт: @%s продал $%s на $%.0f", handle, sym, sell_usd)
 
 
 def format_daily_digest_html(digest: dict[str, Any]) -> str:
@@ -1623,6 +1715,7 @@ async def poll_once(
     if fomo_radar is not None:
         try:
             await process_fomo_radar_buys(client, cfg, fomo_radar, stats)
+            await process_fomo_radar_exits(client, cfg, fomo_radar, stats)
         except Exception as exc:
             logger.warning("Ошибка в цикле FOMO-радара: %s", exc)
 
