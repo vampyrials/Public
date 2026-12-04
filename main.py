@@ -1014,7 +1014,7 @@ async def run_and_reply_launch_check(
             )
             return
 
-    timeout_sec = 240.0 if manual else 180.0
+    timeout_sec = 420.0 if manual else 180.0
 
     async def _execute() -> str:
         async with _LAUNCH_CHECK_SEMAPHORE:
@@ -1606,7 +1606,7 @@ async def telegram_commands_loop(
                         await send_telegram_message(
                             client,
                             cfg,
-                            f"⏳ Запускаю ончейн <b>launch-check</b> для <code>{html.escape(target_ca)}</code> (обычно 30–90 сек)...",
+                            f"⏳ Запускаю ончейн <b>launch-check</b> для <code>{html.escape(target_ca)}</code> (свежие монеты ~30–60с, гиганты до 4–5 мин)...",
                             chat_id=chat_id,
                             reply_to_message_id=msg_id,
                         )
