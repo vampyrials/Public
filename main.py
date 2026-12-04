@@ -19,6 +19,7 @@ import httpx
 from bs4 import BeautifulSoup
 
 from config import Config
+from elysium_explorer import fetch_elysium_deep_snapshot
 from fomo_tracker import (
     ElysiumFomoRadar,
     FomoDirectory,
@@ -874,13 +875,130 @@ ONCHAIN_SUMMARY_PROMPT = (
 )
 
 
+def format_elysium_snapshot_telegram(
+    cfg: Config,
+    token_address: str,
+    snap: dict[str, Any],
+    best_pair: dict[str, Any] | None = None,
+) -> str:
+    """Полная мгновенная (2–3 сек) ончейн-карточка для зрелых токенов Elysium через Explorer API + RPC."""
+    base = (best_pair or {}).get("baseToken") or {}
+    sym = html.escape(str(base.get("symbol") or "TOKEN"))
+    addr_raw = token_address
+    addr = html.escape(addr_raw)
+
+    lines = [f"{_ui_emoji('check')} <b>Ончейн-анализ: ${sym}</b> | <b>ELYSIUM</b>"]
+
+    if best_pair:
+        mcap = best_pair.get("marketCap") or best_pair.get("fdv")
+        liq = (best_pair.get("liquidity") or {}).get("usd")
+        vol24 = (best_pair.get("volume") or {}).get("h24")
+        pc24 = (best_pair.get("priceChange") or {}).get("h24")
+        created_ms = best_pair.get("pairCreatedAt")
+        age_str = ""
+        if created_ms:
+            age_h = max(0.0, (time.time() * 1000.0 - float(created_ms)) / 3_600_000.0)
+            age_str = f" • ⏱ {age_h / 24.0:.0f}д" if age_h >= 48 else f" • ⏱ {age_h:.1f}ч"
+        lines.append(
+            f"💰 <b>MCap:</b> {format_usd(mcap)}  |  💧 <b>Liq:</b> {format_usd(liq)}  |  📊 <b>Vol 24h:</b> {format_usd(vol24)} ({format_pct(pc24)}){age_str}"
+        )
+
+    if snap.get("has_v4_lp_trap"):
+        lines.append(
+            f"{_ui_emoji('alert')} <b>ОПАСНОСТЬ LP-РАГА (шаблон KALOS):</b> контракт сам управляет пулом v4 — дев может выдернуть 100% LP!"
+        )
+
+    lines.append("")
+
+    # 1. Дев
+    creator = str(snap.get("creator") or "")
+    if creator:
+        short_dev = f"{creator[:6]}...{creator[-4:]}"
+        dev_url = explorer_address_url("elysium", creator)
+        dev_pct = float(snap.get("creator_pct") or 0.0)
+        txs = int(snap.get("creator_txs") or 0)
+        deploys = int(snap.get("creator_deploys") or 0)
+        extra_dev = f" • {txs}+ tx" if txs >= 50 else (f" • {txs} tx" if txs else "")
+        if deploys > 1:
+            extra_dev += f", деплоев: {deploys}"
+        lines.append(
+            f'👤 <b>Дев:</b> <a href="{html.escape(dev_url, quote=True)}">{html.escape(short_dev)}</a> — держит <b>{dev_pct:.2f}%</b>{extra_dev}'
+        )
+    else:
+        lines.append("👤 <b>Дев:</b> не определён")
+
+    # 2. Контракт и права
+    ver_str = "✅ верифицирован" if snap.get("is_verified") else "⚠️ код скрыт"
+    proxy_str = " • ⚠️ Proxy" if snap.get("is_proxy") else ""
+    owner_addr = snap.get("owner")
+    if snap.get("owner_renounced") is True:
+        own_str = " • ✅ Owner renounced"
+    elif owner_addr:
+        own_url = explorer_address_url("elysium", owner_addr)
+        own_str = f' • ⚠️ Owner: <a href="{html.escape(own_url, quote=True)}">{owner_addr[:6]}..{owner_addr[-4:]}</a>'
+    else:
+        own_str = ""
+    trap_str = "" if snap.get("has_v4_lp_trap") else " • ✅ без v4 LP-ловушки"
+    lines.append(f"🛡 <b>Контракт:</b> {ver_str}{proxy_str}{own_str}{trap_str}")
+
+    # 3. Распределение холдеров (Топ-50)
+    dist_parts: list[str] = []
+    if float(snap.get("pool_pct") or 0.0) > 0:
+        dist_parts.append(f"Пулы: <b>{float(snap['pool_pct']):.1f}%</b>")
+    if float(snap.get("burn_pct") or 0.0) > 0:
+        dist_parts.append(f"Сожжено: <b>{float(snap['burn_pct']):.1f}%</b>")
+    top10_p = float(snap.get("people_top10_pct") or 0.0)
+    if top10_p > 0:
+        dist_parts.append(f"Топ-10 людей: <b>{top10_p:.1f}%</b>")
+    if dist_parts:
+        lines.append(f"📊 <b>Балансы (Топ-{snap.get('holders_fetched', 50)}):</b> " + "  |  ".join(dist_parts))
+
+    # Крупные контракты-холдеры (вестинг / стейкинг / локеры > 3%)
+    big_contracts = [(a, p) for a, p in (snap.get("contracts_top") or []) if p >= 3.0]
+    if big_contracts:
+        c_parts = []
+        for c_addr, c_pct in big_contracts[:3]:
+            c_url = explorer_address_url("elysium", c_addr)
+            c_parts.append(f'<a href="{html.escape(c_url, quote=True)}">{c_addr[:6]}..{c_addr[-4:]}</a> (<b>{c_pct:.1f}%</b>)')
+        lines.append(f"🏦 <b>Крупные контракты/вестинги:</b> {' · '.join(c_parts)}")
+
+    people_top = (snap.get("people_top") or [])[:5]
+    if people_top:
+        top_str = " · ".join(f"{p:.2f}%" for _, p in people_top)
+        lines.append(f"{_ui_emoji('whale')} <b>Топ-5 холдеров (люди):</b> {top_str}")
+
+    fomo_holders = snap.get("fomo_holders") or []
+    if fomo_holders:
+        fh_str = " · ".join(
+            f'<a href="{html.escape(_fomo_profile_url(h), quote=True)}">@{html.escape(h)}</a> ({p:.2f}%)'
+            for h, p in fomo_holders[:8]
+        )
+        lines.append(f"{_ui_emoji('gem')} <b>Топы FOMO в Топ-50:</b> {fh_str}")
+    else:
+        lines.append(f"{_ui_emoji('gem')} <b>Топы FOMO в Топ-50:</b> не найдены")
+
+    expl_token_url = explorer_address_url("elysium", addr_raw)
+    fomo_token_url = _fomo_token_url("elysium", addr_raw)
+    dex_token_url = str((best_pair or {}).get("url") or f"https://dexscreener.com/elysium/{addr_raw}")
+    gmgn_token_url = cfg.gmgn_url_template.format(chain="elysium", address=addr_raw)
+    lines.append(
+        f'\n🔗 <a href="{html.escape(expl_token_url, quote=True)}">Explorer</a> • '
+        f'<a href="{html.escape(fomo_token_url, quote=True)}">FOMO</a> • '
+        f'<a href="{html.escape(dex_token_url, quote=True)}">DexScreener</a> • '
+        f'<a href="{html.escape(gmgn_token_url, quote=True)}">GMGN</a>'
+    )
+    lines.append(f"📋 <code>{addr}</code>")
+    return "\n".join(lines)
+
+
 async def format_launch_check_telegram(
     client: httpx.AsyncClient,
     cfg: Config,
     r: dict[str, Any],
     stats: BotRuntimeStats | None = None,
+    elysium_snap: dict[str, Any] | None = None,
 ) -> str:
-    """Компактная, точная русская ончейн-карточка на основе полного официального отчёта launch_check.fmt(r)."""
+    """Компактная, точная русская ончейн-карточка на основе полного официального отчёта launch_check.fmt(r) + Explorer API."""
     import launch_check as lc
 
     sym = html.escape(str(r.get("symbol") or "TOKEN"))
@@ -904,6 +1022,9 @@ async def format_launch_check_telegram(
     launch = r.get("launch") or {}
     creator_addr = str(launch.get("creator") or r.get("creator") or "")
     creator_share = float(r.get("creator_share") or 0.0) * 100.0
+    if not creator_addr and elysium_snap and elysium_snap.get("creator"):
+        creator_addr = str(elysium_snap["creator"])
+        creator_share = float(elysium_snap.get("creator_pct") or 0.0)
     flags_list = r.get("flags") or []
 
     translated_bullets: str | None = None
@@ -940,24 +1061,44 @@ async def format_launch_check_telegram(
         )
 
     holders = (r.get("holders") or {}).get("top") or []
-    # Проверяем пересечение холдеров с базой 471 FOMO-китов
-    if _FOMO_DIR is not None and holders:
-        fomo_holders: list[str] = []
-        for x in holders:
-            h_addr = str(x.get("address") or "")
-            matched = _FOMO_DIR.lookup_wallet(h_addr)
-            if matched:
-                h_name = html.escape(str(matched["handle"]))
-                fomo_holders.append(
-                    f'<a href="{html.escape(_fomo_profile_url(str(matched["handle"])), quote=True)}">@{h_name}</a> ({float(x["share"]) * 100:.1f}%)'
-                )
-        if fomo_holders:
-            lines.append(f"{_ui_emoji('gem')} <b>Топы FOMO в холдерах:</b> {' · '.join(fomo_holders[:6])}")
+    # Приоритет для FOMO-холдеров и Топ-5 людей: Explorer API (полный Топ-50) > launch-check holders
+    if elysium_snap and elysium_snap.get("ok"):
+        big_contracts = [(a, p) for a, p in (elysium_snap.get("contracts_top") or []) if p >= 5.0]
+        if big_contracts:
+            c_parts = [
+                f'<a href="{html.escape(explorer_address_url("elysium", a), quote=True)}">{a[:6]}..{a[-4:]}</a> ({p:.1f}%)'
+                for a, p in big_contracts[:2]
+            ]
+            lines.append(f"🏦 <b>Крупные контракты:</b> {' · '.join(c_parts)}")
+        fomo_h = elysium_snap.get("fomo_holders") or []
+        if fomo_h:
+            fh_str = " · ".join(
+                f'<a href="{html.escape(_fomo_profile_url(h), quote=True)}">@{html.escape(h)}</a> ({p:.2f}%)'
+                for h, p in fomo_h[:6]
+            )
+            lines.append(f"{_ui_emoji('gem')} <b>Топы FOMO в Топ-50:</b> {fh_str}")
+        p_top = (elysium_snap.get("people_top") or [])[:5]
+        if p_top:
+            top_str = " · ".join(f"{p:.1f}%" for _, p in p_top)
+            lines.append(f"{_ui_emoji('whale')} <b>Топ-5 холдеров (люди):</b> {top_str} (Топ-10: {float(elysium_snap.get('people_top10_pct') or 0.0):.1f}%)")
+    else:
+        if _FOMO_DIR is not None and holders:
+            fomo_holders: list[str] = []
+            for x in holders:
+                h_addr = str(x.get("address") or "")
+                matched = _FOMO_DIR.lookup_wallet(h_addr)
+                if matched:
+                    h_name = html.escape(str(matched["handle"]))
+                    fomo_holders.append(
+                        f'<a href="{html.escape(_fomo_profile_url(str(matched["handle"])), quote=True)}">@{h_name}</a> ({float(x["share"]) * 100:.1f}%)'
+                    )
+            if fomo_holders:
+                lines.append(f"{_ui_emoji('gem')} <b>Топы FOMO в холдерах:</b> {' · '.join(fomo_holders[:6])}")
 
-    people_top = [x for x in holders if str(x.get("kind", "")).startswith("person")][:5]
-    if people_top:
-        top_str = " · ".join(f"{float(x['share']) * 100:.1f}%" for x in people_top)
-        lines.append(f"{_ui_emoji('whale')} <b>Топ-5 холдеров (люди):</b> {top_str}")
+        people_top = [x for x in holders if str(x.get("kind", "")).startswith("person")][:5]
+        if people_top:
+            top_str = " · ".join(f"{float(x['share']) * 100:.1f}%" for x in people_top)
+            lines.append(f"{_ui_emoji('whale')} <b>Топ-5 холдеров (люди):</b> {top_str}")
 
     expl_token_url = explorer_address_url(chain_raw, addr_raw)
     fomo_token_url = _fomo_token_url(chain_raw, addr_raw)
@@ -984,7 +1125,7 @@ async def run_and_reply_launch_check(
     targets: list[tuple[str, int, int | None]] | None = None,
     manual: bool = False,
 ) -> None:
-    """Асинхронно запускает ончейн-проверку launch-check (с кэшем 10 мин) и отправляет результат в Telegram."""
+    """Асинхронно запускает гибридную ончейн-проверку (Explorer API + launch-check) с кэшем 10 мин."""
     async def _deliver(msg_text: str) -> None:
         if targets:
             for t_chat, t_reply_id, t_thread_id in targets:
@@ -1012,14 +1153,25 @@ async def run_and_reply_launch_check(
         return
 
     norm_chain = chain_id.lower() if chain_id else ""
-    if not norm_chain:
-        # Быстро узнаём сеть через DexScreener за 0.3 сек, чтобы launch-check не перебирал сети
-        tdata = await request_json_safe(
-            client, "GET", DEX_TOKENS_URL.format(address=token_address), timeout=8.0, max_retries=1
-        )
-        pairs = (tdata or {}).get("pairs") if isinstance(tdata, dict) else None
-        if isinstance(pairs, list) and pairs:
+    best_pair: dict[str, Any] | None = None
+    pair_addresses: set[str] = set()
+    age_hours: float = 0.0
+
+    # За 0.3 сек берём DexScreener-метаданные: сеть, возраст, адреса всех пулов
+    tdata = await request_json_safe(
+        client, "GET", DEX_TOKENS_URL.format(address=token_address), timeout=8.0, max_retries=1
+    )
+    pairs = (tdata or {}).get("pairs") if isinstance(tdata, dict) else None
+    if isinstance(pairs, list) and pairs:
+        if not norm_chain:
             norm_chain = str(pairs[0].get("chainId") or "").lower()
+        best_pair = select_best_pair(pairs, norm_chain, token_address) or pairs[0]
+        for p in pairs:
+            if str(p.get("chainId") or "").lower() == norm_chain and p.get("pairAddress"):
+                pair_addresses.add(str(p["pairAddress"]).lower())
+        created_ms = (best_pair or {}).get("pairCreatedAt")
+        if created_ms:
+            age_hours = max(0.0, (time.time() * 1000.0 - float(created_ms)) / 3_600_000.0)
 
     if norm_chain == "solana" and not os.getenv("HELIUS_API_KEY") and not os.getenv("RPC_SOLANA"):
         if manual:
@@ -1057,12 +1209,25 @@ async def run_and_reply_launch_check(
 
     async def _execute() -> str:
         async with _LAUNCH_CHECK_SEMAPHORE:
+            elysium_snap: dict[str, Any] | None = None
+            if norm_chain == "elysium":
+                elysium_snap = await fetch_elysium_deep_snapshot(
+                    client, token_address, pair_addresses=pair_addresses, fomo_dir=_FOMO_DIR
+                )
+                # Для зрелых монет (>48ч, как $MONTRA или $ICE) launch-check пропускает старт/снайперов,
+                # поэтому сразу за 2 сек отдаём полный ончейн-отчёт из Elysium Explorer API + RPC!
+                if age_hours > 48.0 and elysium_snap.get("ok"):
+                    logger.info("⚡ Быстрый полный Elysium Explorer анализ для зрелой монеты %s (%.0fч)", token_address, age_hours)
+                    report_html = format_elysium_snapshot_telegram(cfg, token_address, elysium_snap, best_pair)
+                    _LAUNCH_CHECK_CACHE[cache_key] = (time.monotonic(), report_html)
+                    return report_html
+
             logger.info("🕵️‍♂️ Старт ончейн launch-check для %s (%s)...", token_address, norm_chain or "auto")
             result = await asyncio.wait_for(
                 asyncio.to_thread(_run_launch_check_sync, token_address, norm_chain or None),
                 timeout=timeout_sec,
             )
-            report_html = await format_launch_check_telegram(client, cfg, result)
+            report_html = await format_launch_check_telegram(client, cfg, result, elysium_snap=elysium_snap)
             _LAUNCH_CHECK_CACHE[cache_key] = (time.monotonic(), report_html)
             return report_html
 
