@@ -6,7 +6,7 @@
     "feed": 6,
     "vip": 5
   },
-  "send_to_dm": true,
+  "send_to_dm": false,
   "fomo_ref": "",
   "custom_emojis": {
     "combo": {
