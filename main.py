@@ -806,9 +806,15 @@ def _run_launch_check_sync(token_address: str, chain_id: str | None) -> dict[str
     """Синхронный запуск ончейн-скилла launch-check (вызывается в отдельном потоке)."""
     import launch_check as lc
     import creator as cr
+    import creator_network as cn
+    import dump_explainer as de
 
+    lc.MAX_LOGS = 20_000
     lc.FUNDING_BUDGET_S = 15
     cr.HISTORY_BUDGET_S = 10
+    cn.CREATOR_NETWORK_SECONDS = 15
+    de.DUMP_SECONDS = 15
+    de.DUMP_LOG_CAP = 20_000
     return lc.check(token_address, chain=chain_id)
 
 

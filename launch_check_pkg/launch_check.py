@@ -341,20 +341,32 @@ class Rpc:
         return got
 
     def logs(self, flt, frm, to, cap=None, deadline=None, charge=None, retry_charge=None, chunk=None):
-        """Logs from block frm to to, fetched in parallel waves; stops early once past cap."""
+        """Logs from block frm to to, fetched in parallel waves; stops early once past cap or soft time budget."""
         chunk = max(int(chunk or self.chunk), 1)
         spans = [(b, min(b + chunk - 1, to)) for b in range(frm, to + 1, chunk)]
         got = []
         seen = [0, cap] if cap else None  # [logs read so far, cap]
+        soft_cap_deadline = (
+            (MONO() + 20.0)
+            if (deadline is None and (cap or (to - frm) > 300_000))
+            else deadline
+        )
         with ThreadPoolExecutor(self.workers) as ex:
             for i in range(0, len(spans), self.workers * 2):
-                for part in ex.map(
-                    lambda ab: self._range(
-                        flt, *ab, seen, deadline, charge, retry_charge,
-                    ),
-                    spans[i:i + self.workers * 2],
-                ):
-                    got += part
+                if soft_cap_deadline is not None and MONO() >= soft_cap_deadline:
+                    return got, False
+                try:
+                    for part in ex.map(
+                        lambda ab: self._range(
+                            flt, *ab, seen, soft_cap_deadline, charge, retry_charge,
+                        ),
+                        spans[i:i + self.workers * 2],
+                    ):
+                        got += part
+                except TimeoutError:
+                    if deadline is None and soft_cap_deadline is not None:
+                        return got, False
+                    raise
                 if cap and len(got) > cap:
                     return got, False
         return got, True
