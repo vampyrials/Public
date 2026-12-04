@@ -49,6 +49,8 @@ LAUNCH_CHECK_SUPPORTED_CHAINS = {
 _LAUNCH_CHECK_SEMAPHORE = asyncio.Semaphore(2)
 _LAUNCH_CHECK_CACHE: dict[str, tuple[float, str]] = {}
 _LAUNCH_CHECK_IN_FLIGHT: dict[str, asyncio.Task[Any]] = {}
+_AUTO_LAUNCH_CHECK_SENT: set[str] = set()
+_AUTO_AI_SUMMARY_SENT: set[str] = set()
 _FOMO_DIR: FomoDirectory | None = None
 _TRADER_STATS: TraderStatsEngine | None = None
 _GROUP_UI: GroupUIConfig | None = None
@@ -1493,12 +1495,13 @@ async def process_fomo_radar_buys(
 
         lines.extend(["", f"{_ui_emoji('ca')} <b>CA:</b> <code>{html.escape(token_address)}</code>"])
 
-        # Добавляем нейтральную AI-сводку фактов и на первый FOMO-алерт по токену!
-        if cfg.enable_ai_audit and milestone in (1, 2):
+        # Добавляем нейтральную AI-сводку фактов СТРОГО 1 раз на токен (чтобы не спамить простынями при докупках/комбо)
+        if cfg.enable_ai_audit and milestone in (1, 2) and t_key not in _AUTO_AI_SUMMARY_SENT:
             ai_summary = await run_ai_audit(
                 client, cfg, {}, best_pair, links, age_min, stats, twitter_ai_info
             )
             if ai_summary and not ai_summary.startswith("⚠️"):
+                _AUTO_AI_SUMMARY_SENT.add(t_key)
                 lines.extend(["", f"{_ui_emoji('brain')} <b>Сводка фактов:</b>", html.escape(ai_summary.replace("**", ""))])
 
         dex_url = str(best_pair.get("url") or f"https://dexscreener.com/elysium/{token_address}")
@@ -1548,7 +1551,8 @@ async def process_fomo_radar_buys(
                 handle=handle,
             )
             logger.info("🐋 Отправлен FOMO BUY алерт: @%s -> $%s ($%.0f, milestone=%d, topic=%s)", handle, symbol, buy_usd, milestone, topic_slot)
-            if cfg.enable_launch_check and milestone in (1, 2):
+            if cfg.enable_launch_check and milestone in (1, 2) and t_key not in _AUTO_LAUNCH_CHECK_SENT:
+                _AUTO_LAUNCH_CHECK_SENT.add(t_key)
                 asyncio.create_task(
                     run_and_reply_launch_check(
                         client=client,
@@ -1801,11 +1805,14 @@ async def poll_once(
             client, links.get("twitter", ""), token_address
         )
 
+        t_low = token_address.lower()
         ai_audit_text: str | None = None
-        if cfg.enable_ai_audit:
+        if cfg.enable_ai_audit and t_low not in _AUTO_AI_SUMMARY_SENT:
             ai_audit_text = await run_ai_audit(
                 client, cfg, profile, best_pair, links, age_minutes, stats, twitter_ai_info
             )
+            if ai_audit_text and not ai_audit_text.startswith("⚠️"):
+                _AUTO_AI_SUMMARY_SENT.add(t_low)
 
         fomo_buyers = (
             fomo_radar.token_buyers.get(token_address.lower())
@@ -1836,8 +1843,9 @@ async def poll_once(
             stats.alerts_sent += 1
             logger.info("🚀 Алерт по $%s (%s) отправлен в Telegram!", symbol, token_address)
 
-            # Запускаем ончейн launch-check в фоне (не блокирует основной поллинг 15 сек)
-            if cfg.enable_launch_check and chain_id in LAUNCH_CHECK_SUPPORTED_CHAINS:
+            # Запускаем ончейн launch-check в фоне СТРОГО 1 раз на токен (не дублируем, если уже был в FOMO-алерте)
+            if cfg.enable_launch_check and chain_id in LAUNCH_CHECK_SUPPORTED_CHAINS and t_low not in _AUTO_LAUNCH_CHECK_SENT:
+                _AUTO_LAUNCH_CHECK_SENT.add(t_low)
                 asyncio.create_task(
                     run_and_reply_launch_check(
                         client=client,
