@@ -825,12 +825,19 @@ def lp_control_v4(rpc, token, ids, creator, frm, to, start_ts, manager=None, ids
         else:
             held[pid][sender] += liq
     if nft:
-        own = rpc.batch([("eth_call", [{"to": mgr, "data": "0x6352211e" + word_u256(salt)}, "latest"])
-                         for _, mgr, salt, _ in nft])
-        for (pid, _, _, liq), who in zip(nft, own):
-            if who is None:
-                continue
-            held[pid]["0x" + who[-40:]] += liq
+        nft_top = sorted(nft, key=lambda x: x[3], reverse=True)[:60]
+        try:
+            own = rpc.batch(
+                [("eth_call", [{"to": mgr, "data": "0x6352211e" + word_u256(salt)}, "latest"])
+                 for _, mgr, salt, _ in nft_top],
+                deadline=MONO() + 15.0,
+            )
+            for (pid, _, _, liq), who in zip(nft_top, own):
+                if who is None:
+                    continue
+                held[pid]["0x" + who[-40:]] += liq
+        except TimeoutError:
+            pass
     flags, notes = [], []
     for pid in sorted(ids):
         if pid in ids_control and pid in hooks:
@@ -850,14 +857,25 @@ def lp_control_v4(rpc, token, ids, creator, frm, to, start_ts, manager=None, ids
             notes += n
     if not mods:
         return flags, notes
-    txs = sorted({l["transactionHash"] for l, _, _ in mods})
-    send = rpc.batch([("eth_getTransactionByHash", [h]) for h in txs])
-    tx_from = {h: (tx or {}).get("from", "").lower() for h, tx in zip(txs, send)}
     by_tx = collections.defaultdict(lambda: [0, None])  # (pool, tx) -> [net delta, any log from tx]
     for l, _, delta in mods:
         w = by_tx[(l["topics"][1].lower(), l["transactionHash"])]
         w[0] += delta
         w[1] = l
+    rem_txs = sorted(
+        {tx for (_, tx), (net, _) in by_tx.items() if net < 0},
+        key=lambda h: min(net for (_, tx), (net, _) in by_tx.items() if tx == h),
+    )[:60]
+    tx_from = {}
+    if rem_txs:
+        try:
+            send = rpc.batch(
+                [("eth_getTransactionByHash", [h]) for h in rem_txs],
+                deadline=MONO() + 15.0,
+            )
+            tx_from = {h: (tx or {}).get("from", "").lower() for h, tx in zip(rem_txs, send)}
+        except TimeoutError:
+            pass
     by_pool = collections.defaultdict(lambda: collections.defaultdict(lambda: [0, None]))  # pool -> wallet -> [sum removals, last removal log]
     for (pid, tx), (net, last) in by_tx.items():
         if net >= 0:
