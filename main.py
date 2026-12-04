@@ -1988,8 +1988,41 @@ async def telegram_commands_loop(
                             chat_id=chat_id,
                         )
                     else:
-                        _, res_text = await _GROUP_UI.setup_forum_topics(client, cfg.telegram_bot_token, chat_id)
+                        ok_setup, res_text = await _GROUP_UI.setup_forum_topics(client, cfg.telegram_bot_token, chat_id)
+                        if ok_setup:
+                            await _GROUP_UI.sync_to_github(client)
                         await send_telegram_message(client, cfg, res_text, chat_id=chat_id, message_thread_id=thread_id)
+
+                elif cmd == "/bind":
+                    if _GROUP_UI is None:
+                        continue
+                    slot = arg.strip().lower()
+                    valid_slots = ("combo", "vip", "feed", "check")
+                    if chat_id == cfg.telegram_chat_id or slot not in valid_slots or not thread_id:
+                        await send_telegram_message(
+                            client,
+                            cfg,
+                            "🔗 Зайди внутрь нужной ветки твоей группы и напиши одну из команд:\n"
+                            "• <code>/bind combo</code> — привязать ветку для FOMO КОМБО\n"
+                            "• <code>/bind vip</code> — привязать ветку для VIP-Снайперов\n"
+                            "• <code>/bind feed</code> — привязать ветку для Общего потока\n"
+                            "• <code>/bind check</code> — привязать ветку для /check",
+                            chat_id=chat_id,
+                            message_thread_id=thread_id,
+                        )
+                    else:
+                        _GROUP_UI.group_chat_id = chat_id
+                        _GROUP_UI.topics[slot] = thread_id
+                        _GROUP_UI.save()
+                        synced = await _GROUP_UI.sync_to_github(client)
+                        sync_note = " (сохранено в облако ☁️)" if synced else ""
+                        await send_telegram_message(
+                            client,
+                            cfg,
+                            f"{_ui_emoji('ok')} Ветка <b>{slot}</b> привязана (thread <code>{thread_id}</code>){sync_note}!",
+                            chat_id=chat_id,
+                            message_thread_id=thread_id,
+                        )
 
                 elif cmd == "/setref":
                     if _GROUP_UI is None:
@@ -2008,11 +2041,13 @@ async def telegram_commands_loop(
                     elif arg.lower() in ("off", "none", "clear", "удалить"):
                         _GROUP_UI.fomo_ref = ""
                         _GROUP_UI.save()
+                        await _GROUP_UI.sync_to_github(client)
                         await send_telegram_message(client, cfg, "✅ Реферальный код FOMO очищен.", chat_id=chat_id, message_thread_id=thread_id)
                     else:
                         clean_ref = arg.split("?r=")[-1].strip().split()[0]
                         _GROUP_UI.fomo_ref = clean_ref
                         _GROUP_UI.save()
+                        await _GROUP_UI.sync_to_github(client)
                         await send_telegram_message(
                             client,
                             cfg,
@@ -2028,19 +2063,21 @@ async def telegram_commands_loop(
                     if arg.lower() in ("on", "1", "true", "вкл"):
                         _GROUP_UI.send_to_dm = True
                         _GROUP_UI.save()
+                        await _GROUP_UI.sync_to_github(client)
                         await send_telegram_message(client, cfg, "✅ Дублирование алертов в твою личку <b>ВКЛЮЧЕНО</b>.", chat_id=chat_id, message_thread_id=thread_id)
                     elif arg.lower() in ("off", "0", "false", "выкл"):
                         if not _GROUP_UI.group_chat_id:
                             await send_telegram_message(
                                 client,
                                 cfg,
-                                "⚠️ Сначала подключи закрытую группу через <code>/setup_group</code>, иначе алерты будет некуда слать.",
+                                "⚠️ Сначала подключи закрытую группу через <code>/setup_group</code> или <code>/bind</code>, иначе алерты будет некуда слать.",
                                 chat_id=chat_id,
                                 message_thread_id=thread_id,
                             )
                         else:
                             _GROUP_UI.send_to_dm = False
                             _GROUP_UI.save()
+                            await _GROUP_UI.sync_to_github(client)
                             await send_telegram_message(
                                 client,
                                 cfg,
@@ -2083,6 +2120,7 @@ async def telegram_commands_loop(
                     elif arg.lower() in ("reset", "clear", "сброс"):
                         _GROUP_UI.custom_emojis = {}
                         _GROUP_UI.save()
+                        await _GROUP_UI.sync_to_github(client)
                         await send_telegram_message(client, cfg, "✅ Все премиум-эмодзи сброшены на стандартные.", chat_id=chat_id, message_thread_id=thread_id)
                     else:
                         slot = arg.split()[0].strip().lower()
@@ -2110,6 +2148,7 @@ async def telegram_commands_loop(
                             else:
                                 cid, fb = extracted
                                 _GROUP_UI.set_custom_emoji(slot, cid, fb)
+                                await _GROUP_UI.sync_to_github(client)
                                 await send_telegram_message(
                                     client,
                                     cfg,

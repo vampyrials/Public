@@ -47,6 +47,7 @@ jobs:
           FOMO_API_KEY: ${{ secrets.FOMO_API_KEY }}
           HELIUS_API_KEY: ${{ secrets.HELIUS_API_KEY }}
           PUBLICNODE_TOKEN: ${{ secrets.PUBLICNODE_TOKEN }}
+          GH_PAT: ${{ secrets.GH_PAT }}
           CHAINS: ${{ vars.CHAINS || 'elysium' }}
           MAX_RUNTIME_MINUTES: "325"
         run: python main.py

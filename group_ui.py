@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import base64
 import json
 import logging
+import os
 from pathlib import Path
 from typing import Any
 
@@ -109,6 +111,39 @@ class GroupUIConfig:
             tmp.replace(self.path)
         except Exception as exc:
             logger.error("Ошибка сохранения %s: %s", self.path, exc)
+
+    async def sync_to_github(self, client: httpx.AsyncClient) -> bool:
+        """Мгновенно сохраняет group_config.json в GitHub-репо, чтобы настройки никогда не терялись при рестартах."""
+        token = os.getenv("GH_PAT", "").strip()
+        repo = os.getenv("GITHUB_REPOSITORY", "vampyrials/Public").strip()
+        if not token or not repo or not self.path.exists():
+            return False
+        url = f"https://api.github.com/repos/{repo}/contents/{self.path.name}"
+        headers = {
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/vnd.github+json",
+        }
+        try:
+            sha: str | None = None
+            gr = await client.get(url, headers=headers, timeout=8.0)
+            if gr.status_code == 200:
+                sha = (gr.json() or {}).get("sha")
+            content_b64 = base64.b64encode(self.path.read_bytes()).decode("ascii")
+            body: dict[str, Any] = {
+                "message": "chore: instant sync group_config.json [skip ci]",
+                "content": content_b64,
+                "branch": "main",
+            }
+            if sha:
+                body["sha"] = sha
+            pr = await client.put(url, headers=headers, json=body, timeout=10.0)
+            if pr.status_code in (200, 201):
+                logger.info("☁️ group_config.json мгновенно сохранён в GitHub (%s).", repo)
+                return True
+            logger.warning("Не удалось синхронизировать group_config.json в GitHub: HTTP %s", pr.status_code)
+        except Exception as exc:
+            logger.debug("Ошибка sync_to_github: %s", exc)
+        return False
 
     def emoji(self, slot: str) -> str:
         """Возвращает HTML-тег <tg-emoji> с fallback-эмодзи (или просто обычный эмодзи)."""
