@@ -80,8 +80,9 @@ class TraderStatsEngine:
         handle: str,
         entry_mcap: float,
         buy_usd: float,
+        entry_liq: float = 0.0,
     ) -> None:
-        """Записывает вход FOMO-трейдера для последующего автоматического расчёта винрейта."""
+        """Записывает вход FOMO-трейдера для последующего автоматического расчёта статистики."""
         if entry_mcap <= 0 or not handle:
             return
         t_key = f"{chain_id.lower()}:{token_address.lower()}"
@@ -96,12 +97,18 @@ class TraderStatsEngine:
                 "symbol": symbol,
                 "peak_mcap": entry_mcap,
                 "last_mcap": entry_mcap,
-                "last_liq": 0.0,
+                "last_liq": max(0.0, float(entry_liq)),
                 "last_checked_ts": now_ts,
+                "checked_once": False,
+                "alerted": False,
+                "alert_mcap": 0.0,
+                "alert_ts": 0.0,
                 "entries": {},
             },
         )
         trade["peak_mcap"] = max(float(trade.get("peak_mcap") or 0.0), entry_mcap)
+        if entry_liq > 0 and float(trade.get("last_liq") or 0.0) <= 0:
+            trade["last_liq"] = float(entry_liq)
 
         # Фиксируем только первый вход этого трейдера в этот токен в рамках окна
         if h_key not in trade["entries"]:
@@ -114,10 +121,69 @@ class TraderStatsEngine:
             }
             self.save()
 
+    def mark_alerted(
+        self,
+        chain_id: str,
+        token_address: str,
+        symbol: str,
+        alert_mcap: float,
+        alert_liq: float = 0.0,
+    ) -> None:
+        """Помечает токен как реально вышедший алертом в группу (только такие идут в дайджест)."""
+        if alert_mcap <= 0:
+            return
+        t_key = f"{chain_id.lower()}:{token_address.lower()}"
+        now_ts = time.time()
+        trade = self.active_trades.get(t_key)
+        if trade is None:
+            trade = {
+                "chain_id": chain_id.lower(),
+                "token_address": token_address.lower(),
+                "symbol": symbol,
+                "peak_mcap": alert_mcap,
+                "last_mcap": alert_mcap,
+                "last_liq": max(0.0, float(alert_liq)),
+                "last_checked_ts": now_ts,
+                "checked_once": False,
+                "alerted": True,
+                "alert_mcap": alert_mcap,
+                "alert_ts": now_ts,
+                "entries": {},
+            }
+            self.active_trades[t_key] = trade
+        else:
+            trade["alerted"] = True
+            if not float(trade.get("alert_mcap") or 0.0):
+                trade["alert_mcap"] = alert_mcap
+                trade["alert_ts"] = now_ts
+            trade["peak_mcap"] = max(float(trade.get("peak_mcap") or 0.0), alert_mcap)
+            if alert_liq > 0 and float(trade.get("last_liq") or 0.0) <= 0:
+                trade["last_liq"] = float(alert_liq)
+        self.save()
+
+    @staticmethod
+    def _is_rug_or_dump(
+        entry_mcap: float,
+        peak_mcap: float,
+        last_mcap: float,
+        last_liq: float,
+        checked: bool = True,
+    ) -> bool:
+        """Честное определение рага/слива: мёртвый пул (Liq < $1.5K) либо просадка -65%+ от входа без икса."""
+        if not checked and last_liq <= 0.0:
+            return False
+        peak_mult = (peak_mcap / entry_mcap) if entry_mcap > 0 else 0.0
+        if last_liq < 1500.0 and peak_mult < 1.5:
+            return True
+        if entry_mcap > 0 and last_mcap > 0 and (last_mcap / entry_mcap) <= 0.35 and peak_mult < 1.5:
+            return True
+        return False
+
     def _finalize_entry(
         self,
         entry: dict[str, Any],
         peak_mcap: float,
+        last_mcap: float,
         now_liq: float,
     ) -> None:
         if entry.get("finalized"):
@@ -149,9 +215,9 @@ class TraderStatsEngine:
             rec["wins_2x"] = int(rec.get("wins_2x", 0)) + 1
         if mult >= 3.0:
             rec["wins_3x"] = int(rec.get("wins_3x", 0)) + 1
-        if now_liq < 500.0 and mult < 1.5:
+        if self._is_rug_or_dump(entry_mcap, peak_mcap, last_mcap, now_liq, checked=True):
             rec["rugs"] = int(rec.get("rugs", 0)) + 1
-        rec["sum_peak_mult"] = round(float(rec.get("sum_peak_mult", 0.0)) + min(mult, 50.0), 2)
+        rec["sum_peak_mult"] = round(float(rec.get("sum_peak_mult", 0.0)) + min(mult, 25.0), 2)
         rec["sum_buy_usd"] = round(float(rec.get("sum_buy_usd", 0.0)) + float(entry.get("buy_usd") or 0.0), 1)
 
     async def evaluate_active_trades(self, client: httpx.AsyncClient, force: bool = False) -> int:
@@ -180,11 +246,11 @@ class TraderStatsEngine:
             addr = str(self.active_trades[k]["token_address"]).lower()
             addr_to_keys.setdefault(addr, []).append(k)
 
-        live_best: dict[str, tuple[float, float]] = {}  # addr_lower -> (best_liq, mcap)
+        live_best: dict[tuple[str, str], tuple[float, float]] = {}  # (chain_lower, addr_lower) -> (best_liq, mcap)
         unique_addrs = list(addr_to_keys.keys())
 
-        for i in range(0, len(unique_addrs), 5):
-            chunk = unique_addrs[i : i + 5]
+        for i in range(0, len(unique_addrs), 15):
+            chunk = unique_addrs[i : i + 15]
             try:
                 resp = await client.get(
                     DEX_TOKENS_BATCH_URL.format(addresses=",".join(chunk)),
@@ -196,10 +262,12 @@ class TraderStatsEngine:
                     base_addr = str((p.get("baseToken") or {}).get("address") or "").lower()
                     if base_addr not in addr_to_keys:
                         continue
+                    chain_l = str(p.get("chainId") or "").lower()
                     liq = float((p.get("liquidity") or {}).get("usd") or 0.0)
                     mc = float(p.get("marketCap") or p.get("fdv") or 0.0)
-                    if liq > live_best.get(base_addr, (-1.0, 0.0))[0]:
-                        live_best[base_addr] = (liq, mc if liq >= 1000.0 else 0.0)
+                    ck = (chain_l, base_addr)
+                    if liq > live_best.get(ck, (-1.0, 0.0))[0]:
+                        live_best[ck] = (liq, mc if liq >= 2000.0 else 0.0)
             except Exception as exc:
                 logger.debug("Ошибка обновления пиков в TraderStatsEngine: %s", exc)
 
@@ -210,23 +278,31 @@ class TraderStatsEngine:
         for k in pending_keys:
             trade = self.active_trades[k]
             addr = str(trade["token_address"]).lower()
-            now_liq, now_mc = live_best.get(addr, (float(trade.get("last_liq") or 0.0), float(trade.get("last_mcap") or 0.0)))
+            ch_l = str(trade.get("chain_id") or "elysium").lower()
+            got_live = (ch_l, addr) in live_best
+            now_liq, now_mc = live_best.get(
+                (ch_l, addr),
+                (float(trade.get("last_liq") or 0.0), float(trade.get("last_mcap") or 0.0)),
+            )
 
-            trade["last_liq"] = now_liq
-            trade["last_mcap"] = now_mc
+            if got_live:
+                trade["checked_once"] = True
+                trade["last_liq"] = now_liq
+                if now_mc > 0:
+                    trade["last_mcap"] = now_mc
+                    trade["peak_mcap"] = max(float(trade.get("peak_mcap") or 0.0), now_mc)
             trade["last_checked_ts"] = now_ts
-            if now_mc > 0:
-                trade["peak_mcap"] = max(float(trade.get("peak_mcap") or 0.0), now_mc)
 
             peak_mcap = float(trade.get("peak_mcap") or 0.0)
+            last_mcap = float(trade.get("last_mcap") or 0.0)
             all_done = True
             for entry in (trade.get("entries") or {}).values():
                 if entry.get("finalized"):
                     continue
                 age_s = now_ts - float(entry.get("entry_ts") or now_ts)
-                is_rugged = now_liq < 500.0 and age_s >= 900.0  # раг ликвидности спустя 15+ мин
+                is_rugged = bool(trade.get("checked_once")) and now_liq < 1000.0 and age_s >= 900.0
                 if age_s >= FINALIZE_AFTER_SECONDS or is_rugged:
-                    self._finalize_entry(entry, peak_mcap, now_liq)
+                    self._finalize_entry(entry, peak_mcap, last_mcap, now_liq)
                     finalized_count += 1
                 else:
                     all_done = False
@@ -235,18 +311,22 @@ class TraderStatsEngine:
                 entries_list = list((trade.get("entries") or {}).values())
                 if entries_list:
                     first_entry = min(entries_list, key=lambda e: float(e.get("entry_ts") or now_ts))
-                    base_mc = float(first_entry.get("entry_mcap") or 0.0)
-                    pmult = round(peak_mcap / base_mc, 2) if base_mc > 0 else 0.0
+                    alert_mc = float(trade.get("alert_mcap") or 0.0)
+                    base_mc = alert_mc if (trade.get("alerted") and alert_mc > 0) else float(first_entry.get("entry_mcap") or 0.0)
+                    pmult = round(min(peak_mcap / base_mc, 100.0), 2) if base_mc > 0 else 0.0
                     self.recent_closed.append(
                         {
-                            "chain_id": str(trade.get("chain_id") or "elysium"),
+                            "chain_id": ch_l,
                             "token_address": addr,
                             "symbol": str(trade.get("symbol") or "TOKEN"),
                             "entry_mcap": round(base_mc, 1),
                             "peak_mcap": round(peak_mcap, 1),
-                            "peak_mult": min(pmult, 100.0),
+                            "last_mcap": round(last_mcap, 1),
+                            "last_liq": round(now_liq, 1),
+                            "peak_mult": pmult,
                             "buyers": [str(e.get("handle") or "") for e in entries_list if e.get("handle")][:5],
-                            "is_rug": bool(now_liq < 500.0 and pmult < 1.5),
+                            "alerted": bool(trade.get("alerted")),
+                            "is_rug": self._is_rug_or_dump(base_mc, peak_mcap, last_mcap, now_liq, checked=bool(trade.get("checked_once"))),
                             "closed_at": int(now_ts),
                         }
                     )
@@ -318,12 +398,14 @@ class TraderStatsEngine:
                 continue
             w2 = int(rec.get("wins_2x") or 0)
             w3 = int(rec.get("wins_3x") or 0)
+            rugs = int(rec.get("rugs") or 0)
             eligible.append(
                 {
                     "handle": rec["handle"],
                     "n": n,
                     "w2": w2,
                     "w3": w3,
+                    "rugs": rugs,
                     "wr2": w2 / n,
                     "wr3": w3 / n,
                     "avg_mult": float(rec.get("sum_peak_mult") or 0.0) / n,
@@ -377,36 +459,61 @@ class TraderStatsEngine:
         except Exception:
             return False
 
-    def get_daily_digest_data(self, window_hours: float = 24.0) -> dict[str, Any]:
-        """Собирает данные для ежедневного дайджеста за последние 24 часа."""
+    def get_daily_digest_data(
+        self,
+        window_hours: float = 24.0,
+        alerted_addrs: set[str] | None = None,
+    ) -> dict[str, Any]:
+        """Собирает честные итоги дайджеста строго по монетам, которые реально выходили алертами в группу за 24ч."""
         now_ts = time.time()
         cutoff = now_ts - window_hours * 3600.0
+        allowed_set = {a.lower() for a in alerted_addrs} if alerted_addrs else None
         items_by_addr: dict[str, dict[str, Any]] = {}
+
+        def _is_included(is_alerted_flag: bool, addr_l: str) -> bool:
+            if is_alerted_flag:
+                return True
+            if allowed_set is not None:
+                return addr_l in allowed_set
+            return False
 
         for item in self.recent_closed:
             if float(item.get("closed_at") or 0.0) < cutoff:
                 continue
             addr = str(item.get("token_address") or "").lower()
-            if not addr:
+            if not addr or not _is_included(bool(item.get("alerted")), addr):
                 continue
             prev = items_by_addr.get(addr)
             if not prev or float(item.get("peak_mult") or 0.0) > float(prev.get("peak_mult") or 0.0):
                 items_by_addr[addr] = dict(item)
 
-        # Добавляем свежие активные сделки (если они уже дали заметный импульс или открыты сегодня)
         for trade in self.active_trades.values():
+            addr = str(trade.get("token_address") or "").lower()
+            if not addr or not _is_included(bool(trade.get("alerted")), addr):
+                continue
             entries_list = list((trade.get("entries") or {}).values())
-            if not entries_list:
+            first_ts = (
+                min(float(e.get("entry_ts") or now_ts) for e in entries_list)
+                if entries_list
+                else float(trade.get("alert_ts") or now_ts)
+            )
+            if first_ts < cutoff:
                 continue
-            first_entry = min(entries_list, key=lambda e: float(e.get("entry_ts") or now_ts))
-            if float(first_entry.get("entry_ts") or 0.0) < cutoff:
-                continue
-            base_mc = float(first_entry.get("entry_mcap") or 0.0)
+            alert_mc = float(trade.get("alert_mcap") or 0.0)
+            if alert_mc > 0:
+                base_mc = alert_mc
+            elif entries_list:
+                first_entry = min(entries_list, key=lambda e: float(e.get("entry_ts") or now_ts))
+                base_mc = float(first_entry.get("entry_mcap") or 0.0)
+            else:
+                base_mc = 0.0
             peak_mc = float(trade.get("peak_mcap") or 0.0)
+            last_mc = float(trade.get("last_mcap") or base_mc)
+            last_liq = float(trade.get("last_liq") or 0.0)
             if base_mc <= 0:
                 continue
             pmult = round(min(peak_mc / base_mc, 100.0), 2)
-            addr = str(trade.get("token_address") or "").lower()
+            checked = bool(trade.get("checked_once")) or (last_liq > 0.0)
             prev = items_by_addr.get(addr)
             if not prev or pmult > float(prev.get("peak_mult") or 0.0):
                 items_by_addr[addr] = {
@@ -415,23 +522,38 @@ class TraderStatsEngine:
                     "symbol": str(trade.get("symbol") or "TOKEN"),
                     "entry_mcap": round(base_mc, 1),
                     "peak_mcap": round(peak_mc, 1),
+                    "last_mcap": round(last_mc, 1),
+                    "last_liq": round(last_liq, 1),
                     "peak_mult": pmult,
                     "buyers": [str(e.get("handle") or "") for e in entries_list if e.get("handle")][:5],
-                    "is_rug": bool(float(trade.get("last_liq") or 0.0) < 500.0 and pmult < 1.5),
+                    "alerted": True,
+                    "is_rug": self._is_rug_or_dump(base_mc, peak_mc, last_mc, last_liq, checked=checked),
                     "closed_at": int(now_ts),
                 }
 
         all_items = list(items_by_addr.values())
-        top_runners = sorted(all_items, key=lambda x: float(x.get("peak_mult") or 0.0), reverse=True)[:5]
+        top_runners = sorted(all_items, key=lambda x: float(x.get("peak_mult") or 0.0), reverse=True)[:7]
+        rugs_cnt = sum(1 for x in all_items if x.get("is_rug"))
+        green_cnt = sum(
+            1 for x in all_items if (not x.get("is_rug")) and float(x.get("peak_mult") or 0.0) >= 1.30
+        )
+        avg_peak = (
+            sum(float(x.get("peak_mult") or 0.0) for x in all_items) / len(all_items)
+            if all_items
+            else 0.0
+        )
         top_snipers, auto_muted = self.get_leaderboard(min_calls=5)
 
         return {
             "total_tokens": len(all_items),
-            "wins_2x": sum(1 for x in all_items if float(x.get("peak_mult") or 0.0) >= 2.0),
-            "wins_3x": sum(1 for x in all_items if float(x.get("peak_mult") or 0.0) >= 3.0),
-            "rugs": sum(1 for x in all_items if x.get("is_rug")),
+            "green_count": green_cnt,
+            "rugs": rugs_cnt,
+            "avg_peak_mult": round(avg_peak, 2),
+            "best_runner": top_runners[0] if top_runners else None,
             "top_runners": top_runners,
             "top_snipers": top_snipers[:5],
             "auto_muted": auto_muted[:3],
-            "active_tracking": len(self.active_trades),
+            "active_tracking": sum(
+                1 for t in self.active_trades.values() if _is_included(bool(t.get("alerted")), str(t.get("token_address") or "").lower())
+            ),
         }

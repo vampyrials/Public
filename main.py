@@ -1617,7 +1617,9 @@ async def process_fomo_radar_buys(
         mcap_val = float(best_pair.get("marketCap") or best_pair.get("fdv") or 0.0)
         sym_raw = str((best_pair.get("baseToken") or {}).get("symbol") or "TOKEN")
         if _TRADER_STATS is not None and mcap_val > 0 and not is_repeat:
-            _TRADER_STATS.record_entry("elysium", token_address, sym_raw, handle, mcap_val, buy_usd)
+            _TRADER_STATS.record_entry(
+                "elysium", token_address, sym_raw, handle, mcap_val, buy_usd, entry_liq=liq_usd
+            )
 
         combo_count = len(buyers_map)
         sent_milestones = fomo_radar.alerted_milestones.setdefault(t_key, set())
@@ -1782,6 +1784,10 @@ async def process_fomo_radar_buys(
         )
         if sent_targets:
             stats.alerts_sent += 1
+            if _TRADER_STATS is not None and mcap_val > 0:
+                _TRADER_STATS.mark_alerted(
+                    "elysium", token_address, sym_raw, mcap_val, alert_liq=liq_usd
+                )
             fomo_radar.register_alert_for_exit_tracking(
                 token_address=token_address,
                 symbol=str(base.get("symbol") or "TOKEN"),
@@ -2034,61 +2040,70 @@ async def process_fomo_radar_milestones(
 
 
 def format_daily_digest_html(digest: dict[str, Any]) -> str:
-    """Формирует ежедневный дайджест итогов FOMO-радара для закрытой группы."""
+    """Формирует честный ежедневный дайджест строго по сигналам, вышедшим в группу за 24ч."""
     date_str = datetime.now(timezone.utc).strftime("%d.%m.%Y")
     total = int(digest.get("total_tokens") or 0)
-    w2 = int(digest.get("wins_2x") or 0)
-    w3 = int(digest.get("wins_3x") or 0)
+    green = int(digest.get("green_count") or 0)
     rugs = int(digest.get("rugs") or 0)
-    active = int(digest.get("active_tracking") or 0)
+    avg_peak = float(digest.get("avg_peak_mult") or 0.0)
+    best = digest.get("best_runner")
+
+    bq_lines = [
+        f"{_ui_emoji('fomo')} <b>24h:</b> {total} сигналов  ·  <b>В плюсе:</b> {green}  ·  <b>Рагов/сливов:</b> {rugs}"
+    ]
+    if total > 0 and isinstance(best, dict):
+        b_sym = html.escape(str(best.get("symbol") or "TOKEN"))
+        b_mult = float(best.get("peak_mult") or 0.0)
+        bq_lines.append(
+            f"{_ui_emoji('gem')} <b>Лучший:</b> ${b_sym} ×{b_mult:.1f}  ·  <b>Средний пик:</b> ×{avg_peak:.1f}"
+        )
 
     lines = [
         f"{_ui_emoji('combo')} <b>FOMO DIGEST · {date_str}</b>",
         "",
-        f"<blockquote>"
-        f"{_ui_emoji('fomo')} <b>24h:</b> {total} монет <i>(в работе: {active})</i>\n"
-        f"{_ui_emoji('gem')} <b>2x+:</b> {w2}  ·  <b>3x+:</b> {w3}  ·  <b>Рагов:</b> {rugs}"
-        f"</blockquote>",
+        "<blockquote>" + "\n".join(bq_lines) + "</blockquote>",
     ]
 
     runners = digest.get("top_runners") or []
     if runners:
-        lines.append(f"{_ui_emoji('gem')} <b>Топ иксов за 24ч:</b>")
+        lines.append(f"{_ui_emoji('gem')} <b>Итоги по монетам (пик от сигнала):</b>")
         for i, item in enumerate(runners, 1):
             sym = html.escape(str(item.get("symbol") or "TOKEN"))
             ch = str(item.get("chain_id") or "elysium")
             addr = str(item.get("token_address") or "")
             pm = float(item.get("peak_mult") or 0.0)
-            pm_disp = math.floor(pm * 10.0) / 10.0 if pm < 2.0 else pm
             em = float(item.get("entry_mcap") or 0.0)
             pk = float(item.get("peak_mcap") or 0.0)
-            buyers = [str(b) for b in (item.get("buyers") or [])[:3]]
-            b_str = ", ".join(f"@{html.escape(b)}" for b in buyers) if buyers else "-"
+            lm = float(item.get("last_mcap") or 0.0)
+            buyers = [str(b) for b in (item.get("buyers") or [])[:2]]
+            b_str = f" · {', '.join(f'@{html.escape(b)}' for b in buyers)}" if buyers else ""
+            now_str = f", сейчас {format_usd(lm)}" if lm > 0 and abs(lm - pk) / max(pk, 1.0) >= 0.08 else ""
+            rug_tag = f" {_ui_emoji('alert')}раг" if item.get("is_rug") else ""
             f_url = html.escape(_fomo_token_url(ch, addr), quote=True)
             d_url = html.escape(f"https://dexscreener.com/{ch}/{addr}", quote=True)
             lines.append(
-                f'{i}. <b>${sym}</b> · <b>{pm_disp:.1f}x</b> ({format_usd(em)} → {format_usd(pk)}) · {b_str} '
+                f'{i}. <b>${sym}</b> · <b>×{pm:.1f}</b> ({format_usd(em)} → {format_usd(pk)}{now_str}){rug_tag}{b_str} '
                 f'[<a href="{f_url}">FOMO</a> · <a href="{d_url}">Dex</a>]'
             )
     else:
-        lines.append("<i>За 24ч завершённых входов FOMO пока нет — трекер продолжает сбор.</i>")
+        lines.append("<i>За 24ч сигналов в группе пока не было.</i>")
 
     snipers = digest.get("top_snipers") or []
     if snipers:
-        lines.extend(["", f"{_ui_emoji('vip')} <b>Топ-5 по винрейту (2x+):</b>"])
+        lines.extend(["", f"{_ui_emoji('vip')} <b>Топ-5 трейдеров:</b>"])
         for i, t in enumerate(snipers, 1):
             p_url = html.escape(_fomo_profile_url(t["handle"]), quote=True)
+            rugs_t = int(t.get("rugs") or 0)
             lines.append(
                 f'{i}. <a href="{p_url}"><b>@{html.escape(t["handle"])}</b></a> · '
-                f'<b>WR {t["wr2"]*100:.0f}%</b> ({t["w2"]}/{t["n"]}) · avg {t["avg_mult"]:.1f}x'
+                f'<b>avg ×{t["avg_mult"]:.1f}</b> ({t["n"]} сд. · {rugs_t} раг.)'
             )
 
     muted = digest.get("auto_muted") or []
     if muted:
-        m_str = ", ".join(f'@{html.escape(t["handle"])} ({t["wr2"]*100:.0f}%)' for t in muted)
+        m_str = ", ".join(f'@{html.escape(t["handle"])}' for t in muted)
         lines.extend(["", f"{_ui_emoji('mute')} <b>Авто-мут:</b> {m_str}"])
 
-    lines.extend(["", "<i>/top · /stats &lt;ник&gt;</i>"])
     return "\n".join(lines)
 
 
@@ -2118,7 +2133,14 @@ async def poll_once(
         try:
             await _TRADER_STATS.evaluate_active_trades(client)
             if _TRADER_STATS.should_send_daily_digest(target_utc_hour=20):
-                digest_html = format_daily_digest_html(_TRADER_STATS.get_daily_digest_data(24.0))
+                alerted_set = (
+                    {k for k, v in fomo_radar.alerted_milestones.items() if v}
+                    if fomo_radar is not None
+                    else None
+                )
+                digest_html = format_daily_digest_html(
+                    _TRADER_STATS.get_daily_digest_data(24.0, alerted_addrs=alerted_set)
+                )
                 sent = await broadcast_alert(client, cfg, "combo", digest_html)
                 if sent:
                     _TRADER_STATS.mark_digest_sent()
@@ -2598,7 +2620,15 @@ async def telegram_commands_loop(
                     if _TRADER_STATS is None:
                         await send_telegram_message(client, cfg, "⚠️ Движок статистики не инициализирован.", chat_id=chat_id, message_thread_id=thread_id)
                     else:
-                        digest_html = format_daily_digest_html(_TRADER_STATS.get_daily_digest_data(24.0))
+                        await _TRADER_STATS.evaluate_active_trades(client, force=True)
+                        alerted_set = (
+                            {k for k, v in _FOMO_RADAR.alerted_milestones.items() if v}
+                            if _FOMO_RADAR is not None
+                            else None
+                        )
+                        digest_html = format_daily_digest_html(
+                            _TRADER_STATS.get_daily_digest_data(24.0, alerted_addrs=alerted_set)
+                        )
                         if arg.lower() in ("post", "group", "send"):
                             await broadcast_alert(client, cfg, "combo", digest_html)
                             _TRADER_STATS.mark_digest_sent()
