@@ -276,8 +276,11 @@ class ElysiumFomoRadar:
         self.mature_tokens: set[str] = set()
         self.ai_sent_at: dict[str, float] = {}
         self.onchain_sent_at: dict[str, float] = {}
-        # Smart Exit tracking: token_lower -> metadata of alerted tokens (6h window)
+        # Smart Exit + X-Milestone tracking: token_lower -> metadata of alerted tokens (12h persisted)
         self.tracked_alerts: dict[str, dict[str, Any]] = {}
+        self.muted_tokens: dict[str, float] = {}
+        self.x_milestones_sent: dict[str, set[int]] = {}
+        self._recent_dca: dict[tuple[str, str], float] = {}
         self._recent_exits: dict[tuple[str, str], float] = {}
         self._last_block_range: tuple[int, int] | None = None
         self._decimals_cache: dict[str, int] = {}
@@ -296,6 +299,18 @@ class ElysiumFomoRadar:
             self.ai_sent_at.pop(ca, None)
         for ca in [k for k, ts in self.onchain_sent_at.items() if now_ts - ts > 24 * 3600.0]:
             self.onchain_sent_at.pop(ca, None)
+        for ca in [k for k, ts in self.muted_tokens.items() if now_ts - ts > 24 * 3600.0]:
+            self.muted_tokens.pop(ca, None)
+        for ca in [
+            k
+            for k, rec in self.tracked_alerts.items()
+            if now_ts - float(rec.get("alerted_at_ts") or 0.0) > 12 * 3600.0
+        ]:
+            self.tracked_alerts.pop(ca, None)
+            self.x_milestones_sent.pop(ca, None)
+        for ca in [k for k in list(self.x_milestones_sent.keys()) if k not in self.tracked_alerts]:
+            if now_ts - float(self.token_updated_at.get(ca) or 0.0) > 24 * 3600.0:
+                self.x_milestones_sent.pop(ca, None)
 
     def load_state(self) -> None:
         if not self.state_path or not self.state_path.exists():
@@ -324,12 +339,41 @@ class ElysiumFomoRadar:
                     str(k).lower(): float(v)
                     for k, v in (raw.get("onchain_sent_at") or {}).items()
                 }
+                self.muted_tokens = {
+                    str(k).lower(): float(v)
+                    for k, v in (raw.get("muted_tokens") or {}).items()
+                }
+                self.x_milestones_sent = {
+                    str(k).lower(): {int(m) for m in (v or [])}
+                    for k, v in (raw.get("x_milestones_sent") or {}).items()
+                }
+                loaded_tracked: dict[str, dict[str, Any]] = {}
+                for k, rec in (raw.get("tracked_alerts") or {}).items():
+                    if not isinstance(rec, dict):
+                        continue
+                    targets_clean: list[tuple[str, int, int | None]] = []
+                    for t in rec.get("targets") or []:
+                        if isinstance(t, (list, tuple)) and len(t) >= 2:
+                            th = int(t[2]) if len(t) >= 3 and t[2] is not None else None
+                            targets_clean.append((str(t[0]), int(t[1]), th))
+                    loaded_tracked[str(k).lower()] = {
+                        "symbol": str(rec.get("symbol") or "TOKEN"),
+                        "entry_mcap": float(rec.get("entry_mcap") or 0.0),
+                        "targets": targets_clean,
+                        "buyers_wallets": {
+                            str(w).lower(): str(h)
+                            for w, h in (rec.get("buyers_wallets") or {}).items()
+                        },
+                        "exited_handles": {str(h).lower() for h in (rec.get("exited_handles") or [])},
+                        "alerted_at_ts": float(rec.get("alerted_at_ts") or time.time()),
+                    }
+                self.tracked_alerts = loaded_tracked
                 self._prune_state()
                 logger.info(
-                    "Загружен кэш FOMO-радара: %d активных токенов, %d AI-сводок, %d ончейн-проверок",
+                    "Загружен кэш FOMO-радара: %d активных токенов, %d трекинг-алертов, %d в муте",
                     len(self.token_buyers),
-                    len(self.ai_sent_at),
-                    len(self.onchain_sent_at),
+                    len(self.tracked_alerts),
+                    len(self.muted_tokens),
                 )
         except Exception as exc:
             logger.warning("Не удалось прочитать %s: %s", self.state_path, exc)
@@ -340,6 +384,16 @@ class ElysiumFomoRadar:
         try:
             self._prune_state()
             tmp = self.state_path.with_suffix(".tmp")
+            serialized_tracked: dict[str, dict[str, Any]] = {}
+            for k, rec in self.tracked_alerts.items():
+                serialized_tracked[k] = {
+                    "symbol": str(rec.get("symbol") or "TOKEN"),
+                    "entry_mcap": float(rec.get("entry_mcap") or 0.0),
+                    "targets": [list(t) for t in (rec.get("targets") or [])],
+                    "buyers_wallets": dict(rec.get("buyers_wallets") or {}),
+                    "exited_handles": sorted(rec.get("exited_handles") or set()),
+                    "alerted_at_ts": float(rec.get("alerted_at_ts") or time.time()),
+                }
             payload = {
                 "token_buyers": self.token_buyers,
                 "alerted_milestones": {k: sorted(v) for k, v in self.alerted_milestones.items()},
@@ -347,12 +401,29 @@ class ElysiumFomoRadar:
                 "mature_tokens": sorted(self.mature_tokens),
                 "ai_sent_at": self.ai_sent_at,
                 "onchain_sent_at": self.onchain_sent_at,
+                "muted_tokens": self.muted_tokens,
+                "x_milestones_sent": {k: sorted(v) for k, v in self.x_milestones_sent.items()},
+                "tracked_alerts": serialized_tracked,
                 "saved_at": int(time.time()),
             }
             tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
             tmp.replace(self.state_path)
         except Exception as exc:
             logger.debug("Ошибка сохранения %s: %s", self.state_path, exc)
+
+    def is_token_muted(self, token_address: str) -> bool:
+        ts = self.muted_tokens.get(token_address.lower())
+        return bool(ts and (time.time() - ts <= 24 * 3600.0))
+
+    def toggle_mute_token(self, token_address: str) -> bool:
+        ca = token_address.lower()
+        if self.is_token_muted(ca):
+            self.muted_tokens.pop(ca, None)
+            self.save_state()
+            return False
+        self.muted_tokens[ca] = time.time()
+        self.save_state()
+        return True
 
     def mark_token_activity(self, token_address: str, is_mature: bool = False) -> None:
         ca = token_address.lower()
@@ -386,7 +457,7 @@ class ElysiumFomoRadar:
         buyer_wallet: str,
         handle: str,
     ) -> None:
-        """Запоминает алертованный токен и кошельки вошедших китов для отслеживания Smart Exit (продаж)."""
+        """Запоминает алертованный токен и кошельки вошедших китов для Smart Exit, DCA и 2x/3x/5x/10x."""
         t_key = token_address.lower()
         w_key = buyer_wallet.lower()
         rec = self.tracked_alerts.get(t_key)
@@ -397,15 +468,17 @@ class ElysiumFomoRadar:
                 "targets": list(targets),
                 "buyers_wallets": {},
                 "exited_handles": set(),
-                "alerted_at": time.monotonic(),
+                "alerted_at_ts": time.time(),
             }
             self.tracked_alerts[t_key] = rec
         else:
-            # Обновляем targets, чтобы реплаить на самый свежий алерт (напр. КОМБО)
             if targets:
                 rec["targets"] = list(targets)
+            if not rec.get("entry_mcap") and entry_mcap > 0:
+                rec["entry_mcap"] = entry_mcap
         if w_key.startswith("0x") and len(w_key) == 42:
             rec["buyers_wallets"][w_key] = handle
+        self.save_state()
 
     def add_buyer_to_tracked(self, token_address: str, buyer_wallet: str, handle: str) -> None:
         rec = self.tracked_alerts.get(token_address.lower())
@@ -517,13 +590,23 @@ class ElysiumFomoRadar:
         confirmed_events: list[dict[str, Any]] = []
 
         for (tx_hash, token_addr, kol_addr), raw_amt in grouped.items():
+            if self.is_token_muted(token_addr):
+                continue
             trader = self.directory.lookup_wallet(kol_addr)
             if not trader:
                 continue
             handle = str(trader["handle"])
             dedupe_key = (handle.lower(), token_addr)
+            is_repeat_buy = False
             if dedupe_key in self._recent_alerts:
-                continue
+                # Повторную докупку (DCA) пропускаем только для отслеживаемых токенов и с кулдауном >= 3 мин
+                if (
+                    token_addr in self.tracked_alerts
+                    and (now - self._recent_alerts[dedupe_key]) >= 180.0
+                ):
+                    is_repeat_buy = True
+                else:
+                    continue
 
             if tx_hash not in receipt_cache:
                 try:
@@ -567,6 +650,7 @@ class ElysiumFomoRadar:
                     "tx_hash": tx_hash,
                     "trader": trader,
                     "wallet": kol_addr,
+                    "is_repeat_buy": is_repeat_buy,
                 }
             )
 
@@ -581,17 +665,24 @@ class ElysiumFomoRadar:
             return []
 
         now = time.monotonic()
-        for k in [k for k, v in self.tracked_alerts.items() if now - float(v.get("alerted_at") or 0.0) > 6 * 3600.0]:
-            self.tracked_alerts.pop(k, None)
+        now_ts = time.time()
+        self._prune_state()
         for k in [k for k, ts in self._recent_exits.items() if now - ts > 900.0]:
             self._recent_exits.pop(k, None)
 
-        if not self.tracked_alerts:
+        # Для Smart Exit берём активные не-замученные токены не старше 6ч
+        active_exit_tokens = {
+            k: v
+            for k, v in self.tracked_alerts.items()
+            if not self.is_token_muted(k)
+            and (now_ts - float(v.get("alerted_at_ts") or 0.0)) <= 6 * 3600.0
+        }
+        if not active_exit_tokens:
             return []
 
-        token_addrs = list(self.tracked_alerts.keys())
+        token_addrs = list(active_exit_tokens.keys())
         all_wallets: set[str] = set()
-        for rec in self.tracked_alerts.values():
+        for rec in active_exit_tokens.values():
             all_wallets.update(rec.get("buyers_wallets", {}).keys())
         if not all_wallets:
             return []
