@@ -66,6 +66,17 @@ def _cache_alert_html(chat_id: str, message_id: int, html_text: str) -> None:
     if len(_ALERT_HTML_CACHE) > 400:
         for old_key in list(_ALERT_HTML_CACHE.keys())[:100]:
             _ALERT_HTML_CACHE.pop(old_key, None)
+    if _FOMO_RADAR is not None:
+        _FOMO_RADAR.cache_alert_html(str(chat_id), int(message_id), html_text)
+
+
+def _get_cached_alert_html(chat_id: str, message_id: int) -> str | None:
+    cached = _ALERT_HTML_CACHE.get((str(chat_id), int(message_id)))
+    if cached:
+        return cached
+    if _FOMO_RADAR is not None:
+        return _FOMO_RADAR.get_cached_alert_html(str(chat_id), int(message_id))
+    return None
 
 
 def _ui_emoji(slot: str) -> str:
@@ -1398,6 +1409,37 @@ async def handle_callback_query(
         await answer_callback_query(client, cfg, cb_id)
         return
 
+    if data.startswith("mt:"):
+        target_handle = data[3:].strip().lower().lstrip("@")
+        if not target_handle or _GROUP_UI is None:
+            await answer_callback_query(client, cfg, cb_id, "Не удалось обновить мут")
+            return
+        now_muted = _GROUP_UI.toggle_mute_trader(target_handle)
+        asyncio.create_task(_GROUP_UI.sync_to_github(client))
+        markup = msg.get("reply_markup")
+        if isinstance(markup, dict) and msg_id:
+            kb = markup.get("inline_keyboard") or []
+            new_kb: list[list[dict[str, Any]]] = []
+            for row in kb:
+                new_row: list[dict[str, Any]] = []
+                for btn in row:
+                    b_copy = dict(btn)
+                    if b_copy.get("callback_data") == data:
+                        short_h = target_handle[:12]
+                        b_copy["text"] = f"🔔 @{short_h}" if now_muted else f"🔇 @{short_h}"
+                    new_row.append(b_copy)
+                new_kb.append(new_row)
+            await edit_telegram_reply_markup(
+                client, cfg, chat_id, msg_id, {"inline_keyboard": new_kb}
+            )
+        toast = (
+            f"🔇 @{target_handle} убран из соло-ленты (остаётся в COMBO)"
+            if now_muted
+            else f"🔔 @{target_handle} возвращён в соло-ленту"
+        )
+        await answer_callback_query(client, cfg, cb_id, toast)
+        return
+
     if data.startswith("mute:"):
         ca = data[5:].strip()
         if not ca or _FOMO_RADAR is None:
@@ -1476,7 +1518,7 @@ async def handle_callback_query(
         )
         await answer_callback_query(client, cfg, cb_id, toast)
 
-        cached_html = _ALERT_HTML_CACHE.get((chat_id, msg_id))
+        cached_html = _get_cached_alert_html(chat_id, msg_id)
         if cached_html and "<blockquote>" in cached_html and msg_id:
             fresh_bq = (
                 f"<blockquote>"
@@ -1631,6 +1673,8 @@ async def process_fomo_radar_buys(
             h_low = handle.lower()
             is_vip = h_low in VIP_FOMO_TRADERS
             is_muted_solo = h_low in MUTED_SOLO_TRADERS
+        if _GROUP_UI is not None and _GROUP_UI.is_trader_muted(handle):
+            is_muted_solo = True
 
         # Авто-реплай докупки (DCA) от VIP-кита по уже алертованной монете (без спама, кулдаун 3 мин, от $300)
         if is_repeat:
@@ -1767,14 +1811,23 @@ async def process_fomo_radar_buys(
             {"text": "GMGN", "url": gmgn_url},
             {"text": "Tx", "url": tx_url},
         ]
-        row2: list[dict[str, str]] = []
+        social_btns: list[dict[str, str]] = []
         if links.get("twitter"):
-            row2.append({"text": "X", "url": links["twitter"]})
+            social_btns.append({"text": "X", "url": links["twitter"]})
         if links.get("website"):
-            row2.append({"text": "Site", "url": links["website"]})
-        row2.append({"text": "↻ MC", "callback_data": f"ref:{t_key}"})
-        row2.append({"text": "Мут", "callback_data": f"mute:{t_key}"})
-        inline_keyboard = [row1, row2]
+            social_btns.append({"text": "Site", "url": links["website"]})
+        action_btns: list[dict[str, str]] = [
+            {"text": "↻ MC", "callback_data": f"ref:{t_key}"},
+            {"text": "Мут", "callback_data": f"mute:{t_key}"},
+        ]
+        if topic_slot == "feed":
+            action_btns.append(
+                {"text": f"🔇 @{handle[:12]}", "callback_data": f"mt:{handle.lower()[:40]}"}
+            )
+        if len(social_btns) + len(action_btns) <= 4:
+            inline_keyboard = [row1, social_btns + action_btns]
+        else:
+            inline_keyboard = [row1, social_btns, action_btns]
         reply_markup_obj = {"inline_keyboard": inline_keyboard}
 
         # ТУРБО-РЕЖИМ: отправляем алерт МГНОВЕННО без ожидания Twitter и Gemini!
@@ -2126,6 +2179,20 @@ async def poll_once(
             await process_fomo_radar_buys(client, cfg, fomo_radar, stats)
             await process_fomo_radar_exits(client, cfg, fomo_radar, stats)
             await process_fomo_radar_milestones(client, cfg, fomo_radar, stats)
+            # Тихий Watchdog: 1 уведомление в личку ТОЛЬКО если Elysium RPC лежит 15+ мин подряд
+            if (
+                fomo_radar.rpc_consecutive_errors >= 10
+                and (time.monotonic() - fomo_radar.last_rpc_ok_mono) >= 900.0
+                and not fomo_radar.rpc_alert_sent
+            ):
+                fomo_radar.rpc_alert_sent = True
+                await send_telegram_message(
+                    client,
+                    cfg,
+                    f"{_ui_emoji('alert')} <b>Watchdog:</b> Elysium RPC не отвечает уже 15+ мин "
+                    f"(ошибок подряд: {fomo_radar.rpc_consecutive_errors}). Бот продолжает переподключаться.",
+                    chat_id=cfg.telegram_chat_id,
+                )
         except Exception as exc:
             logger.warning("Ошибка в цикле FOMO-радара: %s", exc)
 
@@ -2993,6 +3060,10 @@ async def main() -> None:
                     pass
         finally:
             stop_event.set()
+            try:
+                fomo_radar.save_state()
+            except Exception:
+                pass
             tg_task.cancel()
             await asyncio.gather(tg_task, return_exceptions=True)
             if health_server:

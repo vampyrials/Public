@@ -280,10 +280,14 @@ class ElysiumFomoRadar:
         self.tracked_alerts: dict[str, dict[str, Any]] = {}
         self.muted_tokens: dict[str, float] = {}
         self.x_milestones_sent: dict[str, set[int]] = {}
+        self.alert_html_cache: dict[str, str] = {}
         self._recent_dca: dict[tuple[str, str], float] = {}
         self._recent_exits: dict[tuple[str, str], float] = {}
         self._last_block_range: tuple[int, int] | None = None
         self._decimals_cache: dict[str, int] = {}
+        self.last_rpc_ok_mono: float = time.monotonic()
+        self.rpc_consecutive_errors: int = 0
+        self.rpc_alert_sent: bool = False
         self.load_state()
 
     def _prune_state(self) -> None:
@@ -368,12 +372,23 @@ class ElysiumFomoRadar:
                         "alerted_at_ts": float(rec.get("alerted_at_ts") or time.time()),
                     }
                 self.tracked_alerts = loaded_tracked
+                if raw.get("last_block"):
+                    try:
+                        self.last_block = int(raw["last_block"])
+                    except Exception:
+                        self.last_block = None
+                loaded_html = raw.get("alert_html_cache")
+                if isinstance(loaded_html, dict):
+                    self.alert_html_cache = {
+                        str(k): str(v) for k, v in list(loaded_html.items())[-60:]
+                    }
                 self._prune_state()
                 logger.info(
-                    "Загружен кэш FOMO-радара: %d активных токенов, %d трекинг-алертов, %d в муте",
+                    "Загружен кэш FOMO-радара: %d активных токенов, %d трекинг-алертов, %d в муте, last_block=%s",
                     len(self.token_buyers),
                     len(self.tracked_alerts),
                     len(self.muted_tokens),
+                    self.last_block,
                 )
         except Exception as exc:
             logger.warning("Не удалось прочитать %s: %s", self.state_path, exc)
@@ -404,12 +419,25 @@ class ElysiumFomoRadar:
                 "muted_tokens": self.muted_tokens,
                 "x_milestones_sent": {k: sorted(v) for k, v in self.x_milestones_sent.items()},
                 "tracked_alerts": serialized_tracked,
+                "last_block": self.last_block,
+                "alert_html_cache": dict(list(self.alert_html_cache.items())[-60:]),
                 "saved_at": int(time.time()),
             }
             tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
             tmp.replace(self.state_path)
         except Exception as exc:
             logger.debug("Ошибка сохранения %s: %s", self.state_path, exc)
+
+    def cache_alert_html(self, chat_id: str, message_id: int, html_text: str) -> None:
+        key = f"{chat_id}:{int(message_id)}"
+        self.alert_html_cache.pop(key, None)
+        self.alert_html_cache[key] = html_text
+        if len(self.alert_html_cache) > 60:
+            for old_k in list(self.alert_html_cache.keys())[:-60]:
+                self.alert_html_cache.pop(old_k, None)
+
+    def get_cached_alert_html(self, chat_id: str, message_id: int) -> str | None:
+        return self.alert_html_cache.get(f"{chat_id}:{int(message_id)}")
 
     def is_token_muted(self, token_address: str) -> bool:
         ts = self.muted_tokens.get(token_address.lower())
@@ -527,14 +555,18 @@ class ElysiumFomoRadar:
             head_hex = await self._rpc_call(client, "eth_blockNumber", [])
             head = int(head_hex, 16)
         except Exception as exc:
+            self.rpc_consecutive_errors += 1
             logger.debug("ElysiumFomoRadar eth_blockNumber error: %s", exc)
             return []
 
-        if self.last_block is None:
-            # При старте сканируем последние ~2 минуты блоков и запоминаем позицию
+        if self.last_block is None or self.last_block > head:
+            # При первом старте сканируем последние ~2 минуты блоков и запоминаем позицию
             self.last_block = max(0, head - 120)
 
         if head <= self.last_block:
+            self.last_rpc_ok_mono = time.monotonic()
+            self.rpc_consecutive_errors = 0
+            self.rpc_alert_sent = False
             self._last_block_range = None
             return []
 
@@ -554,7 +586,11 @@ class ElysiumFomoRadar:
                     }
                 ],
             )
+            self.last_rpc_ok_mono = time.monotonic()
+            self.rpc_consecutive_errors = 0
+            self.rpc_alert_sent = False
         except Exception as exc:
+            self.rpc_consecutive_errors += 1
             logger.warning("ElysiumFomoRadar eth_getLogs error: %s", exc)
             return []
 

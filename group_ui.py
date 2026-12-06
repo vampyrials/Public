@@ -75,6 +75,7 @@ class GroupUIConfig:
         self.send_to_dm: bool = True
         self.fomo_ref: str = ""
         self.custom_emojis: dict[str, dict[str, str]] = dict(DARK_RED_PRESET_EMOJIS)
+        self.muted_traders: set[str] = set()
         self.load()
 
     def load(self) -> None:
@@ -94,6 +95,11 @@ class GroupUIConfig:
                     merged = dict(DARK_RED_PRESET_EMOJIS)
                     merged.update(loaded_emojis)
                     self.custom_emojis = merged
+                self.muted_traders = {
+                    str(h).strip().lower().lstrip("@")
+                    for h in (raw.get("muted_traders") or [])
+                    if str(h).strip()
+                }
         except Exception as exc:
             logger.warning("Не удалось прочитать %s: %s", self.path, exc)
 
@@ -106,11 +112,27 @@ class GroupUIConfig:
                 "send_to_dm": self.send_to_dm,
                 "fomo_ref": self.fomo_ref,
                 "custom_emojis": self.custom_emojis,
+                "muted_traders": sorted(self.muted_traders),
             }
             tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
             tmp.replace(self.path)
         except Exception as exc:
             logger.error("Ошибка сохранения %s: %s", self.path, exc)
+
+    def is_trader_muted(self, handle: str) -> bool:
+        return handle.strip().lower().lstrip("@") in self.muted_traders
+
+    def toggle_mute_trader(self, handle: str) -> bool:
+        h = handle.strip().lower().lstrip("@")
+        if not h:
+            return False
+        if h in self.muted_traders:
+            self.muted_traders.discard(h)
+            self.save()
+            return False
+        self.muted_traders.add(h)
+        self.save()
+        return True
 
     async def sync_to_github(self, client: httpx.AsyncClient) -> bool:
         """Мгновенно сохраняет group_config.json в GitHub-репо, чтобы настройки никогда не терялись при рестартах."""
