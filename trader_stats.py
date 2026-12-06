@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import base64
 from datetime import datetime, timezone
 import json
 import logging
+import os
 import time
 from pathlib import Path
 from typing import Any
@@ -346,6 +348,34 @@ class TraderStatsEngine:
     def mark_digest_sent(self) -> None:
         self.last_digest_day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
         self.save()
+
+    async def sync_to_github(self, client: httpx.AsyncClient) -> bool:
+        """Мгновенно сохраняет trader_stats.json в GitHub (после дайджеста и т.д.)."""
+        token = os.getenv("GH_PAT", "").strip()
+        repo = os.getenv("GITHUB_REPOSITORY", "vampyrials/Public").strip()
+        if not token or not repo or not self.path.exists():
+            return False
+        url = f"https://api.github.com/repos/{repo}/contents/{self.path.name}"
+        headers = {
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/vnd.github+json",
+        }
+        try:
+            sha: str | None = None
+            gr = await client.get(url, headers=headers, timeout=8.0)
+            if gr.status_code == 200:
+                sha = (gr.json() or {}).get("sha")
+            body: dict[str, Any] = {
+                "message": "chore: sync trader_stats.json [skip ci]",
+                "content": base64.b64encode(self.path.read_bytes()).decode("ascii"),
+                "branch": "main",
+            }
+            if sha:
+                body["sha"] = sha
+            pr = await client.put(url, headers=headers, json=body, timeout=10.0)
+            return pr.status_code in (200, 201)
+        except Exception:
+            return False
 
     def get_daily_digest_data(self, window_hours: float = 24.0) -> dict[str, Any]:
         """Собирает данные для ежедневного дайджеста за последние 24 часа."""

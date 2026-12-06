@@ -182,7 +182,7 @@ class GroupUIConfig:
         base_tg = f"https://api.telegram.org/bot{bot_token}"
         topic_specs = [
             ("combo", "🔥 FOMO КОМБО"),
-            ("vip", "⭐️ VIP-Снайперы"),
+            ("vip", "⭐️ VIP Smart Money"),
             ("feed", "📡 Общий поток"),
             ("check", "🕵️‍♂️ Чекер /check"),
         ]
@@ -225,7 +225,7 @@ class GroupUIConfig:
             True,
             "✅ <b>Закрытая группа подключена!</b> Созданы 4 ветки:\n"
             "• 🔥 <b>FOMO КОМБО</b> — главные сигналы (2+ кита)\n"
-            "• ⭐️ <b>VIP-Снайперы</b> — входы лучших кошельков (WR 30%+)\n"
+            "• ⭐️ <b>VIP Smart Money</b> — входы лучших трейдеров (WR 30%+)\n"
             "• 📡 <b>Общий поток</b> — одиночные FOMO + DexScreener\n"
             "• 🕵️‍♂️ <b>Чекер /check</b> — сюда участники могут писать <code>/check</code> и <code>/top</code>\n\n"
             "<i>Управление ботом (/pause, /addfomo, /chains, /setref, /setemoji) остаётся доступным только тебе в личке.</i>",

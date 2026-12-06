@@ -255,21 +255,127 @@ class ElysiumFomoRadar:
     Отслеживает кто и какой токен купил на DEX, отсекая рассылки аирдропов и мелкую пыль.
     """
 
-    def __init__(self, directory: FomoDirectory, min_buy_usd: float = 40.0) -> None:
+    def __init__(
+        self,
+        directory: FomoDirectory,
+        min_buy_usd: float = 40.0,
+        state_path: Path | None = None,
+    ) -> None:
         self.directory = directory
         self.min_buy_usd = min_buy_usd
+        self.state_path = state_path
         self.last_block: int | None = None
         # (handle_lower, token_lower) -> monotonic timestamp (анти-спам на докупки одного и того же чела)
         self._recent_alerts: dict[tuple[str, str], float] = {}
-        # token_lower -> dict[handle, usd_bought] (история входов FOMO-челов в токен за сессию для КОМБО)
+        # token_lower -> dict[handle, usd_bought] (история входов FOMO-челов в токен для КОМБО, сохраняется между сменами)
         self.token_buyers: dict[str, dict[str, float]] = {}
         # token_lower -> set of combo milestones already sent (e.g. {1, 2, 5, 10})
         self.alerted_milestones: dict[str, set[int]] = {}
+        # Персистентные метки времени (wall-clock unix seconds), чтобы не спамить после 5.5ч ротации
+        self.token_updated_at: dict[str, float] = {}
+        self.mature_tokens: set[str] = set()
+        self.ai_sent_at: dict[str, float] = {}
+        self.onchain_sent_at: dict[str, float] = {}
         # Smart Exit tracking: token_lower -> metadata of alerted tokens (6h window)
         self.tracked_alerts: dict[str, dict[str, Any]] = {}
         self._recent_exits: dict[tuple[str, str], float] = {}
         self._last_block_range: tuple[int, int] | None = None
         self._decimals_cache: dict[str, int] = {}
+        self.load_state()
+
+    def _prune_state(self) -> None:
+        now_ts = time.time()
+        for ca in list(self.token_buyers.keys()):
+            ttl = 24 * 3600.0 if ca in self.mature_tokens else 12 * 3600.0
+            if now_ts - float(self.token_updated_at.get(ca) or 0.0) > ttl:
+                self.token_buyers.pop(ca, None)
+                self.alerted_milestones.pop(ca, None)
+                self.token_updated_at.pop(ca, None)
+                self.mature_tokens.discard(ca)
+        for ca in [k for k, ts in self.ai_sent_at.items() if now_ts - ts > 24 * 3600.0]:
+            self.ai_sent_at.pop(ca, None)
+        for ca in [k for k, ts in self.onchain_sent_at.items() if now_ts - ts > 24 * 3600.0]:
+            self.onchain_sent_at.pop(ca, None)
+
+    def load_state(self) -> None:
+        if not self.state_path or not self.state_path.exists():
+            return
+        try:
+            raw = json.loads(self.state_path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                self.token_buyers = {
+                    str(k).lower(): {str(h): float(u) for h, u in (v or {}).items()}
+                    for k, v in (raw.get("token_buyers") or {}).items()
+                }
+                self.alerted_milestones = {
+                    str(k).lower(): {int(m) for m in (v or [])}
+                    for k, v in (raw.get("alerted_milestones") or {}).items()
+                }
+                self.token_updated_at = {
+                    str(k).lower(): float(v)
+                    for k, v in (raw.get("token_updated_at") or {}).items()
+                }
+                self.mature_tokens = {str(x).lower() for x in (raw.get("mature_tokens") or [])}
+                self.ai_sent_at = {
+                    str(k).lower(): float(v)
+                    for k, v in (raw.get("ai_sent_at") or {}).items()
+                }
+                self.onchain_sent_at = {
+                    str(k).lower(): float(v)
+                    for k, v in (raw.get("onchain_sent_at") or {}).items()
+                }
+                self._prune_state()
+                logger.info(
+                    "Загружен кэш FOMO-радара: %d активных токенов, %d AI-сводок, %d ончейн-проверок",
+                    len(self.token_buyers),
+                    len(self.ai_sent_at),
+                    len(self.onchain_sent_at),
+                )
+        except Exception as exc:
+            logger.warning("Не удалось прочитать %s: %s", self.state_path, exc)
+
+    def save_state(self) -> None:
+        if not self.state_path:
+            return
+        try:
+            self._prune_state()
+            tmp = self.state_path.with_suffix(".tmp")
+            payload = {
+                "token_buyers": self.token_buyers,
+                "alerted_milestones": {k: sorted(v) for k, v in self.alerted_milestones.items()},
+                "token_updated_at": self.token_updated_at,
+                "mature_tokens": sorted(self.mature_tokens),
+                "ai_sent_at": self.ai_sent_at,
+                "onchain_sent_at": self.onchain_sent_at,
+                "saved_at": int(time.time()),
+            }
+            tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+            tmp.replace(self.state_path)
+        except Exception as exc:
+            logger.debug("Ошибка сохранения %s: %s", self.state_path, exc)
+
+    def mark_token_activity(self, token_address: str, is_mature: bool = False) -> None:
+        ca = token_address.lower()
+        self.token_updated_at[ca] = time.time()
+        if is_mature:
+            self.mature_tokens.add(ca)
+        self.save_state()
+
+    def has_ai_sent(self, token_address: str) -> bool:
+        ts = self.ai_sent_at.get(token_address.lower())
+        return bool(ts and (time.time() - ts <= 24 * 3600.0))
+
+    def mark_ai_sent(self, token_address: str) -> None:
+        self.ai_sent_at[token_address.lower()] = time.time()
+        self.save_state()
+
+    def has_onchain_sent(self, token_address: str) -> bool:
+        ts = self.onchain_sent_at.get(token_address.lower())
+        return bool(ts and (time.time() - ts <= 24 * 3600.0))
+
+    def mark_onchain_sent(self, token_address: str) -> None:
+        self.onchain_sent_at[token_address.lower()] = time.time()
+        self.save_state()
 
     def register_alert_for_exit_tracking(
         self,
@@ -544,6 +650,9 @@ class ElysiumFomoRadar:
                 continue
             handle = str(rec["buyers_wallets"].get(seller_addr) or "")
             if not handle:
+                continue
+            # Один SMART EXIT на уникального кита в рамках 6ч окна токена (без дублей при дробных продажах)
+            if handle.lower() in rec.get("exited_handles", set()):
                 continue
             dedupe_key = (handle.lower(), token_addr)
             if dedupe_key in self._recent_exits:

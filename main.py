@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 import html
 import json
 import logging
+import math
 import os
 import re
 import signal
@@ -51,6 +52,7 @@ _LAUNCH_CHECK_CACHE: dict[str, tuple[float, str]] = {}
 _LAUNCH_CHECK_IN_FLIGHT: dict[str, asyncio.Task[Any]] = {}
 _AUTO_LAUNCH_CHECK_SENT: set[str] = set()
 _AUTO_AI_SUMMARY_SENT: set[str] = set()
+_LAST_DEX_PROFILES_MONO: float = 0.0
 _FOMO_DIR: FomoDirectory | None = None
 _TRADER_STATS: TraderStatsEngine | None = None
 _GROUP_UI: GroupUIConfig | None = None
@@ -194,6 +196,30 @@ def format_uptime(seconds: float) -> str:
     if hours > 0:
         return f"{hours}ч {mins}м"
     return f"{mins}м"
+
+
+def format_age(age_minutes: float) -> str:
+    """Форматирует возраст пары читаемо: до 2ч в минутах, до 48ч в часах, старше — в днях."""
+    m = max(0.0, float(age_minutes))
+    if m < 120.0:
+        return f"{m:.0f}м"
+    hours = m / 60.0
+    if hours < 48.0:
+        return f"{hours:.1f}ч"
+    days = hours / 24.0
+    return f"{days:.1f}д" if days < 10.0 else f"{days:.0f}д"
+
+
+def _ru_whales(n: int) -> str:
+    """Корректное склонение: 2 кита, 5 китов, 10 китов."""
+    if 11 <= (n % 100) <= 14:
+        return f"{n} китов"
+    last = n % 10
+    if last == 1:
+        return f"{n} кит"
+    if last in (2, 3, 4):
+        return f"{n} кита"
+    return f"{n} китов"
 
 
 def extract_links(profile: dict[str, Any], pair: dict[str, Any]) -> dict[str, str]:
@@ -761,11 +787,11 @@ def build_telegram_payload(
 
     lines = [
         f"{_ui_emoji('combo')} <b>${symbol}</b> ({name}) | <b>{safe_chain}</b>",
-        f"{_ui_emoji('time')} Возраст пары: <b>{age_minutes:.0f} мин</b>",
+        f"{_ui_emoji('time')} Возраст пары: <b>{format_age(age_minutes)}</b>",
     ]
     if has_v4_lp_trap:
         lines.append(
-            f"{_ui_emoji('alert')} <b>ОПАСНОСТЬ LP-РАГА (шаблон KALOS):</b> контракт токена сам управляет пулом v4 — дев может выдернуть 100% LP в $0 в 1 клик!"
+            f"{_ui_emoji('alert')} <b>РИСК LP (v4-хук):</b> контракт токена взаимодействует напрямую с пулом Uniswap v4 — возможен вывод ликвидности, проверь перед входом."
         )
     lines.extend(
         [
@@ -905,7 +931,7 @@ def format_elysium_snapshot_telegram(
 
     if snap.get("has_v4_lp_trap"):
         lines.append(
-            f"{_ui_emoji('alert')} <b>ОПАСНОСТЬ LP-РАГА (шаблон KALOS):</b> контракт сам управляет пулом v4 — дев может выдернуть 100% LP!"
+            f"{_ui_emoji('alert')} <b>РИСК LP (v4-хук):</b> контракт токена взаимодействует напрямую с пулом Uniswap v4 — возможен вывод ликвидности, проверь перед входом."
         )
 
     lines.append("")
@@ -1296,6 +1322,31 @@ async def send_telegram_message(
     return None
 
 
+async def edit_telegram_message(
+    client: httpx.AsyncClient,
+    cfg: Config,
+    chat_id: str,
+    message_id: int,
+    text: str,
+    reply_markup: dict[str, Any] | None = None,
+) -> bool:
+    """Тихо обновляет уже отправленное сообщение в Telegram (для фоновой догрузки Twitter + AI-сводки)."""
+    url = f"https://api.telegram.org/bot{cfg.telegram_bot_token}/editMessageText"
+    payload: dict[str, Any] = {
+        "chat_id": chat_id,
+        "message_id": message_id,
+        "text": text,
+        "parse_mode": "HTML",
+        "disable_web_page_preview": True,
+    }
+    if reply_markup:
+        payload["reply_markup"] = reply_markup
+    resp = await request_json_safe(
+        client, "POST", url, json_body=payload, timeout=10.0, max_retries=1
+    )
+    return bool(resp and resp.get("ok"))
+
+
 async def broadcast_alert(
     client: httpx.AsyncClient,
     cfg: Config,
@@ -1416,10 +1467,10 @@ async def process_fomo_radar_buys(
             is_muted_solo = h_low in MUTED_SOLO_TRADERS
 
         # Анти-спам отсечки:
-        # - VIP-снайперы (доказанный винрейт 30–50%): одиночный вход от $150+ с меткой ⭐️
+        # - VIP Smart Money (доказанный винрейт 30–50%): одиночный вход от $150+ с меткой VIP
         # - Шумные трейдеры (RussianKitty и др.): не спамят в одиночку, но копятся для КОМБО
         # - Остальные киты: одиночный вход от MIN_FOMO_BUY_USD ($250+)
-        # - КОМБО шлём строго на отсечках 2, 5 и 10 китов!
+        # - КОМБО шлём строго на отсечках 2, 5 и 10 китов (и только при MCap >= $15K и сумме комбо >= $350!)
         if combo_count == 1:
             if is_muted_solo or 1 in sent_milestones:
                 continue
@@ -1428,6 +1479,8 @@ async def process_fomo_radar_buys(
                 continue
             milestone = 1
         else:
+            if mcap_val < 15_000.0 or sum(buyers_map.values()) < 350.0:
+                continue
             milestone = next((m for m in (10, 5, 2) if combo_count >= m), None)
             if milestone is None or milestone in sent_milestones:
                 continue
@@ -1447,6 +1500,7 @@ async def process_fomo_radar_buys(
             if created_ms
             else 0.0
         )
+        fomo_radar.mark_token_activity(token_address, is_mature=(age_min >= 2880.0))
 
         followers = format_compact_num(trader.get("followers") or 0)
         pnl_30d = trader.get("pnl_30d") or trader.get("pnl_7d") or trader.get("pnl_all")
@@ -1455,10 +1509,10 @@ async def process_fomo_radar_buys(
         has_v4_lp_trap = await check_elysium_v4_lp_trap(client, token_address)
 
         if combo_count >= 2:
-            header = f"{_ui_emoji('combo')}{_ui_emoji('combo')} <b>FOMO КОМБО ({combo_count} кита в монете!): ${symbol}</b>"
+            header = f"{_ui_emoji('combo')}{_ui_emoji('combo')} <b>FOMO КОМБО ({_ru_whales(combo_count)} в монете!): ${symbol}</b>"
             topic_slot = "combo"
         elif is_vip:
-            header = f"{_ui_emoji('vip')} <b>VIP-СНАЙПЕР FOMO: ${symbol}</b> ({name})"
+            header = f"{_ui_emoji('vip')} <b>VIP SMART BUY: ${symbol}</b> ({name})"
             topic_slot = "vip"
         else:
             header = f"{_ui_emoji('whale')} <b>FOMO SMART BUY: ${symbol}</b> ({name})"
@@ -1472,46 +1526,32 @@ async def process_fomo_radar_buys(
             meta_parts.append(wr_badge)
         elif pnl_badge:
             meta_parts.append(pnl_badge.lstrip(" •"))
-        lines = [
+
+        head_lines = [
             header,
             f'{_ui_emoji("user")} <a href="{fomo_prof_url}"><b>@{html.escape(handle)}</b></a>{vip_tag} ({" • ".join(meta_parts)}) купил на <b>{format_usd(buy_usd)}</b>',
         ]
         if has_v4_lp_trap:
-            lines.append(
-                f"{_ui_emoji('alert')} <b>ОПАСНОСТЬ LP-РАГА (шаблон KALOS):</b> контракт токена сам управляет пулом v4 — дев может выдернуть 100% LP в $0 в 1 клик!"
+            head_lines.append(
+                f"{_ui_emoji('alert')} <b>РИСК LP (v4-хук):</b> контракт токена взаимодействует напрямую с пулом Uniswap v4 — возможен вывод ликвидности, проверь перед входом."
             )
         if combo_count >= 2:
             others_str = ", ".join(
                 f'<a href="{html.escape(_fomo_profile_url(h), quote=True)}">@{html.escape(h)}</a>{_ui_emoji("star") if h.lower() in VIP_FOMO_TRADERS else ""} ({format_usd(u)})'
                 for h, u in list(buyers_map.items())[:6]
             )
-            lines.append(f"{_ui_emoji('gem')} <b>Все с FOMO внутри:</b> {others_str}")
+            head_lines.append(f"{_ui_emoji('gem')} <b>Все с FOMO внутри:</b> {others_str}")
 
-        lines.extend(
+        head_lines.extend(
             [
                 "",
-                f"{_ui_emoji('money')} <b>MCap:</b> {format_usd(mcap)}  |  <b>Liq:</b> {format_usd(liq_usd)}  |  {_ui_emoji('time')} <b>{age_min:.0f}м</b>",
+                f"{_ui_emoji('money')} <b>MCap:</b> {format_usd(mcap)}  |  <b>Liq:</b> {format_usd(liq_usd)}  |  {_ui_emoji('time')} <b>{format_age(age_min)}</b>",
                 f"{_ui_emoji('news')} <b>Vol 1h:</b> {format_usd(vol_h1)}  |  <b>5m/1h:</b> {format_pct(pc_m5)} / {format_pct(pc_h1)}",
             ]
         )
 
         links = extract_links({}, best_pair)
-        twitter_tg_line, twitter_ai_info = await fetch_twitter_info(
-            client, links.get("twitter", ""), token_address
-        )
-        if twitter_tg_line:
-            lines.append(twitter_tg_line)
-
-        lines.extend(["", f"{_ui_emoji('ca')} <b>CA:</b> <code>{html.escape(token_address)}</code>"])
-
-        # Добавляем нейтральную AI-сводку фактов СТРОГО 1 раз на токен (чтобы не спамить простынями при докупках/комбо)
-        if cfg.enable_ai_audit and milestone in (1, 2) and t_key not in _AUTO_AI_SUMMARY_SENT:
-            ai_summary = await run_ai_audit(
-                client, cfg, {}, best_pair, links, age_min, stats, twitter_ai_info
-            )
-            if ai_summary and not ai_summary.startswith("⚠️"):
-                _AUTO_AI_SUMMARY_SENT.add(t_key)
-                lines.extend(["", f"{_ui_emoji('brain')} <b>Сводка фактов:</b>", html.escape(ai_summary.replace("**", ""))])
+        ca_line = f"{_ui_emoji('ca')} <b>CA:</b> <code>{html.escape(token_address)}</code>"
 
         dex_url = str(best_pair.get("url") or f"https://dexscreener.com/elysium/{token_address}")
         gmgn_url = cfg.gmgn_url_template.format(chain="elysium", address=token_address)
@@ -1530,7 +1570,7 @@ async def process_fomo_radar_buys(
             link_anchors.append(f'<a href="{html.escape(links["website"], quote=True)}">Website</a>')
         if links.get("twitter"):
             link_anchors.append(f'<a href="{html.escape(links["twitter"], quote=True)}">Twitter/X</a>')
-        lines.extend(["", f"{_ui_emoji('link')} " + " • ".join(link_anchors)])
+        links_line = f"{_ui_emoji('link')} " + " • ".join(link_anchors)
 
         row1 = [
             {"text": "🟣 FOMO", "url": fomo_token_url},
@@ -1545,9 +1585,12 @@ async def process_fomo_radar_buys(
             row2.append({"text": "🐦 X", "url": links["twitter"]})
         if links.get("website"):
             row2.append({"text": "🌐 Сайт", "url": links["website"]})
+        reply_markup_obj = {"inline_keyboard": [row1, row2]}
 
+        # ТУРБО-РЕЖИМ: отправляем алерт МГНОВЕННО без ожидания Twitter и Gemini!
+        initial_text = "\n".join(head_lines + ["", ca_line, "", links_line])
         sent_targets = await broadcast_alert(
-            client, cfg, topic_slot, "\n".join(lines), {"inline_keyboard": [row1, row2]}
+            client, cfg, topic_slot, initial_text, reply_markup_obj
         )
         if sent_targets:
             stats.alerts_sent += 1
@@ -1559,9 +1602,65 @@ async def process_fomo_radar_buys(
                 buyer_wallet=str(ev.get("wallet") or ""),
                 handle=handle,
             )
-            logger.info("🐋 Отправлен FOMO BUY алерт: @%s -> $%s ($%.0f, milestone=%d, topic=%s)", handle, symbol, buy_usd, milestone, topic_slot)
-            if cfg.enable_launch_check and milestone in (1, 2) and t_key not in _AUTO_LAUNCH_CHECK_SENT:
+            logger.info("🐋 Мгновенный FOMO BUY алерт: @%s -> $%s ($%.0f, milestone=%d, topic=%s)", handle, symbol, buy_usd, milestone, topic_slot)
+
+            # В фоне тихо дописываем Twitter/X + AI-сводку фактов (строго 1 раз на токен за 24ч)
+            want_ai = bool(
+                cfg.enable_ai_audit
+                and milestone in (1, 2)
+                and t_key not in _AUTO_AI_SUMMARY_SENT
+                and not fomo_radar.has_ai_sent(token_address)
+            )
+            want_tw = bool(links.get("twitter"))
+            if want_ai or want_tw:
+                if want_ai:
+                    _AUTO_AI_SUMMARY_SENT.add(t_key)
+                    fomo_radar.mark_ai_sent(token_address)
+
+                async def _bg_enrich(
+                    _targets: list[tuple[str, int, int | None]] = sent_targets,
+                    _head: list[str] = list(head_lines),
+                    _ca_line: str = ca_line,
+                    _links_line: str = links_line,
+                    _markup: dict[str, Any] = reply_markup_obj,
+                    _pair: dict[str, Any] = best_pair,
+                    _links: dict[str, str] = links,
+                    _age: float = age_min,
+                    _addr: str = token_address,
+                    _do_ai: bool = want_ai,
+                ) -> None:
+                    try:
+                        tw_line, tw_ai = await fetch_twitter_info(client, _links.get("twitter", ""), _addr)
+                        ai_text = None
+                        if _do_ai:
+                            res_ai = await run_ai_audit(client, cfg, {}, _pair, _links, _age, stats, tw_ai)
+                            if res_ai and not res_ai.startswith("⚠️"):
+                                ai_text = res_ai.replace("**", "")
+                        if not tw_line and not ai_text:
+                            return
+                        new_lines = list(_head)
+                        if tw_line:
+                            new_lines.append(tw_line)
+                        new_lines.extend(["", _ca_line])
+                        if ai_text:
+                            new_lines.extend(["", f"{_ui_emoji('brain')} <b>Сводка фактов:</b>", html.escape(ai_text)])
+                        new_lines.extend(["", _links_line])
+                        updated_text = "\n".join(new_lines)
+                        for t_chat, t_msg_id, _ in _targets:
+                            await edit_telegram_message(client, cfg, t_chat, t_msg_id, updated_text, _markup)
+                    except Exception as exc:
+                        logger.debug("Фоновое обогащение FOMO-алерта не удалось: %s", exc)
+
+                asyncio.create_task(_bg_enrich())
+
+            if (
+                cfg.enable_launch_check
+                and milestone in (1, 2)
+                and t_key not in _AUTO_LAUNCH_CHECK_SENT
+                and not fomo_radar.has_onchain_sent(token_address)
+            ):
                 _AUTO_LAUNCH_CHECK_SENT.add(t_key)
+                fomo_radar.mark_onchain_sent(token_address)
                 asyncio.create_task(
                     run_and_reply_launch_check(
                         client=client,
@@ -1605,11 +1704,12 @@ async def process_fomo_radar_exits(
 
         price_usd = float(best_pair.get("priceUsd") or 0.0)
         sell_usd = float(ev["token_amount"]) * price_usd
-        # Игнорируем мелкий фикс / пыль (< $150)
-        if sell_usd < 150.0:
+        cur_mcap = float(best_pair.get("marketCap") or best_pair.get("fdv") or 0.0)
+        # Динамический порог: на крупных монетах от $5M не спамим мелкими продажами по $200–$500
+        min_exit_usd = 1500.0 if cur_mcap >= 5_000_000.0 else (500.0 if cur_mcap >= 1_000_000.0 else 150.0)
+        if sell_usd < min_exit_usd:
             continue
 
-        cur_mcap = float(best_pair.get("marketCap") or best_pair.get("fdv") or 0.0)
         entry_mcap = float(alert_meta.get("entry_mcap") or 0.0)
         sym = html.escape(str(alert_meta.get("symbol") or (best_pair.get("baseToken") or {}).get("symbol") or "TOKEN"))
 
@@ -1680,6 +1780,7 @@ def format_daily_digest_html(digest: dict[str, Any]) -> str:
             ch = str(item.get("chain_id") or "elysium")
             addr = str(item.get("token_address") or "")
             pm = float(item.get("peak_mult") or 0.0)
+            pm_disp = math.floor(pm * 10.0) / 10.0 if pm < 2.0 else pm
             em = float(item.get("entry_mcap") or 0.0)
             pk = float(item.get("peak_mcap") or 0.0)
             buyers = [str(b) for b in (item.get("buyers") or [])[:3]]
@@ -1687,7 +1788,7 @@ def format_daily_digest_html(digest: dict[str, Any]) -> str:
             f_url = html.escape(_fomo_token_url(ch, addr), quote=True)
             d_url = html.escape(f"https://dexscreener.com/{ch}/{addr}", quote=True)
             lines.append(
-                f'{i}. <b>${sym}</b> — <b>{pm:.1f}x</b> ({format_usd(em)} → {format_usd(pk)}) • {b_str} '
+                f'{i}. <b>${sym}</b> — <b>{pm_disp:.1f}x</b> ({format_usd(em)} → {format_usd(pk)}) • {b_str} '
                 f'[<a href="{f_url}">FOMO</a> • <a href="{d_url}">Dex</a>]'
             )
     else:
@@ -1695,7 +1796,7 @@ def format_daily_digest_html(digest: dict[str, Any]) -> str:
 
     snipers = digest.get("top_snipers") or []
     if snipers:
-        lines.extend(["", f"{_ui_emoji('vip')} <b>Топ-5 снайперов по реальному винрейту (2x+):</b>"])
+        lines.extend(["", f"{_ui_emoji('vip')} <b>Топ-5 трейдеров по реальному винрейту (2x+):</b>"])
         for i, t in enumerate(snipers, 1):
             p_url = html.escape(_fomo_profile_url(t["handle"]), quote=True)
             lines.append(
@@ -1720,7 +1821,8 @@ async def poll_once(
     stats: BotRuntimeStats,
     fomo_radar: ElysiumFomoRadar | None = None,
 ) -> None:
-    """Один цикл опроса DexScreener token-profiles + живой радар FOMO-кошельков."""
+    """Один цикл опроса: FOMO-радар каждые ~5 сек, DexScreener token-profiles раз в 15 сек."""
+    global _LAST_DEX_PROFILES_MONO
     stats.cycles += 1
     if stats.paused:
         return
@@ -1740,15 +1842,19 @@ async def poll_once(
                 sent = await broadcast_alert(client, cfg, "combo", digest_html)
                 if sent:
                     _TRADER_STATS.mark_digest_sent()
-                    logger.info("📰 Ежедневный дайджест FOMO отправлен!")
+                    await _TRADER_STATS.sync_to_github(client)
+                    logger.info("📰 Ежедневный дайджест FOMO отправлен и сохранён в GitHub!")
         except Exception as exc:
             logger.debug("Ошибка авто-оценки винрейтов / дайджеста: %s", exc)
+
+    now = time.monotonic()
+    if now - _LAST_DEX_PROFILES_MONO < 15.0:
+        return
+    _LAST_DEX_PROFILES_MONO = now
 
     profiles = await request_json_safe(client, "GET", DEX_PROFILES_URL, timeout=10.0)
     if not isinstance(profiles, list):
         return
-
-    now = time.monotonic()
     expired_keys = [k for k, ts in session_checked_cache.items() if now - ts > 60.0]
     for k in expired_keys:
         session_checked_cache.pop(k, None)
@@ -1815,13 +1921,16 @@ async def poll_once(
         )
 
         t_low = token_address.lower()
+        ai_already = (t_low in _AUTO_AI_SUMMARY_SENT) or (fomo_radar is not None and fomo_radar.has_ai_sent(token_address))
         ai_audit_text: str | None = None
-        if cfg.enable_ai_audit and t_low not in _AUTO_AI_SUMMARY_SENT:
+        if cfg.enable_ai_audit and not ai_already:
             ai_audit_text = await run_ai_audit(
                 client, cfg, profile, best_pair, links, age_minutes, stats, twitter_ai_info
             )
             if ai_audit_text and not ai_audit_text.startswith("⚠️"):
                 _AUTO_AI_SUMMARY_SENT.add(t_low)
+                if fomo_radar is not None:
+                    fomo_radar.mark_ai_sent(token_address)
 
         fomo_buyers = (
             fomo_radar.token_buyers.get(token_address.lower())
@@ -1852,9 +1961,12 @@ async def poll_once(
             stats.alerts_sent += 1
             logger.info("🚀 Алерт по $%s (%s) отправлен в Telegram!", symbol, token_address)
 
-            # Запускаем ончейн launch-check в фоне СТРОГО 1 раз на токен (не дублируем, если уже был в FOMO-алерте)
-            if cfg.enable_launch_check and chain_id in LAUNCH_CHECK_SUPPORTED_CHAINS and t_low not in _AUTO_LAUNCH_CHECK_SENT:
+            # Запускаем ончейн launch-check в фоне СТРОГО 1 раз на токен за 24ч
+            oc_already = (t_low in _AUTO_LAUNCH_CHECK_SENT) or (fomo_radar is not None and fomo_radar.has_onchain_sent(token_address))
+            if cfg.enable_launch_check and chain_id in LAUNCH_CHECK_SUPPORTED_CHAINS and not oc_already:
                 _AUTO_LAUNCH_CHECK_SENT.add(t_low)
+                if fomo_radar is not None:
+                    fomo_radar.mark_onchain_sent(token_address)
                 asyncio.create_task(
                     run_and_reply_launch_check(
                         client=client,
@@ -1894,7 +2006,7 @@ async def telegram_commands_loop(
             "commands": [
                 {"command": "status", "description": "Статус бота, группа, рефка и база FOMO"},
                 {"command": "digest", "description": "Собрать ежедневный дайджест итогов за 24ч"},
-                {"command": "top", "description": "Топ-10 FOMO-снайперов по реальному винрейту"},
+                {"command": "top", "description": "Топ-10 FOMO-трейдеров по реальному винрейту"},
                 {"command": "stats", "description": "Статистика конкретного чела (/stats realred)"},
                 {"command": "check", "description": "Ончейн launch-check любого контракта (/check 0x...)"},
                 {"command": "setup_group", "description": "Подключить закрытую группу с ветками (Topics)"},
@@ -2021,7 +2133,7 @@ async def telegram_commands_loop(
                             cfg,
                             "🔗 Зайди внутрь нужной ветки твоей группы и напиши одну из команд:\n"
                             "• <code>/bind combo</code> — привязать ветку для FOMO КОМБО\n"
-                            "• <code>/bind vip</code> — привязать ветку для VIP-Снайперов\n"
+                            "• <code>/bind vip</code> — привязать ветку для VIP Smart Money\n"
                             "• <code>/bind feed</code> — привязать ветку для Общего потока\n"
                             "• <code>/bind check</code> — привязать ветку для /check",
                             chat_id=chat_id,
@@ -2183,6 +2295,7 @@ async def telegram_commands_loop(
                         if arg.lower() in ("post", "group", "send"):
                             await broadcast_alert(client, cfg, "combo", digest_html)
                             _TRADER_STATS.mark_digest_sent()
+                            await _TRADER_STATS.sync_to_github(client)
                         else:
                             await send_telegram_message(client, cfg, digest_html, chat_id=chat_id, message_thread_id=thread_id)
 
@@ -2192,7 +2305,7 @@ async def telegram_commands_loop(
                     else:
                         top_snipers, auto_muted = _TRADER_STATS.get_leaderboard(min_calls=5)
                         out_lines = [
-                            f"{_ui_emoji('vip')} <b>Топ FOMO-снайперов по реальному винрейту (2x+):</b>",
+                            f"{_ui_emoji('vip')} <b>Топ FOMO-трейдеров по реальному винрейту (2x+):</b>",
                             f"<i>В базе: {len(_TRADER_STATS.traders)} трейдеров | На 6ч-трекинге сейчас: {len(_TRADER_STATS.active_trades)} монет</i>",
                             "",
                         ]
@@ -2238,7 +2351,7 @@ async def telegram_commands_loop(
                             avg_u = float(rec["sum_buy_usd"]) / n if n else 0.0
                             tier = _TRADER_STATS.get_tier(rec["handle"], VIP_FOMO_TRADERS, MUTED_SOLO_TRADERS)
                             tier_label = {
-                                "vip": f"{_ui_emoji('vip')} VIP-СНАЙПЕР",
+                                "vip": f"{_ui_emoji('vip')} VIP SMART MONEY",
                                 "muted": f"{_ui_emoji('mute')} АВТО-МУТ (только КОМБО)",
                                 "normal": f"{_ui_emoji('whale')} ОБЫЧНЫЙ",
                             }.get(tier, tier)
@@ -2398,7 +2511,7 @@ async def telegram_commands_loop(
                         help_text = (
                             "📱 <b>Управление ботом (Админ):</b>\n\n"
                             "/status — статус бота, группы, рефки и статистики\n"
-                            "/top — топ-10 FOMO-снайперов по реальному винрейту\n"
+                            "/top — топ-10 FOMO-трейдеров по реальному винрейту\n"
                             "/stats &lt;ник&gt; — подробная статистика трейдера\n"
                             "/check &lt;CA&gt; — ончейн <b>launch-check</b> + кто из FOMO внутри\n"
                             "/setup_group — подключить закрытую группу с 4 ветками (Topics)\n"
@@ -2415,7 +2528,7 @@ async def telegram_commands_loop(
                         help_text = (
                             "🕵️‍♂️ <b>Доступные команды в группе:</b>\n\n"
                             "/check &lt;CA&gt; — пробить любой токен через ончейн <b>launch-check</b>\n"
-                            "/top — топ-10 FOMO-снайперов по реальному винрейту (2x+)\n"
+                            "/top — топ-10 FOMO-трейдеров по реальному винрейту (2x+)\n"
                             "/stats &lt;ник&gt; — статистика конкретного FOMO-трейдера"
                         )
                     await send_telegram_message(client, cfg, help_text, chat_id=chat_id, message_thread_id=thread_id)
@@ -2476,7 +2589,11 @@ async def main() -> None:
     _FOMO_DIR = FomoDirectory(cfg.fomo_kols_file)
     _TRADER_STATS = TraderStatsEngine(cfg.trader_stats_file)
     _GROUP_UI = GroupUIConfig(cfg.group_config_file)
-    fomo_radar = ElysiumFomoRadar(_FOMO_DIR, min_buy_usd=cfg.min_fomo_buy_usd)
+    fomo_radar = ElysiumFomoRadar(
+        _FOMO_DIR,
+        min_buy_usd=cfg.min_fomo_buy_usd,
+        state_path=cfg.fomo_state_file,
+    )
 
     stop_event = asyncio.Event()
     loop = asyncio.get_running_loop()

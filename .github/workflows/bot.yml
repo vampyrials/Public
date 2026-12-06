@@ -49,6 +49,7 @@ jobs:
           PUBLICNODE_TOKEN: ${{ secrets.PUBLICNODE_TOKEN }}
           GH_PAT: ${{ secrets.GH_PAT }}
           CHAINS: ${{ vars.CHAINS || 'elysium' }}
+          POLL_INTERVAL_SECONDS: "5"
           MAX_RUNTIME_MINUTES: "325"
         run: python main.py
 
@@ -57,8 +58,12 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add seen_tokens.json fomo_kols.json trader_stats.json group_config.json 2>/dev/null || true
-          git diff --staged --quiet || (git pull --rebase && git commit -m "chore: sync state [skip ci]" && git push)
+          git add seen_tokens.json fomo_kols.json trader_stats.json group_config.json fomo_radar_state.json 2>/dev/null || true
+          if ! git diff --staged --quiet; then
+            git commit -m "chore: sync state [skip ci]"
+            git pull --rebase --autostash origin main || true
+            git push origin main
+          fi
 
       - name: Trigger next 24/7 cycle immediately
         if: always()
