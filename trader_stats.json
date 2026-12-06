@@ -1339,9 +1339,9 @@
       "token_address": "0x5b601a07748ce9868dd46012ebc7f7ecfb640871",
       "symbol": "TREMOR",
       "peak_mcap": 43534.0,
-      "last_mcap": 43394.0,
-      "last_liq": 20984.77,
-      "last_checked_ts": 1796550005.393415,
+      "last_mcap": 38184.0,
+      "last_liq": 19696.21,
+      "last_checked_ts": 1796553999.6711972,
       "entries": {
         "russiankitty": {
           "handle": "RussianKitty",
@@ -1357,9 +1357,9 @@
       "token_address": "0x6e50368e79439d13decc03206736feb89f4436c9",
       "symbol": "OMBR",
       "peak_mcap": 33551.0,
-      "last_mcap": 31739.0,
-      "last_liq": 15634.65,
-      "last_checked_ts": 1796550005.393415,
+      "last_mcap": 29514.0,
+      "last_liq": 15094.65,
+      "last_checked_ts": 1796553999.6711972,
       "entries": {
         "hihi33": {
           "handle": "hihi33",
@@ -1374,10 +1374,10 @@
       "chain_id": "elysium",
       "token_address": "0x6668aa70a1f1a9e6e096ae73efe21fe876855799",
       "symbol": "SYMB",
-      "peak_mcap": 154522.0,
-      "last_mcap": 154522.0,
-      "last_liq": 34962.28,
-      "last_checked_ts": 1796550005.393415,
+      "peak_mcap": 162794.0,
+      "last_mcap": 151005.0,
+      "last_liq": 34940.7,
+      "last_checked_ts": 1796553999.6711972,
       "entries": {
         "hihi33": {
           "handle": "hihi33",
@@ -1399,10 +1399,10 @@
       "chain_id": "elysium",
       "token_address": "0xe9c952cd198ff412113a465d34ff2c233f6f4ca1",
       "symbol": "NUM",
-      "peak_mcap": 495563.0,
-      "last_mcap": 455896.0,
-      "last_liq": 69573.02,
-      "last_checked_ts": 1796550005.393415,
+      "peak_mcap": 503358.0,
+      "last_mcap": 502055.0,
+      "last_liq": 73854.86,
+      "last_checked_ts": 1796553999.6711972,
       "entries": {
         "hihi33": {
           "handle": "hihi33",
@@ -1418,9 +1418,9 @@
       "token_address": "0xa0d3c65d7de62931c1a0cf62fb9bbdac7af29215",
       "symbol": "CORPUS",
       "peak_mcap": 240805.0,
-      "last_mcap": 229883.0,
-      "last_liq": 46303.85,
-      "last_checked_ts": 1796550005.393415,
+      "last_mcap": 214793.0,
+      "last_liq": 45077.02,
+      "last_checked_ts": 1796553999.6711972,
       "entries": {
         "hihi33": {
           "handle": "hihi33",
@@ -1436,9 +1436,9 @@
       "token_address": "0x21436b58f67724025a53c396f796dcd50c6d4f44",
       "symbol": "PORTED",
       "peak_mcap": 547230.0,
-      "last_mcap": 483086.0,
-      "last_liq": 68016.67,
-      "last_checked_ts": 1796550005.393415,
+      "last_mcap": 491538.0,
+      "last_liq": 69123.03,
+      "last_checked_ts": 1796553999.6711972,
       "entries": {
         "trenchog8": {
           "handle": "trencHog8",
@@ -1454,9 +1454,9 @@
       "token_address": "0xc6333959d096f151dee397ac56c9259a1127b870",
       "symbol": "TAIL",
       "peak_mcap": 454868.0,
-      "last_mcap": 454387.0,
-      "last_liq": 66481.22,
-      "last_checked_ts": 1796550005.393415,
+      "last_mcap": 391655.0,
+      "last_liq": 61990.7,
+      "last_checked_ts": 1796553999.6711972,
       "entries": {
         "raredualjay": {
           "handle": "RareDualJay",
@@ -1471,10 +1471,10 @@
       "chain_id": "elysium",
       "token_address": "0x21beed64a18aebcfa1ef256aaa8b06ed5499a7e6",
       "symbol": "HMT",
-      "peak_mcap": 201221.0,
-      "last_mcap": 195515.0,
-      "last_liq": 40317.05,
-      "last_checked_ts": 1796550005.393415,
+      "peak_mcap": 202573.0,
+      "last_mcap": 185805.0,
+      "last_liq": 39534.22,
+      "last_checked_ts": 1796553999.6711972,
       "entries": {
         "trenchog8": {
           "handle": "trencHog8",
@@ -1490,9 +1490,9 @@
       "token_address": "0xadaab8e4c0048d230dd67c9db920f23c7bf8eb43",
       "symbol": "ISOB",
       "peak_mcap": 193176.0,
-      "last_mcap": 179596.0,
-      "last_liq": 38111.62,
-      "last_checked_ts": 1796550005.393415,
+      "last_mcap": 182390.0,
+      "last_liq": 38617.94,
+      "last_checked_ts": 1796553999.6711972,
       "entries": {
         "game_for_one": {
           "handle": "game_for_one",
@@ -1515,9 +1515,9 @@
       "token_address": "0x5ebd8efb0ff0387702365ec0baccda20621f54eb",
       "symbol": "YTR",
       "peak_mcap": 1102161.0,
-      "last_mcap": 1056447.0,
-      "last_liq": 101792.91,
-      "last_checked_ts": 1796550005.393415,
+      "last_mcap": 1013418.0,
+      "last_liq": 100504.49,
+      "last_checked_ts": 1796553999.6711972,
       "entries": {
         "diddyoil": {
           "handle": "diddyoil",
@@ -1532,10 +1532,10 @@
       "chain_id": "elysium",
       "token_address": "0xdeebba359cfa371f181db9ac5d8ec1f4cafc922f",
       "symbol": "DEEPFI",
-      "peak_mcap": 19678.0,
-      "last_mcap": 19678.0,
-      "last_liq": 12083.61,
-      "last_checked_ts": 1796550005.393415,
+      "peak_mcap": 23827.0,
+      "last_mcap": 23827.0,
+      "last_liq": 13606.7,
+      "last_checked_ts": 1796553999.6711972,
       "entries": {
         "furiogiuntareal": {
           "handle": "FurioGiuntaReal",
@@ -1545,9 +1545,63 @@
           "finalized": false
         }
       }
+    },
+    "elysium:0x66f46517d0c2cfa489bcbf776d127d59c79fa499": {
+      "chain_id": "elysium",
+      "token_address": "0x66f46517d0c2cfa489bcbf776d127d59c79fa499",
+      "symbol": "QUOTED",
+      "peak_mcap": 133021.0,
+      "last_mcap": 133021.0,
+      "last_liq": 35785.34,
+      "last_checked_ts": 1796553999.6711972,
+      "entries": {
+        "bitmantw": {
+          "handle": "BitmanTW",
+          "entry_mcap": 127715.0,
+          "buy_usd": 190.94804025336052,
+          "entry_ts": 1796550936.7567918,
+          "finalized": false
+        }
+      }
+    },
+    "elysium:0x7853a66ea89897338919f5edbd5932b7aa884bff": {
+      "chain_id": "elysium",
+      "token_address": "0x7853a66ea89897338919f5edbd5932b7aa884bff",
+      "symbol": "HAVEN",
+      "peak_mcap": 68150.0,
+      "last_mcap": 60590.0,
+      "last_liq": 27544.08,
+      "last_checked_ts": 1796553999.6711972,
+      "entries": {
+        "anyway": {
+          "handle": "anyway",
+          "entry_mcap": 38193.0,
+          "buy_usd": 469.6169499534733,
+          "entry_ts": 1796551387.1112313,
+          "finalized": false
+        }
+      }
+    },
+    "elysium:0x49c08c6bb912f512a467a2973fb93cb2c91436de": {
+      "chain_id": "elysium",
+      "token_address": "0x49c08c6bb912f512a467a2973fb93cb2c91436de",
+      "symbol": "ICE",
+      "peak_mcap": 4353024.0,
+      "last_mcap": 4353024.0,
+      "last_liq": 256299.37,
+      "last_checked_ts": 1796553999.6711972,
+      "entries": {
+        "artofconviction": {
+          "handle": "ArtofConviction",
+          "entry_mcap": 4254827.0,
+          "buy_usd": 4689.493707464552,
+          "entry_ts": 1796553799.2088082,
+          "finalized": false
+        }
+      }
     }
   },
   "recent_closed": [],
   "last_digest_day": "",
-  "updated_at": 1796550005
+  "updated_at": 1796553999
 }
