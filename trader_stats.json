@@ -1341,7 +1341,7 @@
       "peak_mcap": 43534.0,
       "last_mcap": 37982.0,
       "last_liq": 19622.88,
-      "last_checked_ts": 1796562572.1621308,
+      "last_checked_ts": 1796563091.934296,
       "entries": {
         "russiankitty": {
           "handle": "RussianKitty",
@@ -1357,9 +1357,9 @@
       "token_address": "0x6e50368e79439d13decc03206736feb89f4436c9",
       "symbol": "OMBR",
       "peak_mcap": 33880.0,
-      "last_mcap": 33093.0,
-      "last_liq": 16195.49,
-      "last_checked_ts": 1796562572.1621308,
+      "last_mcap": 32023.0,
+      "last_liq": 15956.43,
+      "last_checked_ts": 1796563091.934296,
       "entries": {
         "hihi33": {
           "handle": "hihi33",
@@ -1375,9 +1375,9 @@
       "token_address": "0x6668aa70a1f1a9e6e096ae73efe21fe876855799",
       "symbol": "SYMB",
       "peak_mcap": 162794.0,
-      "last_mcap": 157149.0,
-      "last_liq": 35987.86,
-      "last_checked_ts": 1796562572.1621308,
+      "last_mcap": 157806.0,
+      "last_liq": 36210.98,
+      "last_checked_ts": 1796563091.934296,
       "entries": {
         "hihi33": {
           "handle": "hihi33",
@@ -1400,9 +1400,9 @@
       "token_address": "0xe9c952cd198ff412113a465d34ff2c233f6f4ca1",
       "symbol": "NUM",
       "peak_mcap": 508238.0,
-      "last_mcap": 485507.0,
-      "last_liq": 73365.77,
-      "last_checked_ts": 1796562572.1621308,
+      "last_mcap": 484697.0,
+      "last_liq": 73229.66,
+      "last_checked_ts": 1796563091.934296,
       "entries": {
         "hihi33": {
           "handle": "hihi33",
@@ -1418,9 +1418,9 @@
       "token_address": "0xa0d3c65d7de62931c1a0cf62fb9bbdac7af29215",
       "symbol": "CORPUS",
       "peak_mcap": 240805.0,
-      "last_mcap": 213015.0,
-      "last_liq": 45060.08,
-      "last_checked_ts": 1796562572.1621308,
+      "last_mcap": 215485.0,
+      "last_liq": 45588.24,
+      "last_checked_ts": 1796563091.934296,
       "entries": {
         "hihi33": {
           "handle": "hihi33",
@@ -1436,9 +1436,9 @@
       "token_address": "0x21436b58f67724025a53c396f796dcd50c6d4f44",
       "symbol": "PORTED",
       "peak_mcap": 605046.0,
-      "last_mcap": 528459.0,
-      "last_liq": 72376.37,
-      "last_checked_ts": 1796562572.1621308,
+      "last_mcap": 511193.0,
+      "last_liq": 71238.23,
+      "last_checked_ts": 1796563091.934296,
       "entries": {
         "trenchog8": {
           "handle": "trencHog8",
@@ -1461,9 +1461,9 @@
       "token_address": "0xc6333959d096f151dee397ac56c9259a1127b870",
       "symbol": "TAIL",
       "peak_mcap": 454868.0,
-      "last_mcap": 398337.0,
-      "last_liq": 63208.92,
-      "last_checked_ts": 1796562572.1621308,
+      "last_mcap": 424844.0,
+      "last_liq": 65306.01,
+      "last_checked_ts": 1796563091.934296,
       "entries": {
         "raredualjay": {
           "handle": "RareDualJay",
@@ -1486,9 +1486,9 @@
       "token_address": "0x21beed64a18aebcfa1ef256aaa8b06ed5499a7e6",
       "symbol": "HMT",
       "peak_mcap": 224896.0,
-      "last_mcap": 220069.0,
-      "last_liq": 43686.4,
-      "last_checked_ts": 1796562572.1621308,
+      "last_mcap": 217615.0,
+      "last_liq": 43502.89,
+      "last_checked_ts": 1796563091.934296,
       "entries": {
         "trenchog8": {
           "handle": "trencHog8",
@@ -1504,9 +1504,9 @@
       "token_address": "0xadaab8e4c0048d230dd67c9db920f23c7bf8eb43",
       "symbol": "ISOB",
       "peak_mcap": 265397.0,
-      "last_mcap": 202830.0,
-      "last_liq": 41271.33,
-      "last_checked_ts": 1796562572.1621308,
+      "last_mcap": 176747.0,
+      "last_liq": 38545.2,
+      "last_checked_ts": 1796563091.934296,
       "entries": {
         "game_for_one": {
           "handle": "game_for_one",
@@ -1529,9 +1529,9 @@
       "token_address": "0x5ebd8efb0ff0387702365ec0baccda20621f54eb",
       "symbol": "YTR",
       "peak_mcap": 1102161.0,
-      "last_mcap": 1003481.0,
-      "last_liq": 100855.11,
-      "last_checked_ts": 1796562572.1621308,
+      "last_mcap": 1013390.0,
+      "last_liq": 101506.03,
+      "last_checked_ts": 1796563091.934296,
       "entries": {
         "diddyoil": {
           "handle": "diddyoil",
@@ -1554,9 +1554,9 @@
       "token_address": "0xdeebba359cfa371f181db9ac5d8ec1f4cafc922f",
       "symbol": "DEEPFI",
       "peak_mcap": 30733.0,
-      "last_mcap": 27386.0,
-      "last_liq": 14753.37,
-      "last_checked_ts": 1796562572.1621308,
+      "last_mcap": 27104.0,
+      "last_liq": 14651.98,
+      "last_checked_ts": 1796563091.934296,
       "entries": {
         "furiogiuntareal": {
           "handle": "FurioGiuntaReal",
@@ -1574,7 +1574,7 @@
       "peak_mcap": 133905.0,
       "last_mcap": 122768.0,
       "last_liq": 35023.8,
-      "last_checked_ts": 1796562572.1621308,
+      "last_checked_ts": 1796563091.934296,
       "entries": {
         "bitmantw": {
           "handle": "BitmanTW",
@@ -1590,9 +1590,9 @@
       "token_address": "0x7853a66ea89897338919f5edbd5932b7aa884bff",
       "symbol": "HAVEN",
       "peak_mcap": 68150.0,
-      "last_mcap": 66772.0,
-      "last_liq": 29248.73,
-      "last_checked_ts": 1796562572.1621308,
+      "last_mcap": 63254.0,
+      "last_liq": 28456.89,
+      "last_checked_ts": 1796563091.934296,
       "entries": {
         "anyway": {
           "handle": "anyway",
@@ -1608,9 +1608,9 @@
       "token_address": "0x49c08c6bb912f512a467a2973fb93cb2c91436de",
       "symbol": "ICE",
       "peak_mcap": 4353024.0,
-      "last_mcap": 4052214.0,
-      "last_liq": 249852.42,
-      "last_checked_ts": 1796562572.1621308,
+      "last_mcap": 3997890.0,
+      "last_liq": 248588.39,
+      "last_checked_ts": 1796563091.934296,
       "entries": {
         "artofconviction": {
           "handle": "ArtofConviction",
@@ -1628,7 +1628,7 @@
       "peak_mcap": 24008.0,
       "last_mcap": 22077.0,
       "last_liq": 12687.91,
-      "last_checked_ts": 1796562572.1621308,
+      "last_checked_ts": 1796563091.934296,
       "entries": {
         "31337___": {
           "handle": "31337___",
@@ -1650,10 +1650,10 @@
       "chain_id": "elysium",
       "token_address": "0xf0394d1e25be152c9746791f5da3b287743f0e52",
       "symbol": "POCKET",
-      "peak_mcap": 2873521.0,
-      "last_mcap": 2873521.0,
-      "last_liq": 181763.57,
-      "last_checked_ts": 1796562572.1621308,
+      "peak_mcap": 2894599.0,
+      "last_mcap": 2890359.0,
+      "last_liq": 183336.29,
+      "last_checked_ts": 1796563091.934296,
       "entries": {
         "kwa_": {
           "handle": "KWA_",
@@ -1669,9 +1669,9 @@
       "token_address": "0xde8f7aa28c459fd8812748013c164eb4d5a8ceeb",
       "symbol": "KMEOW",
       "peak_mcap": 17236.0,
-      "last_mcap": 16969.0,
-      "last_liq": 9288.67,
-      "last_checked_ts": 1796562572.1621308,
+      "last_mcap": 17132.0,
+      "last_liq": 9367.49,
+      "last_checked_ts": 1796563091.934296,
       "entries": {
         "btcwolf": {
           "handle": "BTCwolf",
@@ -1687,9 +1687,9 @@
       "token_address": "0x7f4f3b9770648262fe5133b9cb8a2155173be0d4",
       "symbol": "EVERMOR",
       "peak_mcap": 278535.0,
-      "last_mcap": 273005.0,
-      "last_liq": 47556.83,
-      "last_checked_ts": 1796562572.1621308,
+      "last_mcap": 275326.0,
+      "last_liq": 47917.23,
+      "last_checked_ts": 1796563091.934296,
       "entries": {
         "cxcinvest": {
           "handle": "CXCinvest",
@@ -1705,9 +1705,9 @@
       "token_address": "0xb56c064e833f3b24a85a3e7322b6096d19510a41",
       "symbol": "BALLAST",
       "peak_mcap": 83614.0,
-      "last_mcap": 67257.0,
-      "last_liq": 24157.85,
-      "last_checked_ts": 1796562572.1621308,
+      "last_mcap": 65505.0,
+      "last_liq": 23769.48,
+      "last_checked_ts": 1796563091.934296,
       "entries": {
         "bigwarzeth": {
           "handle": "bigwarzeth",
@@ -1730,9 +1730,9 @@
       "token_address": "0xbb5629257e6a28fe3dbd8f9eb032129fe238d7b6",
       "symbol": "LONGCAT",
       "peak_mcap": 1713402.0,
-      "last_mcap": 1713402.0,
-      "last_liq": 135348.46,
-      "last_checked_ts": 1796562572.1621308,
+      "last_mcap": 1671325.0,
+      "last_liq": 133520.23,
+      "last_checked_ts": 1796563091.934296,
       "entries": {
         "cxcinvest": {
           "handle": "CXCinvest",
@@ -1750,7 +1750,7 @@
       "peak_mcap": 11506.0,
       "last_mcap": 11392.0,
       "last_liq": 8354.38,
-      "last_checked_ts": 1796562572.1621308,
+      "last_checked_ts": 1796563091.934296,
       "entries": {
         "survivor0_0": {
           "handle": "Survivor0_0",
@@ -1766,9 +1766,9 @@
       "token_address": "0x865feab5a776caf2b28c574c1e1fee784f41f5f9",
       "symbol": "GOSH",
       "peak_mcap": 20942.0,
-      "last_mcap": 19805.0,
-      "last_liq": 11955.42,
-      "last_checked_ts": 1796562572.1621308,
+      "last_mcap": 15526.0,
+      "last_liq": 10292.19,
+      "last_checked_ts": 1796563091.934296,
       "entries": {
         "bitmantw": {
           "handle": "BitmanTW",
@@ -1789,5 +1789,5 @@
   },
   "recent_closed": [],
   "last_digest_day": "",
-  "updated_at": 1796562572
+  "updated_at": 1796563091
 }
