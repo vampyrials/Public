@@ -906,8 +906,9 @@ def format_elysium_snapshot_telegram(
     token_address: str,
     snap: dict[str, Any],
     best_pair: dict[str, Any] | None = None,
+    twitter_tg_line: str | None = None,
 ) -> str:
-    """Полная мгновенная (2–3 сек) ончейн-карточка для зрелых токенов Elysium через Explorer API + RPC."""
+    """Полная мгновенная (3–5 сек) ончейн-карточка для токенов Elysium через Explorer API + RPC."""
     base = (best_pair or {}).get("baseToken") or {}
     sym = html.escape(str(base.get("symbol") or "TOKEN"))
     addr_raw = token_address
@@ -1006,6 +1007,9 @@ def format_elysium_snapshot_telegram(
         lines.append(f"{_ui_emoji('gem')} <b>Топы FOMO в Топ-50:</b> {fh_str}")
     else:
         lines.append(f"{_ui_emoji('gem')} <b>Топы FOMO в Топ-50:</b> не найдены")
+
+    if twitter_tg_line:
+        lines.append(twitter_tg_line)
 
     expl_token_url = explorer_address_url("elysium", addr_raw)
     fomo_token_url = _fomo_token_url("elysium", addr_raw)
@@ -1160,6 +1164,7 @@ async def run_and_reply_launch_check(
     message_thread_id: int | None = None,
     targets: list[tuple[str, int, int | None]] | None = None,
     manual: bool = False,
+    deep: bool = False,
 ) -> None:
     """Асинхронно запускает гибридную ончейн-проверку (Explorer API + launch-check) с кэшем 10 мин."""
     async def _deliver(msg_text: str) -> None:
@@ -1223,7 +1228,7 @@ async def run_and_reply_launch_check(
             )
         return
 
-    cache_key = f"{norm_chain}:{token_address.lower()}"
+    cache_key = f"{norm_chain}:{token_address.lower()}:{'deep' if deep else 'fast'}"
     cached = _LAUNCH_CHECK_CACHE.get(cache_key)
     if cached and (time.monotonic() - cached[0] < 600.0):
         await _deliver(cached[1])
@@ -1241,29 +1246,46 @@ async def run_and_reply_launch_check(
             await _deliver(cached[1])
             return
 
-    timeout_sec = 420.0 if manual else 180.0
+    timeout_sec = 300.0 if manual else 120.0
 
     async def _execute() -> str:
         async with _LAUNCH_CHECK_SEMAPHORE:
             elysium_snap: dict[str, Any] | None = None
+            tw_line: str | None = None
             if norm_chain == "elysium":
                 elysium_snap = await fetch_elysium_deep_snapshot(
                     client, token_address, pair_addresses=pair_addresses, fomo_dir=_FOMO_DIR
                 )
-                # Для зрелых монет (>48ч, как $MONTRA или $ICE) launch-check пропускает старт/снайперов,
-                # поэтому сразу за 2 сек отдаём полный ончейн-отчёт из Elysium Explorer API + RPC!
-                if age_hours > 48.0 and elysium_snap.get("ok"):
-                    logger.info("⚡ Быстрый полный Elysium Explorer анализ для зрелой монеты %s (%.0fч)", token_address, age_hours)
-                    report_html = format_elysium_snapshot_telegram(cfg, token_address, elysium_snap, best_pair)
+                if manual and best_pair:
+                    links_tmp = extract_links({}, best_pair)
+                    if links_tmp.get("twitter"):
+                        tw_line, _ = await fetch_twitter_info(client, links_tmp["twitter"], token_address)
+                # По умолчанию на Elysium всегда отдаём мгновенный 4-сек Explorer API отчёт
+                # (0 rate-limit ошибок Conduit RPC). Глубокий launch-check — только по /check 0x... deep.
+                if not deep and elysium_snap.get("ok"):
+                    logger.info("⚡ Быстрый полный Elysium анализ для %s (%.1fч)", token_address, age_hours)
+                    report_html = format_elysium_snapshot_telegram(
+                        cfg, token_address, elysium_snap, best_pair, twitter_tg_line=tw_line
+                    )
                     _LAUNCH_CHECK_CACHE[cache_key] = (time.monotonic(), report_html)
                     return report_html
 
-            logger.info("🕵️‍♂️ Старт ончейн launch-check для %s (%s)...", token_address, norm_chain or "auto")
-            result = await asyncio.wait_for(
-                asyncio.to_thread(_run_launch_check_sync, token_address, norm_chain or None),
-                timeout=timeout_sec,
-            )
-            report_html = await format_launch_check_telegram(client, cfg, result, elysium_snap=elysium_snap)
+            logger.info("🕵️‍♂️ Старт глубокого launch-check для %s (%s)...", token_address, norm_chain or "auto")
+            try:
+                result = await asyncio.wait_for(
+                    asyncio.to_thread(_run_launch_check_sync, token_address, norm_chain or None),
+                    timeout=timeout_sec,
+                )
+                report_html = await format_launch_check_telegram(client, cfg, result, elysium_snap=elysium_snap)
+            except Exception as exc:
+                # Если глубокий launch-check упёрся в RPC rate limit — отдаём готовый быстрый отчёт вместо ошибки!
+                if elysium_snap and elysium_snap.get("ok"):
+                    logger.warning("Глубокий launch-check не прошёл (%s) — откат на Elysium Explorer отчёт.", exc)
+                    report_html = format_elysium_snapshot_telegram(
+                        cfg, token_address, elysium_snap, best_pair, twitter_tg_line=tw_line
+                    )
+                else:
+                    raise
             _LAUNCH_CHECK_CACHE[cache_key] = (time.monotonic(), report_html)
             return report_html
 
@@ -2047,11 +2069,31 @@ async def telegram_commands_loop(
                 thread_id = int(thread_id_raw) if thread_id_raw else None
                 text = str(msg.get("text") or "").strip()
 
-                if not text.startswith("/"):
-                    continue
-
                 is_owner = (from_user_id == cfg.telegram_chat_id) or (chat_id == cfg.telegram_chat_id)
                 is_private_group = bool(_GROUP_UI and _GROUP_UI.group_chat_id and chat_id == _GROUP_UI.group_chat_id)
+                is_check_topic = bool(is_private_group and _GROUP_UI and thread_id and thread_id == _GROUP_UI.topics.get("check"))
+
+                # В ветке Чекер (или в личке владельца) достаточно просто кинуть голый контракт 0x... без команды /check!
+                if not text.startswith("/"):
+                    if is_check_topic or (is_owner and chat_id == cfg.telegram_chat_id):
+                        ca_match = re.search(r"\b(0x[0-9a-fA-F]{40})\b", text)
+                        if ca_match:
+                            target_ca = ca_match.group(1)
+                            msg_id = int(msg.get("message_id") or 0) or None
+                            asyncio.create_task(
+                                run_and_reply_launch_check(
+                                    client=client,
+                                    cfg=cfg,
+                                    chain_id="",
+                                    token_address=target_ca,
+                                    reply_to_message_id=msg_id,
+                                    chat_id=chat_id,
+                                    message_thread_id=thread_id,
+                                    manual=True,
+                                    deep=False,
+                                )
+                            )
+                    continue
 
                 parts = text.split(maxsplit=1)
                 cmd = parts[0].split("@")[0].lower()
@@ -2429,24 +2471,28 @@ async def telegram_commands_loop(
                         await send_telegram_message(
                             client,
                             cfg,
-                            "🕵️‍♂️ Укажи контракт токена после команды:\n"
-                            "<code>/check 0x77C2443929c325d34D917fbFec64168362058565</code>\n"
-                            "или с указанием сети:\n"
-                            "<code>/check 0x... elysium</code>",
+                            f"{_ui_emoji('check')} Кинь контракт токена (в ветке Чекер можно даже без /check):\n"
+                            "<code>/check 0x0b2b4f680f75a9893a0b0796fe43073b5a1ea377</code>\n"
+                            "или глубокий скан старта:\n"
+                            "<code>/check 0x... deep</code>",
                             chat_id=chat_id,
                             message_thread_id=thread_id,
                         )
                     else:
                         cparts = arg.split()
                         target_ca = cparts[0].strip()
-                        target_chain = cparts[1].strip().lower() if len(cparts) > 1 else ""
+                        rest = [x.strip().lower() for x in cparts[1:]]
+                        is_deep = "deep" in rest
+                        chain_candidates = [x for x in rest if x != "deep"]
+                        target_chain = chain_candidates[0] if chain_candidates else ""
                         if not target_chain and not target_ca.startswith("0x"):
                             target_chain = "solana"
                         msg_id = int(msg.get("message_id") or 0) or None
+                        wait_hint = "глубокий скан (~30–90с)" if is_deep else "~4 сек"
                         await send_telegram_message(
                             client,
                             cfg,
-                            f"⏳ Запускаю ончейн <b>launch-check</b> для <code>{html.escape(target_ca)}</code> (свежие монеты ~30–60с, гиганты до 4–5 мин)...",
+                            f"{_ui_emoji('time')} Проверяю <code>{html.escape(target_ca)}</code> ({wait_hint})...",
                             chat_id=chat_id,
                             reply_to_message_id=msg_id,
                             message_thread_id=thread_id,
@@ -2461,6 +2507,7 @@ async def telegram_commands_loop(
                                 chat_id=chat_id,
                                 message_thread_id=thread_id,
                                 manual=True,
+                                deep=is_deep,
                             )
                         )
 
