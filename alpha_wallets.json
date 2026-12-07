@@ -9,12 +9,12 @@
       "added_at": 1796626631
     },
     "0xea8c30de0ba0c2eaee942afce77530e06c5f233d": {
-      "symbol": "KNTQ",
-      "token_address": "0xe45a355d9e9cad2ad85f2d03e3ee3102a036acf0",
-      "peak_mcap": 6576034.0,
-      "peak_mult": 3.0,
+      "symbol": "USDC",
+      "token_address": "0xb47c4c8f73f009cc0c0d3f92b388d13e293f0b65",
+      "peak_mcap": 61136404779.0,
+      "peak_mult": 1.0,
       "factory": "0xc1fefd7e93115b280a036484a4988feb3a254160",
-      "added_at": 1796629353
+      "added_at": 1796636366
     },
     "0x4e949fd9777728a751e7222d3e0f7e293f60b34e": {
       "symbol": "BLOB",
@@ -111,6 +111,14 @@
       "peak_mult": 1.01,
       "factory": "0x4e59b44847b379578588920ca78fbf26c0b4956c",
       "added_at": 1796628435
+    },
+    "0xdde7f58e17e0b3b55a7493d9eb89d608fcef134d": {
+      "symbol": "LiquidV",
+      "token_address": "0xd12609ddb1cd18280c7c14fb2cb5091cfea37f2d",
+      "peak_mcap": 1461598.0,
+      "peak_mult": 1.0,
+      "factory": "0x38d3ef3a06d18fa3286fb5deafe611be725fcd15",
+      "added_at": 1796636967
     }
   },
   "known_factories": [
@@ -351,9 +359,15 @@
           "token_address": "0xe45a355d9e9cad2ad85f2d03e3ee3102a036acf0",
           "peak_mult": 3.0,
           "peak_mcap": 6576034.0
+        },
+        {
+          "symbol": "USDC",
+          "token_address": "0xb47c4c8f73f009cc0c0d3f92b388d13e293f0b65",
+          "peak_mult": 1.0,
+          "peak_mcap": 61136404779.0
         }
       ],
-      "updated_at": 1796629353
+      "updated_at": 1796636366
     },
     "0x34c2278b4ef3ab168030d35737a6dec71fe69bb9": {
       "wins": [
@@ -3816,6 +3830,226 @@
         }
       ],
       "updated_at": 1796630811
+    },
+    "0x5154cb3d6a3f9d9cf1164f2a31b64d0e480814d8": {
+      "wins": [
+        {
+          "symbol": "LiquidV",
+          "token_address": "0xd12609ddb1cd18280c7c14fb2cb5091cfea37f2d",
+          "peak_mult": 1.0,
+          "peak_mcap": 1461598.0
+        }
+      ],
+      "updated_at": 1796636967
+    },
+    "0x0e32f0ba8288f002789144e390fa8b9f288ae8b4": {
+      "wins": [
+        {
+          "symbol": "LiquidV",
+          "token_address": "0xd12609ddb1cd18280c7c14fb2cb5091cfea37f2d",
+          "peak_mult": 1.0,
+          "peak_mcap": 1461598.0
+        }
+      ],
+      "updated_at": 1796636967
+    },
+    "0xb36d8b2e72ceaddb62fac3f1f13401ec6afcf557": {
+      "wins": [
+        {
+          "symbol": "LiquidV",
+          "token_address": "0xd12609ddb1cd18280c7c14fb2cb5091cfea37f2d",
+          "peak_mult": 1.0,
+          "peak_mcap": 1461598.0
+        }
+      ],
+      "updated_at": 1796636967
+    },
+    "0xc1dfd00e46ad50e3a92ca263f94ace425d55ae08": {
+      "wins": [
+        {
+          "symbol": "LiquidV",
+          "token_address": "0xd12609ddb1cd18280c7c14fb2cb5091cfea37f2d",
+          "peak_mult": 1.0,
+          "peak_mcap": 1461598.0
+        }
+      ],
+      "updated_at": 1796636967
+    },
+    "0xb54c00e02f6478375980d26df2b0c31f3eb002df": {
+      "wins": [
+        {
+          "symbol": "LiquidV",
+          "token_address": "0xd12609ddb1cd18280c7c14fb2cb5091cfea37f2d",
+          "peak_mult": 1.0,
+          "peak_mcap": 1461598.0
+        }
+      ],
+      "updated_at": 1796636967
+    },
+    "0x668a762d7e2fb6164a04cbfed20b55ea4520d752": {
+      "wins": [
+        {
+          "symbol": "LiquidV",
+          "token_address": "0xd12609ddb1cd18280c7c14fb2cb5091cfea37f2d",
+          "peak_mult": 1.0,
+          "peak_mcap": 1461598.0
+        }
+      ],
+      "updated_at": 1796636967
+    },
+    "0x0b2932d5370d72392356011132455aa5bbec9635": {
+      "wins": [
+        {
+          "symbol": "LiquidV",
+          "token_address": "0xd12609ddb1cd18280c7c14fb2cb5091cfea37f2d",
+          "peak_mult": 1.0,
+          "peak_mcap": 1461598.0
+        }
+      ],
+      "updated_at": 1796636967
+    },
+    "0xb2cb4c3dec0be6fd357b59916e391a09372cc896": {
+      "wins": [
+        {
+          "symbol": "LiquidV",
+          "token_address": "0xd12609ddb1cd18280c7c14fb2cb5091cfea37f2d",
+          "peak_mult": 1.0,
+          "peak_mcap": 1461598.0
+        }
+      ],
+      "updated_at": 1796636967
+    },
+    "0x77d68661d7ffbb40ed0b750a54a9b9d701decb24": {
+      "wins": [
+        {
+          "symbol": "LiquidV",
+          "token_address": "0xd12609ddb1cd18280c7c14fb2cb5091cfea37f2d",
+          "peak_mult": 1.0,
+          "peak_mcap": 1461598.0
+        }
+      ],
+      "updated_at": 1796636967
+    },
+    "0x803b1f5ee6b4875955ec32f2c9bff1e5047398c5": {
+      "wins": [
+        {
+          "symbol": "LiquidV",
+          "token_address": "0xd12609ddb1cd18280c7c14fb2cb5091cfea37f2d",
+          "peak_mult": 1.0,
+          "peak_mcap": 1461598.0
+        }
+      ],
+      "updated_at": 1796636967
+    },
+    "0x1f00ea2dcb11a449cb567c90ffbad307f748eadf": {
+      "wins": [
+        {
+          "symbol": "LiquidV",
+          "token_address": "0xd12609ddb1cd18280c7c14fb2cb5091cfea37f2d",
+          "peak_mult": 1.0,
+          "peak_mcap": 1461598.0
+        }
+      ],
+      "updated_at": 1796636967
+    },
+    "0x51485c03155ccba1c0ed8cef549be249568523c0": {
+      "wins": [
+        {
+          "symbol": "LiquidV",
+          "token_address": "0xd12609ddb1cd18280c7c14fb2cb5091cfea37f2d",
+          "peak_mult": 1.0,
+          "peak_mcap": 1461598.0
+        }
+      ],
+      "updated_at": 1796636967
+    },
+    "0xf323868be0cafc400d63031d931b2ac6bfd7ce69": {
+      "wins": [
+        {
+          "symbol": "LiquidV",
+          "token_address": "0xd12609ddb1cd18280c7c14fb2cb5091cfea37f2d",
+          "peak_mult": 1.0,
+          "peak_mcap": 1461598.0
+        }
+      ],
+      "updated_at": 1796636967
+    },
+    "0xe2836c67e3254fd2cabcff1c32235e70f7d8b398": {
+      "wins": [
+        {
+          "symbol": "LiquidV",
+          "token_address": "0xd12609ddb1cd18280c7c14fb2cb5091cfea37f2d",
+          "peak_mult": 1.0,
+          "peak_mcap": 1461598.0
+        }
+      ],
+      "updated_at": 1796636967
+    },
+    "0xe1923c690e4e994866cb5c5967ca1cd5742b9a21": {
+      "wins": [
+        {
+          "symbol": "LiquidV",
+          "token_address": "0xd12609ddb1cd18280c7c14fb2cb5091cfea37f2d",
+          "peak_mult": 1.0,
+          "peak_mcap": 1461598.0
+        }
+      ],
+      "updated_at": 1796636967
+    },
+    "0xe4d1f9b2a6dc9ab5068d024d8714cdb54fe9f171": {
+      "wins": [
+        {
+          "symbol": "LiquidV",
+          "token_address": "0xd12609ddb1cd18280c7c14fb2cb5091cfea37f2d",
+          "peak_mult": 1.0,
+          "peak_mcap": 1461598.0
+        }
+      ],
+      "updated_at": 1796636967
+    },
+    "0x7ccbbb0423d0f462ec37718abe99c5c9b193b06b": {
+      "wins": [
+        {
+          "symbol": "LiquidV",
+          "token_address": "0xd12609ddb1cd18280c7c14fb2cb5091cfea37f2d",
+          "peak_mult": 1.0,
+          "peak_mcap": 1461598.0
+        }
+      ],
+      "updated_at": 1796636967
+    },
+    "0xa280dcf5bd50dfae20eef5331ddf964eedbdc691": {
+      "wins": [
+        {
+          "symbol": "LiquidV",
+          "token_address": "0xd12609ddb1cd18280c7c14fb2cb5091cfea37f2d",
+          "peak_mult": 1.0,
+          "peak_mcap": 1461598.0
+        }
+      ],
+      "updated_at": 1796636967
+    },
+    "0xdc2805819c72a9397f8dd49b4b2d5a589029a061": {
+      "wins": [
+        {
+          "symbol": "LiquidV",
+          "token_address": "0xd12609ddb1cd18280c7c14fb2cb5091cfea37f2d",
+          "peak_mult": 1.0,
+          "peak_mcap": 1461598.0
+        }
+      ],
+      "updated_at": 1796636967
+    },
+    "0x6959b3c8a308e141d5caa539eb13120d606f1e09": {
+      "wins": [
+        {
+          "symbol": "LiquidV",
+          "token_address": "0xd12609ddb1cd18280c7c14fb2cb5091cfea37f2d",
+          "peak_mult": 1.0,
+          "peak_mcap": 1461598.0
+        }
+      ],
+      "updated_at": 1796636967
     }
   },
   "shadow_wallets": {
@@ -4037,8 +4271,10 @@
     "0xb56c064e833f3b24a85a3e7322b6096d19510a41": 1796624790.661802,
     "0x7bdca528a1bc0993135497046ec6694c62634107": 1796627831.664774,
     "0xe107e5d99910f544f88ef961e3ca6d88f06f29dd": 1796628433.6605873,
-    "0x5e044ff27b434df2f8c5cabd898321b255525b29": 1796630205.2214413
+    "0x5e044ff27b434df2f8c5cabd898321b255525b29": 1796630205.2214413,
+    "0xb47c4c8f73f009cc0c0d3f92b388d13e293f0b65": 1796636365.0959692,
+    "0xd12609ddb1cd18280c7c14fb2cb5091cfea37f2d": 1796636966.2690687
   },
   "alerted_dev_deploys": {},
-  "saved_at": 1796630811
+  "saved_at": 1796636967
 }
