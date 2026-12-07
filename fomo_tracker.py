@@ -689,7 +689,18 @@ class ElysiumFomoRadar:
             if not has_dex_swap:
                 continue
 
-            # 2. В транзакции не должно быть массовой рассылки этого токена десяткам получателей
+            # 2. Анти-арбитраж / MEV: если в ЭТОЙ ЖЕ транзакции кошелёк сразу отправил этот же токен наружу — это арб/сэндвич-бот, скипаем!
+            has_same_tx_sell = any(
+                str(rl.get("address") or "").lower() == token_addr
+                and len(rl.get("topics") or []) >= 3
+                and str((rl.get("topics") or [""])[0]).lower() == ERC20_TRANSFER_TOPIC
+                and ("0x" + str((rl.get("topics") or ["", "", ""])[1])[26:].lower()) == kol_addr
+                for rl in rcpt_logs
+            )
+            if has_same_tx_sell:
+                continue
+
+            # 3. В транзакции не должно быть массовой рассылки этого токена десяткам получателей
             unique_recipients = {
                 "0x" + str((rl.get("topics") or ["", "", ""])[2])[26:].lower()
                 for rl in rcpt_logs

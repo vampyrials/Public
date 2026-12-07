@@ -175,6 +175,33 @@ class AlphaHunter:
                 pass
         return out
 
+    async def _is_human_cadence(self, client: httpx.AsyncClient, wallet: str) -> bool:
+        """Анти-бот фильтр: проверяет последние 50 tx кошелька — если они уложены в < 6 часов (>200 tx/день), это снайпер-бот."""
+        res = await self._explorer_get(
+            client,
+            {
+                "module": "account",
+                "action": "txlist",
+                "address": wallet,
+                "page": 1,
+                "offset": 50,
+                "sort": "desc",
+            },
+        )
+        txs = res.get("result") if isinstance(res, dict) else None
+        if not isinstance(txs, list) or len(txs) < 40:
+            return True
+        try:
+            newest = int(txs[0].get("timeStamp") or 0)
+            oldest = int(txs[-1].get("timeStamp") or 0)
+            span_s = max(0, newest - oldest)
+            # 50 транзакций быстрее чем за 6 часов -> автоматический бот/MEV, отсекаем!
+            if newest > 0 and oldest > 0 and span_s < 6 * 3600:
+                return False
+        except Exception:
+            pass
+        return True
+
     async def analyze_winner_token(
         self,
         client: httpx.AsyncClient,
@@ -323,8 +350,12 @@ class AlphaHunter:
                 wins.append(win_entry)
                 cand["updated_at"] = now_ts
 
-                if len(wins) >= 2:
+                if len(wins) >= 3:
                     if w not in self.shadow_wallets:
+                        is_human = await self._is_human_cadence(client, w)
+                        if not is_human:
+                            cand["rejected_bot"] = True
+                            continue
                         promoted_shadows.append(w)
                     self.shadow_wallets[w] = {
                         "wins": list(wins[-6:]),

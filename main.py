@@ -95,6 +95,11 @@ def _fomo_token_url(chain_id: str, address: str) -> str:
 
 
 def _fomo_profile_url(handle: str) -> str:
+    # Если кошелёк из внешней CT-базы (userId=None, как @game_for_one), ведём сразу на X/Twitter вместо пустой страницы FOMO
+    if _FOMO_DIR is not None:
+        item = _FOMO_DIR.by_handle.get(handle.strip().lower().lstrip("@"))
+        if item is not None and not item.get("userId"):
+            return f"https://x.com/{handle.strip().lstrip('@')}"
     if _GROUP_UI is not None:
         return _GROUP_UI.fomo_profile_url(handle)
     return f"https://fomo.family/profile/{handle}"
@@ -2192,11 +2197,16 @@ async def process_fomo_radar_exits(
         tx_url = explorer_tx_url("elysium", str(ev.get("tx_hash") or ""))
         fomo_url = _fomo_token_url("elysium", token_address)
         dex_url = str(best_pair.get("url") or f"https://dexscreener.com/elysium/{token_address}")
-        prof_url = _fomo_profile_url(handle)
+        if handle.startswith("Shadow "):
+            prof_url = explorer_address_url("elysium", str(ev.get("wallet") or ""))
+            actor_label = html.escape(handle)
+        else:
+            prof_url = _fomo_profile_url(handle)
+            actor_label = f"@{html.escape(handle)}"
 
         text = (
             f"{_ui_emoji('alert')} <b>SMART EXIT · ${sym}</b>\n"
-            f'{_ui_emoji("user")} <a href="{html.escape(prof_url, quote=True)}"><b>@{html.escape(handle)}</b></a> '
+            f'{_ui_emoji("user")} <a href="{html.escape(prof_url, quote=True)}"><b>{actor_label}</b></a> '
             f"продал на <b>{format_usd(sell_usd)}</b>\n\n"
             f"<blockquote>"
             f"{_ui_emoji('money')} <b>MC</b> {format_usd(cur_mcap)}{mult_str}\n"
