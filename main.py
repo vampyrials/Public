@@ -57,20 +57,41 @@ _LAST_DEX_PROFILES_MONO: float = 0.0
 _LAST_MILESTONE_CHECK_MONO: float = 0.0
 _LAST_ALPHA_SCAN_MONO: float = 0.0
 _ALERT_HTML_CACHE: dict[tuple[str, int], str] = {}
+_ALERT_MARKUP_CACHE: dict[tuple[str, int], dict[str, Any]] = {}
+_SNAP_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
 _FOMO_DIR: FomoDirectory | None = None
 _FOMO_RADAR: ElysiumFomoRadar | None = None
 _ALPHA_HUNTER: AlphaHunter | None = None
 _TRADER_STATS: TraderStatsEngine | None = None
 _GROUP_UI: GroupUIConfig | None = None
 
+# Адаптивные tgmacicons IDs для нативных кнопок Telegram Bot API 9.4
+BTN_ICON_REFRESH = "5258420634785947640"
+BTN_ICON_CHART = "5258391025281408576"
+BTN_ICON_HOLDERS = "5258513401784573443"
+BTN_ICON_BACK = "5258236805890710909"
+BTN_ICON_MUTE = "5258267368877989660"
+BTN_ICON_OK = "5260726538302660868"
 
-def _cache_alert_html(chat_id: str, message_id: int, html_text: str) -> None:
-    _ALERT_HTML_CACHE[(str(chat_id), int(message_id))] = html_text
+
+def _cache_alert_html(
+    chat_id: str,
+    message_id: int,
+    html_text: str,
+    reply_markup: dict[str, Any] | None = None,
+) -> None:
+    key = (str(chat_id), int(message_id))
+    _ALERT_HTML_CACHE[key] = html_text
     if len(_ALERT_HTML_CACHE) > 400:
         for old_key in list(_ALERT_HTML_CACHE.keys())[:100]:
             _ALERT_HTML_CACHE.pop(old_key, None)
+    if isinstance(reply_markup, dict):
+        _ALERT_MARKUP_CACHE[key] = reply_markup
+        if len(_ALERT_MARKUP_CACHE) > 400:
+            for old_key in list(_ALERT_MARKUP_CACHE.keys())[:100]:
+                _ALERT_MARKUP_CACHE.pop(old_key, None)
     if _FOMO_RADAR is not None:
-        _FOMO_RADAR.cache_alert_html(str(chat_id), int(message_id), html_text)
+        _FOMO_RADAR.cache_alert_html(str(chat_id), int(message_id), html_text, reply_markup)
 
 
 def _get_cached_alert_html(chat_id: str, message_id: int) -> str | None:
@@ -79,6 +100,15 @@ def _get_cached_alert_html(chat_id: str, message_id: int) -> str | None:
         return cached
     if _FOMO_RADAR is not None:
         return _FOMO_RADAR.get_cached_alert_html(str(chat_id), int(message_id))
+    return None
+
+
+def _get_cached_alert_markup(chat_id: str, message_id: int) -> dict[str, Any] | None:
+    cached = _ALERT_MARKUP_CACHE.get((str(chat_id), int(message_id)))
+    if cached:
+        return cached
+    if _FOMO_RADAR is not None:
+        return _FOMO_RADAR.get_cached_alert_markup(str(chat_id), int(message_id))
     return None
 
 
@@ -1376,42 +1406,261 @@ async def unpin_telegram_message(
     return bool(resp and resp.get("ok"))
 
 
-def format_inline_onchain_line(snap: dict[str, Any] | None) -> str | None:
-    """Формирует 1 понятную человеческую строчку ончейна для вклейки прямо в алерт (без слова v4 и воды)."""
+def format_sec_compact(snap: dict[str, Any] | None) -> str:
+    """Компактная строка безопасности для вклейки в <blockquote> (без слова v4 и воды)."""
     if not snap or not snap.get("ok"):
-        return None
+        return ""
     parts: list[str] = []
-    has_red_flag = False
-
     if snap.get("has_v4_lp_trap"):
-        parts.append("<b>РИСК вывода LP</b>")
-        has_red_flag = True
-
+        parts.append("⚠️ РИСК LP")
     creator_pct = float(snap.get("creator_pct") or 0.0)
     if creator_pct >= 5.0:
-        parts.append(f"<b>Дев {creator_pct:.0f}%</b>")
-        has_red_flag = True
+        parts.append(f"⚠️ Дев {creator_pct:.0f}%")
     elif snap.get("creator"):
         parts.append(f"Дев {creator_pct:.0f}%")
-
     top10 = float(snap.get("people_top10_pct") or 0.0)
     if top10 >= 50.0:
-        parts.append(f"<b>Топ-10 {top10:.0f}%</b>")
-        has_red_flag = True
+        parts.append(f"⚠️ Топ-10 {top10:.0f}%")
     elif top10 > 0:
         parts.append(f"Топ-10 {top10:.0f}%")
-
     if not snap.get("is_verified"):
-        parts.append("код не верифицирован")
-        has_red_flag = True
+        parts.append("не вериф.")
     if snap.get("is_proxy"):
         parts.append("Proxy")
-        has_red_flag = True
+    return " · ".join(parts)
 
-    if not parts:
+
+def format_inline_onchain_line(snap: dict[str, Any] | None) -> str | None:
+    """Обратная совместимость: возвращает 1 строчку безопасности."""
+    sec = format_sec_compact(snap)
+    if not sec:
         return None
-    ico = _ui_emoji("alert") if has_red_flag else _ui_emoji("shield")
-    return f"{ico} " + " · ".join(parts)
+    ico = _ui_emoji("alert") if "⚠️" in sec else _ui_emoji("shield")
+    return f"{ico} {sec}"
+
+
+def _short_mc_label(val: float | int | None) -> str:
+    if val is None or float(val) <= 0:
+        return "MC"
+    n = float(val)
+    if n >= 1_000_000_000:
+        return f"${n / 1_000_000_000:.1f}B"
+    if n >= 1_000_000:
+        return f"${n / 1_000_000:.1f}M"
+    if n >= 100_000:
+        return f"${n / 1_000:.0f}K"
+    if n >= 1_000:
+        return f"${n / 1_000:.1f}K"
+    return f"${n:.0f}"
+
+
+def build_live_mc_button(
+    token_address: str,
+    cur_mcap: float | int | None,
+    entry_mcap: float = 0.0,
+) -> dict[str, Any]:
+    """Строит живую кнопку MC с нативной зелёной/красной подсветкой и адаптивной иконкой tgmacicons."""
+    ca = token_address.lower() if token_address.startswith("0x") else token_address
+    mc_s = _short_mc_label(cur_mcap)
+    btn: dict[str, Any] = {
+        "text": mc_s,
+        "callback_data": f"ref:{ca}",
+        "icon_custom_emoji_id": BTN_ICON_REFRESH,
+    }
+    mc_f = float(cur_mcap or 0.0)
+    if entry_mcap > 0 and mc_f > 0:
+        ratio = mc_f / entry_mcap
+        if ratio >= 1.05:
+            delta_s = f"×{ratio:.1f}" if ratio >= 1.2 else f"+{int(round((ratio - 1.0) * 100))}%"
+            btn["text"] = f"{mc_s} · {delta_s}"
+            btn["icon_custom_emoji_id"] = BTN_ICON_CHART
+            btn["style"] = "success"
+        elif ratio <= 0.95:
+            pct = int(round((ratio - 1.0) * 100))
+            btn["text"] = f"{mc_s} · {pct}%"
+            btn["icon_custom_emoji_id"] = BTN_ICON_CHART
+            btn["style"] = "danger"
+    return btn
+
+
+def build_pro_keyboard(
+    cfg: Config,
+    token_address: str,
+    dex_url: str,
+    tx_url: str,
+    cur_mcap: float | int | None,
+    entry_mcap: float = 0.0,
+    topic_slot: str = "combo",
+    handle: str = "",
+    holders_open: bool = False,
+    token_muted: bool = False,
+    trader_muted: bool = False,
+) -> dict[str, Any]:
+    """Идеальная 2-рядная терминальная клавиатура без прыгающего 3-го ряда."""
+    ca = token_address.lower() if token_address.startswith("0x") else token_address
+    gmgn_url = cfg.gmgn_url_template.format(chain="elysium", address=token_address)
+    fomo_url = _fomo_token_url("elysium", token_address)
+
+    row1: list[dict[str, Any]] = [
+        {"text": "GMGN", "url": gmgn_url},
+        {"text": "FOMO", "url": fomo_url},
+        {"text": "Dex", "url": dex_url},
+        {"text": "Tx", "url": tx_url},
+    ]
+    row2: list[dict[str, Any]] = [
+        build_live_mc_button(ca, cur_mcap, entry_mcap),
+        (
+            {"text": "Обзор", "callback_data": f"ref:{ca}", "icon_custom_emoji_id": BTN_ICON_BACK}
+            if holders_open
+            else {"text": "Холдеры", "callback_data": f"hld:{ca}", "icon_custom_emoji_id": BTN_ICON_HOLDERS}
+        ),
+        {
+            "text": "В муте" if token_muted else "Мут",
+            "callback_data": f"mute:{ca}",
+            "icon_custom_emoji_id": BTN_ICON_OK if token_muted else BTN_ICON_MUTE,
+        },
+    ]
+    if topic_slot == "feed" and handle:
+        row2.append(
+            {
+                "text": "Кит",
+                "callback_data": f"mt:{handle.lower()[:40]}",
+                "icon_custom_emoji_id": BTN_ICON_OK if trader_muted else BTN_ICON_MUTE,
+            }
+        )
+    return {"inline_keyboard": [row1, row2]}
+
+
+def build_metrics_blockquote(
+    cur_mcap: float | int | None,
+    liq_usd: float | int | None,
+    vol_h1: float | int | None,
+    pc_m5: float | int | None,
+    pc_h1: float | int | None,
+    age_min: float,
+    entry_mcap: float = 0.0,
+    sec_text: str = "",
+) -> str:
+    """Строгий Pro-терминал <blockquote> (≤38 символов в строке, моноширинные цифры, ноль иконок внутри)."""
+    delta_html = ""
+    mc_f = float(cur_mcap or 0.0)
+    if entry_mcap > 0 and mc_f > 0:
+        ratio = mc_f / entry_mcap
+        if ratio >= 1.05:
+            delta_html = f" (<b>×{ratio:.1f}</b>)"
+        elif ratio <= 0.95:
+            delta_html = f" (<b>{(ratio - 1.0) * 100:+.0f}%</b>)"
+    sec_part = f" · <b>SEC</b> <code>{html.escape(sec_text)}</code>" if sec_text else ""
+    return (
+        f"<blockquote>"
+        f"<b>MC</b> <code>{format_usd(cur_mcap)}</code>{delta_html} · <b>LIQ</b> <code>{format_usd(liq_usd)}</code>\n"
+        f"<b>1H</b> <code>{format_usd(vol_h1)}</code> · <b>5m/1h</b> <code>{format_pct(pc_m5)} / {format_pct(pc_h1)}</code>\n"
+        f"<b>AGE</b> <code>{format_age(age_min)}</code>{sec_part}"
+        f"</blockquote>"
+    )
+
+
+def build_holders_blockquote(snap: dict[str, Any], token_address: str) -> str:
+    """Вкладка [Холдеры] прямо внутри <blockquote> исходного алерта (без новых сообщений)."""
+    lines = ["<b>ХОЛДЕРЫ · ОНЧЕЙН</b>"]
+    if snap.get("has_v4_lp_trap"):
+        lines.append("⚠️ <b>РИСК вывода LP</b>")
+
+    creator = str(snap.get("creator") or "")
+    if creator:
+        short_dev = f"{creator[:6]}..{creator[-4:]}"
+        dev_url = html.escape(explorer_address_url("elysium", creator), quote=True)
+        dev_pct = float(snap.get("creator_pct") or 0.0)
+        txs = int(snap.get("creator_txs") or 0)
+        tx_str = f" <i>({txs}+ tx)</i>" if txs >= 50 else (f" <i>({txs} tx)</i>" if txs else "")
+        lines.append(f'<b>Дев</b> <a href="{dev_url}">{short_dev}</a> · <code>{dev_pct:.1f}%</code>{tx_str}')
+
+    meta_bits: list[str] = []
+    if float(snap.get("pool_pct") or 0.0) > 0:
+        meta_bits.append(f"<b>Пулы</b> <code>{float(snap['pool_pct']):.1f}%</code>")
+    if float(snap.get("burn_pct") or 0.0) > 0:
+        meta_bits.append(f"<b>Burn</b> <code>{float(snap['burn_pct']):.1f}%</code>")
+    if float(snap.get("people_top10_pct") or 0.0) > 0:
+        meta_bits.append(f"<b>Топ-10</b> <code>{float(snap['people_top10_pct']):.1f}%</code>")
+    if meta_bits:
+        lines.append(" · ".join(meta_bits))
+
+    p_top = (snap.get("people_top") or [])[:5]
+    if p_top:
+        top_str = " · ".join(f"{p:.1f}" for _, p in p_top) + "%"
+        lines.append(f"<b>Топ-5</b> <code>{top_str}</code>")
+
+    big_c = [(a, p) for a, p in (snap.get("contracts_top") or []) if p >= 3.0][:2]
+    if big_c:
+        c_str = " · ".join(
+            f'<a href="{html.escape(explorer_address_url("elysium", a), quote=True)}">{a[:6]}..{a[-4:]}</a> <code>{p:.1f}%</code>'
+            for a, p in big_c
+        )
+        lines.append(f"<b>Контракты</b> {c_str}")
+
+    fomo_h = (snap.get("fomo_holders") or [])[:5]
+    if fomo_h:
+        f_str = " · ".join(
+            f'<a href="{html.escape(_fomo_profile_url(h), quote=True)}">@{html.escape(h)}</a> <code>{p:.1f}%</code>'
+            for h, p in fomo_h
+        )
+        lines.append(f"<b>FOMO</b> {f_str}")
+
+    return "<blockquote>" + "\n".join(lines) + "</blockquote>"
+
+
+def format_socials_inline(links: dict[str, str], tw_line: str | None = None) -> str | None:
+    """Компактная строка X + Site над CA, чтобы соцсети не плодили 3-й ряд кнопок."""
+    parts: list[str] = []
+    if tw_line:
+        # Чистим ведущую иконку и '<b>X:</b> ' из fetch_twitter_info -> 'X <a ...>@handle</a> ...'
+        cleaned = re.sub(r"^(?:<tg-emoji[^>]*>.*?</tg-emoji>\s*)?(?:<b>X:</b>\s*)?", "", tw_line).strip()
+        if cleaned:
+            parts.append(f"X {cleaned}")
+    elif links.get("twitter"):
+        tw_u = links["twitter"]
+        m = re.search(r"(?:x\.com|twitter\.com)/([A-Za-z0-9_]{1,30})", tw_u, re.I)
+        lbl = f"@{m.group(1)}" if m and m.group(1).lower() not in ("i", "intent", "search", "communities") else "Twitter"
+        parts.append(f'<a href="{html.escape(tw_u, quote=True)}">X {html.escape(lbl)}</a>')
+
+    if links.get("website"):
+        site_u = links["website"]
+        dom = urlparse(site_u).netloc.lower().removeprefix("www.") or "Site"
+        parts.append(f'<a href="{html.escape(site_u, quote=True)}">{html.escape(dom[:24])}</a>')
+
+    return " · ".join(parts) if parts else None
+
+
+def _replace_metrics_blockquote(html_text: str, new_bq: str) -> str:
+    """Заменяет строго основной <blockquote> (не трогая <blockquote expandable> со списком китов!)."""
+    return re.sub(r"<blockquote>.*?</blockquote>", lambda _: new_bq, html_text, count=1, flags=re.DOTALL)
+
+
+def _patch_keyboard_action_row(
+    markup: dict[str, Any] | None,
+    ca: str,
+    new_mc_btn: dict[str, Any] | None = None,
+    holders_open: bool | None = None,
+) -> dict[str, Any] | None:
+    """Обновляет кнопку MC и/или переключатель Холдеры↔Обзор в существующей клавиатуре."""
+    if not isinstance(markup, dict):
+        return markup
+    kb = markup.get("inline_keyboard") or []
+    new_kb: list[list[dict[str, Any]]] = []
+    for row in kb:
+        new_row: list[dict[str, Any]] = []
+        for idx, btn in enumerate(row):
+            b_copy = dict(btn)
+            cb = str(b_copy.get("callback_data") or "")
+            if new_mc_btn is not None and cb == f"ref:{ca}" and idx == 0:
+                b_copy = dict(new_mc_btn)
+            elif holders_open is True and cb == f"hld:{ca}":
+                b_copy = {"text": "Обзор", "callback_data": f"ref:{ca}", "icon_custom_emoji_id": BTN_ICON_BACK}
+            elif holders_open is False and cb == f"ref:{ca}" and idx > 0:
+                b_copy = {"text": "Холдеры", "callback_data": f"hld:{ca}", "icon_custom_emoji_id": BTN_ICON_HOLDERS}
+            new_row.append(b_copy)
+        new_kb.append(new_row)
+    return {"inline_keyboard": new_kb}
 
 
 async def edit_telegram_message(
@@ -1422,7 +1671,7 @@ async def edit_telegram_message(
     text: str,
     reply_markup: dict[str, Any] | None = None,
 ) -> bool:
-    """Тихо обновляет уже отправленное сообщение в Telegram (для фоновой догрузки Twitter + AI-сводки)."""
+    """Тихо обновляет уже отправленное сообщение в Telegram (для фоновой догрузки, авто-обновлений и вкладок)."""
     url = f"https://api.telegram.org/bot{cfg.telegram_bot_token}/editMessageText"
     payload: dict[str, Any] = {
         "chat_id": chat_id,
@@ -1438,7 +1687,7 @@ async def edit_telegram_message(
     )
     ok = bool(resp and resp.get("ok"))
     if ok:
-        _cache_alert_html(chat_id, message_id, text)
+        _cache_alert_html(chat_id, message_id, text, reply_markup)
     return ok
 
 
@@ -1516,13 +1765,16 @@ async def handle_callback_query(
                 for btn in row:
                     b_copy = dict(btn)
                     if b_copy.get("callback_data") == data:
-                        short_h = target_handle[:12]
-                        b_copy["text"] = f"🔔 @{short_h}" if now_muted else f"🔇 @{short_h}"
+                        b_copy["icon_custom_emoji_id"] = BTN_ICON_OK if now_muted else BTN_ICON_MUTE
+                        if b_copy.get("text") != "Кит":
+                            short_h = target_handle[:12]
+                            b_copy["text"] = f"🔔 @{short_h}" if now_muted else f"🔇 @{short_h}"
                     new_row.append(b_copy)
                 new_kb.append(new_row)
             await edit_telegram_reply_markup(
                 client, cfg, chat_id, msg_id, {"inline_keyboard": new_kb}
             )
+            _cache_alert_html(chat_id, msg_id, _get_cached_alert_html(chat_id, msg_id) or "", {"inline_keyboard": new_kb})
         toast = (
             f"🔇 @{target_handle} убран из соло-ленты (остаётся в COMBO)"
             if now_muted
@@ -1547,11 +1799,15 @@ async def handle_callback_query(
                     b_copy = dict(btn)
                     if b_copy.get("callback_data") == data:
                         b_copy["text"] = "В муте" if now_muted else "Мут"
+                        b_copy["icon_custom_emoji_id"] = BTN_ICON_OK if now_muted else BTN_ICON_MUTE
                     new_row.append(b_copy)
                 new_kb.append(new_row)
             await edit_telegram_reply_markup(
                 client, cfg, chat_id, msg_id, {"inline_keyboard": new_kb}
             )
+            cur_h = _get_cached_alert_html(chat_id, msg_id)
+            if cur_h:
+                _cache_alert_html(chat_id, msg_id, cur_h, {"inline_keyboard": new_kb})
         toast = (
             "🔕 Токен в муте на 24ч (без Exit / DCA / иксов)"
             if now_muted
@@ -1560,8 +1816,55 @@ async def handle_callback_query(
         await answer_callback_query(client, cfg, cb_id, toast)
         return
 
+    if data.startswith("hld:"):
+        ca = data[4:].strip().lower()
+        if not ca:
+            await answer_callback_query(client, cfg, cb_id)
+            return
+        cached_snap = _SNAP_CACHE.get(ca)
+        snap: dict[str, Any] | None = None
+        if cached_snap and (time.monotonic() - cached_snap[0] < 180.0):
+            snap = cached_snap[1]
+        else:
+            await answer_callback_query(client, cfg, cb_id, "Загружаю холдеров…")
+            tdata = await request_json_safe(
+                client, "GET", DEX_TOKENS_URL.format(address=ca), timeout=8.0, max_retries=1
+            )
+            pairs = (tdata or {}).get("pairs") if isinstance(tdata, dict) else None
+            p_addrs = {
+                str(p.get("pairAddress") or "").lower()
+                for p in (pairs or [])
+                if isinstance(p, dict) and p.get("pairAddress")
+            }
+            snap = await fetch_elysium_deep_snapshot(client, ca, p_addrs, _FOMO_DIR)
+            if snap and snap.get("ok"):
+                _SNAP_CACHE[ca] = (time.monotonic(), snap)
+
+        if not snap or not snap.get("ok"):
+            await answer_callback_query(client, cfg, cb_id, "Не удалось загрузить холдеров")
+            return
+
+        dev_p = float(snap.get("creator_pct") or 0.0)
+        t10_p = float(snap.get("people_top10_pct") or 0.0)
+        f_cnt = len(snap.get("fomo_holders") or [])
+        if cached_snap:
+            await answer_callback_query(
+                client, cfg, cb_id, f"Дев {dev_p:.1f}% · Топ-10 {t10_p:.1f}% · FOMO: {f_cnt}"
+            )
+
+        cached_html = _get_cached_alert_html(chat_id, msg_id)
+        if cached_html and "<blockquote>" in cached_html and msg_id:
+            hld_bq = build_holders_blockquote(snap, ca)
+            updated_html = _replace_metrics_blockquote(cached_html, hld_bq)
+            cur_mk = msg.get("reply_markup") or _get_cached_alert_markup(chat_id, msg_id)
+            new_mk = _patch_keyboard_action_row(cur_mk, ca, holders_open=True)
+            await edit_telegram_message(
+                client, cfg, chat_id, msg_id, updated_html, reply_markup=new_mk
+            )
+        return
+
     if data.startswith("ref:"):
-        ca = data[4:].strip()
+        ca = data[4:].strip().lower()
         if not ca:
             await answer_callback_query(client, cfg, cb_id)
             return
@@ -1588,20 +1891,17 @@ async def handle_callback_query(
             else 0.0
         )
 
-        delta_html = ""
-        delta_toast = ""
+        entry_mcap = 0.0
+        sec_text = ""
         if _FOMO_RADAR is not None:
-            rec = _FOMO_RADAR.tracked_alerts.get(ca.lower())
+            rec = _FOMO_RADAR.tracked_alerts.get(ca)
             entry_mcap = float((rec or {}).get("entry_mcap") or 0.0)
-            if entry_mcap > 0 and cur_mcap > 0:
-                ratio = cur_mcap / entry_mcap
-                if ratio >= 1.0:
-                    delta_html = f" (<b>×{ratio:.1f}</b>)"
-                    delta_toast = f" (×{ratio:.1f})"
-                else:
-                    pct = (ratio - 1.0) * 100.0
-                    delta_html = f" (<b>{pct:+.0f}%</b>)"
-                    delta_toast = f" ({pct:+.0f}%)"
+            sec_text = str((rec or {}).get("sec_text") or "")
+
+        delta_toast = ""
+        if entry_mcap > 0 and cur_mcap > 0:
+            ratio = cur_mcap / entry_mcap
+            delta_toast = f" (×{ratio:.1f})" if ratio >= 1.0 else f" ({(ratio - 1.0) * 100:+.0f}%)"
 
         toast = (
             f"${sym} · MC {format_usd(cur_mcap)}{delta_toast} · "
@@ -1609,32 +1909,21 @@ async def handle_callback_query(
         )
         await answer_callback_query(client, cfg, cb_id, toast)
 
+        new_mc_btn = build_live_mc_button(ca, cur_mcap, entry_mcap)
+        cur_mk = msg.get("reply_markup") or _get_cached_alert_markup(chat_id, msg_id)
+        new_mk = _patch_keyboard_action_row(cur_mk, ca, new_mc_btn=new_mc_btn, holders_open=False)
+
         cached_html = _get_cached_alert_html(chat_id, msg_id)
         if cached_html and "<blockquote>" in cached_html and msg_id:
-            fresh_bq = (
-                f"<blockquote>"
-                f"{_ui_emoji('money')} <b>MC</b> {format_usd(cur_mcap)}{delta_html}  ·  "
-                f"<b>Liq</b> {format_usd(liq_usd)}  ·  <b>Vol 1h</b> {format_usd(vol_h1)}\n"
-                f"{_ui_emoji('news')} <b>5m/1h</b> {format_pct(pc_m5)} / {format_pct(pc_h1)}  ·  "
-                f"{_ui_emoji('time')} <b>{format_age(age_min)}</b>"
-                f"</blockquote>"
+            fresh_bq = build_metrics_blockquote(
+                cur_mcap, liq_usd, vol_h1, pc_m5, pc_h1, age_min, entry_mcap, sec_text
             )
-            updated_html = re.sub(
-                r"<blockquote>.*?</blockquote>",
-                lambda _: fresh_bq,
-                cached_html,
-                count=1,
-                flags=re.DOTALL,
+            updated_html = _replace_metrics_blockquote(cached_html, fresh_bq)
+            await edit_telegram_message(
+                client, cfg, chat_id, msg_id, updated_html, reply_markup=new_mk
             )
-            if updated_html != cached_html:
-                await edit_telegram_message(
-                    client,
-                    cfg,
-                    chat_id,
-                    msg_id,
-                    updated_html,
-                    reply_markup=msg.get("reply_markup"),
-                )
+        elif new_mk and msg_id:
+            await edit_telegram_reply_markup(client, cfg, chat_id, msg_id, new_mk)
         return
 
     await answer_callback_query(client, cfg, cb_id)
@@ -1666,7 +1955,7 @@ async def broadcast_alert(
             disable_notification=disable_notification,
         )
         if dm_id:
-            _cache_alert_html(cfg.telegram_chat_id, dm_id, text)
+            _cache_alert_html(cfg.telegram_chat_id, dm_id, text, reply_markup)
             targets.append((cfg.telegram_chat_id, dm_id, None))
 
     if has_group and _GROUP_UI is not None:
@@ -1681,7 +1970,7 @@ async def broadcast_alert(
             disable_notification=disable_notification,
         )
         if grp_id:
-            _cache_alert_html(_GROUP_UI.group_chat_id, grp_id, text)
+            _cache_alert_html(_GROUP_UI.group_chat_id, grp_id, text, reply_markup)
             targets.append((_GROUP_UI.group_chat_id, grp_id, thread_id))
 
     return targets
@@ -1798,6 +2087,7 @@ async def process_fomo_radar_buys(
             w_url = html.escape(explorer_address_url("elysium", w_addr), quote=True)
             short_w = f"{w_addr[:6]}..{w_addr[-4:]}" if len(w_addr) > 12 else w_addr
             has_lp_risk = await check_elysium_v4_lp_trap(client, token_address)
+            links = extract_links({}, best_pair)
             s_head = [
                 f"{_ui_emoji('vip')} <b>SHADOW SMART · ${symbol}</b>",
                 f'{_ui_emoji("user")} <a href="{w_url}"><b>Shadow {html.escape(short_w)}</b></a> · <b>{format_usd(buy_usd)}</b> <i>(ранний в {html.escape(wins_str)})</i>',
@@ -1805,31 +2095,23 @@ async def process_fomo_radar_buys(
             if has_lp_risk:
                 s_head.append(f"{_ui_emoji('alert')} <b>РИСК вывода LP</b>")
             s_head.append(
-                f"\n<blockquote>"
-                f"{_ui_emoji('money')} <b>MC</b> {format_usd(mcap)}  ·  <b>Liq</b> {format_usd(liq_usd)}  ·  <b>Vol 1h</b> {format_usd(vol_h1)}\n"
-                f"{_ui_emoji('news')} <b>5m/1h</b> {format_pct(pc_m5)} / {format_pct(pc_h1)}  ·  {_ui_emoji('time')} <b>{format_age(age_min)}</b>"
-                f"</blockquote>"
+                "\n" + build_metrics_blockquote(mcap, liq_usd, vol_h1, pc_m5, pc_h1, age_min)
             )
-            links = extract_links({}, best_pair)
-            ca_line = f"{_ui_emoji('ca')} <code>{html.escape(token_address)}</code>"
+            soc_s = format_socials_inline(links)
+            if soc_s:
+                s_head.append(soc_s)
+            ca_line = f"<code>{html.escape(token_address)}</code>"
             dex_url = str(best_pair.get("url") or f"https://dexscreener.com/elysium/{token_address}")
-            gmgn_url = cfg.gmgn_url_template.format(chain="elysium", address=token_address)
-            fomo_token_url = _fomo_token_url("elysium", token_address)
             tx_url = explorer_tx_url("elysium", str(ev.get("tx_hash") or ""))
-            s_row1 = [
-                {"text": "GMGN", "url": gmgn_url},
-                {"text": "FOMO", "url": fomo_token_url},
-                {"text": "DexScreener", "url": dex_url},
-                {"text": "Tx", "url": tx_url},
-            ]
-            s_row2: list[dict[str, str]] = []
-            if links.get("twitter"):
-                s_row2.append({"text": "X", "url": links["twitter"]})
-            if links.get("website"):
-                s_row2.append({"text": "Site", "url": links["website"]})
-            s_row2.append({"text": "↻ MC", "callback_data": f"ref:{t_key}"})
-            s_row2.append({"text": "Мут", "callback_data": f"mute:{t_key}"})
-            s_markup = {"inline_keyboard": [s_row1, s_row2]}
+            s_markup = build_pro_keyboard(
+                cfg=cfg,
+                token_address=token_address,
+                dex_url=dex_url,
+                tx_url=tx_url,
+                cur_mcap=mcap,
+                entry_mcap=mcap_val,
+                topic_slot="vip",
+            )
             s_targets = await broadcast_alert(
                 client, cfg, "vip", "\n".join(s_head + [ca_line]), s_markup
             )
@@ -1896,11 +2178,12 @@ async def process_fomo_radar_buys(
                 tx_esc = html.escape(explorer_tx_url("elysium", str(ev.get("tx_hash") or "")), quote=True)
                 total_u = buyers_map.get(handle, buy_usd)
                 dca_text = (
-                    f"{_ui_emoji('vip')} <b>DCA · ${sym_esc}</b>\n"
-                    f'{_ui_emoji("user")} <a href="{prof_esc}"><b>@{html.escape(handle)}</b></a> '
-                    f"добрал <b>+{format_usd(buy_usd)}</b> "
-                    f"<i>(всего {format_usd(total_u)} · MC {format_usd(mcap_val)})</i> · "
+                    f"{_ui_emoji('vip')} <b>DCA · ${sym_esc}</b>  "
+                    f'<a href="{prof_esc}"><b>@{html.escape(handle)}</b></a> <code>+{format_usd(buy_usd)}</code>\n'
+                    f"<blockquote>"
+                    f"<b>Всего</b> <code>{format_usd(total_u)}</code> · <b>MC</b> <code>{format_usd(mcap_val)}</code> · "
                     f'<a href="{tx_esc}">Tx</a>'
+                    f"</blockquote>"
                 )
                 for t_chat, t_reply_id, t_thread_id in rec["targets"]:
                     await send_telegram_message(
@@ -1963,10 +2246,11 @@ async def process_fomo_radar_buys(
             else:
                 speed_lbl = f"{elapsed_s / 3600.0:.1f}ч"
             combo_title = "FAST COMBO" if elapsed_s <= 300.0 else "COMBO"
-            header = f"{_ui_emoji('combo')} <b>{combo_title} ({_ru_whales(combo_count)} · за {speed_lbl}) · ${symbol}</b>"
+            header = f"{_ui_emoji('combo')} <b>{combo_title} · ${symbol}</b>  <i>{_ru_whales(combo_count)} · {speed_lbl}</i>"
             topic_slot = "combo"
         elif is_vip or is_conviction:
-            header = f"{_ui_emoji('vip')} <b>VIP SMART · ${symbol}</b>"
+            conv_hdr = f"  <i>Сайз ×{size_mult:.1f}</i>" if is_conviction else ""
+            header = f"{_ui_emoji('vip')} <b>VIP SMART · ${symbol}</b>{conv_hdr}"
             topic_slot = "vip"
         else:
             header = f"{_ui_emoji('whale')} <b>SMART BUY · ${symbol}</b>"
@@ -1981,66 +2265,65 @@ async def process_fomo_radar_buys(
         elif pnl_badge:
             meta_parts.append(pnl_badge)
 
-        head_lines = [
+        head_prefix: list[str] = [
             header,
             f'{_ui_emoji("user")} <a href="{fomo_prof_url}"><b>@{html.escape(handle)}</b></a>{vip_tag} · <b>{format_usd(buy_usd)}</b> <i>({" · ".join(meta_parts)})</i>',
         ]
-        if is_conviction:
-            head_lines.append(
-                f"{_ui_emoji('combo')} <b>Сайз ×{size_mult:.1f}</b> <i>(обычный чек {format_usd(avg_buy_u)})</i>"
+        if is_conviction and combo_count >= 2:
+            head_prefix.append(
+                f"{_ui_emoji('combo')} <b>Сайз ×{size_mult:.1f}</b> <i>(обычно {format_usd(avg_buy_u)})</i>"
             )
         if combo_count >= 2:
-            others_str = " · ".join(
-                f'<a href="{html.escape(_fomo_profile_url(h), quote=True)}">@{html.escape(h)}</a>{_ui_emoji("star") if h.lower() in VIP_FOMO_TRADERS else ""} ({format_usd(u)})'
-                for h, u in list(buyers_map.items())[:6]
-            )
-            head_lines.append(f"{_ui_emoji('gem')} <b>Внутри:</b> {others_str}")
+            total_combo_u = sum(buyers_map.values())
+            buyer_items = [
+                f'<a href="{html.escape(_fomo_profile_url(h), quote=True)}">@{html.escape(h)}</a>{"⭐️" if h.lower() in VIP_FOMO_TRADERS else ""} {format_usd(u)}'
+                for h, u in list(buyers_map.items())[:8]
+            ]
+            if combo_count >= 4:
+                # 4+ китов прячем в нативный сворачиваемый <blockquote expandable>, чтобы карточка не раздувалась
+                pairs_lines = [
+                    " · ".join(buyer_items[j : j + 2]) for j in range(0, len(buyer_items), 2)
+                ]
+                head_prefix.append(
+                    f"<blockquote expandable><b>Внутри ({format_usd(total_combo_u)}):</b>\n"
+                    + "\n".join(pairs_lines)
+                    + "</blockquote>"
+                )
+            else:
+                head_prefix.append(
+                    f"{_ui_emoji('gem')} <b>Внутри ({format_usd(total_combo_u)}):</b> " + " · ".join(buyer_items)
+                )
         if has_lp_risk:
-            head_lines.append(f"{_ui_emoji('alert')} <b>РИСК вывода LP</b>")
+            head_prefix.append(f"{_ui_emoji('alert')} <b>РИСК вывода LP</b>")
 
-        metrics_block = (
-            f"<blockquote>"
-            f"{_ui_emoji('money')} <b>MC</b> {format_usd(mcap)}  ·  <b>Liq</b> {format_usd(liq_usd)}  ·  <b>Vol 1h</b> {format_usd(vol_h1)}\n"
-            f"{_ui_emoji('news')} <b>5m/1h</b> {format_pct(pc_m5)} / {format_pct(pc_h1)}  ·  {_ui_emoji('time')} <b>{format_age(age_min)}</b>"
-            f"</blockquote>"
+        metrics_block = build_metrics_blockquote(
+            mcap, liq_usd, vol_h1, pc_m5, pc_h1, age_min
         )
-        head_lines.append(f"\n{metrics_block}")
-
         links = extract_links({}, best_pair)
-        ca_line = f"{_ui_emoji('ca')} <code>{html.escape(token_address)}</code>"
+        initial_socials = format_socials_inline(links)
+        ca_line = f"<code>{html.escape(token_address)}</code>"
 
         dex_url = str(best_pair.get("url") or f"https://dexscreener.com/elysium/{token_address}")
-        gmgn_url = cfg.gmgn_url_template.format(chain="elysium", address=token_address)
-        fomo_token_url = _fomo_token_url("elysium", token_address)
         tx_url = explorer_tx_url("elysium", str(ev.get("tx_hash") or ""))
+        reply_markup_obj = build_pro_keyboard(
+            cfg=cfg,
+            token_address=token_address,
+            dex_url=dex_url,
+            tx_url=tx_url,
+            cur_mcap=mcap,
+            entry_mcap=mcap_val,
+            topic_slot=topic_slot,
+            handle=handle,
+        )
 
-        row1 = [
-            {"text": "GMGN", "url": gmgn_url},
-            {"text": "FOMO", "url": fomo_token_url},
-            {"text": "DexScreener", "url": dex_url},
-            {"text": "Tx", "url": tx_url},
-        ]
-        social_btns: list[dict[str, str]] = []
-        if links.get("twitter"):
-            social_btns.append({"text": "X", "url": links["twitter"]})
-        if links.get("website"):
-            social_btns.append({"text": "Site", "url": links["website"]})
-        action_btns: list[dict[str, str]] = [
-            {"text": "↻ MC", "callback_data": f"ref:{t_key}"},
-            {"text": "Мут", "callback_data": f"mute:{t_key}"},
-        ]
-        if topic_slot == "feed":
-            action_btns.append(
-                {"text": f"🔇 @{handle[:12]}", "callback_data": f"mt:{handle.lower()[:40]}"}
-            )
-        if len(social_btns) + len(action_btns) <= 4:
-            inline_keyboard = [row1, social_btns + action_btns]
-        else:
-            inline_keyboard = [row1, social_btns, action_btns]
-        reply_markup_obj = {"inline_keyboard": inline_keyboard}
+        # ТУРБО-РЕЖИМ: отправляем Pro-карточку МГНОВЕННО без ожидания Twitter, ончейна и Gemini!
+        init_parts = list(head_prefix)
+        init_parts.append(("\n" if not head_prefix[-1].endswith("</blockquote>") else "") + metrics_block)
+        if initial_socials:
+            init_parts.append(initial_socials)
+        init_parts.append(ca_line)
+        initial_text = "\n".join(init_parts)
 
-        # ТУРБО-РЕЖИМ: отправляем алерт МГНОВЕННО без ожидания Twitter, ончейна и Gemini!
-        initial_text = "\n".join(head_lines + [ca_line])
         sent_targets = await broadcast_alert(
             client, cfg, topic_slot, initial_text, reply_markup_obj
         )
@@ -2068,7 +2351,7 @@ async def process_fomo_radar_buys(
                     )
                 )
 
-            # В фоне тихо вклеиваем в исходный алерт: 1 строчку ончейна + Twitter/X + ИИ-сводку (без второго сообщения!)
+            # В фоне тихо вклеиваем в исходный алерт: SEC прямо в <blockquote> + X + ИИ-сводку (без второго сообщения!)
             want_ai = bool(
                 cfg.enable_ai_audit
                 and milestone in (1, 2)
@@ -2090,13 +2373,18 @@ async def process_fomo_radar_buys(
 
                 async def _bg_enrich(
                     _targets: list[tuple[str, int, int | None]] = sent_targets,
-                    _head: list[str] = list(head_lines),
+                    _prefix: list[str] = list(head_prefix),
                     _ca_line: str = ca_line,
                     _markup: dict[str, Any] = reply_markup_obj,
                     _pair: dict[str, Any] = best_pair,
                     _links: dict[str, str] = links,
                     _age: float = age_min,
                     _addr: str = token_address,
+                    _mcap: Any = mcap,
+                    _liq: float = liq_usd,
+                    _vol1: Any = vol_h1,
+                    _pm5: Any = pc_m5,
+                    _ph1: Any = pc_h1,
                     _do_ai: bool = want_ai,
                     _do_oc: bool = want_onchain,
                     _p_addrs: set[str] = pair_addrs,
@@ -2109,7 +2397,13 @@ async def process_fomo_radar_buys(
                             else asyncio.sleep(0, result=None)
                         )
                         (tw_line, tw_ai), snap = await asyncio.gather(tw_task, oc_task)
-                        oc_line = format_inline_onchain_line(snap)
+                        sec_compact = ""
+                        if isinstance(snap, dict) and snap.get("ok"):
+                            _SNAP_CACHE[_addr.lower()] = (time.monotonic(), snap)
+                            sec_compact = format_sec_compact(snap)
+                            if sec_compact and _FOMO_RADAR is not None:
+                                _FOMO_RADAR.set_token_sec_text(_addr, sec_compact)
+
                         ai_text = None
                         if _do_ai:
                             res_ai = await run_ai_audit(client, cfg, {}, _pair, _links, _age, stats, tw_ai)
@@ -2119,19 +2413,26 @@ async def process_fomo_radar_buys(
                                 and res_ai.strip().upper() != "SKIP"
                             ):
                                 ai_text = res_ai.replace("**", "").strip()
-                        if not tw_line and not ai_text and not oc_line:
+                        if not tw_line and not ai_text and not sec_compact:
                             return
-                        new_lines = list(_head)
-                        if oc_line:
-                            new_lines.append(oc_line)
-                        if tw_line:
-                            new_lines.append(tw_line)
+
+                        fresh_bq = build_metrics_blockquote(
+                            _mcap, _liq, _vol1, _pm5, _ph1, _age, sec_text=sec_compact
+                        )
+                        soc_line = format_socials_inline(_links, tw_line)
+                        new_lines = list(_prefix)
+                        new_lines.append(
+                            ("\n" if not _prefix[-1].endswith("</blockquote>") else "") + fresh_bq
+                        )
+                        if soc_line:
+                            new_lines.append(soc_line)
                         new_lines.append(_ca_line)
                         if ai_text:
                             new_lines.append(f"\n{_ui_emoji('brain')} <i>{html.escape(ai_text)}</i>")
                         updated_text = "\n".join(new_lines)
                         for t_chat, t_msg_id, _ in _targets:
-                            await edit_telegram_message(client, cfg, t_chat, t_msg_id, updated_text, _markup)
+                            cur_mk = _get_cached_alert_markup(t_chat, t_msg_id) or _markup
+                            await edit_telegram_message(client, cfg, t_chat, t_msg_id, updated_text, cur_mk)
                     except Exception as exc:
                         logger.debug("Фоновое обогащение FOMO-алерта не удалось: %s", exc)
 
@@ -2189,14 +2490,12 @@ async def process_fomo_radar_exits(
         if entry_mcap > 0 and cur_mcap > 0:
             ratio = cur_mcap / entry_mcap
             if ratio >= 1.0:
-                mult_str = f" · <b>{ratio:.1f}x</b> <i>(вход {format_usd(entry_mcap)})</i>"
+                mult_str = f" (<b>×{ratio:.1f}</b>)"
             else:
                 pct_drop = (ratio - 1.0) * 100.0
-                mult_str = f" · <b>{pct_drop:+.0f}%</b> <i>(вход {format_usd(entry_mcap)})</i>"
+                mult_str = f" (<b>{pct_drop:+.0f}%</b>)"
 
         tx_url = explorer_tx_url("elysium", str(ev.get("tx_hash") or ""))
-        fomo_url = _fomo_token_url("elysium", token_address)
-        dex_url = str(best_pair.get("url") or f"https://dexscreener.com/elysium/{token_address}")
         if handle.startswith("Shadow "):
             prof_url = explorer_address_url("elysium", str(ev.get("wallet") or ""))
             actor_label = html.escape(handle)
@@ -2205,16 +2504,14 @@ async def process_fomo_radar_exits(
             actor_label = f"@{html.escape(handle)}"
 
         text = (
-            f"{_ui_emoji('alert')} <b>SMART EXIT · ${sym}</b>\n"
-            f'{_ui_emoji("user")} <a href="{html.escape(prof_url, quote=True)}"><b>{actor_label}</b></a> '
-            f"продал на <b>{format_usd(sell_usd)}</b>\n\n"
+            f"{_ui_emoji('alert')} <b>EXIT · ${sym}</b>  "
+            f'<a href="{html.escape(prof_url, quote=True)}"><b>{actor_label}</b></a> '
+            f"<code>-{format_usd(sell_usd)}</code>\n"
             f"<blockquote>"
-            f"{_ui_emoji('money')} <b>MC</b> {format_usd(cur_mcap)}{mult_str}\n"
-            f"{_ui_emoji('whale')} <b>Вышли:</b> {exited_cnt}/{total_buyers}  ·  <b>Внутри:</b> {remaining_cnt}"
-            f"</blockquote>\n"
-            f'{_ui_emoji("link")} <a href="{html.escape(tx_url, quote=True)}">Tx</a> · '
-            f'<a href="{html.escape(fomo_url, quote=True)}">FOMO</a> · '
-            f'<a href="{html.escape(dex_url, quote=True)}">DexScreener</a>'
+            f"<b>MC</b> <code>{format_usd(cur_mcap)}</code>{mult_str} · "
+            f"<b>Вышли</b> <code>{exited_cnt}/{total_buyers}</code> · "
+            f'<a href="{html.escape(tx_url, quote=True)}">Tx</a>'
+            f"</blockquote>"
         )
 
         for t_chat, t_reply_id, t_thread_id in targets:
@@ -2280,6 +2577,43 @@ async def process_fomo_radar_milestones(
             if liq_usd < 3000.0 or cur_mcap <= 0 or entry_mcap <= 0:
                 continue
 
+            # 1. Тихое авто-обновление живой кнопки MC + <blockquote> через 5м / 15м / 60м после сигнала
+            age_since_alert_min = (time.time() - float(rec.get("alerted_at_ts") or time.time())) / 60.0
+            auto_marks = rec.setdefault("auto_refreshed_marks", set())
+            due_marks = [m for m in (5, 15, 60) if age_since_alert_min >= float(m) and m not in auto_marks]
+            if due_marks:
+                top_mark = max(due_marks)
+                for m in (5, 15, 60):
+                    if m <= top_mark:
+                        auto_marks.add(m)
+                state_dirty = True
+                vol_h1 = (best_pair.get("volume") or {}).get("h1")
+                pc_m5 = (best_pair.get("priceChange") or {}).get("m5")
+                pc_h1 = (best_pair.get("priceChange") or {}).get("h1")
+                created_ms = best_pair.get("pairCreatedAt")
+                pair_age_min = (
+                    max(0.0, (time.time() * 1000.0 - float(created_ms)) / 60_000.0)
+                    if created_ms
+                    else 0.0
+                )
+                sec_text = str(rec.get("sec_text") or "")
+                new_mc_btn = build_live_mc_button(ca, cur_mcap, entry_mcap)
+                fresh_bq = build_metrics_blockquote(
+                    cur_mcap, liq_usd, vol_h1, pc_m5, pc_h1, pair_age_min, entry_mcap, sec_text
+                )
+                for t_chat, t_msg_id, _ in rec["targets"]:
+                    cached_h = _get_cached_alert_html(t_chat, t_msg_id)
+                    cached_mk = _get_cached_alert_markup(t_chat, t_msg_id)
+                    if cached_h and "<blockquote>" in cached_h and "ХОЛДЕРЫ · ОНЧЕЙН" not in cached_h:
+                        upd_h = _replace_metrics_blockquote(cached_h, fresh_bq)
+                        upd_mk = _patch_keyboard_action_row(cached_mk, ca, new_mc_btn=new_mc_btn)
+                        await edit_telegram_message(client, cfg, t_chat, t_msg_id, upd_h, upd_mk)
+                    elif cached_mk:
+                        upd_mk = _patch_keyboard_action_row(cached_mk, ca, new_mc_btn=new_mc_btn)
+                        if upd_mk:
+                            await edit_telegram_reply_markup(client, cfg, t_chat, t_msg_id, upd_mk)
+
+            # 2. Реплаи иксов 2x / 3x / 5x / 10x (тихие, 2 строчки Pro-терминал)
             mult = cur_mcap / entry_mcap
             sent_set = fomo_radar.x_milestones_sent.setdefault(ca, set())
             crossed = [m for m in (2, 3, 5, 10) if mult >= float(m) and m not in sent_set]
@@ -2296,10 +2630,10 @@ async def process_fomo_radar_milestones(
             pc_h1 = (best_pair.get("priceChange") or {}).get("h1")
             ico = _ui_emoji("combo") if top_m >= 5 else _ui_emoji("gem")
             msg_text = (
-                f"{ico} <b>${sym} · {mult:.1f}x</b>\n"
+                f"{ico} <b>${sym} · ×{mult:.1f}</b>\n"
                 f"<blockquote>"
-                f"{_ui_emoji('money')} <b>MC</b> {format_usd(entry_mcap)} → <b>{format_usd(cur_mcap)}</b>  ·  "
-                f"<b>Liq</b> {format_usd(liq_usd)}  ·  <b>1h</b> {format_pct(pc_h1)}"
+                f"<b>MC</b> <code>{format_usd(entry_mcap)} → {format_usd(cur_mcap)}</code> · "
+                f"<b>LIQ</b> <code>{format_usd(liq_usd)}</code> · <b>1h</b> <code>{format_pct(pc_h1)}</code>"
                 f"</blockquote>"
             )
             for t_chat, t_reply_id, t_thread_id in rec["targets"]:

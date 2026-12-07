@@ -282,6 +282,7 @@ class ElysiumFomoRadar:
         self.muted_tokens: dict[str, float] = {}
         self.x_milestones_sent: dict[str, set[int]] = {}
         self.alert_html_cache: dict[str, str] = {}
+        self.alert_markup_cache: dict[str, dict[str, Any]] = {}
         self._recent_dca: dict[tuple[str, str], float] = {}
         self._recent_exits: dict[tuple[str, str], float] = {}
         self._last_block_range: tuple[int, int] | None = None
@@ -376,6 +377,8 @@ class ElysiumFomoRadar:
                         },
                         "exited_handles": {str(h).lower() for h in (rec.get("exited_handles") or [])},
                         "alerted_at_ts": float(rec.get("alerted_at_ts") or time.time()),
+                        "sec_text": str(rec.get("sec_text") or ""),
+                        "auto_refreshed_marks": {int(m) for m in (rec.get("auto_refreshed_marks") or [])},
                     }
                 self.tracked_alerts = loaded_tracked
                 if raw.get("last_block"):
@@ -387,6 +390,11 @@ class ElysiumFomoRadar:
                 if isinstance(loaded_html, dict):
                     self.alert_html_cache = {
                         str(k): str(v) for k, v in list(loaded_html.items())[-60:]
+                    }
+                loaded_mk = raw.get("alert_markup_cache")
+                if isinstance(loaded_mk, dict):
+                    self.alert_markup_cache = {
+                        str(k): v for k, v in list(loaded_mk.items())[-60:] if isinstance(v, dict)
                     }
                 self._prune_state()
                 logger.info(
@@ -414,6 +422,8 @@ class ElysiumFomoRadar:
                     "buyers_wallets": dict(rec.get("buyers_wallets") or {}),
                     "exited_handles": sorted(rec.get("exited_handles") or set()),
                     "alerted_at_ts": float(rec.get("alerted_at_ts") or time.time()),
+                    "sec_text": str(rec.get("sec_text") or ""),
+                    "auto_refreshed_marks": sorted(rec.get("auto_refreshed_marks") or set()),
                 }
             payload = {
                 "token_buyers": self.token_buyers,
@@ -428,6 +438,7 @@ class ElysiumFomoRadar:
                 "tracked_alerts": serialized_tracked,
                 "last_block": self.last_block,
                 "alert_html_cache": dict(list(self.alert_html_cache.items())[-60:]),
+                "alert_markup_cache": dict(list(self.alert_markup_cache.items())[-60:]),
                 "saved_at": int(time.time()),
             }
             tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -435,16 +446,36 @@ class ElysiumFomoRadar:
         except Exception as exc:
             logger.debug("Ошибка сохранения %s: %s", self.state_path, exc)
 
-    def cache_alert_html(self, chat_id: str, message_id: int, html_text: str) -> None:
+    def cache_alert_html(
+        self,
+        chat_id: str,
+        message_id: int,
+        html_text: str,
+        reply_markup: dict[str, Any] | None = None,
+    ) -> None:
         key = f"{chat_id}:{int(message_id)}"
         self.alert_html_cache.pop(key, None)
         self.alert_html_cache[key] = html_text
         if len(self.alert_html_cache) > 60:
             for old_k in list(self.alert_html_cache.keys())[:-60]:
                 self.alert_html_cache.pop(old_k, None)
+        if isinstance(reply_markup, dict):
+            self.alert_markup_cache.pop(key, None)
+            self.alert_markup_cache[key] = reply_markup
+            if len(self.alert_markup_cache) > 60:
+                for old_k in list(self.alert_markup_cache.keys())[:-60]:
+                    self.alert_markup_cache.pop(old_k, None)
 
     def get_cached_alert_html(self, chat_id: str, message_id: int) -> str | None:
         return self.alert_html_cache.get(f"{chat_id}:{int(message_id)}")
+
+    def get_cached_alert_markup(self, chat_id: str, message_id: int) -> dict[str, Any] | None:
+        return self.alert_markup_cache.get(f"{chat_id}:{int(message_id)}")
+
+    def set_token_sec_text(self, token_address: str, sec_text: str) -> None:
+        rec = self.tracked_alerts.get(token_address.lower())
+        if rec is not None and sec_text:
+            rec["sec_text"] = sec_text
 
     def is_token_muted(self, token_address: str) -> bool:
         ts = self.muted_tokens.get(token_address.lower())
@@ -504,6 +535,8 @@ class ElysiumFomoRadar:
                 "buyers_wallets": {},
                 "exited_handles": set(),
                 "alerted_at_ts": time.time(),
+                "sec_text": "",
+                "auto_refreshed_marks": set(),
             }
             self.tracked_alerts[t_key] = rec
         else:
