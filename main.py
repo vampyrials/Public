@@ -20,6 +20,11 @@ import httpx
 from bs4 import BeautifulSoup
 
 from alpha_hunter import AlphaHunter
+from chart_renderer import (
+    fetch_elysium_ohlcv,
+    render_digest_card_png,
+    render_token_chart_png,
+)
 from config import Config
 from elysium_explorer import fetch_elysium_deep_snapshot
 from fomo_tracker import (
@@ -58,6 +63,7 @@ _LAST_MILESTONE_CHECK_MONO: float = 0.0
 _LAST_ALPHA_SCAN_MONO: float = 0.0
 _ALERT_HTML_CACHE: dict[tuple[str, int], str] = {}
 _ALERT_MARKUP_CACHE: dict[tuple[str, int], dict[str, Any]] = {}
+_ALERT_IS_PHOTO_CACHE: dict[tuple[str, int], bool] = {}
 _SNAP_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
 _FOMO_DIR: FomoDirectory | None = None
 _FOMO_RADAR: ElysiumFomoRadar | None = None
@@ -69,6 +75,7 @@ _GROUP_UI: GroupUIConfig | None = None
 BTN_ICON_REFRESH = "5258420634785947640"
 BTN_ICON_CHART = "5258391025281408576"
 BTN_ICON_HOLDERS = "5258513401784573443"
+BTN_ICON_FLOW = "5258152182150077732"
 BTN_ICON_BACK = "5258236805890710909"
 BTN_ICON_MUTE = "5258267368877989660"
 BTN_ICON_OK = "5260726538302660868"
@@ -79,6 +86,7 @@ def _cache_alert_html(
     message_id: int,
     html_text: str,
     reply_markup: dict[str, Any] | None = None,
+    is_photo: bool | None = None,
 ) -> None:
     key = (str(chat_id), int(message_id))
     _ALERT_HTML_CACHE[key] = html_text
@@ -90,8 +98,15 @@ def _cache_alert_html(
         if len(_ALERT_MARKUP_CACHE) > 400:
             for old_key in list(_ALERT_MARKUP_CACHE.keys())[:100]:
                 _ALERT_MARKUP_CACHE.pop(old_key, None)
+    if is_photo is not None:
+        _ALERT_IS_PHOTO_CACHE[key] = bool(is_photo)
+        if len(_ALERT_IS_PHOTO_CACHE) > 400:
+            for old_key in list(_ALERT_IS_PHOTO_CACHE.keys())[:100]:
+                _ALERT_IS_PHOTO_CACHE.pop(old_key, None)
     if _FOMO_RADAR is not None:
-        _FOMO_RADAR.cache_alert_html(str(chat_id), int(message_id), html_text, reply_markup)
+        _FOMO_RADAR.cache_alert_html(
+            str(chat_id), int(message_id), html_text, reply_markup, is_photo=is_photo
+        )
 
 
 def _get_cached_alert_html(chat_id: str, message_id: int) -> str | None:
@@ -110,6 +125,15 @@ def _get_cached_alert_markup(chat_id: str, message_id: int) -> dict[str, Any] | 
     if _FOMO_RADAR is not None:
         return _FOMO_RADAR.get_cached_alert_markup(str(chat_id), int(message_id))
     return None
+
+
+def _is_cached_alert_photo(chat_id: str, message_id: int) -> bool:
+    key = (str(chat_id), int(message_id))
+    if key in _ALERT_IS_PHOTO_CACHE:
+        return _ALERT_IS_PHOTO_CACHE[key]
+    if _FOMO_RADAR is not None:
+        return _FOMO_RADAR.is_cached_alert_photo(str(chat_id), int(message_id))
+    return False
 
 
 def _ui_emoji(slot: str) -> str:
@@ -1531,6 +1555,68 @@ def build_pro_keyboard(
     return {"inline_keyboard": [row1, row2]}
 
 
+def extract_buys_sells(pair: dict[str, Any], age_min: float = 0.0) -> tuple[int, int, int | None]:
+    """Извлекает (buys, sells, buys_pct) из DexScreener txns (m5 для совсем свежих, h1 для остальных)."""
+    txns = pair.get("txns") or {}
+    bucket = txns.get("m5") if (age_min > 0 and age_min < 15.0 and txns.get("m5")) else (txns.get("h1") or txns.get("m5") or {})
+    buys = int((bucket or {}).get("buys") or 0)
+    sells = int((bucket or {}).get("sells") or 0)
+    total = buys + sells
+    if total <= 0:
+        return 0, 0, None
+    return buys, sells, int(round(buys / total * 100.0))
+
+
+def compute_signal_score(
+    combo_count: int = 1,
+    elapsed_s: float = 9999.0,
+    is_vip: bool = False,
+    is_conviction: bool = False,
+    is_shadow: bool = False,
+    buy_usd: float = 0.0,
+    liq_usd: float = 0.0,
+    mcap_val: float = 0.0,
+    buys_pct: int | None = None,
+    has_lp_risk: bool = False,
+    has_socials: bool = False,
+) -> tuple[str, int]:
+    """Честный скоринг качества сетапа [S] / [A] / [B] по ончейн- и рыночным факторам."""
+    score = 20
+    if combo_count >= 5:
+        score += 38
+    elif combo_count >= 2:
+        score += 32 if elapsed_s <= 300.0 else 22
+    if is_vip or is_shadow:
+        score += 20
+    if is_conviction:
+        score += 20
+    if buy_usd >= 1500.0:
+        score += 12
+    elif buy_usd >= 800.0:
+        score += 6
+    if liq_usd >= 25_000.0:
+        score += 10
+    if mcap_val > 0 and (liq_usd / mcap_val) >= 0.12:
+        score += 6
+    if buys_pct is not None:
+        if buys_pct >= 62:
+            score += 10
+        elif buys_pct <= 40:
+            score -= 10
+    if has_socials:
+        score += 6
+    if has_lp_risk:
+        score -= 35
+    score = max(0, min(100, score))
+    tier = "S" if score >= 70 else ("A" if score >= 46 else "B")
+    return tier, score
+
+
+def _mono_buys_bar(buys_pct: int) -> str:
+    filled = max(0, min(5, int(round(buys_pct / 20.0))))
+    return ("▰" * filled) + ("▱" * (5 - filled))
+
+
 def build_metrics_blockquote(
     cur_mcap: float | int | None,
     liq_usd: float | int | None,
@@ -1540,8 +1626,11 @@ def build_metrics_blockquote(
     age_min: float,
     entry_mcap: float = 0.0,
     sec_text: str = "",
+    buys: int = 0,
+    sells: int = 0,
+    buys_pct: int | None = None,
 ) -> str:
-    """Строгий Pro-терминал <blockquote> (≤38 символов в строке, моноширинные цифры, ноль иконок внутри)."""
+    """Строгий Pro-терминал <blockquote> (≤38 символов в строке, моноширинные цифры + моно-шкала BUYS)."""
     delta_html = ""
     mc_f = float(cur_mcap or 0.0)
     if entry_mcap > 0 and mc_f > 0:
@@ -1551,13 +1640,71 @@ def build_metrics_blockquote(
         elif ratio <= 0.95:
             delta_html = f" (<b>{(ratio - 1.0) * 100:+.0f}%</b>)"
     sec_part = f" · <b>SEC</b> <code>{html.escape(sec_text)}</code>" if sec_text else ""
-    return (
-        f"<blockquote>"
-        f"<b>MC</b> <code>{format_usd(cur_mcap)}</code>{delta_html} · <b>LIQ</b> <code>{format_usd(liq_usd)}</code>\n"
-        f"<b>1H</b> <code>{format_usd(vol_h1)}</code> · <b>5m/1h</b> <code>{format_pct(pc_m5)} / {format_pct(pc_h1)}</code>\n"
-        f"<b>AGE</b> <code>{format_age(age_min)}</code>{sec_part}"
-        f"</blockquote>"
-    )
+    rows = [
+        f"<b>MC</b> <code>{format_usd(cur_mcap)}</code>{delta_html} · <b>LIQ</b> <code>{format_usd(liq_usd)}</code>",
+        f"<b>1H</b> <code>{format_usd(vol_h1)}</code> · <b>5m/1h</b> <code>{format_pct(pc_m5)} / {format_pct(pc_h1)}</code>",
+    ]
+    if buys_pct is not None and (buys + sells) > 0:
+        rows.append(
+            f"<b>BUYS</b> <code>{_mono_buys_bar(buys_pct)} {buys_pct}% · {buys}/{sells}</code>"
+        )
+    rows.append(f"<b>AGE</b> <code>{format_age(age_min)}</code>{sec_part}")
+    return "<blockquote>" + "\n".join(rows) + "</blockquote>"
+
+
+def build_flow_blockquote(ca: str, rec: dict[str, Any] | None) -> str:
+    """Третья вкладка [Поток]: живой баланс входов/выходов FOMO+Shadow и чистый приток в $."""
+    ca_l = ca.lower()
+    buyers_map = (_FOMO_RADAR.token_buyers.get(ca_l) or {}) if _FOMO_RADAR is not None else {}
+    exited_set = (rec or {}).get("exited_handles") or set()
+    exited_usd_map = (rec or {}).get("exited_usd") or {}
+
+    inflow = sum(float(v) for v in buyers_map.values())
+    outflow = sum(float(v) for v in exited_usd_map.values())
+    net_flow = inflow - outflow
+    total_whales = max(len(buyers_map), len((rec or {}).get("buyers_wallets") or {}))
+    exited_cnt = len(exited_set)
+    holding_cnt = max(0, total_whales - exited_cnt)
+
+    net_sign = "+" if net_flow >= 0 else "-"
+    lines = [
+        "<b>ПОТОК FOMO · БАЛАНС</b>",
+        f"<b>Приток</b> <code>+{format_usd(inflow)}</code> · <b>Выход</b> <code>-{format_usd(outflow)}</code>",
+        f"<b>Чистый</b> <code>{net_sign}{format_usd(abs(net_flow))}</code> · <b>Внутри</b> <code>{holding_cnt}/{total_whales}</code>",
+    ]
+
+    holding_list = [
+        (h, u) for h, u in buyers_map.items() if h.lower() not in exited_set
+    ]
+    if holding_list:
+        h_str = " · ".join(
+            (
+                f"<b>{html.escape(h)}</b> <code>{format_usd(u)}</code>"
+                if h.startswith("Shadow ")
+                else f'<a href="{html.escape(_fomo_profile_url(h), quote=True)}">@{html.escape(h)}</a> <code>{format_usd(u)}</code>'
+            )
+            for h, u in sorted(holding_list, key=lambda x: x[1], reverse=True)[:4]
+        )
+        lines.append(f"<b>Держат</b> {h_str}")
+
+    if exited_usd_map:
+        e_str = " · ".join(
+            (
+                f"{html.escape(h)} <code>-{format_usd(u)}</code>"
+                if h.startswith("Shadow ")
+                else f"@{html.escape(h)} <code>-{format_usd(u)}</code>"
+            )
+            for h, u in list(exited_usd_map.items())[:4]
+        )
+        lines.append(f"<b>Вышли</b> {e_str}")
+    elif exited_set:
+        e_str = " · ".join(
+            html.escape(h) if h.startswith("shadow ") else f"@{html.escape(h)}"
+            for h in list(exited_set)[:4]
+        )
+        lines.append(f"<b>Вышли</b> {e_str}")
+
+    return "<blockquote>" + "\n".join(lines) + "</blockquote>"
 
 
 def build_holders_blockquote(snap: dict[str, Any], token_address: str) -> str:
@@ -1640,9 +1787,9 @@ def _patch_keyboard_action_row(
     markup: dict[str, Any] | None,
     ca: str,
     new_mc_btn: dict[str, Any] | None = None,
-    holders_open: bool | None = None,
+    tab: str | None = None,  # "overview" | "holders" | "flow"
 ) -> dict[str, Any] | None:
-    """Обновляет кнопку MC и/или переключатель Холдеры↔Обзор в существующей клавиатуре."""
+    """Обновляет кнопку MC и/или циклический переключатель Обзор → Холдеры → Поток → Обзор."""
     if not isinstance(markup, dict):
         return markup
     kb = markup.get("inline_keyboard") or []
@@ -1654,13 +1801,211 @@ def _patch_keyboard_action_row(
             cb = str(b_copy.get("callback_data") or "")
             if new_mc_btn is not None and cb == f"ref:{ca}" and idx == 0:
                 b_copy = dict(new_mc_btn)
-            elif holders_open is True and cb == f"hld:{ca}":
-                b_copy = {"text": "Обзор", "callback_data": f"ref:{ca}", "icon_custom_emoji_id": BTN_ICON_BACK}
-            elif holders_open is False and cb == f"ref:{ca}" and idx > 0:
-                b_copy = {"text": "Холдеры", "callback_data": f"hld:{ca}", "icon_custom_emoji_id": BTN_ICON_HOLDERS}
+            elif tab is not None and idx == 1 and cb in (f"hld:{ca}", f"flw:{ca}", f"ref:{ca}"):
+                if tab == "overview":
+                    b_copy = {"text": "Холдеры", "callback_data": f"hld:{ca}", "icon_custom_emoji_id": BTN_ICON_HOLDERS}
+                elif tab == "holders":
+                    b_copy = {"text": "Поток", "callback_data": f"flw:{ca}", "icon_custom_emoji_id": BTN_ICON_FLOW}
+                elif tab == "flow":
+                    b_copy = {"text": "Обзор", "callback_data": f"ref:{ca}", "icon_custom_emoji_id": BTN_ICON_BACK}
             new_row.append(b_copy)
         new_kb.append(new_row)
     return {"inline_keyboard": new_kb}
+
+
+def _visible_html_len(text: str) -> int:
+    """Считает видимую длину HTML-текста (Telegram проверяет лимит 1024 именно по видимым символам)."""
+    plain = re.sub(r"<[^>]+>", "", text)
+    return len(html.unescape(plain))
+
+
+def _trim_caption_html(text: str, limit: int = 1018) -> str:
+    """Безопасно подрезает подпись фото под лимит Telegram 1024 видимых символа, не ломая HTML-теги."""
+    if _visible_html_len(text) <= limit:
+        return text
+    # 1. Сначала пробуем убрать ИИ-хвост (если последний абзац — курсивный AI-вывод без <blockquote>)
+    if "\n\n" in text:
+        head, tail = text.rsplit("\n\n", 1)
+        if "<i>" in tail and "<blockquote>" not in tail and _visible_html_len(head) <= limit:
+            return head
+    # 2. Подрезаем построчно с конца (сохраняя шапку и <blockquote>)
+    lines = text.splitlines()
+    while len(lines) > 1 and _visible_html_len("\n".join(lines)) > limit:
+        removed = lines.pop()
+        if "</blockquote>" in removed and "<blockquote>" not in removed:
+            lines[-1] = lines[-1] + "</blockquote>"
+    return "\n".join(lines)
+
+
+async def _render_live_chart_for_pair(
+    client: httpx.AsyncClient,
+    best_pair: dict[str, Any],
+    age_min: float,
+    entry_mcap: float = 0.0,
+    tier: str = "A",
+    buys_pct: int | None = None,
+    fallback_pool: str = "",
+) -> bytes | None:
+    """Быстро тянет свечи OHLCV с GeckoTerminal и рендерит тёмный Obsidian PNG-график."""
+    pool_addr = str(best_pair.get("pairAddress") or fallback_pool or "").strip()
+    cur_mcap = float(best_pair.get("marketCap") or best_pair.get("fdv") or 0.0)
+    cur_price = float(best_pair.get("priceUsd") or 0.0)
+    if not pool_addr or cur_mcap <= 0 or cur_price <= 0:
+        return None
+    sym = str((best_pair.get("baseToken") or {}).get("symbol") or "TOKEN")
+    pc_h1_raw = (best_pair.get("priceChange") or {}).get("h1")
+    try:
+        pc_h1_f = float(pc_h1_raw) if pc_h1_raw is not None else None
+    except Exception:
+        pc_h1_f = None
+    candles, tf_lbl = await fetch_elysium_ohlcv(client, pool_addr, age_min)
+    if not candles:
+        return None
+    try:
+        return render_token_chart_png(
+            symbol=sym,
+            tf_label=tf_lbl,
+            candles=candles,
+            cur_mcap=cur_mcap,
+            cur_price=cur_price,
+            entry_mcap=entry_mcap,
+            tier=tier,
+            pc_h1=pc_h1_f,
+            buys_pct=buys_pct,
+        )
+    except Exception as exc:
+        logger.debug("Ошибка рендера PNG-графика %s: %s", sym, exc)
+        return None
+
+
+async def send_telegram_photo(
+    client: httpx.AsyncClient,
+    cfg: Config,
+    photo_bytes: bytes,
+    caption: str,
+    reply_markup: dict[str, Any] | None = None,
+    chat_id: str | None = None,
+    message_thread_id: int | None = None,
+    disable_notification: bool = False,
+) -> int | None:
+    """Отправляет PNG-график/инфографику с HTML-подписью и инлайн-кнопками."""
+    url = f"https://api.telegram.org/bot{cfg.telegram_bot_token}/sendPhoto"
+    safe_cap = _trim_caption_html(caption)
+    data: dict[str, Any] = {
+        "chat_id": str(chat_id or cfg.telegram_chat_id),
+        "caption": safe_cap,
+        "parse_mode": "HTML",
+    }
+    if disable_notification:
+        data["disable_notification"] = "true"
+    if message_thread_id:
+        data["message_thread_id"] = str(message_thread_id)
+    if reply_markup:
+        data["reply_markup"] = json.dumps(reply_markup, ensure_ascii=False)
+    try:
+        r = await client.post(
+            url,
+            data=data,
+            files={"photo": ("chart.png", photo_bytes, "image/png")},
+            timeout=15.0,
+        )
+        res = r.json() if r.status_code == 200 else None
+        if isinstance(res, dict) and res.get("ok"):
+            return int((res.get("result") or {}).get("message_id") or 1)
+        logger.debug("sendPhoto failed (%s): %s", r.status_code, r.text[:200])
+    except Exception as exc:
+        logger.debug("sendPhoto error: %s", exc)
+    return None
+
+
+async def edit_telegram_caption(
+    client: httpx.AsyncClient,
+    cfg: Config,
+    chat_id: str,
+    message_id: int,
+    caption: str,
+    reply_markup: dict[str, Any] | None = None,
+) -> bool:
+    """Мгновенно обновляет подпись и кнопки у фото-карточки (без перезагрузки картинки)."""
+    url = f"https://api.telegram.org/bot{cfg.telegram_bot_token}/editMessageCaption"
+    safe_cap = _trim_caption_html(caption)
+    payload: dict[str, Any] = {
+        "chat_id": chat_id,
+        "message_id": int(message_id),
+        "caption": safe_cap,
+        "parse_mode": "HTML",
+    }
+    if reply_markup:
+        payload["reply_markup"] = reply_markup
+    resp = await request_json_safe(client, "POST", url, json_body=payload, timeout=10.0, max_retries=1)
+    ok = bool(resp and resp.get("ok"))
+    if ok:
+        _cache_alert_html(chat_id, message_id, safe_cap, reply_markup, is_photo=True)
+    return ok
+
+
+async def edit_telegram_media_photo(
+    client: httpx.AsyncClient,
+    cfg: Config,
+    chat_id: str,
+    message_id: int,
+    photo_bytes: bytes,
+    caption: str,
+    reply_markup: dict[str, Any] | None = None,
+) -> bool:
+    """Атомарно обновляет И саму PNG-картинку графика, И подпись, И цветные кнопки прямо на месте!"""
+    url = f"https://api.telegram.org/bot{cfg.telegram_bot_token}/editMessageMedia"
+    safe_cap = _trim_caption_html(caption)
+    media_obj = {
+        "type": "photo",
+        "media": "attach://chart",
+        "caption": safe_cap,
+        "parse_mode": "HTML",
+    }
+    data: dict[str, Any] = {
+        "chat_id": str(chat_id),
+        "message_id": str(int(message_id)),
+        "media": json.dumps(media_obj, ensure_ascii=False),
+    }
+    if reply_markup:
+        data["reply_markup"] = json.dumps(reply_markup, ensure_ascii=False)
+    try:
+        r = await client.post(
+            url,
+            data=data,
+            files={"chart": ("chart.png", photo_bytes, "image/png")},
+            timeout=15.0,
+        )
+        res = r.json() if r.status_code == 200 else None
+        if isinstance(res, dict) and res.get("ok"):
+            _cache_alert_html(chat_id, message_id, safe_cap, reply_markup, is_photo=True)
+            return True
+    except Exception as exc:
+        logger.debug("editMessageMedia error: %s", exc)
+    return False
+
+
+async def edit_alert_smart(
+    client: httpx.AsyncClient,
+    cfg: Config,
+    chat_id: str,
+    message_id: int,
+    text: str,
+    reply_markup: dict[str, Any] | None = None,
+    photo_bytes: bytes | None = None,
+    force_is_photo: bool | None = None,
+) -> bool:
+    """Универсальный редактор карточки: сам выбирает editMessageMedia / editMessageCaption / editMessageText."""
+    is_ph = force_is_photo if force_is_photo is not None else _is_cached_alert_photo(chat_id, message_id)
+    if is_ph:
+        if photo_bytes:
+            ok = await edit_telegram_media_photo(
+                client, cfg, chat_id, message_id, photo_bytes, text, reply_markup
+            )
+            if ok:
+                return True
+        return await edit_telegram_caption(client, cfg, chat_id, message_id, text, reply_markup)
+    return await edit_telegram_message(client, cfg, chat_id, message_id, text, reply_markup)
 
 
 async def edit_telegram_message(
@@ -1735,18 +2080,54 @@ async def handle_callback_query(
     cfg: Config,
     cb: dict[str, Any],
 ) -> None:
-    """Обрабатывает нажатия на живые кнопки под алертами: ↻ MC (обновить метрики) и Мут (заглушить токен на 24ч)."""
+    """Обрабатывает живые кнопки под алертами (MC, Обзор/Холдеры/Поток, Мут, Кит) и вкладки дайджеста."""
     cb_id = str(cb.get("id") or "")
     data = str(cb.get("data") or "")
     msg = cb.get("message") or {}
     chat_id = str((msg.get("chat") or {}).get("id") or "")
     msg_id = int(msg.get("message_id") or 0)
     from_uid = str((cb.get("from") or {}).get("id") or "")
+    msg_is_photo = bool(msg.get("photo")) or (bool(msg_id) and _is_cached_alert_photo(chat_id, msg_id))
 
     is_owner = (from_uid == cfg.telegram_chat_id) or (chat_id == cfg.telegram_chat_id)
     is_group = bool(_GROUP_UI and _GROUP_UI.group_chat_id and chat_id == _GROUP_UI.group_chat_id)
     if not (is_owner or is_group):
         await answer_callback_query(client, cfg, cb_id)
+        return
+
+    if data.startswith("dig:"):
+        tab = data[4:].strip().lower()
+        if tab not in ("coins", "traders", "alpha"):
+            await answer_callback_query(client, cfg, cb_id)
+            return
+        digest_data: dict[str, Any] = {}
+        if _FOMO_RADAR is not None and _FOMO_RADAR.last_digest_snapshot:
+            digest_data = dict(_FOMO_RADAR.last_digest_snapshot)
+        elif _TRADER_STATS is not None:
+            alerted_set = (
+                {k for k, v in _FOMO_RADAR.alerted_milestones.items() if v}
+                if _FOMO_RADAR is not None
+                else None
+            )
+            digest_data = _TRADER_STATS.get_daily_digest_data(24.0, alerted_addrs=alerted_set)
+        new_cap = format_digest_tab_caption(tab, digest_data, _ALPHA_HUNTER)
+        new_mk = build_digest_keyboard(tab)
+        if msg_id:
+            await edit_alert_smart(
+                client,
+                cfg,
+                chat_id,
+                msg_id,
+                new_cap,
+                reply_markup=new_mk,
+                force_is_photo=msg_is_photo,
+            )
+        tab_toast = {
+            "coins": "Монеты дня (пик от сигнала)",
+            "traders": "Топ трейдеров по винрейту",
+            "alpha": "Shadow Smart & Winner Devs",
+        }.get(tab, "Дайджест обновлён")
+        await answer_callback_query(client, cfg, cb_id, tab_toast)
         return
 
     if data.startswith("mt:"):
@@ -1774,7 +2155,9 @@ async def handle_callback_query(
             await edit_telegram_reply_markup(
                 client, cfg, chat_id, msg_id, {"inline_keyboard": new_kb}
             )
-            _cache_alert_html(chat_id, msg_id, _get_cached_alert_html(chat_id, msg_id) or "", {"inline_keyboard": new_kb})
+            cur_h = _get_cached_alert_html(chat_id, msg_id)
+            if cur_h:
+                _cache_alert_html(chat_id, msg_id, cur_h, {"inline_keyboard": new_kb})
         toast = (
             f"🔇 @{target_handle} убран из соло-ленты (остаётся в COMBO)"
             if now_muted
@@ -1857,9 +2240,52 @@ async def handle_callback_query(
             hld_bq = build_holders_blockquote(snap, ca)
             updated_html = _replace_metrics_blockquote(cached_html, hld_bq)
             cur_mk = msg.get("reply_markup") or _get_cached_alert_markup(chat_id, msg_id)
-            new_mk = _patch_keyboard_action_row(cur_mk, ca, holders_open=True)
-            await edit_telegram_message(
-                client, cfg, chat_id, msg_id, updated_html, reply_markup=new_mk
+            new_mk = _patch_keyboard_action_row(cur_mk, ca, tab="holders")
+            await edit_alert_smart(
+                client,
+                cfg,
+                chat_id,
+                msg_id,
+                updated_html,
+                reply_markup=new_mk,
+                force_is_photo=msg_is_photo,
+            )
+        return
+
+    if data.startswith("flw:"):
+        ca = data[4:].strip().lower()
+        if not ca:
+            await answer_callback_query(client, cfg, cb_id)
+            return
+        rec = _FOMO_RADAR.tracked_alerts.get(ca) if _FOMO_RADAR is not None else None
+        buyers_map = (_FOMO_RADAR.token_buyers.get(ca) or {}) if _FOMO_RADAR is not None else {}
+        exited_set = (rec or {}).get("exited_handles") or set()
+        exited_usd_map = (rec or {}).get("exited_usd") or {}
+        inflow = sum(float(v) for v in buyers_map.values())
+        outflow = sum(float(v) for v in exited_usd_map.values())
+        total_w = max(len(buyers_map), len((rec or {}).get("buyers_wallets") or {}))
+        holding_w = max(0, total_w - len(exited_set))
+        await answer_callback_query(
+            client,
+            cfg,
+            cb_id,
+            f"Приток +{format_usd(inflow)} · Выход -{format_usd(outflow)} · Внутри {holding_w}/{total_w}",
+        )
+
+        cached_html = _get_cached_alert_html(chat_id, msg_id)
+        if cached_html and "<blockquote>" in cached_html and msg_id:
+            flw_bq = build_flow_blockquote(ca, rec)
+            updated_html = _replace_metrics_blockquote(cached_html, flw_bq)
+            cur_mk = msg.get("reply_markup") or _get_cached_alert_markup(chat_id, msg_id)
+            new_mk = _patch_keyboard_action_row(cur_mk, ca, tab="flow")
+            await edit_alert_smart(
+                client,
+                cfg,
+                chat_id,
+                msg_id,
+                updated_html,
+                reply_markup=new_mk,
+                force_is_photo=msg_is_photo,
             )
         return
 
@@ -1890,13 +2316,12 @@ async def handle_callback_query(
             if created_ms
             else 0.0
         )
+        buys, sells, buys_pct = extract_buys_sells(best_pair, age_min)
 
-        entry_mcap = 0.0
-        sec_text = ""
-        if _FOMO_RADAR is not None:
-            rec = _FOMO_RADAR.tracked_alerts.get(ca)
-            entry_mcap = float((rec or {}).get("entry_mcap") or 0.0)
-            sec_text = str((rec or {}).get("sec_text") or "")
+        rec = _FOMO_RADAR.tracked_alerts.get(ca) if _FOMO_RADAR is not None else None
+        entry_mcap = float((rec or {}).get("entry_mcap") or 0.0)
+        sec_text = str((rec or {}).get("sec_text") or "")
+        saved_pool = str((rec or {}).get("pool_address") or "")
 
         delta_toast = ""
         if entry_mcap > 0 and cur_mcap > 0:
@@ -1911,16 +2336,46 @@ async def handle_callback_query(
 
         new_mc_btn = build_live_mc_button(ca, cur_mcap, entry_mcap)
         cur_mk = msg.get("reply_markup") or _get_cached_alert_markup(chat_id, msg_id)
-        new_mk = _patch_keyboard_action_row(cur_mk, ca, new_mc_btn=new_mc_btn, holders_open=False)
+        new_mk = _patch_keyboard_action_row(cur_mk, ca, new_mc_btn=new_mc_btn, tab="overview")
 
         cached_html = _get_cached_alert_html(chat_id, msg_id)
         if cached_html and "<blockquote>" in cached_html and msg_id:
             fresh_bq = build_metrics_blockquote(
-                cur_mcap, liq_usd, vol_h1, pc_m5, pc_h1, age_min, entry_mcap, sec_text
+                cur_mcap,
+                liq_usd,
+                vol_h1,
+                pc_m5,
+                pc_h1,
+                age_min,
+                entry_mcap,
+                sec_text,
+                buys=buys,
+                sells=sells,
+                buys_pct=buys_pct,
             )
             updated_html = _replace_metrics_blockquote(cached_html, fresh_bq)
-            await edit_telegram_message(
-                client, cfg, chat_id, msg_id, updated_html, reply_markup=new_mk
+            fresh_png: bytes | None = None
+            if msg_is_photo:
+                m_tier = re.search(r"\[(S|A|B)\]", cached_html)
+                tier_lbl = m_tier.group(1) if m_tier else "A"
+                fresh_png = await _render_live_chart_for_pair(
+                    client,
+                    best_pair,
+                    age_min,
+                    entry_mcap=entry_mcap,
+                    tier=tier_lbl,
+                    buys_pct=buys_pct,
+                    fallback_pool=saved_pool,
+                )
+            await edit_alert_smart(
+                client,
+                cfg,
+                chat_id,
+                msg_id,
+                updated_html,
+                reply_markup=new_mk,
+                photo_bytes=fresh_png,
+                force_is_photo=msg_is_photo,
             )
         elif new_mk and msg_id:
             await edit_telegram_reply_markup(client, cfg, chat_id, msg_id, new_mk)
@@ -1936,54 +2391,250 @@ async def broadcast_alert(
     text: str,
     reply_markup: dict[str, Any] | None = None,
     disable_notification: bool = False,
+    photo_bytes: bytes | None = None,
 ) -> list[tuple[str, int, int | None]]:
     """
-    Отправляет алерт в нужную ветку закрытой группы (combo / vip / feed)
-    и (если включено send_to_dm или группа ещё не настроена) в личку владельца.
-    Возвращает список (chat_id, message_id, message_thread_id) для прикрепления reply.
+    Отправляет алерт (как фото+подпись с PNG-графиком или текст) в нужную ветку закрытой группы
+    (combo / vip / feed) и (если включено send_to_dm) в личку владельца.
     """
     targets: list[tuple[str, int, int | None]] = []
     has_group = bool(_GROUP_UI and _GROUP_UI.group_chat_id)
     send_dm = True if (not has_group or _GROUP_UI is None) else _GROUP_UI.send_to_dm
 
     if send_dm:
-        dm_id = await send_telegram_message(
-            client,
-            cfg,
-            text,
-            reply_markup=reply_markup,
-            disable_notification=disable_notification,
-        )
+        used_photo = False
+        dm_id: int | None = None
+        if photo_bytes:
+            dm_id = await send_telegram_photo(
+                client,
+                cfg,
+                photo_bytes,
+                text,
+                reply_markup=reply_markup,
+                disable_notification=disable_notification,
+            )
+            used_photo = bool(dm_id)
+        if not dm_id:
+            dm_id = await send_telegram_message(
+                client,
+                cfg,
+                text,
+                reply_markup=reply_markup,
+                disable_notification=disable_notification,
+            )
         if dm_id:
-            _cache_alert_html(cfg.telegram_chat_id, dm_id, text, reply_markup)
+            cached_txt = _trim_caption_html(text) if used_photo else text
+            _cache_alert_html(cfg.telegram_chat_id, dm_id, cached_txt, reply_markup, is_photo=used_photo)
             targets.append((cfg.telegram_chat_id, dm_id, None))
 
     if has_group and _GROUP_UI is not None:
         thread_id = _GROUP_UI.topics.get(topic_slot) or _GROUP_UI.topics.get("feed")
-        grp_id = await send_telegram_message(
-            client,
-            cfg,
-            text,
-            reply_markup=reply_markup,
-            chat_id=_GROUP_UI.group_chat_id,
-            message_thread_id=thread_id,
-            disable_notification=disable_notification,
-        )
+        used_photo = False
+        grp_id: int | None = None
+        if photo_bytes:
+            grp_id = await send_telegram_photo(
+                client,
+                cfg,
+                photo_bytes,
+                text,
+                reply_markup=reply_markup,
+                chat_id=_GROUP_UI.group_chat_id,
+                message_thread_id=thread_id,
+                disable_notification=disable_notification,
+            )
+            used_photo = bool(grp_id)
+        if not grp_id:
+            grp_id = await send_telegram_message(
+                client,
+                cfg,
+                text,
+                reply_markup=reply_markup,
+                chat_id=_GROUP_UI.group_chat_id,
+                message_thread_id=thread_id,
+                disable_notification=disable_notification,
+            )
         if grp_id:
-            _cache_alert_html(_GROUP_UI.group_chat_id, grp_id, text, reply_markup)
+            cached_txt = _trim_caption_html(text) if used_photo else text
+            _cache_alert_html(_GROUP_UI.group_chat_id, grp_id, cached_txt, reply_markup, is_photo=used_photo)
             targets.append((_GROUP_UI.group_chat_id, grp_id, thread_id))
 
     return targets
 
 
+def build_digest_keyboard(active_tab: str = "coins") -> dict[str, Any]:
+    """Интерактивные вкладки под закреплённым утренним дайджестом (Bot API 9.4 primary-подсветка)."""
+    specs = [
+        ("coins", "Монеты", BTN_ICON_CHART),
+        ("traders", "Трейдеры", BTN_ICON_HOLDERS),
+        ("alpha", "Shadow", BTN_ICON_FLOW),
+    ]
+    row: list[dict[str, Any]] = []
+    for key, label, icon_id in specs:
+        btn: dict[str, Any] = {
+            "text": label,
+            "callback_data": f"dig:{key}",
+            "icon_custom_emoji_id": icon_id,
+        }
+        if key == active_tab:
+            btn["style"] = "primary"
+        row.append(btn)
+    return {"inline_keyboard": [row]}
+
+
+def format_digest_tab_caption(
+    tab: str,
+    digest: dict[str, Any],
+    alpha_hunter: AlphaHunter | None = None,
+) -> str:
+    """Компактная HTML-подпись под инфографикой дайджеста (строго <= 1000 символов для фото-caption)."""
+    date_str = str(digest.get("date_str") or datetime.now(timezone.utc).strftime("%d.%m.%Y"))
+    total = int(digest.get("total_tokens") or 0)
+    green = int(digest.get("green_count") or 0)
+    rugs = int(digest.get("rugs") or 0)
+    avg_peak = float(digest.get("avg_peak_mult") or 0.0)
+    flow_24h = float(digest.get("fomo_flow_24h") or 0.0)
+    whales_24h = int(digest.get("active_whales_24h") or 0)
+
+    if tab == "traders":
+        lines = [
+            f"{_ui_emoji('vip')} <b>DAILY REPORT · ТРЕЙДЕРЫ ({date_str})</b>",
+            "",
+        ]
+        snipers = (digest.get("top_snipers") or [])[:5]
+        if snipers:
+            bq: list[str] = []
+            for i, t in enumerate(snipers, 1):
+                h = str(t.get("handle") or "")
+                p_url = html.escape(_fomo_profile_url(h), quote=True)
+                rugs_t = int(t.get("rugs") or 0)
+                bq.append(
+                    f'{i}. <a href="{p_url}"><b>@{html.escape(h)}</b></a> · '
+                    f'<code>avg ×{float(t.get("avg_mult") or 0.0):.1f}</code> · '
+                    f'{int(t.get("n") or 0)} сд. ({rugs_t} раг.)'
+                )
+            lines.append("<blockquote>" + "\n".join(bq) + "</blockquote>")
+        else:
+            lines.append("<blockquote><i>Недостаточно закрытых сделок для рейтинга.</i></blockquote>")
+
+        muted = (digest.get("auto_muted") or [])[:3]
+        if muted:
+            m_str = ", ".join(f'@{html.escape(str(t.get("handle") or ""))}' for t in muted)
+            lines.append(f"{_ui_emoji('mute')} <b>Авто-мут:</b> {m_str}")
+        return _trim_caption_html("\n".join(lines), limit=1000)
+
+    if tab == "alpha":
+        s_map = (alpha_hunter.shadow_wallets if alpha_hunter else {}) or {}
+        d_map = (alpha_hunter.winner_devs if alpha_hunter else {}) or {}
+        fomo_cnt = len(_FOMO_DIR.by_handle) if _FOMO_DIR else 0
+        lines = [
+            f"{_ui_emoji('gem')} <b>DAILY REPORT · SHADOW &amp; DEVS ({date_str})</b>",
+            "",
+            "<blockquote>"
+            f"<b>Shadow Smart</b> <code>{len(s_map)}</code> · <b>Winner Devs</b> <code>{len(d_map)}</code> · "
+            f"<b>FOMO база</b> <code>{fomo_cnt}</code>"
+            "</blockquote>",
+        ]
+        if s_map:
+            lines.append("<b>Топ Shadow-кошельков:</b>")
+            ranked_s = sorted(
+                s_map.items(),
+                key=lambda kv: len((kv[1] or {}).get("wins") or []),
+                reverse=True,
+            )[:5]
+            for addr, meta in ranked_s:
+                wins = (meta or {}).get("wins") or []
+                syms = ", ".join(f"${html.escape(str(w.get('symbol') or ''))}" for w in wins[-3:] if w.get("symbol"))
+                w_url = html.escape(explorer_address_url("elysium", addr), quote=True)
+                lines.append(
+                    f'• <a href="{w_url}"><code>{addr[:6]}..{addr[-4:]}</code></a> · '
+                    f"<b>{len(wins)} хитов</b> ({syms})"
+                )
+        if d_map:
+            lines.append("")
+            lines.append("<b>Топ Winner-девов (под прицелом):</b>")
+            ranked_d = sorted(
+                d_map.items(),
+                key=lambda kv: float((kv[1] or {}).get("peak_mcap") or 0.0),
+                reverse=True,
+            )[:3]
+            for d_addr, d_meta in ranked_d:
+                d_url = html.escape(explorer_address_url("elysium", d_addr), quote=True)
+                d_sym = html.escape(str((d_meta or {}).get("symbol") or "TOKEN"))
+                d_mc = float((d_meta or {}).get("peak_mcap") or 0.0)
+                lines.append(
+                    f'• <a href="{d_url}"><code>{d_addr[:6]}..{d_addr[-4:]}</code></a> · '
+                    f"<b>${d_sym}</b> ({format_usd(d_mc)})"
+                )
+        return _trim_caption_html("\n".join(lines), limit=1000)
+
+    # tab == "coins" (дефолт)
+    bq_lines = [
+        f"<b>24h</b> <code>{total} сигн.</code> · <b>Плюс/Раг</b> <code>{green}/{rugs}</code> · <b>Пик</b> <code>×{avg_peak:.1f}</code>",
+        f"<b>Приток FOMO</b> <code>{format_usd(flow_24h)}</code> · <b>Активных китов</b> <code>{whales_24h}</code>",
+    ]
+    lines = [
+        f"{_ui_emoji('combo')} <b>HEX // 00 DAILY REPORT · {date_str}</b>",
+        "",
+        "<blockquote>" + "\n".join(bq_lines) + "</blockquote>",
+    ]
+    runners = (digest.get("top_runners") or [])[:6]
+    if runners:
+        for i, item in enumerate(runners, 1):
+            sym = html.escape(str(item.get("symbol") or "TOKEN")[:12])
+            ch = str(item.get("chain_id") or "elysium")
+            addr = str(item.get("token_address") or "")
+            pm = float(item.get("peak_mult") or 0.0)
+            em = float(item.get("entry_mcap") or 0.0)
+            pk = float(item.get("peak_mcap") or 0.0)
+            rug_tag = " ⚠️раг" if item.get("is_rug") else ""
+            f_url = html.escape(_fomo_token_url(ch, addr), quote=True)
+            d_url = html.escape(f"https://dexscreener.com/{ch}/{addr}", quote=True)
+            lines.append(
+                f'{i}. <a href="{f_url}"><b>${sym}</b></a> <code>×{pm:.1f}</code> '
+                f'({format_usd(em)}→{format_usd(pk)}){rug_tag} · <a href="{d_url}">Dex</a>'
+            )
+    else:
+        lines.append("<i>За 24ч сигналов в группе пока не было.</i>")
+    return _trim_caption_html("\n".join(lines), limit=1000)
+
+
 async def post_and_pin_digest(
     client: httpx.AsyncClient,
     cfg: Config,
-    digest_html: str,
+    digest_data: dict[str, Any],
 ) -> list[tuple[str, int, int | None]]:
-    """Тихо отправляет ежедневный дайджест в FOMO COMBO и автозакрепляет его без звука."""
+    """Тихо отправляет утренний PNG-дайджест с интерактивными вкладками в FOMO COMBO и автозакрепляет его."""
+    date_str = datetime.now(timezone.utc).strftime("%d.%m.%Y")
+    snap = dict(digest_data)
+    snap["date_str"] = date_str
+    if _FOMO_RADAR is not None:
+        _FOMO_RADAR.last_digest_snapshot = snap
+        _FOMO_RADAR.save_state()
+
+    png_bytes: bytes | None = None
+    try:
+        png_bytes = render_digest_card_png(
+            date_str=date_str,
+            digest=snap,
+            fomo_flow_24h=float(snap.get("fomo_flow_24h") or 0.0),
+            active_whales_24h=int(snap.get("active_whales_24h") or 0),
+            shadow_count=len(_ALPHA_HUNTER.shadow_wallets) if _ALPHA_HUNTER else 0,
+            devs_count=len(_ALPHA_HUNTER.winner_devs) if _ALPHA_HUNTER else 0,
+        )
+    except Exception as exc:
+        logger.debug("Ошибка рендера PNG-инфографики дайджеста: %s", exc)
+
+    caption = format_digest_tab_caption("coins", snap, _ALPHA_HUNTER)
+    markup = build_digest_keyboard("coins")
+
     sent = await broadcast_alert(
-        client, cfg, "combo", digest_html, disable_notification=True
+        client,
+        cfg,
+        "combo",
+        caption,
+        reply_markup=markup,
+        disable_notification=True,
+        photo_bytes=png_bytes,
     )
     if sent and _GROUP_UI is not None and _GROUP_UI.group_chat_id:
         for t_chat, t_msg_id, _ in sent:
@@ -2088,14 +2739,36 @@ async def process_fomo_radar_buys(
             short_w = f"{w_addr[:6]}..{w_addr[-4:]}" if len(w_addr) > 12 else w_addr
             has_lp_risk = await check_elysium_v4_lp_trap(client, token_address)
             links = extract_links({}, best_pair)
+            buys, sells, buys_pct = extract_buys_sells(best_pair, age_min)
+            sig_tier, _ = compute_signal_score(
+                combo_count=1,
+                is_shadow=True,
+                buy_usd=buy_usd,
+                liq_usd=liq_usd,
+                mcap_val=mcap_val,
+                buys_pct=buys_pct,
+                has_lp_risk=has_lp_risk,
+                has_socials=bool(links),
+            )
             s_head = [
-                f"{_ui_emoji('vip')} <b>SHADOW SMART · ${symbol}</b>",
+                f"{_ui_emoji('vip')} <b>SHADOW SMART · ${symbol}</b>  <code>[{sig_tier}]</code>",
                 f'{_ui_emoji("user")} <a href="{w_url}"><b>Shadow {html.escape(short_w)}</b></a> · <b>{format_usd(buy_usd)}</b> <i>(ранний в {html.escape(wins_str)})</i>',
             ]
             if has_lp_risk:
                 s_head.append(f"{_ui_emoji('alert')} <b>РИСК вывода LP</b>")
             s_head.append(
-                "\n" + build_metrics_blockquote(mcap, liq_usd, vol_h1, pc_m5, pc_h1, age_min)
+                "\n"
+                + build_metrics_blockquote(
+                    mcap,
+                    liq_usd,
+                    vol_h1,
+                    pc_m5,
+                    pc_h1,
+                    age_min,
+                    buys=buys,
+                    sells=sells,
+                    buys_pct=buys_pct,
+                )
             )
             soc_s = format_socials_inline(links)
             if soc_s:
@@ -2112,20 +2785,38 @@ async def process_fomo_radar_buys(
                 entry_mcap=mcap_val,
                 topic_slot="vip",
             )
+            s_chart_png = await _render_live_chart_for_pair(
+                client,
+                best_pair,
+                age_min,
+                entry_mcap=mcap_val,
+                tier=sig_tier,
+                buys_pct=buys_pct,
+            )
             s_targets = await broadcast_alert(
-                client, cfg, "vip", "\n".join(s_head + [ca_line]), s_markup
+                client,
+                cfg,
+                "vip",
+                "\n".join(s_head + [ca_line]),
+                s_markup,
+                photo_bytes=s_chart_png,
             )
             if s_targets:
                 stats.alerts_sent += 1
+                sh_label = f"Shadow {short_w}"
+                sh_buyers = fomo_radar.token_buyers.setdefault(t_key, {})
+                sh_buyers[sh_label] = sh_buyers.get(sh_label, 0.0) + buy_usd
+                fomo_radar.mark_token_activity(token_address, is_mature=(age_min >= 2880.0))
                 fomo_radar.register_alert_for_exit_tracking(
                     token_address=token_address,
                     symbol=sym_raw,
                     entry_mcap=mcap_val,
                     targets=s_targets,
                     buyer_wallet=w_addr,
-                    handle=f"Shadow {short_w}",
+                    handle=sh_label,
+                    pool_address=str(best_pair.get("pairAddress") or ""),
                 )
-                logger.info("🕵️ SHADOW SMART алерт: %s -> $%s ($%.0f)", short_w, sym_raw, buy_usd)
+                logger.info("🕵️ SHADOW SMART алерт: %s -> $%s ($%.0f, [%s])", short_w, sym_raw, buy_usd, sig_tier)
             continue
 
         buyers_map = fomo_radar.token_buyers.setdefault(t_key, {})
@@ -2236,9 +2927,27 @@ async def process_fomo_radar_buys(
         pnl_badge = f"PnL {format_usd(float(pnl_30d))}" if pnl_30d and float(pnl_30d) > 0 else ""
 
         has_lp_risk = await check_elysium_v4_lp_trap(client, token_address)
+        links = extract_links({}, best_pair)
+        buys, sells, buys_pct = extract_buys_sells(best_pair, age_min)
+        elapsed_s = (
+            max(0.0, time.time() - float(fomo_radar.token_first_buy_ts.get(t_key) or time.time()))
+            if combo_count >= 2
+            else 9999.0
+        )
+        sig_tier, _ = compute_signal_score(
+            combo_count=combo_count,
+            elapsed_s=elapsed_s,
+            is_vip=is_vip,
+            is_conviction=is_conviction,
+            buy_usd=buy_usd,
+            liq_usd=liq_usd,
+            mcap_val=mcap_val,
+            buys_pct=buys_pct,
+            has_lp_risk=has_lp_risk,
+            has_socials=bool(links),
+        )
 
         if combo_count >= 2:
-            elapsed_s = max(0.0, time.time() - float(fomo_radar.token_first_buy_ts.get(t_key) or time.time()))
             if elapsed_s < 60.0:
                 speed_lbl = "<1м"
             elif elapsed_s < 3600.0:
@@ -2246,14 +2955,14 @@ async def process_fomo_radar_buys(
             else:
                 speed_lbl = f"{elapsed_s / 3600.0:.1f}ч"
             combo_title = "FAST COMBO" if elapsed_s <= 300.0 else "COMBO"
-            header = f"{_ui_emoji('combo')} <b>{combo_title} · ${symbol}</b>  <i>{_ru_whales(combo_count)} · {speed_lbl}</i>"
+            header = f"{_ui_emoji('combo')} <b>{combo_title} · ${symbol}</b>  <code>[{sig_tier}]</code>  <i>{_ru_whales(combo_count)} · {speed_lbl}</i>"
             topic_slot = "combo"
         elif is_vip or is_conviction:
             conv_hdr = f"  <i>Сайз ×{size_mult:.1f}</i>" if is_conviction else ""
-            header = f"{_ui_emoji('vip')} <b>VIP SMART · ${symbol}</b>{conv_hdr}"
+            header = f"{_ui_emoji('vip')} <b>VIP SMART · ${symbol}</b>  <code>[{sig_tier}]</code>{conv_hdr}"
             topic_slot = "vip"
         else:
-            header = f"{_ui_emoji('whale')} <b>SMART BUY · ${symbol}</b>"
+            header = f"{_ui_emoji('whale')} <b>SMART BUY · ${symbol}</b>  <code>[{sig_tier}]</code>"
             topic_slot = "feed"
 
         fomo_prof_url = html.escape(_fomo_profile_url(handle), quote=True)
@@ -2276,7 +2985,11 @@ async def process_fomo_radar_buys(
         if combo_count >= 2:
             total_combo_u = sum(buyers_map.values())
             buyer_items = [
-                f'<a href="{html.escape(_fomo_profile_url(h), quote=True)}">@{html.escape(h)}</a>{"⭐️" if h.lower() in VIP_FOMO_TRADERS else ""} {format_usd(u)}'
+                (
+                    f"<b>{html.escape(h)}</b> {format_usd(u)}"
+                    if h.startswith("Shadow ")
+                    else f'<a href="{html.escape(_fomo_profile_url(h), quote=True)}">@{html.escape(h)}</a>{"⭐️" if h.lower() in VIP_FOMO_TRADERS else ""} {format_usd(u)}'
+                )
                 for h, u in list(buyers_map.items())[:8]
             ]
             if combo_count >= 4:
@@ -2297,9 +3010,16 @@ async def process_fomo_radar_buys(
             head_prefix.append(f"{_ui_emoji('alert')} <b>РИСК вывода LP</b>")
 
         metrics_block = build_metrics_blockquote(
-            mcap, liq_usd, vol_h1, pc_m5, pc_h1, age_min
+            mcap,
+            liq_usd,
+            vol_h1,
+            pc_m5,
+            pc_h1,
+            age_min,
+            buys=buys,
+            sells=sells,
+            buys_pct=buys_pct,
         )
-        links = extract_links({}, best_pair)
         initial_socials = format_socials_inline(links)
         ca_line = f"<code>{html.escape(token_address)}</code>"
 
@@ -2316,7 +3036,7 @@ async def process_fomo_radar_buys(
             handle=handle,
         )
 
-        # ТУРБО-РЕЖИМ: отправляем Pro-карточку МГНОВЕННО без ожидания Twitter, ончейна и Gemini!
+        # ТУРБО-РЕЖИМ: отправляем Pro-карточку со свечным PNG-графиком без ожидания Twitter, ончейна и Gemini!
         init_parts = list(head_prefix)
         init_parts.append(("\n" if not head_prefix[-1].endswith("</blockquote>") else "") + metrics_block)
         if initial_socials:
@@ -2324,8 +3044,21 @@ async def process_fomo_radar_buys(
         init_parts.append(ca_line)
         initial_text = "\n".join(init_parts)
 
+        chart_png = await _render_live_chart_for_pair(
+            client,
+            best_pair,
+            age_min,
+            entry_mcap=mcap_val,
+            tier=sig_tier,
+            buys_pct=buys_pct,
+        )
         sent_targets = await broadcast_alert(
-            client, cfg, topic_slot, initial_text, reply_markup_obj
+            client,
+            cfg,
+            topic_slot,
+            initial_text,
+            reply_markup_obj,
+            photo_bytes=chart_png,
         )
         if sent_targets:
             stats.alerts_sent += 1
@@ -2340,8 +3073,18 @@ async def process_fomo_radar_buys(
                 targets=sent_targets,
                 buyer_wallet=str(ev.get("wallet") or ""),
                 handle=handle,
+                pool_address=str(best_pair.get("pairAddress") or ""),
             )
-            logger.info("🐋 Мгновенный FOMO BUY алерт: @%s -> $%s ($%.0f, milestone=%d, topic=%s)", handle, symbol, buy_usd, milestone, topic_slot)
+            logger.info(
+                "🐋 Мгновенный FOMO BUY алерт: @%s -> $%s ($%.0f, [%s], milestone=%d, topic=%s, chart=%s)",
+                handle,
+                symbol,
+                buy_usd,
+                sig_tier,
+                milestone,
+                topic_slot,
+                "png" if chart_png else "txt",
+            )
 
             # Крупные монеты ($400K+) сразу отдаём в AlphaHunter на разбор ранних покупателей и дева
             if _ALPHA_HUNTER is not None and mcap_val >= 400_000.0:
@@ -2385,6 +3128,9 @@ async def process_fomo_radar_buys(
                     _vol1: Any = vol_h1,
                     _pm5: Any = pc_m5,
                     _ph1: Any = pc_h1,
+                    _buys: int = buys,
+                    _sells: int = sells,
+                    _bpct: int | None = buys_pct,
                     _do_ai: bool = want_ai,
                     _do_oc: bool = want_onchain,
                     _p_addrs: set[str] = pair_addrs,
@@ -2417,7 +3163,16 @@ async def process_fomo_radar_buys(
                             return
 
                         fresh_bq = build_metrics_blockquote(
-                            _mcap, _liq, _vol1, _pm5, _ph1, _age, sec_text=sec_compact
+                            _mcap,
+                            _liq,
+                            _vol1,
+                            _pm5,
+                            _ph1,
+                            _age,
+                            sec_text=sec_compact,
+                            buys=_buys,
+                            sells=_sells,
+                            buys_pct=_bpct,
                         )
                         soc_line = format_socials_inline(_links, tw_line)
                         new_lines = list(_prefix)
@@ -2431,8 +3186,11 @@ async def process_fomo_radar_buys(
                             new_lines.append(f"\n{_ui_emoji('brain')} <i>{html.escape(ai_text)}</i>")
                         updated_text = "\n".join(new_lines)
                         for t_chat, t_msg_id, _ in _targets:
+                            cur_h = _get_cached_alert_html(t_chat, t_msg_id) or ""
+                            if "ХОЛДЕРЫ · ОНЧЕЙН" in cur_h or "ПОТОК FOMO" in cur_h:
+                                continue
                             cur_mk = _get_cached_alert_markup(t_chat, t_msg_id) or _markup
-                            await edit_telegram_message(client, cfg, t_chat, t_msg_id, updated_text, cur_mk)
+                            await edit_alert_smart(client, cfg, t_chat, t_msg_id, updated_text, cur_mk)
                     except Exception as exc:
                         logger.debug("Фоновое обогащение FOMO-алерта не удалось: %s", exc)
 
@@ -2482,6 +3240,8 @@ async def process_fomo_radar_exits(
 
         exited_set = alert_meta.setdefault("exited_handles", set())
         exited_set.add(handle.lower())
+        exited_usd = alert_meta.setdefault("exited_usd", {})
+        exited_usd[handle] = round(float(exited_usd.get(handle) or 0.0) + sell_usd, 1)
         total_buyers = max(len(fomo_radar.token_buyers.get(token_address.lower(), {})), len(alert_meta.get("buyers_wallets", {})))
         exited_cnt = len(exited_set)
         remaining_cnt = max(0, total_buyers - exited_cnt)
@@ -2597,17 +3357,66 @@ async def process_fomo_radar_milestones(
                     else 0.0
                 )
                 sec_text = str(rec.get("sec_text") or "")
+                saved_pool = str(rec.get("pool_address") or "")
+                buys, sells, buys_pct = extract_buys_sells(best_pair, pair_age_min)
                 new_mc_btn = build_live_mc_button(ca, cur_mcap, entry_mcap)
                 fresh_bq = build_metrics_blockquote(
-                    cur_mcap, liq_usd, vol_h1, pc_m5, pc_h1, pair_age_min, entry_mcap, sec_text
+                    cur_mcap,
+                    liq_usd,
+                    vol_h1,
+                    pc_m5,
+                    pc_h1,
+                    pair_age_min,
+                    entry_mcap,
+                    sec_text,
+                    buys=buys,
+                    sells=sells,
+                    buys_pct=buys_pct,
                 )
+                # Если хоть одна карточка — фото-график и открыта вкладка Обзор, рендерим свежий PNG один раз на токен
+                any_photo_overview = any(
+                    _is_cached_alert_photo(tc, tm)
+                    and "ХОЛДЕРЫ · ОНЧЕЙН" not in (_get_cached_alert_html(tc, tm) or "")
+                    and "ПОТОК FOMO" not in (_get_cached_alert_html(tc, tm) or "")
+                    for tc, tm, _ in rec["targets"]
+                )
+                fresh_png: bytes | None = None
+                if any_photo_overview:
+                    sample_h = next(
+                        (_get_cached_alert_html(tc, tm) or "" for tc, tm, _ in rec["targets"]),
+                        "",
+                    )
+                    m_tier = re.search(r"\[(S|A|B)\]", sample_h)
+                    tier_lbl = m_tier.group(1) if m_tier else "A"
+                    fresh_png = await _render_live_chart_for_pair(
+                        client,
+                        best_pair,
+                        pair_age_min,
+                        entry_mcap=entry_mcap,
+                        tier=tier_lbl,
+                        buys_pct=buys_pct,
+                        fallback_pool=saved_pool,
+                    )
                 for t_chat, t_msg_id, _ in rec["targets"]:
                     cached_h = _get_cached_alert_html(t_chat, t_msg_id)
                     cached_mk = _get_cached_alert_markup(t_chat, t_msg_id)
-                    if cached_h and "<blockquote>" in cached_h and "ХОЛДЕРЫ · ОНЧЕЙН" not in cached_h:
+                    if (
+                        cached_h
+                        and "<blockquote>" in cached_h
+                        and "ХОЛДЕРЫ · ОНЧЕЙН" not in cached_h
+                        and "ПОТОК FOMO" not in cached_h
+                    ):
                         upd_h = _replace_metrics_blockquote(cached_h, fresh_bq)
                         upd_mk = _patch_keyboard_action_row(cached_mk, ca, new_mc_btn=new_mc_btn)
-                        await edit_telegram_message(client, cfg, t_chat, t_msg_id, upd_h, upd_mk)
+                        await edit_alert_smart(
+                            client,
+                            cfg,
+                            t_chat,
+                            t_msg_id,
+                            upd_h,
+                            upd_mk,
+                            photo_bytes=fresh_png,
+                        )
                     elif cached_mk:
                         upd_mk = _patch_keyboard_action_row(cached_mk, ca, new_mc_btn=new_mc_btn)
                         if upd_mk:
@@ -2849,27 +3658,39 @@ async def poll_once(
                     f"(ошибок подряд: {fomo_radar.rpc_consecutive_errors}). Бот продолжает переподключаться.",
                     chat_id=cfg.telegram_chat_id,
                 )
+            # Авто-обновление базы топов FOMO раз в 48 часов (24h + 7d top 150, 500 кредитов / 2 дня)
+            if _FOMO_DIR is not None and cfg.fomo_api_key:
+                now_ts = time.time()
+                if fomo_radar.last_fomo_refresh_ts <= 0.0:
+                    fomo_radar.last_fomo_refresh_ts = now_ts
+                    fomo_radar.save_state()
+                elif (now_ts - fomo_radar.last_fomo_refresh_ts) >= 48 * 3600.0:
+                    fomo_radar.last_fomo_refresh_ts = now_ts
+                    fomo_radar.save_state()
+                    asyncio.create_task(
+                        _FOMO_DIR.refresh_leaderboard_from_fomo_api(
+                            client, cfg.fomo_api_key, min_pnl_usd=5000.0
+                        )
+                    )
         except Exception as exc:
             logger.warning("Ошибка в цикле FOMO-радара: %s", exc)
 
     if _TRADER_STATS is not None:
         try:
             await _TRADER_STATS.evaluate_active_trades(client)
-            # Ежедневный дайджест в 09:00 МСК (06:00 UTC), тихо + автозакреп в FOMO COMBO
+            # Ежедневный дайджест в 09:00 МСК (06:00 UTC), PNG-инфографика + вкладки + тихий автозакреп в FOMO COMBO
             if _TRADER_STATS.should_send_daily_digest(target_utc_hour=6):
                 alerted_set = (
                     {k for k, v in fomo_radar.alerted_milestones.items() if v}
                     if fomo_radar is not None
                     else None
                 )
-                digest_html = format_daily_digest_html(
-                    _TRADER_STATS.get_daily_digest_data(24.0, alerted_addrs=alerted_set)
-                )
-                sent = await post_and_pin_digest(client, cfg, digest_html)
+                digest_data = _TRADER_STATS.get_daily_digest_data(24.0, alerted_addrs=alerted_set)
+                sent = await post_and_pin_digest(client, cfg, digest_data)
                 if sent:
                     _TRADER_STATS.mark_digest_sent()
                     await _TRADER_STATS.sync_to_github(client)
-                    logger.info("📰 Ежедневный дайджест FOMO (09:00 МСК) отправлен, закреплён и сохранён!")
+                    logger.info("📰 Ежедневный PNG-дайджест FOMO (09:00 МСК) отправлен, закреплён и сохранён!")
         except Exception as exc:
             logger.debug("Ошибка авто-оценки статистики / дайджеста: %s", exc)
 
@@ -3215,15 +4036,41 @@ async def telegram_commands_loop(
                             if _FOMO_RADAR is not None
                             else None
                         )
-                        digest_html = format_daily_digest_html(
-                            _TRADER_STATS.get_daily_digest_data(24.0, alerted_addrs=alerted_set)
-                        )
+                        digest_data = _TRADER_STATS.get_daily_digest_data(24.0, alerted_addrs=alerted_set)
                         if arg.lower() in ("post", "group", "send"):
-                            await post_and_pin_digest(client, cfg, digest_html)
+                            await post_and_pin_digest(client, cfg, digest_data)
                             _TRADER_STATS.mark_digest_sent()
                             await _TRADER_STATS.sync_to_github(client)
                         else:
-                            await send_telegram_message(client, cfg, digest_html, chat_id=chat_id, message_thread_id=thread_id)
+                            date_str = datetime.now(timezone.utc).strftime("%d.%m.%Y")
+                            snap = dict(digest_data)
+                            snap["date_str"] = date_str
+                            if _FOMO_RADAR is not None:
+                                _FOMO_RADAR.last_digest_snapshot = snap
+                                _FOMO_RADAR.save_state()
+                            png_b = render_digest_card_png(
+                                date_str=date_str,
+                                digest=snap,
+                                fomo_flow_24h=float(snap.get("fomo_flow_24h") or 0.0),
+                                active_whales_24h=int(snap.get("active_whales_24h") or 0),
+                                shadow_count=len(_ALPHA_HUNTER.shadow_wallets) if _ALPHA_HUNTER else 0,
+                                devs_count=len(_ALPHA_HUNTER.winner_devs) if _ALPHA_HUNTER else 0,
+                            )
+                            cap = format_digest_tab_caption("coins", snap, _ALPHA_HUNTER)
+                            mk = build_digest_keyboard("coins")
+                            mid = await send_telegram_photo(
+                                client,
+                                cfg,
+                                png_b,
+                                cap,
+                                reply_markup=mk,
+                                chat_id=chat_id,
+                                message_thread_id=thread_id,
+                            )
+                            if mid:
+                                _cache_alert_html(chat_id, mid, cap, mk, is_photo=True)
+                            else:
+                                await send_telegram_message(client, cfg, cap, reply_markup=mk, chat_id=chat_id, message_thread_id=thread_id)
 
                 elif cmd == "/top":
                     if _TRADER_STATS is None:

@@ -550,6 +550,22 @@ class TraderStatsEngine:
             if all_items
             else 0.0
         )
+        # Пульс рынка Elysium за 24ч: суммарный приток FOMO ($) и число уникальных активных китов
+        fomo_flow_24h = 0.0
+        whales_24h: set[str] = set()
+        for tr in self.active_trades.values():
+            for e in (tr.get("entries") or {}).values():
+                if float(e.get("entry_ts") or 0.0) >= cutoff:
+                    fomo_flow_24h += float(e.get("buy_usd") or 0.0)
+                    h_n = str(e.get("handle") or "").lower()
+                    if h_n:
+                        whales_24h.add(h_n)
+        for item in self.recent_closed:
+            if float(item.get("closed_at") or 0.0) >= cutoff:
+                for b in item.get("buyers") or []:
+                    if b:
+                        whales_24h.add(str(b).lower())
+
         top_snipers, auto_muted = self.get_leaderboard(min_calls=5)
 
         return {
@@ -561,6 +577,8 @@ class TraderStatsEngine:
             "top_runners": top_runners,
             "top_snipers": top_snipers[:5],
             "auto_muted": auto_muted[:3],
+            "fomo_flow_24h": round(fomo_flow_24h, 1),
+            "active_whales_24h": len(whales_24h),
             "active_tracking": sum(
                 1 for t in self.active_trades.values() if _is_included(bool(t.get("alerted")), str(t.get("token_address") or "").lower())
             ),

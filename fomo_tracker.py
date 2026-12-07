@@ -248,6 +248,94 @@ class FomoDirectory:
 
         return False, f"Не удалось найти кошельки для <code>@{handle}</code> через FOMO API."
 
+    async def refresh_leaderboard_from_fomo_api(
+        self,
+        client: httpx.AsyncClient,
+        api_key: str,
+        min_pnl_usd: float = 5000.0,
+    ) -> tuple[int, int]:
+        """Раз в 2 дня тихо подтягивает новых плюсовых EVM-топов (24h + 7d) из FOMO API (500 кредитов)."""
+        if not api_key:
+            return 0, 0
+        headers = {"Authorization": f"Bearer {api_key}", "Accept": "application/json"}
+        added_cnt = 0
+        updated_cnt = 0
+        for win in ("24h", "7d"):
+            try:
+                r = await client.get(
+                    f"https://api.fomoapi.io/v2/leaderboard/{win}?limit=150",
+                    headers=headers,
+                    timeout=18.0,
+                )
+                if r.status_code != 200:
+                    continue
+                data = r.json()
+                rows = (
+                    data
+                    if isinstance(data, list)
+                    else (data.get("traders") or data.get("leaderboard") or data.get("data") or [])
+                )
+                for row in rows:
+                    if not isinstance(row, dict):
+                        continue
+                    handle = str(row.get("handle") or row.get("username") or "").strip().lstrip("@")
+                    if not handle:
+                        continue
+                    wallets = row.get("wallets") or {}
+                    evm = str(wallets.get("evm") or row.get("evm") or "").strip().lower()
+                    sol = str(wallets.get("solana") or row.get("solana") or "").strip()
+                    pnl_raw = row.get("pnlUsd") or row.get("pnl")
+                    if isinstance(pnl_raw, dict):
+                        pnl_val = float(pnl_raw.get(win) or pnl_raw.get("all") or 0.0)
+                    else:
+                        try:
+                            pnl_val = float(pnl_raw or 0.0)
+                        except Exception:
+                            pnl_val = 0.0
+                    followers = int(row.get("followers") or 0)
+                    uid = row.get("userId") or row.get("id")
+
+                    existing = self.by_handle.get(handle.lower()) or (
+                        self.by_evm.get(evm) if evm.startswith("0x") else None
+                    )
+                    if existing is not None:
+                        if uid and not existing.get("userId"):
+                            existing["userId"] = uid
+                        if evm.startswith("0x") and len(evm) == 42 and not existing.get("evm"):
+                            existing["evm"] = evm
+                        if sol and not existing.get("solana"):
+                            existing["solana"] = sol
+                        if followers > int(existing.get("followers") or 0):
+                            existing["followers"] = followers
+                        if pnl_val:
+                            existing[f"pnl_{win}"] = round(pnl_val, 1)
+                        self._index_item(existing)
+                        updated_cnt += 1
+                    else:
+                        if not (evm.startswith("0x") and len(evm) == 42) or pnl_val < min_pnl_usd:
+                            continue
+                        new_item = {
+                            "handle": handle,
+                            "displayName": row.get("displayName") or handle,
+                            "userId": uid or f"fomo_{handle.lower()}",
+                            "solana": sol or None,
+                            "evm": evm,
+                            "followers": followers,
+                            "pnl_24h": round(pnl_val, 1) if win == "24h" else None,
+                            "pnl_7d": round(pnl_val, 1) if win == "7d" else None,
+                            "pnl_30d": None,
+                            "pnl_all": None,
+                            "windows": [win],
+                        }
+                        self._index_item(new_item)
+                        added_cnt += 1
+            except Exception as exc:
+                logger.debug("Ошибка авто-обновления FOMO leaderboard (%s): %s", win, exc)
+        if added_cnt > 0 or updated_cnt > 0:
+            self.save()
+            logger.info("🔄 Авто-обновление FOMO базы: +%d новых, %d обновлено (всего %d)", added_cnt, updated_cnt, len(self.by_handle))
+        return added_cnt, updated_cnt
+
 
 class ElysiumFomoRadar:
     """
@@ -283,6 +371,9 @@ class ElysiumFomoRadar:
         self.x_milestones_sent: dict[str, set[int]] = {}
         self.alert_html_cache: dict[str, str] = {}
         self.alert_markup_cache: dict[str, dict[str, Any]] = {}
+        self.alert_is_photo: dict[str, bool] = {}
+        self.last_fomo_refresh_ts: float = 0.0
+        self.last_digest_snapshot: dict[str, Any] = {}
         self._recent_dca: dict[tuple[str, str], float] = {}
         self._recent_exits: dict[tuple[str, str], float] = {}
         self._last_block_range: tuple[int, int] | None = None
@@ -376,8 +467,10 @@ class ElysiumFomoRadar:
                             for w, h in (rec.get("buyers_wallets") or {}).items()
                         },
                         "exited_handles": {str(h).lower() for h in (rec.get("exited_handles") or [])},
+                        "exited_usd": {str(h): float(u) for h, u in (rec.get("exited_usd") or {}).items()},
                         "alerted_at_ts": float(rec.get("alerted_at_ts") or time.time()),
                         "sec_text": str(rec.get("sec_text") or ""),
+                        "pool_address": str(rec.get("pool_address") or ""),
                         "auto_refreshed_marks": {int(m) for m in (rec.get("auto_refreshed_marks") or [])},
                     }
                 self.tracked_alerts = loaded_tracked
@@ -396,6 +489,14 @@ class ElysiumFomoRadar:
                     self.alert_markup_cache = {
                         str(k): v for k, v in list(loaded_mk.items())[-60:] if isinstance(v, dict)
                     }
+                loaded_ph = raw.get("alert_is_photo")
+                if isinstance(loaded_ph, dict):
+                    self.alert_is_photo = {
+                        str(k): bool(v) for k, v in list(loaded_ph.items())[-60:]
+                    }
+                self.last_fomo_refresh_ts = float(raw.get("last_fomo_refresh_ts") or 0.0)
+                if isinstance(raw.get("last_digest_snapshot"), dict):
+                    self.last_digest_snapshot = dict(raw["last_digest_snapshot"])
                 self._prune_state()
                 logger.info(
                     "Загружен кэш FOMO-радара: %d активных токенов, %d трекинг-алертов, %d в муте, last_block=%s",
@@ -421,8 +522,10 @@ class ElysiumFomoRadar:
                     "targets": [list(t) for t in (rec.get("targets") or [])],
                     "buyers_wallets": dict(rec.get("buyers_wallets") or {}),
                     "exited_handles": sorted(rec.get("exited_handles") or set()),
+                    "exited_usd": dict(rec.get("exited_usd") or {}),
                     "alerted_at_ts": float(rec.get("alerted_at_ts") or time.time()),
                     "sec_text": str(rec.get("sec_text") or ""),
+                    "pool_address": str(rec.get("pool_address") or ""),
                     "auto_refreshed_marks": sorted(rec.get("auto_refreshed_marks") or set()),
                 }
             payload = {
@@ -439,6 +542,9 @@ class ElysiumFomoRadar:
                 "last_block": self.last_block,
                 "alert_html_cache": dict(list(self.alert_html_cache.items())[-60:]),
                 "alert_markup_cache": dict(list(self.alert_markup_cache.items())[-60:]),
+                "alert_is_photo": dict(list(self.alert_is_photo.items())[-60:]),
+                "last_fomo_refresh_ts": self.last_fomo_refresh_ts,
+                "last_digest_snapshot": self.last_digest_snapshot,
                 "saved_at": int(time.time()),
             }
             tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -452,6 +558,7 @@ class ElysiumFomoRadar:
         message_id: int,
         html_text: str,
         reply_markup: dict[str, Any] | None = None,
+        is_photo: bool | None = None,
     ) -> None:
         key = f"{chat_id}:{int(message_id)}"
         self.alert_html_cache.pop(key, None)
@@ -465,12 +572,20 @@ class ElysiumFomoRadar:
             if len(self.alert_markup_cache) > 60:
                 for old_k in list(self.alert_markup_cache.keys())[:-60]:
                     self.alert_markup_cache.pop(old_k, None)
+        if is_photo is not None:
+            self.alert_is_photo[key] = bool(is_photo)
+            if len(self.alert_is_photo) > 60:
+                for old_k in list(self.alert_is_photo.keys())[:-60]:
+                    self.alert_is_photo.pop(old_k, None)
 
     def get_cached_alert_html(self, chat_id: str, message_id: int) -> str | None:
         return self.alert_html_cache.get(f"{chat_id}:{int(message_id)}")
 
     def get_cached_alert_markup(self, chat_id: str, message_id: int) -> dict[str, Any] | None:
         return self.alert_markup_cache.get(f"{chat_id}:{int(message_id)}")
+
+    def is_cached_alert_photo(self, chat_id: str, message_id: int) -> bool:
+        return bool(self.alert_is_photo.get(f"{chat_id}:{int(message_id)}", False))
 
     def set_token_sec_text(self, token_address: str, sec_text: str) -> None:
         rec = self.tracked_alerts.get(token_address.lower())
@@ -522,8 +637,9 @@ class ElysiumFomoRadar:
         targets: list[tuple[str, int, int | None]],
         buyer_wallet: str,
         handle: str,
+        pool_address: str = "",
     ) -> None:
-        """Запоминает алертованный токен и кошельки вошедших китов для Smart Exit, DCA и 2x/3x/5x/10x."""
+        """Запоминает алертованный токен и кошельки вошедших китов для Smart Exit, DCA, Потока и 2x/3x/5x/10x."""
         t_key = token_address.lower()
         w_key = buyer_wallet.lower()
         rec = self.tracked_alerts.get(t_key)
@@ -534,8 +650,10 @@ class ElysiumFomoRadar:
                 "targets": list(targets),
                 "buyers_wallets": {},
                 "exited_handles": set(),
+                "exited_usd": {},
                 "alerted_at_ts": time.time(),
                 "sec_text": "",
+                "pool_address": pool_address.lower(),
                 "auto_refreshed_marks": set(),
             }
             self.tracked_alerts[t_key] = rec
@@ -544,6 +662,8 @@ class ElysiumFomoRadar:
                 rec["targets"] = list(targets)
             if not rec.get("entry_mcap") and entry_mcap > 0:
                 rec["entry_mcap"] = entry_mcap
+            if pool_address and not rec.get("pool_address"):
+                rec["pool_address"] = pool_address.lower()
         if w_key.startswith("0x") and len(w_key) == 42:
             rec["buyers_wallets"][w_key] = handle
         self.save_state()

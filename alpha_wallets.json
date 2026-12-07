@@ -117,7 +117,11 @@
     "0x170e5762bf3fdf40395cf93739048304897c05b6",
     "0x38d3ef3a06d18fa3286fb5deafe611be725fcd15",
     "0x4e59b44847b379578588920ca78fbf26c0b4956c",
-    "0xcde2fffa95c9543dec0dceddfe8d1182ecee438f"
+    "0x935569ac33b370c39a0100c9f9f60b19340cb27d",
+    "0xbbee3384e5ae9c76ef68a5b75ca9078184a3e354",
+    "0xc1fefd7e93115b280a036484a4988feb3a254160",
+    "0xcde2fffa95c9543dec0dceddfe8d1182ecee438f",
+    "0xe9e6c36cbd6b2d761e0ee291372c542e8271a87f"
   ],
   "early_candidates": {
     "0x332b98428bc4ad6f6752b5c1867c28f6d9fa95a9": {
@@ -1702,29 +1706,6 @@
         }
       ],
       "updated_at": 1796629523
-    },
-    "0xb1000000096bd2f8ca9b6883182eccaf31e7c3fd": {
-      "wins": [
-        {
-          "symbol": "HYDRA",
-          "token_address": "0x800c19e154a472edf6140973336b728223cdaba4",
-          "peak_mult": 3.09,
-          "peak_mcap": 54259.0
-        },
-        {
-          "symbol": "HERMES",
-          "token_address": "0x1de6dc5e51967671bbc85244a5ce29aef141b7d9",
-          "peak_mult": 44.53,
-          "peak_mcap": 535336.0
-        },
-        {
-          "symbol": "ECHO",
-          "token_address": "0x5e044ff27b434df2f8c5cabd898321b255525b29",
-          "peak_mult": 2.62,
-          "peak_mcap": 36916.0
-        }
-      ],
-      "updated_at": 1796630207
     },
     "0xb251d67525d32f10151357891eece237d5ebf5c0": {
       "wins": [
@@ -3838,41 +3819,6 @@
     }
   },
   "shadow_wallets": {
-    "0xcfb86772db7a70316a727e1766065ba54d461408": {
-      "wins": [
-        {
-          "symbol": "POCKET",
-          "token_address": "0xf0394d1e25be152c9746791f5da3b287743f0e52",
-          "peak_mult": 2.6,
-          "peak_mcap": 2894599.0
-        },
-        {
-          "symbol": "YTR",
-          "token_address": "0x5ebd8efb0ff0387702365ec0baccda20621f54eb",
-          "peak_mult": 2.6,
-          "peak_mcap": 1387369.0
-        },
-        {
-          "symbol": "LEASH",
-          "token_address": "0x0d442948a8748f0296af853c85ec054d875c010f",
-          "peak_mult": 2.6,
-          "peak_mcap": 407921.0
-        },
-        {
-          "symbol": "HYDRA",
-          "token_address": "0x800c19e154a472edf6140973336b728223cdaba4",
-          "peak_mult": 3.09,
-          "peak_mcap": 54259.0
-        },
-        {
-          "symbol": "ECHO",
-          "token_address": "0x5e044ff27b434df2f8c5cabd898321b255525b29",
-          "peak_mult": 2.62,
-          "peak_mcap": 36916.0
-        }
-      ],
-      "promoted_at": 1796630207
-    },
     "0x33ac94b8e3298d82826b718b1a3d533d4f38178b": {
       "wins": [
         {
@@ -3894,44 +3840,10 @@
           "peak_mcap": 407921.0
         },
         {
-          "symbol": "HYDRA",
-          "token_address": "0x800c19e154a472edf6140973336b728223cdaba4",
-          "peak_mult": 3.09,
-          "peak_mcap": 54259.0
-        }
-      ],
-      "promoted_at": 1796627230
-    },
-    "0x5807a3b95b64adb668dc34df5b94d83c80647651": {
-      "wins": [
-        {
-          "symbol": "BALLAST",
-          "token_address": "0xb56c064e833f3b24a85a3e7322b6096d19510a41",
-          "peak_mult": 2.55,
-          "peak_mcap": 83614.0
-        },
-        {
-          "symbol": "YTR",
-          "token_address": "0x5ebd8efb0ff0387702365ec0baccda20621f54eb",
-          "peak_mult": 1.37,
-          "peak_mcap": 1387369.0
-        },
-        {
-          "symbol": "ICE",
-          "token_address": "0x49c08c6bb912f512a467a2973fb93cb2c91436de",
-          "peak_mult": 1.11,
-          "peak_mcap": 4353024.0
-        }
-      ],
-      "promoted_at": 1796626629
-    },
-    "0x75a86b3d56deabf45627a68b1af3df217074415f": {
-      "wins": [
-        {
-          "symbol": "BALLAST",
-          "token_address": "0xb56c064e833f3b24a85a3e7322b6096d19510a41",
-          "peak_mult": 2.55,
-          "peak_mcap": 83614.0
+          "symbol": "CORPUS",
+          "token_address": "0xa0d3c65d7de62931c1a0cf62fb9bbdac7af29215",
+          "peak_mult": 2.6,
+          "peak_mcap": 246258.0
         },
         {
           "symbol": "TANGENT",
@@ -3975,141 +3887,157 @@
           "peak_mcap": 86509.0
         }
       ],
-      "promoted_at": 1796625994
+      "promoted_at": 1796629564
     },
-    "0xdaaacd9a44d201c43f86845264eb60814ec9234b": {
+    "0xa05b4ead5ba2ccf35b5ee72d255b30de89a61baa": {
       "wins": [
         {
           "symbol": "POCKET",
           "token_address": "0xf0394d1e25be152c9746791f5da3b287743f0e52",
-          "peak_mult": 1.08,
+          "peak_mult": 2.6,
           "peak_mcap": 2894599.0
         },
         {
-          "symbol": "ICE",
-          "token_address": "0x49c08c6bb912f512a467a2973fb93cb2c91436de",
-          "peak_mult": 1.11,
-          "peak_mcap": 4353024.0
-        }
-      ],
-      "promoted_at": 1796626629
-    },
-    "0xfacad26eb4755c7aa0260eda1c0312ccd95f7f66": {
-      "wins": [
-        {
-          "symbol": "BALLAST",
-          "token_address": "0xb56c064e833f3b24a85a3e7322b6096d19510a41",
-          "peak_mult": 2.55,
-          "peak_mcap": 83614.0
+          "symbol": "EVERMOR",
+          "token_address": "0x7f4f3b9770648262fe5133b9cb8a2155173be0d4",
+          "peak_mult": 2.6,
+          "peak_mcap": 278535.0
         },
         {
-          "symbol": "HYDRA",
-          "token_address": "0x800c19e154a472edf6140973336b728223cdaba4",
-          "peak_mult": 3.09,
-          "peak_mcap": 54259.0
-        },
-        {
-          "symbol": "HERMES",
-          "token_address": "0x1de6dc5e51967671bbc85244a5ce29aef141b7d9",
-          "peak_mult": 44.53,
-          "peak_mcap": 535336.0
+          "symbol": "QUOTED",
+          "token_address": "0x66f46517d0c2cfa489bcbf776d127d59c79fa499",
+          "peak_mult": 2.6,
+          "peak_mcap": 133905.0
         }
       ],
-      "promoted_at": 1796627232
+      "promoted_at": 1796629536
     },
     "0x7466c073614ee82960a9b570a5c83c6532111b95": {
       "wins": [
         {
           "symbol": "YTR",
           "token_address": "0x5ebd8efb0ff0387702365ec0baccda20621f54eb",
-          "peak_mult": 1.37,
+          "peak_mult": 2.6,
           "peak_mcap": 1387369.0
+        },
+        {
+          "symbol": "ISOB",
+          "token_address": "0xadaab8e4c0048d230dd67c9db920f23c7bf8eb43",
+          "peak_mult": 3.0,
+          "peak_mcap": 283077.0
         },
         {
           "symbol": "HYDRA",
           "token_address": "0x800c19e154a472edf6140973336b728223cdaba4",
           "peak_mult": 3.09,
-          "peak_mcap": 54259.0
+          "peak_mcap": 94825.0
         }
       ],
-      "promoted_at": 1796627230
-    },
-    "0xb1000000096bd2f8ca9b6883182eccaf31e7c3fd": {
-      "wins": [
-        {
-          "symbol": "HYDRA",
-          "token_address": "0x800c19e154a472edf6140973336b728223cdaba4",
-          "peak_mult": 3.09,
-          "peak_mcap": 54259.0
-        },
-        {
-          "symbol": "HERMES",
-          "token_address": "0x1de6dc5e51967671bbc85244a5ce29aef141b7d9",
-          "peak_mult": 44.53,
-          "peak_mcap": 535336.0
-        },
-        {
-          "symbol": "ECHO",
-          "token_address": "0x5e044ff27b434df2f8c5cabd898321b255525b29",
-          "peak_mult": 2.62,
-          "peak_mcap": 36916.0
-        }
-      ],
-      "promoted_at": 1796630207
-    },
-    "0x46eee5ac48cc7e9b3dac9eddef88d6747fe5f8b4": {
-      "wins": [
-        {
-          "symbol": "YTR",
-          "token_address": "0x5ebd8efb0ff0387702365ec0baccda20621f54eb",
-          "peak_mult": 1.37,
-          "peak_mcap": 1387369.0
-        },
-        {
-          "symbol": "MONETA",
-          "token_address": "0x04449e5e8b410461f2404e18a575a76d383a477d",
-          "peak_mult": 3.71,
-          "peak_mcap": 111366.0
-        }
-      ],
-      "promoted_at": 1796627835
+      "promoted_at": 1796629548
     },
     "0x91b3be8ce6c172e2487074dd8ba2baadfe3cbd56": {
       "wins": [
         {
           "symbol": "LEASH",
           "token_address": "0x0d442948a8748f0296af853c85ec054d875c010f",
-          "peak_mult": 1.03,
+          "peak_mult": 2.6,
           "peak_mcap": 407921.0
+        },
+        {
+          "symbol": "AEGIS",
+          "token_address": "0x0b2b4f680f75a9893a0b0796fe43073b5a1ea377",
+          "peak_mult": 2.6,
+          "peak_mcap": 132302.0
         },
         {
           "symbol": "MONETA",
           "token_address": "0x04449e5e8b410461f2404e18a575a76d383a477d",
-          "peak_mult": 3.71,
-          "peak_mcap": 111366.0
+          "peak_mult": 2.6,
+          "peak_mcap": 87103.0
         }
       ],
-      "promoted_at": 1796627835
+      "promoted_at": 1796629556
+    },
+    "0x0010c45791de723f51f9e5ff2cbfb92282a7398b": {
+      "wins": [
+        {
+          "symbol": "TANGENT",
+          "token_address": "0x5bc7c1f1afc2d1c51a0bdfc241cb525bc4b02fc9",
+          "peak_mult": 2.6,
+          "peak_mcap": 159268.0
+        },
+        {
+          "symbol": "AEGIS",
+          "token_address": "0x0b2b4f680f75a9893a0b0796fe43073b5a1ea377",
+          "peak_mult": 2.6,
+          "peak_mcap": 132302.0
+        },
+        {
+          "symbol": "MONETA",
+          "token_address": "0x04449e5e8b410461f2404e18a575a76d383a477d",
+          "peak_mult": 2.6,
+          "peak_mcap": 87103.0
+        }
+      ],
+      "promoted_at": 1796629556
+    },
+    "0xbd70720fbd22f812100660935f986e26db7ee378": {
+      "wins": [
+        {
+          "symbol": "ISOB",
+          "token_address": "0xadaab8e4c0048d230dd67c9db920f23c7bf8eb43",
+          "peak_mult": 3.0,
+          "peak_mcap": 283077.0
+        },
+        {
+          "symbol": "HYDRA",
+          "token_address": "0x800c19e154a472edf6140973336b728223cdaba4",
+          "peak_mult": 3.09,
+          "peak_mcap": 94825.0
+        },
+        {
+          "symbol": "INDEX",
+          "token_address": "0xbdf7119c6fa191ea0576792910c8db8ca3f0e801",
+          "peak_mult": 2.6,
+          "peak_mcap": 86509.0
+        }
+      ],
+      "promoted_at": 1796629564
     }
   },
   "analyzed_winners": {
-    "0xe9c952cd198ff412113a465d34ff2c233f6f4ca1": 1796624188.7056632,
-    "0xf0394d1e25be152c9746791f5da3b287743f0e52": 1796624190.3960495,
-    "0x21436b58f67724025a53c396f796dcd50c6d4f44": 1796624789.0858274,
-    "0xb56c064e833f3b24a85a3e7322b6096d19510a41": 1796624790.661802,
-    "0xbb5629257e6a28fe3dbd8f9eb032129fe238d7b6": 1796625389.53059,
-    "0xc6333959d096f151dee397ac56c9259a1127b870": 1796625391.7616143,
-    "0x5ebd8efb0ff0387702365ec0baccda20621f54eb": 1796625991.2506917,
-    "0x0d442948a8748f0296af853c85ec054d875c010f": 1796625992.8506641,
-    "0x49c08c6bb912f512a467a2973fb93cb2c91436de": 1796626628.0607903,
     "0x063f7cc5339f92a5fd7baf3d22233044fda1f327": 1796626629.9631743,
-    "0x800c19e154a472edf6140973336b728223cdaba4": 1796627228.41054,
+    "0xe45a355d9e9cad2ad85f2d03e3ee3102a036acf0": 1796629350.912732,
+    "0x69e58778c986a036cdf7ee93a18e173bfd47b10b": 1796629353.655859,
+    "0x49c08c6bb912f512a467a2973fb93cb2c91436de": 1796626628.0607903,
+    "0xf0394d1e25be152c9746791f5da3b287743f0e52": 1796624190.3960495,
+    "0xbb5629257e6a28fe3dbd8f9eb032129fe238d7b6": 1796625389.53059,
+    "0x5ebd8efb0ff0387702365ec0baccda20621f54eb": 1796625991.2506917,
+    "0x547a2a9c5af6e4372ead794e80eaf3f42dbbaaac": 1796629372.626894,
+    "0x21436b58f67724025a53c396f796dcd50c6d4f44": 1796624789.0858274,
     "0x1de6dc5e51967671bbc85244a5ce29aef141b7d9": 1796627230.6335685,
-    "0x7bdca528a1bc0993135497046ec6694c62634107": 1796627831.664774,
+    "0xe9c952cd198ff412113a465d34ff2c233f6f4ca1": 1796624188.7056632,
+    "0xc6333959d096f151dee397ac56c9259a1127b870": 1796625391.7616143,
+    "0x0d442948a8748f0296af853c85ec054d875c010f": 1796625992.8506641,
+    "0xadaab8e4c0048d230dd67c9db920f23c7bf8eb43": 1796630809.304298,
+    "0x7f4f3b9770648262fe5133b9cb8a2155173be0d4": 1796629398.686474,
+    "0xa0d3c65d7de62931c1a0cf62fb9bbdac7af29215": 1796629402.2984068,
+    "0x34d7c3c5feb0a1aa7831d954f0272a702b3e7f18": 1796629405.6668,
+    "0x21beed64a18aebcfa1ef256aaa8b06ed5499a7e6": 1796629409.9668071,
+    "0x6668aa70a1f1a9e6e096ae73efe21fe876855799": 1796629518.2883132,
+    "0x5bc7c1f1afc2d1c51a0bdfc241cb525bc4b02fc9": 1796629520.9573,
+    "0x46e64ff6c5becd6af8bfcb9d79e2d64d13efb47f": 1796629524.0778391,
+    "0x4888cd903c91da581c82147ff3c80addbc7c2ec8": 1796629529.680993,
+    "0x66f46517d0c2cfa489bcbf776d127d59c79fa499": 1796629532.798879,
+    "0x0b2b4f680f75a9893a0b0796fe43073b5a1ea377": 1796629537.632642,
+    "0x74f811f35134d73221e5491135e4c8f963316953": 1796629541.930795,
+    "0x800c19e154a472edf6140973336b728223cdaba4": 1796627228.41054,
     "0x04449e5e8b410461f2404e18a575a76d383a477d": 1796627833.3995793,
+    "0xbdf7119c6fa191ea0576792910c8db8ca3f0e801": 1796629560.1985111,
+    "0xb56c064e833f3b24a85a3e7322b6096d19510a41": 1796624790.661802,
+    "0x7bdca528a1bc0993135497046ec6694c62634107": 1796627831.664774,
     "0xe107e5d99910f544f88ef961e3ca6d88f06f29dd": 1796628433.6605873,
-    "0x5e044ff27b434df2f8c5cabd898321b255525b29": 1796630205.2214413,
-    "0xadaab8e4c0048d230dd67c9db920f23c7bf8eb43": 1796630809.304298
+    "0x5e044ff27b434df2f8c5cabd898321b255525b29": 1796630205.2214413
   },
   "alerted_dev_deploys": {},
   "saved_at": 1796630811
