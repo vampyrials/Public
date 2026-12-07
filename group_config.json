@@ -93,5 +93,7 @@
       "id": "5258226313285607065",
       "fallback": "❌"
     }
-  }
+  },
+  "muted_traders": [],
+  "last_digest_pin_msg_id": 525
 }
