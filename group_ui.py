@@ -76,6 +76,7 @@ class GroupUIConfig:
         self.fomo_ref: str = ""
         self.custom_emojis: dict[str, dict[str, str]] = dict(DARK_RED_PRESET_EMOJIS)
         self.muted_traders: set[str] = set()
+        self.last_digest_pin_msg_id: int = 0
         self.load()
 
     def load(self) -> None:
@@ -100,6 +101,7 @@ class GroupUIConfig:
                     for h in (raw.get("muted_traders") or [])
                     if str(h).strip()
                 }
+                self.last_digest_pin_msg_id = int(raw.get("last_digest_pin_msg_id") or 0)
         except Exception as exc:
             logger.warning("Не удалось прочитать %s: %s", self.path, exc)
 
@@ -113,6 +115,7 @@ class GroupUIConfig:
                 "fomo_ref": self.fomo_ref,
                 "custom_emojis": self.custom_emojis,
                 "muted_traders": sorted(self.muted_traders),
+                "last_digest_pin_msg_id": self.last_digest_pin_msg_id,
             }
             tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
             tmp.replace(self.path)

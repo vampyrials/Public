@@ -66,6 +66,7 @@ class Config:
     trader_stats_file: Path
     group_config_file: Path
     fomo_state_file: Path
+    alpha_wallets_file: Path
     fomo_api_key: str
     enable_fomo_radar: bool
     min_fomo_buy_usd: float
@@ -107,6 +108,11 @@ class Config:
         if not fomo_state_path.is_absolute():
             fomo_state_path = base_dir / fomo_state_path
 
+        alpha_raw = os.getenv("ALPHA_WALLETS_FILE", "alpha_wallets.json").strip()
+        alpha_path = Path(alpha_raw)
+        if not alpha_path.is_absolute():
+            alpha_path = base_dir / alpha_path
+
         return cls(
             telegram_bot_token=os.getenv("TELEGRAM_BOT_TOKEN", "").strip(),
             telegram_chat_id=os.getenv("TELEGRAM_CHAT_ID", "").strip(),
@@ -138,9 +144,10 @@ class Config:
             trader_stats_file=stats_path,
             group_config_file=group_path,
             fomo_state_file=fomo_state_path,
+            alpha_wallets_file=alpha_path,
             fomo_api_key=os.getenv("FOMO_API_KEY", "").strip(),
             enable_fomo_radar=_get_bool("ENABLE_FOMO_RADAR", True),
-            min_fomo_buy_usd=_get_float("MIN_FOMO_BUY_USD", 250.0),
+            min_fomo_buy_usd=_get_float("MIN_FOMO_BUY_USD", 500.0),
         )
 
     def validate(self) -> None:

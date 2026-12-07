@@ -273,6 +273,7 @@ class ElysiumFomoRadar:
         self.alerted_milestones: dict[str, set[int]] = {}
         # Персистентные метки времени (wall-clock unix seconds), чтобы не спамить после 5.5ч ротации
         self.token_updated_at: dict[str, float] = {}
+        self.token_first_buy_ts: dict[str, float] = {}
         self.mature_tokens: set[str] = set()
         self.ai_sent_at: dict[str, float] = {}
         self.onchain_sent_at: dict[str, float] = {}
@@ -298,6 +299,7 @@ class ElysiumFomoRadar:
                 self.token_buyers.pop(ca, None)
                 self.alerted_milestones.pop(ca, None)
                 self.token_updated_at.pop(ca, None)
+                self.token_first_buy_ts.pop(ca, None)
                 self.mature_tokens.discard(ca)
         for ca in [k for k, ts in self.ai_sent_at.items() if now_ts - ts > 24 * 3600.0]:
             self.ai_sent_at.pop(ca, None)
@@ -333,6 +335,10 @@ class ElysiumFomoRadar:
                 self.token_updated_at = {
                     str(k).lower(): float(v)
                     for k, v in (raw.get("token_updated_at") or {}).items()
+                }
+                self.token_first_buy_ts = {
+                    str(k).lower(): float(v)
+                    for k, v in (raw.get("token_first_buy_ts") or {}).items()
                 }
                 self.mature_tokens = {str(x).lower() for x in (raw.get("mature_tokens") or [])}
                 self.ai_sent_at = {
@@ -413,6 +419,7 @@ class ElysiumFomoRadar:
                 "token_buyers": self.token_buyers,
                 "alerted_milestones": {k: sorted(v) for k, v in self.alerted_milestones.items()},
                 "token_updated_at": self.token_updated_at,
+                "token_first_buy_ts": self.token_first_buy_ts,
                 "mature_tokens": sorted(self.mature_tokens),
                 "ai_sent_at": self.ai_sent_at,
                 "onchain_sent_at": self.onchain_sent_at,
@@ -545,9 +552,21 @@ class ElysiumFomoRadar:
         self._decimals_cache[token_addr] = dec
         return dec
 
-    async def poll_new_buys(self, client: httpx.AsyncClient) -> list[dict[str, Any]]:
-        """Возвращает список подтверждённых новых покупок FOMO-трейдеров на Elysium."""
-        topics_to = self.directory.padded_evm_topics()
+    async def poll_new_buys(
+        self,
+        client: httpx.AsyncClient,
+        extra_wallets: set[str] | None = None,
+    ) -> list[dict[str, Any]]:
+        """Возвращает список подтверждённых новых покупок FOMO-трейдеров и SHADOW SMART на Elysium."""
+        topics_to = list(self.directory.padded_evm_topics())
+        extra_lower = {w.lower() for w in (extra_wallets or set()) if w.startswith("0x") and len(w) == 42}
+        if extra_lower:
+            existing = set(topics_to)
+            for w in extra_lower:
+                padded = "0x" + ("0" * 24) + w[2:]
+                if padded not in existing:
+                    topics_to.append(padded)
+                    existing.add(padded)
         if not topics_to:
             return []
 
@@ -629,8 +648,13 @@ class ElysiumFomoRadar:
             if self.is_token_muted(token_addr):
                 continue
             trader = self.directory.lookup_wallet(kol_addr)
+            is_shadow = False
             if not trader:
-                continue
+                if kol_addr in extra_lower:
+                    is_shadow = True
+                    trader = {"handle": f"shadow_{kol_addr[2:8]}", "followers": 0}
+                else:
+                    continue
             handle = str(trader["handle"])
             dedupe_key = (handle.lower(), token_addr)
             is_repeat_buy = False
@@ -687,6 +711,7 @@ class ElysiumFomoRadar:
                     "trader": trader,
                     "wallet": kol_addr,
                     "is_repeat_buy": is_repeat_buy,
+                    "is_shadow": is_shadow,
                 }
             )
 

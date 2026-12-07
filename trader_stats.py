@@ -377,17 +377,25 @@ class TraderStatsEngine:
         return "normal"
 
     def format_badge(self, handle: str) -> str:
-        """Возвращает короткую плашку реального винрейта для алерта, напр.: 'WR 38% (3/8) • 2.5x'."""
+        """Возвращает честную короткую плашку среднего пика (строго от 8+ сделок, без двойных скобок и WR 100%)."""
         rec = self.get_stats(handle)
         if not rec:
             return ""
         n = int(rec.get("total_calls") or 0)
-        if n < 3:
+        if n < 8:
             return ""
-        w2 = int(rec.get("wins_2x") or 0)
-        wr = round(w2 / n * 100)
         avg_m = float(rec.get("sum_peak_mult") or 0.0) / n
-        return f"WR {wr}% ({w2}/{n}) • avg {avg_m:.1f}x"
+        return f"avg ×{avg_m:.1f}"
+
+    def get_avg_buy_usd(self, handle: str) -> tuple[float, int]:
+        """Возвращает (средний чек USD, число сделок) для детектора повышенной убеждённости (Conviction Size)."""
+        rec = self.get_stats(handle)
+        if not rec:
+            return 0.0, 0
+        n = int(rec.get("total_calls") or 0)
+        if n <= 0:
+            return 0.0, 0
+        return float(rec.get("sum_buy_usd") or 0.0) / n, n
 
     def get_leaderboard(self, min_calls: int = 5) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         """Возвращает (топ-10 снайперов, топ-5 авто-мута) для команды /top в Telegram."""
