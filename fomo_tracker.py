@@ -4,6 +4,7 @@ import json
 import logging
 import re
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -114,6 +115,7 @@ class FomoDirectory:
         self.by_handle: dict[str, dict[str, Any]] = {}
         self.by_evm: dict[str, dict[str, Any]] = {}
         self.by_solana: dict[str, dict[str, Any]] = {}
+        self._token_holders_cache: dict[str, tuple[float, dict[str, Any]]] = {}
         self.load()
 
     def load(self) -> None:
@@ -336,6 +338,140 @@ class FomoDirectory:
             logger.info("🔄 Авто-обновление FOMO базы: +%d новых, %d обновлено (всего %d)", added_cnt, updated_cnt, len(self.by_handle))
         return added_cnt, updated_cnt
 
+    async def fetch_token_fomo_holders(
+        self,
+        client: httpx.AsyncClient,
+        token_address: str,
+        api_key: str,
+        limit: int = 10,
+        is_auto: bool = False,
+        radar: ElysiumFomoRadar | None = None,
+    ) -> dict[str, Any] | None:
+        """
+        Подтягивает живых FOMO-холдеров токена (/token/{ca}/holders, 250 кредитов):
+        сумки ($), средняя точка входа, нереализованный PnL и тезисы.
+        Бонус: автоматически добирает новые верифицированные EVM-кошельки в fomo_kols.json (25 кред/кошелёк!).
+        При исчерпании кредитов (402) или дневном авто-лимите тихо возвращает None.
+        """
+        ca = token_address.strip().lower()
+        if not api_key or not ca.startswith("0x"):
+            return None
+
+        cached = self._token_holders_cache.get(ca)
+        if cached and (time.monotonic() - cached[0] < 600.0):
+            return cached[1]
+
+        if radar is not None and not radar.can_spend_fomo_holders(is_auto=is_auto):
+            return None
+
+        try:
+            r = await client.get(
+                f"https://api.fomoapi.io/token/{ca}/holders",
+                params={"limit": max(1, min(20, int(limit)))},
+                headers={"Authorization": f"Bearer {api_key}", "Accept": "application/json"},
+                timeout=10.0,
+            )
+            if r.status_code == 402:
+                if radar is not None:
+                    radar.mark_fomo_credits_exhausted(hours=6.0)
+                logger.info("FOMO API кредиты временно исчерпаны (402) — переходим на бесплатный ончейн-фоллбэк")
+                return None
+            if r.status_code != 200:
+                return None
+            data = r.json()
+            if not isinstance(data, dict):
+                return None
+        except Exception as exc:
+            logger.debug("Ошибка запроса FOMO /token/%s/holders: %s", ca[:10], exc)
+            return None
+
+        if radar is not None:
+            radar.record_fomo_holders_call(is_auto=is_auto)
+
+        raw_holders = data.get("holders") or []
+        parsed_holders: list[dict[str, Any]] = []
+        harvested_new = 0
+        updated_existing = False
+
+        for row in raw_holders:
+            if not isinstance(row, dict):
+                continue
+            handle = str(row.get("handle") or "").strip().lstrip("@")
+            if not handle:
+                continue
+            wallet_obj = row.get("wallet") if isinstance(row.get("wallet"), dict) else {}
+            evm = str(wallet_obj.get("evm") or "").strip().lower()
+            sol = str(wallet_obj.get("solana") or "").strip()
+            verified = bool(wallet_obj.get("verified"))
+            followers = int(row.get("followers") or 0)
+            val_usd = float(row.get("valueUsd") or 0.0)
+            cost_usd = float(row.get("costBasisUsd") or 0.0)
+            pnl_usd = float(row.get("unrealizedPnlUsd") if row.get("unrealizedPnlUsd") is not None else (row.get("pnlUsd") or 0.0))
+            thesis = str(row.get("thesis") or "").strip()
+            is_dev = bool(row.get("isDev"))
+
+            parsed_holders.append(
+                {
+                    "handle": handle,
+                    "value_usd": val_usd,
+                    "cost_usd": cost_usd,
+                    "pnl_usd": pnl_usd,
+                    "followers": followers,
+                    "is_dev": is_dev,
+                    "thesis": thesis,
+                    "evm": evm,
+                }
+            )
+
+            # Автодобор верифицированного EVM-кошелька в нашу локальную базу радара (бесплатный бонус!)
+            if evm.startswith("0x") and len(evm) == 42 and (verified or val_usd >= 200.0):
+                existing = self.by_handle.get(handle.lower()) or self.by_evm.get(evm)
+                if existing is None:
+                    new_item = {
+                        "handle": handle,
+                        "displayName": str(row.get("displayName") or handle),
+                        "userId": str(row.get("userId") or f"fomo_{handle.lower()}"),
+                        "solana": sol or None,
+                        "evm": evm,
+                        "followers": followers,
+                        "pnl_24h": None,
+                        "pnl_7d": None,
+                        "pnl_30d": None,
+                        "pnl_all": None,
+                        "windows": ["elysium_holders"],
+                    }
+                    self._index_item(new_item)
+                    harvested_new += 1
+                else:
+                    if not existing.get("evm"):
+                        existing["evm"] = evm
+                        self._index_item(existing)
+                        updated_existing = True
+                    if followers > int(existing.get("followers") or 0):
+                        existing["followers"] = followers
+                        updated_existing = True
+
+        if harvested_new > 0 or updated_existing:
+            self.save()
+            if harvested_new > 0:
+                logger.info(
+                    "🧲 Автодобор из FOMO holders (%s): +%d новых EVM-кошельков (всего %d)",
+                    ca[:10],
+                    harvested_new,
+                    len(self.by_handle),
+                )
+
+        result = {
+            "total_holders": int(data.get("totalHolders") or len(parsed_holders)),
+            "holders": parsed_holders,
+            "harvested_new": harvested_new,
+        }
+        self._token_holders_cache[ca] = (time.monotonic(), result)
+        if len(self._token_holders_cache) > 200:
+            for old_k in list(self._token_holders_cache.keys())[:60]:
+                self._token_holders_cache.pop(old_k, None)
+        return result
+
 
 class ElysiumFomoRadar:
     """
@@ -374,6 +510,10 @@ class ElysiumFomoRadar:
         self.alert_is_photo: dict[str, bool] = {}
         self.last_fomo_refresh_ts: float = 0.0
         self.last_digest_snapshot: dict[str, Any] = {}
+        self.fomo_holders_day: str = ""
+        self.fomo_holders_auto_calls: int = 0
+        self.fomo_credits_exhausted_until: float = 0.0
+        self.seen_ws_events: dict[str, float] = {}
         self._recent_dca: dict[tuple[str, str], float] = {}
         self._recent_exits: dict[tuple[str, str], float] = {}
         self._last_block_range: tuple[int, int] | None = None
@@ -409,6 +549,11 @@ class ElysiumFomoRadar:
         for ca in [k for k in list(self.x_milestones_sent.keys()) if k not in self.tracked_alerts]:
             if now_ts - float(self.token_updated_at.get(ca) or 0.0) > 24 * 3600.0:
                 self.x_milestones_sent.pop(ca, None)
+        for ev_id in [k for k, ts in self.seen_ws_events.items() if now_ts - ts > 24 * 3600.0]:
+            self.seen_ws_events.pop(ev_id, None)
+        if len(self.seen_ws_events) > 500:
+            for old_k in list(self.seen_ws_events.keys())[:-500]:
+                self.seen_ws_events.pop(old_k, None)
 
     def load_state(self) -> None:
         if not self.state_path or not self.state_path.exists():
@@ -497,6 +642,12 @@ class ElysiumFomoRadar:
                 self.last_fomo_refresh_ts = float(raw.get("last_fomo_refresh_ts") or 0.0)
                 if isinstance(raw.get("last_digest_snapshot"), dict):
                     self.last_digest_snapshot = dict(raw["last_digest_snapshot"])
+                self.fomo_holders_day = str(raw.get("fomo_holders_day") or "")
+                self.fomo_holders_auto_calls = int(raw.get("fomo_holders_auto_calls") or 0)
+                self.fomo_credits_exhausted_until = float(raw.get("fomo_credits_exhausted_until") or 0.0)
+                loaded_ws = raw.get("seen_ws_events")
+                if isinstance(loaded_ws, dict):
+                    self.seen_ws_events = {str(k): float(v) for k, v in list(loaded_ws.items())[-500:]}
                 self._prune_state()
                 logger.info(
                     "Загружен кэш FOMO-радара: %d активных токенов, %d трекинг-алертов, %d в муте, last_block=%s",
@@ -545,12 +696,52 @@ class ElysiumFomoRadar:
                 "alert_is_photo": dict(list(self.alert_is_photo.items())[-60:]),
                 "last_fomo_refresh_ts": self.last_fomo_refresh_ts,
                 "last_digest_snapshot": self.last_digest_snapshot,
+                "fomo_holders_day": self.fomo_holders_day,
+                "fomo_holders_auto_calls": self.fomo_holders_auto_calls,
+                "fomo_credits_exhausted_until": self.fomo_credits_exhausted_until,
+                "seen_ws_events": dict(list(self.seen_ws_events.items())[-500:]),
                 "saved_at": int(time.time()),
             }
             tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
             tmp.replace(self.state_path)
         except Exception as exc:
             logger.debug("Ошибка сохранения %s: %s", self.state_path, exc)
+
+    def can_spend_fomo_holders(self, is_auto: bool = False, max_daily_auto: int = 20) -> bool:
+        """Дневной предохранитель FOMO-кредитов: max 20 авто-вызовов/сутки + пауза при 402."""
+        now_ts = time.time()
+        if self.fomo_credits_exhausted_until > now_ts:
+            return False
+        if not is_auto:
+            return True
+        today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        if self.fomo_holders_day != today:
+            self.fomo_holders_day = today
+            self.fomo_holders_auto_calls = 0
+        return self.fomo_holders_auto_calls < max_daily_auto
+
+    def record_fomo_holders_call(self, is_auto: bool = False) -> None:
+        if not is_auto:
+            return
+        today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        if self.fomo_holders_day != today:
+            self.fomo_holders_day = today
+            self.fomo_holders_auto_calls = 0
+        self.fomo_holders_auto_calls += 1
+        self.save_state()
+
+    def mark_fomo_credits_exhausted(self, hours: float = 6.0) -> None:
+        self.fomo_credits_exhausted_until = time.time() + hours * 3600.0
+        self.save_state()
+
+    def mark_ws_event_seen(self, event_id: str) -> bool:
+        """Возвращает True, если WS-событие новое (и запоминает его); False — если дубль."""
+        if not event_id:
+            return False
+        if event_id in self.seen_ws_events:
+            return False
+        self.seen_ws_events[event_id] = time.time()
+        return True
 
     def cache_alert_html(
         self,

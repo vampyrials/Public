@@ -30,12 +30,14 @@ from elysium_explorer import fetch_elysium_deep_snapshot
 from fomo_tracker import (
     ElysiumFomoRadar,
     FomoDirectory,
+    IGNORED_ELYSIUM_TOKENS,
     MUTED_SOLO_TRADERS,
     VIP_FOMO_TRADERS,
     check_elysium_v4_lp_trap,
     explorer_address_url,
     explorer_tx_url,
 )
+from fomo_ws import run_fomo_ws_loop
 from group_ui import DEFAULT_EMOJI_FALLBACKS, GroupUIConfig
 from trader_stats import TraderStatsEngine
 
@@ -79,6 +81,19 @@ BTN_ICON_FLOW = "5258152182150077732"
 BTN_ICON_BACK = "5258236805890710909"
 BTN_ICON_MUTE = "5258267368877989660"
 BTN_ICON_OK = "5260726538302660868"
+
+# Фирменный премиум-пак HEX // 00 (hex00_ui_by_testingtest_3212bot): полоска Buy/Sell и бейджи [S]/[A]/[B]
+BAR_G_L = "5239977946432710901"
+BAR_G_M = "5237990832568578422"
+BAR_G_R = "5238125862045396953"
+BAR_R_L = "5240108264330407048"
+BAR_R_M = "5240406609938655442"
+BAR_R_R = "5240128665425064630"
+TIER_EMOJI_MAP: dict[str, tuple[str, str]] = {
+    "S": ("5237896510791789835", "🥇"),
+    "A": ("5240147528921425814", "🟢"),
+    "B": ("5238118620730534863", "⚪"),
+}
 
 
 def _cache_alert_html(
@@ -1612,9 +1627,43 @@ def compute_signal_score(
     return tier, score
 
 
-def _mono_buys_bar(buys_pct: int) -> str:
-    filled = max(0, min(5, int(round(buys_pct / 20.0))))
-    return ("▰" * filled) + ("▱" * (5 - filled))
+def render_buys_emoji_bar(buys_pct: int, width: int = 6) -> str:
+    """Бесшовная изумрудно-алая премиум-эмодзи полоска Buy/Sell из фирменного пака HEX // 00."""
+    pct = max(0, min(100, int(buys_pct)))
+    g = int(round(pct / 100.0 * width))
+    if 0 < pct < 100:
+        g = max(1, min(width - 1, g))
+    parts: list[str] = []
+    for i in range(width):
+        is_green = i < g
+        if i == 0:
+            cid = BAR_G_L if is_green else BAR_R_L
+        elif i == width - 1:
+            cid = BAR_G_R if is_green else BAR_R_R
+        else:
+            cid = BAR_G_M if is_green else BAR_R_M
+        fb = "🟩" if is_green else "🟥"
+        parts.append(f'<tg-emoji emoji-id="{cid}">{fb}</tg-emoji>')
+    return "".join(parts)
+
+
+def _tier_badge_html(tier: str) -> str:
+    """Возвращает фирменный премиум-эмодзи бейдж [S] / [A] / [B]."""
+    t = tier.upper()
+    entry = TIER_EMOJI_MAP.get(t)
+    if entry:
+        cid, fb = entry
+        return f'<tg-emoji emoji-id="{cid}">{fb}</tg-emoji>'
+    return f"<code>[{html.escape(t)}]</code>"
+
+
+def _extract_tier_from_html(html_text: str) -> str:
+    """Определяет тир S/A/B из кэшированной HTML-карточки (по премиум-эмодзи ID или legacy [S])."""
+    for t_key, (cid, _) in TIER_EMOJI_MAP.items():
+        if cid in html_text:
+            return t_key
+    m = re.search(r"\[(S|A|B)\]", html_text)
+    return m.group(1) if m else "A"
 
 
 def build_metrics_blockquote(
@@ -1630,7 +1679,7 @@ def build_metrics_blockquote(
     sells: int = 0,
     buys_pct: int | None = None,
 ) -> str:
-    """Строгий Pro-терминал <blockquote> (≤38 символов в строке, моноширинные цифры + моно-шкала BUYS)."""
+    """Строгий Pro-терминал <blockquote> (моноширинные цифры + премиум-полоска Buy/Sell, без лишнего слова SEC)."""
     delta_html = ""
     mc_f = float(cur_mcap or 0.0)
     if entry_mcap > 0 and mc_f > 0:
@@ -1639,14 +1688,14 @@ def build_metrics_blockquote(
             delta_html = f" (<b>×{ratio:.1f}</b>)"
         elif ratio <= 0.95:
             delta_html = f" (<b>{(ratio - 1.0) * 100:+.0f}%</b>)"
-    sec_part = f" · <b>SEC</b> <code>{html.escape(sec_text)}</code>" if sec_text else ""
+    sec_part = f" · <code>{html.escape(sec_text)}</code>" if sec_text else ""
     rows = [
         f"<b>MC</b> <code>{format_usd(cur_mcap)}</code>{delta_html} · <b>LIQ</b> <code>{format_usd(liq_usd)}</code>",
         f"<b>1H</b> <code>{format_usd(vol_h1)}</code> · <b>5m/1h</b> <code>{format_pct(pc_m5)} / {format_pct(pc_h1)}</code>",
     ]
     if buys_pct is not None and (buys + sells) > 0:
         rows.append(
-            f"<b>BUYS</b> <code>{_mono_buys_bar(buys_pct)} {buys_pct}% · {buys}/{sells}</code>"
+            f"{render_buys_emoji_bar(buys_pct)} <code>{buys_pct}% · {buys}/{sells}</code>"
         )
     rows.append(f"<b>AGE</b> <code>{format_age(age_min)}</code>{sec_part}")
     return "<blockquote>" + "\n".join(rows) + "</blockquote>"
@@ -1707,8 +1756,12 @@ def build_flow_blockquote(ca: str, rec: dict[str, Any] | None) -> str:
     return "<blockquote>" + "\n".join(lines) + "</blockquote>"
 
 
-def build_holders_blockquote(snap: dict[str, Any], token_address: str) -> str:
-    """Вкладка [Холдеры] прямо внутри <blockquote> исходного алерта (без новых сообщений)."""
+def build_holders_blockquote(
+    snap: dict[str, Any],
+    token_address: str,
+    fomo_holders_data: dict[str, Any] | None = None,
+) -> str:
+    """Вкладка [Холдеры] прямо внутри <blockquote>: ончейн-снимок + живые FOMO-сумки и PnL."""
     lines = ["<b>ХОЛДЕРЫ · ОНЧЕЙН</b>"]
     if snap.get("has_v4_lp_trap"):
         lines.append("⚠️ <b>РИСК вывода LP</b>")
@@ -1745,13 +1798,34 @@ def build_holders_blockquote(snap: dict[str, Any], token_address: str) -> str:
         )
         lines.append(f"<b>Контракты</b> {c_str}")
 
-    fomo_h = (snap.get("fomo_holders") or [])[:5]
-    if fomo_h:
-        f_str = " · ".join(
-            f'<a href="{html.escape(_fomo_profile_url(h), quote=True)}">@{html.escape(h)}</a> <code>{p:.1f}%</code>'
-            for h, p in fomo_h
-        )
-        lines.append(f"<b>FOMO</b> {f_str}")
+    fh_rows = (fomo_holders_data or {}).get("holders") or []
+    if fh_rows:
+        tot_fh = int((fomo_holders_data or {}).get("total_holders") or len(fh_rows))
+        lines.append(f"<b>FOMO сумки</b> <code>{tot_fh} чел.</code>")
+        thesis_note = ""
+        for h_row in fh_rows[:3]:
+            h_name = str(h_row.get("handle") or "")
+            val_u = float(h_row.get("value_usd") or 0.0)
+            pnl_u = float(h_row.get("pnl_usd") or 0.0)
+            pnl_s = f"+{format_usd(pnl_u)}" if pnl_u >= 0 else f"-{format_usd(abs(pnl_u))}"
+            h_url = html.escape(_fomo_profile_url(h_name), quote=True)
+            dev_tag = " <i>(dev)</i>" if h_row.get("is_dev") else ""
+            lines.append(
+                f'• <a href="{h_url}">@{html.escape(h_name)}</a>{dev_tag} <code>{format_usd(val_u)}</code> (<code>{pnl_s}</code>)'
+            )
+            if not thesis_note and h_row.get("thesis"):
+                t_raw = str(h_row["thesis"]).strip().replace("\n", " ")
+                thesis_note = t_raw[:85] + ("…" if len(t_raw) > 85 else "")
+        if thesis_note:
+            lines.append(f"💬 <i>«{html.escape(thesis_note)}»</i>")
+    else:
+        fomo_h = (snap.get("fomo_holders") or [])[:5]
+        if fomo_h:
+            f_str = " · ".join(
+                f'<a href="{html.escape(_fomo_profile_url(h), quote=True)}">@{html.escape(h)}</a> <code>{p:.1f}%</code>'
+                for h, p in fomo_h
+            )
+            lines.append(f"<b>FOMO</b> {f_str}")
 
     return "<blockquote>" + "\n".join(lines) + "</blockquote>"
 
@@ -2206,20 +2280,32 @@ async def handle_callback_query(
             return
         cached_snap = _SNAP_CACHE.get(ca)
         snap: dict[str, Any] | None = None
+        fomo_h_task = (
+            _FOMO_DIR.fetch_token_fomo_holders(
+                client, ca, cfg.fomo_api_key, limit=10, is_auto=False, radar=_FOMO_RADAR
+            )
+            if (_FOMO_DIR is not None and cfg.fomo_api_key)
+            else asyncio.sleep(0, result=None)
+        )
         if cached_snap and (time.monotonic() - cached_snap[0] < 180.0):
             snap = cached_snap[1]
+            fomo_h_data = await fomo_h_task
         else:
             await answer_callback_query(client, cfg, cb_id, "Загружаю холдеров…")
-            tdata = await request_json_safe(
-                client, "GET", DEX_TOKENS_URL.format(address=ca), timeout=8.0, max_retries=1
-            )
-            pairs = (tdata or {}).get("pairs") if isinstance(tdata, dict) else None
-            p_addrs = {
-                str(p.get("pairAddress") or "").lower()
-                for p in (pairs or [])
-                if isinstance(p, dict) and p.get("pairAddress")
-            }
-            snap = await fetch_elysium_deep_snapshot(client, ca, p_addrs, _FOMO_DIR)
+
+            async def _fetch_oc() -> dict[str, Any] | None:
+                tdata = await request_json_safe(
+                    client, "GET", DEX_TOKENS_URL.format(address=ca), timeout=8.0, max_retries=1
+                )
+                pairs = (tdata or {}).get("pairs") if isinstance(tdata, dict) else None
+                p_addrs = {
+                    str(p.get("pairAddress") or "").lower()
+                    for p in (pairs or [])
+                    if isinstance(p, dict) and p.get("pairAddress")
+                }
+                return await fetch_elysium_deep_snapshot(client, ca, p_addrs, _FOMO_DIR)
+
+            snap, fomo_h_data = await asyncio.gather(_fetch_oc(), fomo_h_task)
             if snap and snap.get("ok"):
                 _SNAP_CACHE[ca] = (time.monotonic(), snap)
 
@@ -2229,7 +2315,7 @@ async def handle_callback_query(
 
         dev_p = float(snap.get("creator_pct") or 0.0)
         t10_p = float(snap.get("people_top10_pct") or 0.0)
-        f_cnt = len(snap.get("fomo_holders") or [])
+        f_cnt = int((fomo_h_data or {}).get("total_holders") or len(snap.get("fomo_holders") or []))
         if cached_snap:
             await answer_callback_query(
                 client, cfg, cb_id, f"Дев {dev_p:.1f}% · Топ-10 {t10_p:.1f}% · FOMO: {f_cnt}"
@@ -2237,7 +2323,7 @@ async def handle_callback_query(
 
         cached_html = _get_cached_alert_html(chat_id, msg_id)
         if cached_html and "<blockquote>" in cached_html and msg_id:
-            hld_bq = build_holders_blockquote(snap, ca)
+            hld_bq = build_holders_blockquote(snap, ca, fomo_holders_data=fomo_h_data)
             updated_html = _replace_metrics_blockquote(cached_html, hld_bq)
             cur_mk = msg.get("reply_markup") or _get_cached_alert_markup(chat_id, msg_id)
             new_mk = _patch_keyboard_action_row(cur_mk, ca, tab="holders")
@@ -2356,8 +2442,7 @@ async def handle_callback_query(
             updated_html = _replace_metrics_blockquote(cached_html, fresh_bq)
             fresh_png: bytes | None = None
             if msg_is_photo:
-                m_tier = re.search(r"\[(S|A|B)\]", cached_html)
-                tier_lbl = m_tier.group(1) if m_tier else "A"
+                tier_lbl = _extract_tier_from_html(cached_html)
                 fresh_png = await _render_live_chart_for_pair(
                     client,
                     best_pair,
@@ -2751,7 +2836,7 @@ async def process_fomo_radar_buys(
                 has_socials=bool(links),
             )
             s_head = [
-                f"{_ui_emoji('vip')} <b>SHADOW SMART · ${symbol}</b>  <code>[{sig_tier}]</code>",
+                f"{_ui_emoji('vip')} <b>SHADOW SMART · ${symbol}</b> {_tier_badge_html(sig_tier)}",
                 f'{_ui_emoji("user")} <a href="{w_url}"><b>Shadow {html.escape(short_w)}</b></a> · <b>{format_usd(buy_usd)}</b> <i>(ранний в {html.escape(wins_str)})</i>',
             ]
             if has_lp_risk:
@@ -2955,14 +3040,14 @@ async def process_fomo_radar_buys(
             else:
                 speed_lbl = f"{elapsed_s / 3600.0:.1f}ч"
             combo_title = "FAST COMBO" if elapsed_s <= 300.0 else "COMBO"
-            header = f"{_ui_emoji('combo')} <b>{combo_title} · ${symbol}</b>  <code>[{sig_tier}]</code>  <i>{_ru_whales(combo_count)} · {speed_lbl}</i>"
+            header = f"{_ui_emoji('combo')} <b>{combo_title} · ${symbol}</b> {_tier_badge_html(sig_tier)}  <i>{_ru_whales(combo_count)} · {speed_lbl}</i>"
             topic_slot = "combo"
         elif is_vip or is_conviction:
             conv_hdr = f"  <i>Сайз ×{size_mult:.1f}</i>" if is_conviction else ""
-            header = f"{_ui_emoji('vip')} <b>VIP SMART · ${symbol}</b>  <code>[{sig_tier}]</code>{conv_hdr}"
+            header = f"{_ui_emoji('vip')} <b>VIP SMART · ${symbol}</b> {_tier_badge_html(sig_tier)}{conv_hdr}"
             topic_slot = "vip"
         else:
-            header = f"{_ui_emoji('whale')} <b>SMART BUY · ${symbol}</b>  <code>[{sig_tier}]</code>"
+            header = f"{_ui_emoji('whale')} <b>SMART BUY · ${symbol}</b> {_tier_badge_html(sig_tier)}"
             topic_slot = "feed"
 
         fomo_prof_url = html.escape(_fomo_profile_url(handle), quote=True)
@@ -3133,6 +3218,7 @@ async def process_fomo_radar_buys(
                     _bpct: int | None = buys_pct,
                     _do_ai: bool = want_ai,
                     _do_oc: bool = want_onchain,
+                    _do_fh: bool = bool(combo_count >= 2 and cfg.fomo_api_key and _FOMO_DIR is not None),
                     _p_addrs: set[str] = pair_addrs,
                 ) -> None:
                     try:
@@ -3142,7 +3228,14 @@ async def process_fomo_radar_buys(
                             if _do_oc
                             else asyncio.sleep(0, result=None)
                         )
-                        (tw_line, tw_ai), snap = await asyncio.gather(tw_task, oc_task)
+                        fh_task = (
+                            _FOMO_DIR.fetch_token_fomo_holders(
+                                client, _addr, cfg.fomo_api_key, limit=10, is_auto=True, radar=_FOMO_RADAR
+                            )
+                            if (_do_fh and _FOMO_DIR is not None)
+                            else asyncio.sleep(0, result=None)
+                        )
+                        (tw_line, tw_ai), snap, _fh_res = await asyncio.gather(tw_task, oc_task, fh_task)
                         sec_compact = ""
                         if isinstance(snap, dict) and snap.get("ok"):
                             _SNAP_CACHE[_addr.lower()] = (time.monotonic(), snap)
@@ -3386,8 +3479,7 @@ async def process_fomo_radar_milestones(
                         (_get_cached_alert_html(tc, tm) or "" for tc, tm, _ in rec["targets"]),
                         "",
                     )
-                    m_tier = re.search(r"\[(S|A|B)\]", sample_h)
-                    tier_lbl = m_tier.group(1) if m_tier else "A"
+                    tier_lbl = _extract_tier_from_html(sample_h)
                     fresh_png = await _render_live_chart_for_pair(
                         client,
                         best_pair,
@@ -3555,6 +3647,309 @@ async def process_alpha_hunter(
 
     for ca, sym, pk, pm in to_analyze[:2]:
         asyncio.create_task(_ALPHA_HUNTER.analyze_winner_token(client, ca, sym, pk, pm, _FOMO_DIR))
+
+
+async def handle_fomo_ws_event(
+    client: httpx.AsyncClient,
+    cfg: Config,
+    fomo_radar: ElysiumFomoRadar,
+    stats: BotRuntimeStats,
+    ev: dict[str, Any],
+) -> None:
+    """
+    Обрабатывает живые 0-кредитные события Elysium (99901) из FOMO WS /ws/alerts:
+    1) THESIS: умный роутинг (тихий реплай под существующий алерт ИЛИ карточка в VIP SMART для VIP/603).
+    2) BUY от нового кита вне базы 603 ($1,000+): карточка в LIVE FEED + тихий автодобор EVM-кошелька в fomo_kols.json.
+    """
+    try:
+        if stats.paused or not cfg.enable_fomo_radar or "elysium" not in cfg.chains:
+            return
+        event_id = str(ev.get("event_id") or "")
+        if not fomo_radar.mark_ws_event_seen(event_id):
+            return
+
+        alert_type = str(ev.get("alert_type") or "")
+        handle = str(ev.get("trader") or "").strip().lstrip("@")
+        ca = str(ev.get("token_address") or "").strip().lower()
+        sym_hint = str(ev.get("token") or "TOKEN").strip().lstrip("$")
+        usd_val = float(ev.get("usd_value") or 0.0)
+        thesis_text = str(ev.get("thesis_text") or "").strip()
+
+        if not handle or not ca or ca in IGNORED_ELYSIUM_TOKENS or fomo_radar.is_token_muted(ca):
+            return
+
+        h_low = handle.lower()
+        known_trader = _FOMO_DIR.by_handle.get(h_low) if _FOMO_DIR is not None else None
+        is_vip = h_low in VIP_FOMO_TRADERS
+        is_muted_solo = h_low in MUTED_SOLO_TRADERS or bool(
+            _GROUP_UI is not None and _GROUP_UI.is_trader_muted(handle)
+        )
+        if _TRADER_STATS is not None:
+            t_tier = _TRADER_STATS.get_tier(handle, VIP_FOMO_TRADERS, MUTED_SOLO_TRADERS)
+            if t_tier == "vip":
+                is_vip = True
+            elif t_tier == "muted":
+                is_muted_solo = True
+
+        # ── ВЕТКА 1: ЖИВОЙ FOMO THESIS ──────────────────────────────────────────
+        if alert_type == "thesis":
+            if not thesis_text:
+                return
+            rec = fomo_radar.tracked_alerts.get(ca)
+            prof_url = html.escape(_fomo_profile_url(handle), quote=True)
+            # Если по этой монете уже есть живой алерт в группе — прикрепляем тезис тихим реплаем!
+            if rec is not None and rec.get("targets"):
+                sym_lbl = html.escape(str(rec.get("symbol") or sym_hint))
+                reply_txt = (
+                    f"{_ui_emoji('news')} <b>THESIS · ${sym_lbl}</b>  "
+                    f'<a href="{prof_url}"><b>@{html.escape(handle)}</b></a>\n'
+                    f"<blockquote><i>«{html.escape(thesis_text)}»</i></blockquote>"
+                )
+                for t_chat, t_reply_id, t_thread_id in rec["targets"]:
+                    await send_telegram_message(
+                        client,
+                        cfg,
+                        reply_txt,
+                        chat_id=t_chat,
+                        reply_to_message_id=t_reply_id,
+                        message_thread_id=t_thread_id,
+                        disable_notification=True,
+                    )
+                fomo_radar.save_state()
+                logger.info("💬 FOMO THESIS реплай: @%s -> $%s", handle, sym_hint)
+                return
+
+            # Новая монета: пропускаем только VIP / наших 603+ / 5K+ фолловеров (или крупный чек >= $1K)
+            followers_n = int((known_trader or {}).get("followers") or 0)
+            qualifies_new = bool(
+                is_vip
+                or (known_trader is not None and not is_muted_solo)
+                or followers_n >= 5000
+                or usd_val >= 1000.0
+            )
+            if not qualifies_new:
+                return
+
+            dedupe_key = (f"th:{h_low}", ca)
+            if dedupe_key in fomo_radar._recent_alerts:
+                return
+
+            tdata = await request_json_safe(
+                client, "GET", DEX_TOKENS_URL.format(address=ca), timeout=8.0, max_retries=1
+            )
+            pairs = (tdata or {}).get("pairs") if isinstance(tdata, dict) else None
+            if not isinstance(pairs, list) or not pairs:
+                return
+            best_pair = select_best_pair(pairs, "elysium", ca)
+            if not best_pair:
+                return
+            liq_usd = float((best_pair.get("liquidity") or {}).get("usd") or 0.0)
+            if liq_usd < 3000.0:
+                return
+
+            fomo_radar._recent_alerts[dedupe_key] = time.monotonic()
+            sym_raw = str((best_pair.get("baseToken") or {}).get("symbol") or sym_hint)
+            symbol = html.escape(sym_raw)
+            mcap = best_pair.get("marketCap") or best_pair.get("fdv")
+            mcap_val = float(mcap or 0.0)
+            vol_h1 = (best_pair.get("volume") or {}).get("h1")
+            pc_m5 = (best_pair.get("priceChange") or {}).get("m5")
+            pc_h1 = (best_pair.get("priceChange") or {}).get("h1")
+            created_ms = best_pair.get("pairCreatedAt")
+            age_min = (
+                max(0.0, (time.time() * 1000.0 - float(created_ms)) / 60_000.0)
+                if created_ms
+                else 0.0
+            )
+            has_lp_risk = await check_elysium_v4_lp_trap(client, ca)
+            links = extract_links({}, best_pair)
+            buys, sells, buys_pct = extract_buys_sells(best_pair, age_min)
+            sig_tier, _ = compute_signal_score(
+                combo_count=1,
+                is_vip=True,
+                buy_usd=max(usd_val, 500.0),
+                liq_usd=liq_usd,
+                mcap_val=mcap_val,
+                buys_pct=buys_pct,
+                has_lp_risk=has_lp_risk,
+                has_socials=bool(links),
+            )
+            vip_tag = f" {_ui_emoji('vip')}" if is_vip else ""
+            size_part = f" · <b>{format_usd(usd_val)}</b>" if usd_val >= 50.0 else ""
+            sub_part = f" <i>({format_compact_num(followers_n)} sub)</i>" if followers_n > 0 else ""
+            head_lines = [
+                f"{_ui_emoji('news')} <b>FOMO THESIS · ${symbol}</b> {_tier_badge_html(sig_tier)}",
+                f'{_ui_emoji("user")} <a href="{prof_url}"><b>@{html.escape(handle)}</b></a>{vip_tag}{size_part}{sub_part}',
+                f"💬 <i>«{html.escape(thesis_text)}»</i>",
+            ]
+            if has_lp_risk:
+                head_lines.append(f"{_ui_emoji('alert')} <b>РИСК вывода LP</b>")
+            head_lines.append(
+                "\n"
+                + build_metrics_blockquote(
+                    mcap, liq_usd, vol_h1, pc_m5, pc_h1, age_min, buys=buys, sells=sells, buys_pct=buys_pct
+                )
+            )
+            soc_s = format_socials_inline(links)
+            if soc_s:
+                head_lines.append(soc_s)
+            head_lines.append(f"<code>{html.escape(ca)}</code>")
+
+            dex_url = str(best_pair.get("url") or f"https://dexscreener.com/elysium/{ca}")
+            expl_url = explorer_address_url("elysium", ca)
+            markup = build_pro_keyboard(
+                cfg=cfg,
+                token_address=ca,
+                dex_url=dex_url,
+                tx_url=expl_url,
+                cur_mcap=mcap,
+                entry_mcap=mcap_val,
+                topic_slot="vip",
+                handle=handle,
+            )
+            chart_png = await _render_live_chart_for_pair(
+                client, best_pair, age_min, entry_mcap=mcap_val, tier=sig_tier, buys_pct=buys_pct
+            )
+            targets = await broadcast_alert(
+                client, cfg, "vip", "\n".join(head_lines), markup, photo_bytes=chart_png
+            )
+            if targets:
+                stats.alerts_sent += 1
+                fomo_radar.mark_token_activity(ca, is_mature=(age_min >= 2880.0))
+                if _TRADER_STATS is not None and mcap_val > 0:
+                    _TRADER_STATS.mark_alerted("elysium", ca, sym_raw, mcap_val, alert_liq=liq_usd)
+                w_known = str((known_trader or {}).get("evm") or "")
+                fomo_radar.register_alert_for_exit_tracking(
+                    token_address=ca,
+                    symbol=sym_raw,
+                    entry_mcap=mcap_val,
+                    targets=targets,
+                    buyer_wallet=w_known,
+                    handle=handle,
+                    pool_address=str(best_pair.get("pairAddress") or ""),
+                )
+                if known_trader is None and _FOMO_DIR is not None and cfg.fomo_api_key:
+                    asyncio.create_task(
+                        _FOMO_DIR.fetch_token_fomo_holders(
+                            client, ca, cfg.fomo_api_key, limit=10, is_auto=True, radar=fomo_radar
+                        )
+                    )
+                logger.info("💬 FOMO THESIS карточка в VIP SMART: @%s -> $%s", handle, sym_raw)
+            return
+
+        # ── ВЕТКА 2: КРУПНАЯ ПОКУПКА НОВОГО КИТА ИЗ WS (ВНЕ НАШИХ 603) ──────────
+        if alert_type == "buy":
+            # Если трейдер уже есть в нашей базе 603+ с EVM-кошельком, его поймает наш более быстрый RPC-радар
+            if known_trader is not None and known_trader.get("evm"):
+                return
+            if is_muted_solo or usd_val < 1000.0:
+                return
+            dedupe_key = (h_low, ca)
+            if dedupe_key in fomo_radar._recent_alerts:
+                return
+
+            tdata = await request_json_safe(
+                client, "GET", DEX_TOKENS_URL.format(address=ca), timeout=8.0, max_retries=1
+            )
+            pairs = (tdata or {}).get("pairs") if isinstance(tdata, dict) else None
+            if not isinstance(pairs, list) or not pairs:
+                return
+            best_pair = select_best_pair(pairs, "elysium", ca)
+            if not best_pair:
+                return
+            liq_usd = float((best_pair.get("liquidity") or {}).get("usd") or 0.0)
+            if liq_usd < 5000.0:
+                return
+
+            fomo_radar._recent_alerts[dedupe_key] = time.monotonic()
+            sym_raw = str((best_pair.get("baseToken") or {}).get("symbol") or sym_hint)
+            symbol = html.escape(sym_raw)
+            mcap = best_pair.get("marketCap") or best_pair.get("fdv")
+            mcap_val = float(mcap or 0.0)
+            vol_h1 = (best_pair.get("volume") or {}).get("h1")
+            pc_m5 = (best_pair.get("priceChange") or {}).get("m5")
+            pc_h1 = (best_pair.get("priceChange") or {}).get("h1")
+            created_ms = best_pair.get("pairCreatedAt")
+            age_min = (
+                max(0.0, (time.time() * 1000.0 - float(created_ms)) / 60_000.0)
+                if created_ms
+                else 0.0
+            )
+            has_lp_risk = await check_elysium_v4_lp_trap(client, ca)
+            links = extract_links({}, best_pair)
+            buys, sells, buys_pct = extract_buys_sells(best_pair, age_min)
+            sig_tier, _ = compute_signal_score(
+                combo_count=1,
+                buy_usd=usd_val,
+                liq_usd=liq_usd,
+                mcap_val=mcap_val,
+                buys_pct=buys_pct,
+                has_lp_risk=has_lp_risk,
+                has_socials=bool(links),
+            )
+            prof_url = html.escape(_fomo_profile_url(handle), quote=True)
+            head_lines = [
+                f"{_ui_emoji('whale')} <b>SMART BUY · ${symbol}</b> {_tier_badge_html(sig_tier)}  <i>FOMO WS</i>",
+                f'{_ui_emoji("user")} <a href="{prof_url}"><b>@{html.escape(handle)}</b></a> · <b>{format_usd(usd_val)}</b> <i>(новый кит)</i>',
+            ]
+            if has_lp_risk:
+                head_lines.append(f"{_ui_emoji('alert')} <b>РИСК вывода LP</b>")
+            head_lines.append(
+                "\n"
+                + build_metrics_blockquote(
+                    mcap, liq_usd, vol_h1, pc_m5, pc_h1, age_min, buys=buys, sells=sells, buys_pct=buys_pct
+                )
+            )
+            soc_s = format_socials_inline(links)
+            if soc_s:
+                head_lines.append(soc_s)
+            head_lines.append(f"<code>{html.escape(ca)}</code>")
+
+            dex_url = str(best_pair.get("url") or f"https://dexscreener.com/elysium/{ca}")
+            expl_url = explorer_address_url("elysium", ca)
+            markup = build_pro_keyboard(
+                cfg=cfg,
+                token_address=ca,
+                dex_url=dex_url,
+                tx_url=expl_url,
+                cur_mcap=mcap,
+                entry_mcap=mcap_val,
+                topic_slot="feed",
+                handle=handle,
+            )
+            chart_png = await _render_live_chart_for_pair(
+                client, best_pair, age_min, entry_mcap=mcap_val, tier=sig_tier, buys_pct=buys_pct
+            )
+            targets = await broadcast_alert(
+                client, cfg, "feed", "\n".join(head_lines), markup, photo_bytes=chart_png
+            )
+            if targets:
+                stats.alerts_sent += 1
+                buyers_map = fomo_radar.token_buyers.setdefault(ca, {})
+                buyers_map[handle] = buyers_map.get(handle, 0.0) + usd_val
+                fomo_radar.mark_token_activity(ca, is_mature=(age_min >= 2880.0))
+                if _TRADER_STATS is not None and mcap_val > 0:
+                    _TRADER_STATS.record_entry("elysium", ca, sym_raw, handle, mcap_val, usd_val, entry_liq=liq_usd)
+                    _TRADER_STATS.mark_alerted("elysium", ca, sym_raw, mcap_val, alert_liq=liq_usd)
+                fomo_radar.register_alert_for_exit_tracking(
+                    token_address=ca,
+                    symbol=sym_raw,
+                    entry_mcap=mcap_val,
+                    targets=targets,
+                    buyer_wallet="",
+                    handle=handle,
+                    pool_address=str(best_pair.get("pairAddress") or ""),
+                )
+                # Тихо добираем верифицированный EVM-кошелёк нового кита в fomo_kols.json (под дневным лимитом!)
+                if _FOMO_DIR is not None and cfg.fomo_api_key:
+                    asyncio.create_task(
+                        _FOMO_DIR.fetch_token_fomo_holders(
+                            client, ca, cfg.fomo_api_key, limit=10, is_auto=True, radar=fomo_radar
+                        )
+                    )
+                logger.info("⚡ Новый кит FOMO WS: @%s -> $%s ($%.0f)", handle, sym_raw, usd_val)
+    except Exception as exc:
+        logger.debug("Ошибка обработки события FOMO WS: %s", exc)
 
 
 def format_daily_digest_html(digest: dict[str, Any]) -> str:
@@ -4403,6 +4798,13 @@ async def main() -> None:
         tg_task = asyncio.create_task(
             telegram_commands_loop(client, cfg, store, stats, stop_event)
         )
+        ws_task = asyncio.create_task(
+            run_fomo_ws_loop(
+                cfg.fomo_api_key,
+                stop_event,
+                lambda ev: handle_fomo_ws_event(client, cfg, fomo_radar, stats, ev),
+            )
+        )
 
         try:
             while not stop_event.is_set():
@@ -4437,7 +4839,8 @@ async def main() -> None:
             except Exception:
                 pass
             tg_task.cancel()
-            await asyncio.gather(tg_task, return_exceptions=True)
+            ws_task.cancel()
+            await asyncio.gather(tg_task, ws_task, return_exceptions=True)
             if health_server:
                 health_server.close()
                 await health_server.wait_closed()
