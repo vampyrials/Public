@@ -840,9 +840,9 @@ def build_telegram_payload(
     expl_url = explorer_address_url(chain_id, token_address)
 
     row1 = [
+        {"text": "GMGN", "url": gmgn_url},
         {"text": "FOMO", "url": fomo_token_url},
         {"text": "DexScreener", "url": dex_url},
-        {"text": "GMGN", "url": gmgn_url},
         {"text": "Explorer", "url": expl_url},
     ]
     row2: list[dict[str, str]] = []
@@ -1203,9 +1203,9 @@ async def run_and_reply_launch_check(
         dex_u = str((best_pair or {}).get("url") or f"https://dexscreener.com/{norm_chain}/{token_address}")
         check_markup = {
             "inline_keyboard": [[
+                {"text": "GMGN", "url": cfg.gmgn_url_template.format(chain=norm_chain, address=token_address)},
                 {"text": "FOMO", "url": _fomo_token_url(norm_chain, token_address)},
                 {"text": "DexScreener", "url": dex_u},
-                {"text": "GMGN", "url": cfg.gmgn_url_template.format(chain=norm_chain, address=token_address)},
                 {"text": "Explorer", "url": explorer_address_url(norm_chain, token_address)},
             ]]
         }
@@ -1812,9 +1812,9 @@ async def process_fomo_radar_buys(
             fomo_token_url = _fomo_token_url("elysium", token_address)
             tx_url = explorer_tx_url("elysium", str(ev.get("tx_hash") or ""))
             s_row1 = [
+                {"text": "GMGN", "url": gmgn_url},
                 {"text": "FOMO", "url": fomo_token_url},
                 {"text": "DexScreener", "url": dex_url},
-                {"text": "GMGN", "url": gmgn_url},
                 {"text": "Tx", "url": tx_url},
             ]
             s_row2: list[dict[str, str]] = []
@@ -2010,9 +2010,9 @@ async def process_fomo_radar_buys(
         tx_url = explorer_tx_url("elysium", str(ev.get("tx_hash") or ""))
 
         row1 = [
+            {"text": "GMGN", "url": gmgn_url},
             {"text": "FOMO", "url": fomo_token_url},
             {"text": "DexScreener", "url": dex_url},
-            {"text": "GMGN", "url": gmgn_url},
             {"text": "Tx", "url": tx_url},
         ]
         social_btns: list[dict[str, str]] = []
@@ -2358,12 +2358,13 @@ async def process_alpha_hunter(
             f"{bq_part}\n"
             f"{_ui_emoji('ca')} <code>{html.escape(new_ca)}</code>"
         )
+        gmgn_url_new = cfg.gmgn_url_template.format(chain="elysium", address=new_ca)
         markup = {
             "inline_keyboard": [
                 [
+                    {"text": "GMGN", "url": gmgn_url_new},
                     {"text": "FOMO", "url": fomo_url},
                     {"text": "DexScreener", "url": dex_url},
-                    {"text": "Explorer", "url": expl_url},
                     {"text": "Tx", "url": tx_url},
                 ]
             ]
