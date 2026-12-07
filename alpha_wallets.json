@@ -1,0 +1,1707 @@
+{
+  "winner_devs": {
+    "0xe9869f473791fffce08f8aaf77dd1f68b2fc3f3a": {
+      "symbol": "NUM",
+      "token_address": "0xe9c952cd198ff412113a465d34ff2c233f6f4ca1",
+      "peak_mcap": 508238.0,
+      "peak_mult": 1.04,
+      "factory": "0x38d3ef3a06d18fa3286fb5deafe611be725fcd15",
+      "added_at": 1796624190
+    },
+    "0x7eaece7dd166147831b123b2aaeae6b224d9691a": {
+      "symbol": "POCKET",
+      "token_address": "0xf0394d1e25be152c9746791f5da3b287743f0e52",
+      "peak_mcap": 2894599.0,
+      "peak_mult": 1.08,
+      "factory": "0xcde2fffa95c9543dec0dceddfe8d1182ecee438f",
+      "added_at": 1796624192
+    },
+    "0x631dc183b48edfbb8c3db7c0f1891cf8b7baa077": {
+      "symbol": "PORTED",
+      "token_address": "0x21436b58f67724025a53c396f796dcd50c6d4f44",
+      "peak_mcap": 605046.0,
+      "peak_mult": 1.27,
+      "factory": "0x38d3ef3a06d18fa3286fb5deafe611be725fcd15",
+      "added_at": 1796624790
+    },
+    "0x61c19fb44b21ec02caacd9fbec7488f11a079d36": {
+      "symbol": "LONGCAT",
+      "token_address": "0xbb5629257e6a28fe3dbd8f9eb032129fe238d7b6",
+      "peak_mcap": 1713402.0,
+      "peak_mult": 1.14,
+      "factory": "0x38d3ef3a06d18fa3286fb5deafe611be725fcd15",
+      "added_at": 1796625391
+    },
+    "0x92010ce8d80f10b3111602fb9901ddd3dfa3fd56": {
+      "symbol": "TAIL",
+      "token_address": "0xc6333959d096f151dee397ac56c9259a1127b870",
+      "peak_mcap": 454868.0,
+      "peak_mult": 1.21,
+      "factory": "0x38d3ef3a06d18fa3286fb5deafe611be725fcd15",
+      "added_at": 1796625393
+    },
+    "0x05f13441f87aad4e386f0c9aa08ae8067122fc0a": {
+      "symbol": "YTR",
+      "token_address": "0x5ebd8efb0ff0387702365ec0baccda20621f54eb",
+      "peak_mcap": 1387369.0,
+      "peak_mult": 1.37,
+      "factory": "0x38d3ef3a06d18fa3286fb5deafe611be725fcd15",
+      "added_at": 1796625992
+    },
+    "0xd0961960fdc1a63b1612d50a41beb6f2a2a7e5de": {
+      "symbol": "LEASH",
+      "token_address": "0x0d442948a8748f0296af853c85ec054d875c010f",
+      "peak_mcap": 407921.0,
+      "peak_mult": 1.03,
+      "factory": "0x38d3ef3a06d18fa3286fb5deafe611be725fcd15",
+      "added_at": 1796625994
+    }
+  },
+  "known_factories": [
+    "0x38d3ef3a06d18fa3286fb5deafe611be725fcd15",
+    "0xcde2fffa95c9543dec0dceddfe8d1182ecee438f"
+  ],
+  "early_candidates": {
+    "0x61e161e889e99979bca5cd5f0af0d90adb7ff899": {
+      "wins": [
+        {
+          "symbol": "NUM",
+          "token_address": "0xe9c952cd198ff412113a465d34ff2c233f6f4ca1",
+          "peak_mult": 1.04,
+          "peak_mcap": 508238.0
+        }
+      ],
+      "updated_at": 1796624190
+    },
+    "0xe27aea59f7f2cdc1080e995ccd4ab510ac54430c": {
+      "wins": [
+        {
+          "symbol": "NUM",
+          "token_address": "0xe9c952cd198ff412113a465d34ff2c233f6f4ca1",
+          "peak_mult": 1.04,
+          "peak_mcap": 508238.0
+        }
+      ],
+      "updated_at": 1796624190
+    },
+    "0xa93300cfaa53231d13811d5c2c9964998f3ac16c": {
+      "wins": [
+        {
+          "symbol": "NUM",
+          "token_address": "0xe9c952cd198ff412113a465d34ff2c233f6f4ca1",
+          "peak_mult": 1.04,
+          "peak_mcap": 508238.0
+        }
+      ],
+      "updated_at": 1796624190
+    },
+    "0xe6b58aa44e4e4218b76de6ae1509a645f56cd1c9": {
+      "wins": [
+        {
+          "symbol": "NUM",
+          "token_address": "0xe9c952cd198ff412113a465d34ff2c233f6f4ca1",
+          "peak_mult": 1.04,
+          "peak_mcap": 508238.0
+        }
+      ],
+      "updated_at": 1796624190
+    },
+    "0x97204a805147f95787cc0de3f0f9869105f42d91": {
+      "wins": [
+        {
+          "symbol": "NUM",
+          "token_address": "0xe9c952cd198ff412113a465d34ff2c233f6f4ca1",
+          "peak_mult": 1.04,
+          "peak_mcap": 508238.0
+        }
+      ],
+      "updated_at": 1796624190
+    },
+    "0x5e900c74fc9e75bd9ea315224370c127a8962a8d": {
+      "wins": [
+        {
+          "symbol": "NUM",
+          "token_address": "0xe9c952cd198ff412113a465d34ff2c233f6f4ca1",
+          "peak_mult": 1.04,
+          "peak_mcap": 508238.0
+        }
+      ],
+      "updated_at": 1796624190
+    },
+    "0xb1f90d4ace179623d11652b126519de1daa0173c": {
+      "wins": [
+        {
+          "symbol": "NUM",
+          "token_address": "0xe9c952cd198ff412113a465d34ff2c233f6f4ca1",
+          "peak_mult": 1.04,
+          "peak_mcap": 508238.0
+        }
+      ],
+      "updated_at": 1796624190
+    },
+    "0xd5fa6f934f42e7c814ee08c022cf0bd6c0793464": {
+      "wins": [
+        {
+          "symbol": "NUM",
+          "token_address": "0xe9c952cd198ff412113a465d34ff2c233f6f4ca1",
+          "peak_mult": 1.04,
+          "peak_mcap": 508238.0
+        }
+      ],
+      "updated_at": 1796624190
+    },
+    "0x5e9968941f3dda0166b06749a41b9771e0d97573": {
+      "wins": [
+        {
+          "symbol": "NUM",
+          "token_address": "0xe9c952cd198ff412113a465d34ff2c233f6f4ca1",
+          "peak_mult": 1.04,
+          "peak_mcap": 508238.0
+        }
+      ],
+      "updated_at": 1796624190
+    },
+    "0xbc2a07b9ed6e5d5aba399a32364415667fcc2e09": {
+      "wins": [
+        {
+          "symbol": "NUM",
+          "token_address": "0xe9c952cd198ff412113a465d34ff2c233f6f4ca1",
+          "peak_mult": 1.04,
+          "peak_mcap": 508238.0
+        }
+      ],
+      "updated_at": 1796624190
+    },
+    "0x27d64017e30d733ee35fa1e083e8cfd5eb671a88": {
+      "wins": [
+        {
+          "symbol": "NUM",
+          "token_address": "0xe9c952cd198ff412113a465d34ff2c233f6f4ca1",
+          "peak_mult": 1.04,
+          "peak_mcap": 508238.0
+        }
+      ],
+      "updated_at": 1796624190
+    },
+    "0x8cc90ce1dec597fa2b3e8f47d977b70153e4d5a5": {
+      "wins": [
+        {
+          "symbol": "NUM",
+          "token_address": "0xe9c952cd198ff412113a465d34ff2c233f6f4ca1",
+          "peak_mult": 1.04,
+          "peak_mcap": 508238.0
+        }
+      ],
+      "updated_at": 1796624190
+    },
+    "0xfd2544790ec72e558d135f98e3574035d8c37b49": {
+      "wins": [
+        {
+          "symbol": "NUM",
+          "token_address": "0xe9c952cd198ff412113a465d34ff2c233f6f4ca1",
+          "peak_mult": 1.04,
+          "peak_mcap": 508238.0
+        }
+      ],
+      "updated_at": 1796624190
+    },
+    "0x3b3113bef258c44bb3466be4d618cd4b15229c04": {
+      "wins": [
+        {
+          "symbol": "NUM",
+          "token_address": "0xe9c952cd198ff412113a465d34ff2c233f6f4ca1",
+          "peak_mult": 1.04,
+          "peak_mcap": 508238.0
+        }
+      ],
+      "updated_at": 1796624190
+    },
+    "0x5d75c848f0edbb80a4eefd1c0349f2bae0f721d2": {
+      "wins": [
+        {
+          "symbol": "NUM",
+          "token_address": "0xe9c952cd198ff412113a465d34ff2c233f6f4ca1",
+          "peak_mult": 1.04,
+          "peak_mcap": 508238.0
+        }
+      ],
+      "updated_at": 1796624190
+    },
+    "0x2bd456ddaae59fc6cdcbdfd5a7a6c641ed7be9c7": {
+      "wins": [
+        {
+          "symbol": "NUM",
+          "token_address": "0xe9c952cd198ff412113a465d34ff2c233f6f4ca1",
+          "peak_mult": 1.04,
+          "peak_mcap": 508238.0
+        }
+      ],
+      "updated_at": 1796624190
+    },
+    "0x39546f3e010eaea072a55d47baacf096a650d68a": {
+      "wins": [
+        {
+          "symbol": "NUM",
+          "token_address": "0xe9c952cd198ff412113a465d34ff2c233f6f4ca1",
+          "peak_mult": 1.04,
+          "peak_mcap": 508238.0
+        }
+      ],
+      "updated_at": 1796624190
+    },
+    "0xb321b3720cb06e89b8e7bf522c05acec52b60dfb": {
+      "wins": [
+        {
+          "symbol": "NUM",
+          "token_address": "0xe9c952cd198ff412113a465d34ff2c233f6f4ca1",
+          "peak_mult": 1.04,
+          "peak_mcap": 508238.0
+        }
+      ],
+      "updated_at": 1796624190
+    },
+    "0xdef02c9304bf63efe6520df48a64884cee27ed0e": {
+      "wins": [
+        {
+          "symbol": "NUM",
+          "token_address": "0xe9c952cd198ff412113a465d34ff2c233f6f4ca1",
+          "peak_mult": 1.04,
+          "peak_mcap": 508238.0
+        }
+      ],
+      "updated_at": 1796624190
+    },
+    "0xdf2aaa253d93b35a87f95f2839958d5286882a04": {
+      "wins": [
+        {
+          "symbol": "NUM",
+          "token_address": "0xe9c952cd198ff412113a465d34ff2c233f6f4ca1",
+          "peak_mult": 1.04,
+          "peak_mcap": 508238.0
+        }
+      ],
+      "updated_at": 1796624190
+    },
+    "0x14ccf1180ce2afc7b063ef0bcf97773b06fb429d": {
+      "wins": [
+        {
+          "symbol": "POCKET",
+          "token_address": "0xf0394d1e25be152c9746791f5da3b287743f0e52",
+          "peak_mult": 1.08,
+          "peak_mcap": 2894599.0
+        }
+      ],
+      "updated_at": 1796624192
+    },
+    "0xdaaacd9a44d201c43f86845264eb60814ec9234b": {
+      "wins": [
+        {
+          "symbol": "POCKET",
+          "token_address": "0xf0394d1e25be152c9746791f5da3b287743f0e52",
+          "peak_mult": 1.08,
+          "peak_mcap": 2894599.0
+        }
+      ],
+      "updated_at": 1796624192
+    },
+    "0x6f179e513ea5301a05f3e3f45442e1a2283211eb": {
+      "wins": [
+        {
+          "symbol": "POCKET",
+          "token_address": "0xf0394d1e25be152c9746791f5da3b287743f0e52",
+          "peak_mult": 1.08,
+          "peak_mcap": 2894599.0
+        }
+      ],
+      "updated_at": 1796624192
+    },
+    "0x1ee074f311ac5594448deb36dff2281e7928472b": {
+      "wins": [
+        {
+          "symbol": "POCKET",
+          "token_address": "0xf0394d1e25be152c9746791f5da3b287743f0e52",
+          "peak_mult": 1.08,
+          "peak_mcap": 2894599.0
+        }
+      ],
+      "updated_at": 1796624192
+    },
+    "0xd143c9295cbc3a9c429da18b66192cdb8510eea0": {
+      "wins": [
+        {
+          "symbol": "POCKET",
+          "token_address": "0xf0394d1e25be152c9746791f5da3b287743f0e52",
+          "peak_mult": 1.08,
+          "peak_mcap": 2894599.0
+        }
+      ],
+      "updated_at": 1796624192
+    },
+    "0x24fa652a56befb2456757850324082f9b94e0050": {
+      "wins": [
+        {
+          "symbol": "POCKET",
+          "token_address": "0xf0394d1e25be152c9746791f5da3b287743f0e52",
+          "peak_mult": 1.08,
+          "peak_mcap": 2894599.0
+        }
+      ],
+      "updated_at": 1796624192
+    },
+    "0xcfb86772db7a70316a727e1766065ba54d461408": {
+      "wins": [
+        {
+          "symbol": "POCKET",
+          "token_address": "0xf0394d1e25be152c9746791f5da3b287743f0e52",
+          "peak_mult": 1.08,
+          "peak_mcap": 2894599.0
+        },
+        {
+          "symbol": "BALLAST",
+          "token_address": "0xb56c064e833f3b24a85a3e7322b6096d19510a41",
+          "peak_mult": 2.55,
+          "peak_mcap": 83614.0
+        },
+        {
+          "symbol": "YTR",
+          "token_address": "0x5ebd8efb0ff0387702365ec0baccda20621f54eb",
+          "peak_mult": 1.37,
+          "peak_mcap": 1387369.0
+        },
+        {
+          "symbol": "LEASH",
+          "token_address": "0x0d442948a8748f0296af853c85ec054d875c010f",
+          "peak_mult": 1.03,
+          "peak_mcap": 407921.0
+        }
+      ],
+      "updated_at": 1796625994
+    },
+    "0x3b8855f9c5e57bc284205d1ccbe4bc84c2d07657": {
+      "wins": [
+        {
+          "symbol": "POCKET",
+          "token_address": "0xf0394d1e25be152c9746791f5da3b287743f0e52",
+          "peak_mult": 1.08,
+          "peak_mcap": 2894599.0
+        }
+      ],
+      "updated_at": 1796624192
+    },
+    "0x7779bc4d7a28783f7e535cc4fedc920764656e43": {
+      "wins": [
+        {
+          "symbol": "POCKET",
+          "token_address": "0xf0394d1e25be152c9746791f5da3b287743f0e52",
+          "peak_mult": 1.08,
+          "peak_mcap": 2894599.0
+        }
+      ],
+      "updated_at": 1796624192
+    },
+    "0xf19ba810f0bbc552966c24b31fb76e91c97d9710": {
+      "wins": [
+        {
+          "symbol": "POCKET",
+          "token_address": "0xf0394d1e25be152c9746791f5da3b287743f0e52",
+          "peak_mult": 1.08,
+          "peak_mcap": 2894599.0
+        }
+      ],
+      "updated_at": 1796624192
+    },
+    "0xdca5d39fbdf59c596b5a3cd145b9683750df92fd": {
+      "wins": [
+        {
+          "symbol": "POCKET",
+          "token_address": "0xf0394d1e25be152c9746791f5da3b287743f0e52",
+          "peak_mult": 1.08,
+          "peak_mcap": 2894599.0
+        }
+      ],
+      "updated_at": 1796624192
+    },
+    "0xa05b4ead5ba2ccf35b5ee72d255b30de89a61baa": {
+      "wins": [
+        {
+          "symbol": "POCKET",
+          "token_address": "0xf0394d1e25be152c9746791f5da3b287743f0e52",
+          "peak_mult": 1.08,
+          "peak_mcap": 2894599.0
+        }
+      ],
+      "updated_at": 1796624192
+    },
+    "0x0659bc75e983dae7b7b94a286ad5e12b22c26666": {
+      "wins": [
+        {
+          "symbol": "POCKET",
+          "token_address": "0xf0394d1e25be152c9746791f5da3b287743f0e52",
+          "peak_mult": 1.08,
+          "peak_mcap": 2894599.0
+        }
+      ],
+      "updated_at": 1796624192
+    },
+    "0x16cb11ff5696995a0863564d786ca8810e676ef1": {
+      "wins": [
+        {
+          "symbol": "POCKET",
+          "token_address": "0xf0394d1e25be152c9746791f5da3b287743f0e52",
+          "peak_mult": 1.08,
+          "peak_mcap": 2894599.0
+        }
+      ],
+      "updated_at": 1796624192
+    },
+    "0xd54710240c5137166cbc080d6099f54f3cde9ece": {
+      "wins": [
+        {
+          "symbol": "POCKET",
+          "token_address": "0xf0394d1e25be152c9746791f5da3b287743f0e52",
+          "peak_mult": 1.08,
+          "peak_mcap": 2894599.0
+        }
+      ],
+      "updated_at": 1796624192
+    },
+    "0x24f5553e41b7a65644c977aa5d06df2028434e6d": {
+      "wins": [
+        {
+          "symbol": "POCKET",
+          "token_address": "0xf0394d1e25be152c9746791f5da3b287743f0e52",
+          "peak_mult": 1.08,
+          "peak_mcap": 2894599.0
+        }
+      ],
+      "updated_at": 1796624192
+    },
+    "0xd9029428231732cb4d990865197734c4c75509b1": {
+      "wins": [
+        {
+          "symbol": "POCKET",
+          "token_address": "0xf0394d1e25be152c9746791f5da3b287743f0e52",
+          "peak_mult": 1.08,
+          "peak_mcap": 2894599.0
+        }
+      ],
+      "updated_at": 1796624192
+    },
+    "0x1a61f964c39a88757680e3bb270a4a00738f28d0": {
+      "wins": [
+        {
+          "symbol": "POCKET",
+          "token_address": "0xf0394d1e25be152c9746791f5da3b287743f0e52",
+          "peak_mult": 1.08,
+          "peak_mcap": 2894599.0
+        }
+      ],
+      "updated_at": 1796624192
+    },
+    "0xe678389dc1859ddecdaa94809a32c99e125bb594": {
+      "wins": [
+        {
+          "symbol": "POCKET",
+          "token_address": "0xf0394d1e25be152c9746791f5da3b287743f0e52",
+          "peak_mult": 1.08,
+          "peak_mcap": 2894599.0
+        }
+      ],
+      "updated_at": 1796624192
+    },
+    "0xb28ed1edf6c8561181a7b52f8d672bef419a662c": {
+      "wins": [
+        {
+          "symbol": "PORTED",
+          "token_address": "0x21436b58f67724025a53c396f796dcd50c6d4f44",
+          "peak_mult": 1.27,
+          "peak_mcap": 605046.0
+        }
+      ],
+      "updated_at": 1796624790
+    },
+    "0x5441e905b2a017df4a930a695a284b4df385a1f1": {
+      "wins": [
+        {
+          "symbol": "PORTED",
+          "token_address": "0x21436b58f67724025a53c396f796dcd50c6d4f44",
+          "peak_mult": 1.27,
+          "peak_mcap": 605046.0
+        }
+      ],
+      "updated_at": 1796624790
+    },
+    "0xd5f8d2436c8e21c787ec8f70e7a57675c6637c29": {
+      "wins": [
+        {
+          "symbol": "PORTED",
+          "token_address": "0x21436b58f67724025a53c396f796dcd50c6d4f44",
+          "peak_mult": 1.27,
+          "peak_mcap": 605046.0
+        }
+      ],
+      "updated_at": 1796624790
+    },
+    "0x2263bd3e8fa2febaca220fc8e1a80f569de1c804": {
+      "wins": [
+        {
+          "symbol": "PORTED",
+          "token_address": "0x21436b58f67724025a53c396f796dcd50c6d4f44",
+          "peak_mult": 1.27,
+          "peak_mcap": 605046.0
+        }
+      ],
+      "updated_at": 1796624790
+    },
+    "0x10d744095b2108bb491e54d2064ce990eeb31e3f": {
+      "wins": [
+        {
+          "symbol": "PORTED",
+          "token_address": "0x21436b58f67724025a53c396f796dcd50c6d4f44",
+          "peak_mult": 1.27,
+          "peak_mcap": 605046.0
+        }
+      ],
+      "updated_at": 1796624790
+    },
+    "0xf9aaedd3bea1927621a46abf006be4926ed97213": {
+      "wins": [
+        {
+          "symbol": "PORTED",
+          "token_address": "0x21436b58f67724025a53c396f796dcd50c6d4f44",
+          "peak_mult": 1.27,
+          "peak_mcap": 605046.0
+        }
+      ],
+      "updated_at": 1796624790
+    },
+    "0xd8ebfcc191a365d2b618427346125df1dfde0e9e": {
+      "wins": [
+        {
+          "symbol": "PORTED",
+          "token_address": "0x21436b58f67724025a53c396f796dcd50c6d4f44",
+          "peak_mult": 1.27,
+          "peak_mcap": 605046.0
+        }
+      ],
+      "updated_at": 1796624790
+    },
+    "0x35a9e42e11cc23524fb69b0019f2f522820ee393": {
+      "wins": [
+        {
+          "symbol": "PORTED",
+          "token_address": "0x21436b58f67724025a53c396f796dcd50c6d4f44",
+          "peak_mult": 1.27,
+          "peak_mcap": 605046.0
+        }
+      ],
+      "updated_at": 1796624790
+    },
+    "0x04e868fc3205597a74793b30ed2e433107a59d7b": {
+      "wins": [
+        {
+          "symbol": "PORTED",
+          "token_address": "0x21436b58f67724025a53c396f796dcd50c6d4f44",
+          "peak_mult": 1.27,
+          "peak_mcap": 605046.0
+        }
+      ],
+      "updated_at": 1796624790
+    },
+    "0x6b68040337a202a460b153e789f6ff9002eb4e11": {
+      "wins": [
+        {
+          "symbol": "PORTED",
+          "token_address": "0x21436b58f67724025a53c396f796dcd50c6d4f44",
+          "peak_mult": 1.27,
+          "peak_mcap": 605046.0
+        }
+      ],
+      "updated_at": 1796624790
+    },
+    "0xccc6e71ff72fb5d4c920f3e1c21479b6c91616df": {
+      "wins": [
+        {
+          "symbol": "PORTED",
+          "token_address": "0x21436b58f67724025a53c396f796dcd50c6d4f44",
+          "peak_mult": 1.27,
+          "peak_mcap": 605046.0
+        }
+      ],
+      "updated_at": 1796624790
+    },
+    "0x5678d20ec8e9928a58e1f47b60ab5dd7c2b2f18a": {
+      "wins": [
+        {
+          "symbol": "PORTED",
+          "token_address": "0x21436b58f67724025a53c396f796dcd50c6d4f44",
+          "peak_mult": 1.27,
+          "peak_mcap": 605046.0
+        }
+      ],
+      "updated_at": 1796624790
+    },
+    "0xa487102fb4c2e233178a91ab4cc5ddf7c4987257": {
+      "wins": [
+        {
+          "symbol": "PORTED",
+          "token_address": "0x21436b58f67724025a53c396f796dcd50c6d4f44",
+          "peak_mult": 1.27,
+          "peak_mcap": 605046.0
+        }
+      ],
+      "updated_at": 1796624790
+    },
+    "0x0cb6d3bee8ab14b1eecb50deb360a9cb866a4657": {
+      "wins": [
+        {
+          "symbol": "PORTED",
+          "token_address": "0x21436b58f67724025a53c396f796dcd50c6d4f44",
+          "peak_mult": 1.27,
+          "peak_mcap": 605046.0
+        }
+      ],
+      "updated_at": 1796624790
+    },
+    "0x9da611890e5a4c1e95b101fc07c24a15276c6780": {
+      "wins": [
+        {
+          "symbol": "PORTED",
+          "token_address": "0x21436b58f67724025a53c396f796dcd50c6d4f44",
+          "peak_mult": 1.27,
+          "peak_mcap": 605046.0
+        }
+      ],
+      "updated_at": 1796624790
+    },
+    "0xe2f20ce556eba24b8ed1c1f825a1ff32a6047fa5": {
+      "wins": [
+        {
+          "symbol": "PORTED",
+          "token_address": "0x21436b58f67724025a53c396f796dcd50c6d4f44",
+          "peak_mult": 1.27,
+          "peak_mcap": 605046.0
+        }
+      ],
+      "updated_at": 1796624790
+    },
+    "0x6a0d537ab09e507bb63041fb8bb1b197d9cdc137": {
+      "wins": [
+        {
+          "symbol": "PORTED",
+          "token_address": "0x21436b58f67724025a53c396f796dcd50c6d4f44",
+          "peak_mult": 1.27,
+          "peak_mcap": 605046.0
+        }
+      ],
+      "updated_at": 1796624790
+    },
+    "0x33ac94b8e3298d82826b718b1a3d533d4f38178b": {
+      "wins": [
+        {
+          "symbol": "PORTED",
+          "token_address": "0x21436b58f67724025a53c396f796dcd50c6d4f44",
+          "peak_mult": 1.27,
+          "peak_mcap": 605046.0
+        },
+        {
+          "symbol": "YTR",
+          "token_address": "0x5ebd8efb0ff0387702365ec0baccda20621f54eb",
+          "peak_mult": 1.37,
+          "peak_mcap": 1387369.0
+        },
+        {
+          "symbol": "LEASH",
+          "token_address": "0x0d442948a8748f0296af853c85ec054d875c010f",
+          "peak_mult": 1.03,
+          "peak_mcap": 407921.0
+        }
+      ],
+      "updated_at": 1796625994
+    },
+    "0xc0e8eaf29d82b9f7eff8961d7f66b978dba95a54": {
+      "wins": [
+        {
+          "symbol": "PORTED",
+          "token_address": "0x21436b58f67724025a53c396f796dcd50c6d4f44",
+          "peak_mult": 1.27,
+          "peak_mcap": 605046.0
+        }
+      ],
+      "updated_at": 1796624790
+    },
+    "0xd5e6e3c17c2f200c596e2cacf7f42a3f7e991973": {
+      "wins": [
+        {
+          "symbol": "PORTED",
+          "token_address": "0x21436b58f67724025a53c396f796dcd50c6d4f44",
+          "peak_mult": 1.27,
+          "peak_mcap": 605046.0
+        }
+      ],
+      "updated_at": 1796624790
+    },
+    "0x4b570ac1b720e4331e74a078718d6c72ac740890": {
+      "wins": [
+        {
+          "symbol": "BALLAST",
+          "token_address": "0xb56c064e833f3b24a85a3e7322b6096d19510a41",
+          "peak_mult": 2.55,
+          "peak_mcap": 83614.0
+        }
+      ],
+      "updated_at": 1796624792
+    },
+    "0x7a11c1ae6e2ae97d104fd3009d30da7010ec8d3a": {
+      "wins": [
+        {
+          "symbol": "BALLAST",
+          "token_address": "0xb56c064e833f3b24a85a3e7322b6096d19510a41",
+          "peak_mult": 2.55,
+          "peak_mcap": 83614.0
+        }
+      ],
+      "updated_at": 1796624792
+    },
+    "0x740783b31f33dc7c156b067e18cac685ecf5e433": {
+      "wins": [
+        {
+          "symbol": "BALLAST",
+          "token_address": "0xb56c064e833f3b24a85a3e7322b6096d19510a41",
+          "peak_mult": 2.55,
+          "peak_mcap": 83614.0
+        }
+      ],
+      "updated_at": 1796624792
+    },
+    "0xfacad26eb4755c7aa0260eda1c0312ccd95f7f66": {
+      "wins": [
+        {
+          "symbol": "BALLAST",
+          "token_address": "0xb56c064e833f3b24a85a3e7322b6096d19510a41",
+          "peak_mult": 2.55,
+          "peak_mcap": 83614.0
+        }
+      ],
+      "updated_at": 1796624792
+    },
+    "0x5807a3b95b64adb668dc34df5b94d83c80647651": {
+      "wins": [
+        {
+          "symbol": "BALLAST",
+          "token_address": "0xb56c064e833f3b24a85a3e7322b6096d19510a41",
+          "peak_mult": 2.55,
+          "peak_mcap": 83614.0
+        },
+        {
+          "symbol": "YTR",
+          "token_address": "0x5ebd8efb0ff0387702365ec0baccda20621f54eb",
+          "peak_mult": 1.37,
+          "peak_mcap": 1387369.0
+        }
+      ],
+      "updated_at": 1796625992
+    },
+    "0x75a86b3d56deabf45627a68b1af3df217074415f": {
+      "wins": [
+        {
+          "symbol": "BALLAST",
+          "token_address": "0xb56c064e833f3b24a85a3e7322b6096d19510a41",
+          "peak_mult": 2.55,
+          "peak_mcap": 83614.0
+        },
+        {
+          "symbol": "YTR",
+          "token_address": "0x5ebd8efb0ff0387702365ec0baccda20621f54eb",
+          "peak_mult": 1.37,
+          "peak_mcap": 1387369.0
+        }
+      ],
+      "updated_at": 1796625992
+    },
+    "0x2af67761c66ae470846b1ce380a8785b7bcb07af": {
+      "wins": [
+        {
+          "symbol": "BALLAST",
+          "token_address": "0xb56c064e833f3b24a85a3e7322b6096d19510a41",
+          "peak_mult": 2.55,
+          "peak_mcap": 83614.0
+        }
+      ],
+      "updated_at": 1796624792
+    },
+    "0x2d5d324293ec08ff71b062a4dd46dc5900bf9c24": {
+      "wins": [
+        {
+          "symbol": "BALLAST",
+          "token_address": "0xb56c064e833f3b24a85a3e7322b6096d19510a41",
+          "peak_mult": 2.55,
+          "peak_mcap": 83614.0
+        }
+      ],
+      "updated_at": 1796624792
+    },
+    "0x4d8e9c7857768084f43476da317dad024c74fccd": {
+      "wins": [
+        {
+          "symbol": "BALLAST",
+          "token_address": "0xb56c064e833f3b24a85a3e7322b6096d19510a41",
+          "peak_mult": 2.55,
+          "peak_mcap": 83614.0
+        }
+      ],
+      "updated_at": 1796624792
+    },
+    "0xd25586ef60ee131a77c758e9217052de215bcf84": {
+      "wins": [
+        {
+          "symbol": "BALLAST",
+          "token_address": "0xb56c064e833f3b24a85a3e7322b6096d19510a41",
+          "peak_mult": 2.55,
+          "peak_mcap": 83614.0
+        }
+      ],
+      "updated_at": 1796624792
+    },
+    "0x80f19aa65f9b4af0239650224dde8c514b038bfe": {
+      "wins": [
+        {
+          "symbol": "BALLAST",
+          "token_address": "0xb56c064e833f3b24a85a3e7322b6096d19510a41",
+          "peak_mult": 2.55,
+          "peak_mcap": 83614.0
+        }
+      ],
+      "updated_at": 1796624792
+    },
+    "0x9d9678ae862a69cb8cea0f03c88f62b62cb42c2d": {
+      "wins": [
+        {
+          "symbol": "BALLAST",
+          "token_address": "0xb56c064e833f3b24a85a3e7322b6096d19510a41",
+          "peak_mult": 2.55,
+          "peak_mcap": 83614.0
+        }
+      ],
+      "updated_at": 1796624792
+    },
+    "0x05f13441f87aad4e386f0c9aa08ae8067122fc0a": {
+      "wins": [
+        {
+          "symbol": "BALLAST",
+          "token_address": "0xb56c064e833f3b24a85a3e7322b6096d19510a41",
+          "peak_mult": 2.55,
+          "peak_mcap": 83614.0
+        }
+      ],
+      "updated_at": 1796624792
+    },
+    "0x15af625875a1a272918465d0a78b94318bf62094": {
+      "wins": [
+        {
+          "symbol": "BALLAST",
+          "token_address": "0xb56c064e833f3b24a85a3e7322b6096d19510a41",
+          "peak_mult": 2.55,
+          "peak_mcap": 83614.0
+        }
+      ],
+      "updated_at": 1796624792
+    },
+    "0xe6dd74fbf15ff9393a0491da1673aeb42ad0848f": {
+      "wins": [
+        {
+          "symbol": "BALLAST",
+          "token_address": "0xb56c064e833f3b24a85a3e7322b6096d19510a41",
+          "peak_mult": 2.55,
+          "peak_mcap": 83614.0
+        }
+      ],
+      "updated_at": 1796624792
+    },
+    "0xc4f9159c1a5a5030e382163ee267d7e1bf4026f2": {
+      "wins": [
+        {
+          "symbol": "BALLAST",
+          "token_address": "0xb56c064e833f3b24a85a3e7322b6096d19510a41",
+          "peak_mult": 2.55,
+          "peak_mcap": 83614.0
+        }
+      ],
+      "updated_at": 1796624792
+    },
+    "0x560dca6ccfcceae9747fc011171b35aad2d9b221": {
+      "wins": [
+        {
+          "symbol": "BALLAST",
+          "token_address": "0xb56c064e833f3b24a85a3e7322b6096d19510a41",
+          "peak_mult": 2.55,
+          "peak_mcap": 83614.0
+        }
+      ],
+      "updated_at": 1796624792
+    },
+    "0x40d9994465381967cb355893f3d7767b66e6f1f3": {
+      "wins": [
+        {
+          "symbol": "BALLAST",
+          "token_address": "0xb56c064e833f3b24a85a3e7322b6096d19510a41",
+          "peak_mult": 2.55,
+          "peak_mcap": 83614.0
+        },
+        {
+          "symbol": "YTR",
+          "token_address": "0x5ebd8efb0ff0387702365ec0baccda20621f54eb",
+          "peak_mult": 1.37,
+          "peak_mcap": 1387369.0
+        }
+      ],
+      "updated_at": 1796625992
+    },
+    "0xaef707a39572bc70738acab2595671afa243fa97": {
+      "wins": [
+        {
+          "symbol": "BALLAST",
+          "token_address": "0xb56c064e833f3b24a85a3e7322b6096d19510a41",
+          "peak_mult": 2.55,
+          "peak_mcap": 83614.0
+        },
+        {
+          "symbol": "YTR",
+          "token_address": "0x5ebd8efb0ff0387702365ec0baccda20621f54eb",
+          "peak_mult": 1.37,
+          "peak_mcap": 1387369.0
+        }
+      ],
+      "updated_at": 1796625992
+    },
+    "0x00cf153cdbd73f61a10961e0c01b5701ecc3932f": {
+      "wins": [
+        {
+          "symbol": "LONGCAT",
+          "token_address": "0xbb5629257e6a28fe3dbd8f9eb032129fe238d7b6",
+          "peak_mult": 1.14,
+          "peak_mcap": 1713402.0
+        }
+      ],
+      "updated_at": 1796625391
+    },
+    "0x88a373ad3fc197f11c6140d3ab3ee3944a9ed2b0": {
+      "wins": [
+        {
+          "symbol": "LONGCAT",
+          "token_address": "0xbb5629257e6a28fe3dbd8f9eb032129fe238d7b6",
+          "peak_mult": 1.14,
+          "peak_mcap": 1713402.0
+        }
+      ],
+      "updated_at": 1796625391
+    },
+    "0x21ed39f8abf8aa807e2dabf9cd660705310d13b1": {
+      "wins": [
+        {
+          "symbol": "LONGCAT",
+          "token_address": "0xbb5629257e6a28fe3dbd8f9eb032129fe238d7b6",
+          "peak_mult": 1.14,
+          "peak_mcap": 1713402.0
+        }
+      ],
+      "updated_at": 1796625391
+    },
+    "0xe1e9d6f6f3b9149abf878877060d6053bd0d04dc": {
+      "wins": [
+        {
+          "symbol": "LONGCAT",
+          "token_address": "0xbb5629257e6a28fe3dbd8f9eb032129fe238d7b6",
+          "peak_mult": 1.14,
+          "peak_mcap": 1713402.0
+        }
+      ],
+      "updated_at": 1796625391
+    },
+    "0xe41b1125b2bd46340ee610ad92059e5500eac8b4": {
+      "wins": [
+        {
+          "symbol": "LONGCAT",
+          "token_address": "0xbb5629257e6a28fe3dbd8f9eb032129fe238d7b6",
+          "peak_mult": 1.14,
+          "peak_mcap": 1713402.0
+        }
+      ],
+      "updated_at": 1796625391
+    },
+    "0x26aa745a2ea9aa262d356b857f3ff57a666eb072": {
+      "wins": [
+        {
+          "symbol": "LONGCAT",
+          "token_address": "0xbb5629257e6a28fe3dbd8f9eb032129fe238d7b6",
+          "peak_mult": 1.14,
+          "peak_mcap": 1713402.0
+        }
+      ],
+      "updated_at": 1796625391
+    },
+    "0xfaa09532e934ed32cca7f94173490eb32fdb276b": {
+      "wins": [
+        {
+          "symbol": "LONGCAT",
+          "token_address": "0xbb5629257e6a28fe3dbd8f9eb032129fe238d7b6",
+          "peak_mult": 1.14,
+          "peak_mcap": 1713402.0
+        }
+      ],
+      "updated_at": 1796625391
+    },
+    "0x47004a644560a2432be8d2a8093704b54e52adef": {
+      "wins": [
+        {
+          "symbol": "LONGCAT",
+          "token_address": "0xbb5629257e6a28fe3dbd8f9eb032129fe238d7b6",
+          "peak_mult": 1.14,
+          "peak_mcap": 1713402.0
+        }
+      ],
+      "updated_at": 1796625391
+    },
+    "0x448fda28888e79d6ed1f473fbd6b78796d1daa01": {
+      "wins": [
+        {
+          "symbol": "LONGCAT",
+          "token_address": "0xbb5629257e6a28fe3dbd8f9eb032129fe238d7b6",
+          "peak_mult": 1.14,
+          "peak_mcap": 1713402.0
+        }
+      ],
+      "updated_at": 1796625391
+    },
+    "0x9d0279853f57666acce62090ebc414c9d31055df": {
+      "wins": [
+        {
+          "symbol": "LONGCAT",
+          "token_address": "0xbb5629257e6a28fe3dbd8f9eb032129fe238d7b6",
+          "peak_mult": 1.14,
+          "peak_mcap": 1713402.0
+        }
+      ],
+      "updated_at": 1796625391
+    },
+    "0xc66cab866246eafdff8e99ae7df97137074786c2": {
+      "wins": [
+        {
+          "symbol": "LONGCAT",
+          "token_address": "0xbb5629257e6a28fe3dbd8f9eb032129fe238d7b6",
+          "peak_mult": 1.14,
+          "peak_mcap": 1713402.0
+        }
+      ],
+      "updated_at": 1796625391
+    },
+    "0xf6ea6439e2f83196b89118c9e951c28aabee2516": {
+      "wins": [
+        {
+          "symbol": "LONGCAT",
+          "token_address": "0xbb5629257e6a28fe3dbd8f9eb032129fe238d7b6",
+          "peak_mult": 1.14,
+          "peak_mcap": 1713402.0
+        }
+      ],
+      "updated_at": 1796625391
+    },
+    "0x50f66b21a79258d26f6ecd3120ce0e64ed51fa0e": {
+      "wins": [
+        {
+          "symbol": "LONGCAT",
+          "token_address": "0xbb5629257e6a28fe3dbd8f9eb032129fe238d7b6",
+          "peak_mult": 1.14,
+          "peak_mcap": 1713402.0
+        }
+      ],
+      "updated_at": 1796625391
+    },
+    "0x720f1006a338bb235d26df89d7d125b99cb510de": {
+      "wins": [
+        {
+          "symbol": "LONGCAT",
+          "token_address": "0xbb5629257e6a28fe3dbd8f9eb032129fe238d7b6",
+          "peak_mult": 1.14,
+          "peak_mcap": 1713402.0
+        }
+      ],
+      "updated_at": 1796625391
+    },
+    "0x9cc9d76ba548ff43a4e3568faca9c3685b377388": {
+      "wins": [
+        {
+          "symbol": "LONGCAT",
+          "token_address": "0xbb5629257e6a28fe3dbd8f9eb032129fe238d7b6",
+          "peak_mult": 1.14,
+          "peak_mcap": 1713402.0
+        }
+      ],
+      "updated_at": 1796625391
+    },
+    "0x23f3b2114f1874142078e45e6a6e5e9281443458": {
+      "wins": [
+        {
+          "symbol": "LONGCAT",
+          "token_address": "0xbb5629257e6a28fe3dbd8f9eb032129fe238d7b6",
+          "peak_mult": 1.14,
+          "peak_mcap": 1713402.0
+        }
+      ],
+      "updated_at": 1796625391
+    },
+    "0x142e78e2c0073f8e64e4b78625712d6144647f87": {
+      "wins": [
+        {
+          "symbol": "LONGCAT",
+          "token_address": "0xbb5629257e6a28fe3dbd8f9eb032129fe238d7b6",
+          "peak_mult": 1.14,
+          "peak_mcap": 1713402.0
+        }
+      ],
+      "updated_at": 1796625391
+    },
+    "0x03deb7aeffb8c22ebfa6bc5c3769a846b3939020": {
+      "wins": [
+        {
+          "symbol": "LONGCAT",
+          "token_address": "0xbb5629257e6a28fe3dbd8f9eb032129fe238d7b6",
+          "peak_mult": 1.14,
+          "peak_mcap": 1713402.0
+        }
+      ],
+      "updated_at": 1796625391
+    },
+    "0xbf681909d27202fb9ae59448bad3fc20d17008e4": {
+      "wins": [
+        {
+          "symbol": "LONGCAT",
+          "token_address": "0xbb5629257e6a28fe3dbd8f9eb032129fe238d7b6",
+          "peak_mult": 1.14,
+          "peak_mcap": 1713402.0
+        }
+      ],
+      "updated_at": 1796625391
+    },
+    "0x79e8a4e017cf794ab13ff9c439927dc8c21bed7b": {
+      "wins": [
+        {
+          "symbol": "LONGCAT",
+          "token_address": "0xbb5629257e6a28fe3dbd8f9eb032129fe238d7b6",
+          "peak_mult": 1.14,
+          "peak_mcap": 1713402.0
+        }
+      ],
+      "updated_at": 1796625391
+    },
+    "0x88056dd1ec65bec0232258f9acaad7913d5b5f35": {
+      "wins": [
+        {
+          "symbol": "TAIL",
+          "token_address": "0xc6333959d096f151dee397ac56c9259a1127b870",
+          "peak_mult": 1.21,
+          "peak_mcap": 454868.0
+        }
+      ],
+      "updated_at": 1796625393
+    },
+    "0xfa7e0e2781d69db75cd49260e9b582464448bb9f": {
+      "wins": [
+        {
+          "symbol": "YTR",
+          "token_address": "0x5ebd8efb0ff0387702365ec0baccda20621f54eb",
+          "peak_mult": 1.37,
+          "peak_mcap": 1387369.0
+        }
+      ],
+      "updated_at": 1796625992
+    },
+    "0x17d104bb5dd6901192dc68cef4f17c0e1768963d": {
+      "wins": [
+        {
+          "symbol": "YTR",
+          "token_address": "0x5ebd8efb0ff0387702365ec0baccda20621f54eb",
+          "peak_mult": 1.37,
+          "peak_mcap": 1387369.0
+        }
+      ],
+      "updated_at": 1796625992
+    },
+    "0x642716c564c7adc0a9cf777ea69022288c5dee5c": {
+      "wins": [
+        {
+          "symbol": "YTR",
+          "token_address": "0x5ebd8efb0ff0387702365ec0baccda20621f54eb",
+          "peak_mult": 1.37,
+          "peak_mcap": 1387369.0
+        },
+        {
+          "symbol": "LEASH",
+          "token_address": "0x0d442948a8748f0296af853c85ec054d875c010f",
+          "peak_mult": 1.03,
+          "peak_mcap": 407921.0
+        }
+      ],
+      "updated_at": 1796625994
+    },
+    "0xbd5f9b077c034799699ff40b258f215e79fcbc9c": {
+      "wins": [
+        {
+          "symbol": "YTR",
+          "token_address": "0x5ebd8efb0ff0387702365ec0baccda20621f54eb",
+          "peak_mult": 1.37,
+          "peak_mcap": 1387369.0
+        }
+      ],
+      "updated_at": 1796625992
+    },
+    "0xfd5885beab4656352c032ba1556cef772e1a5d6d": {
+      "wins": [
+        {
+          "symbol": "YTR",
+          "token_address": "0x5ebd8efb0ff0387702365ec0baccda20621f54eb",
+          "peak_mult": 1.37,
+          "peak_mcap": 1387369.0
+        }
+      ],
+      "updated_at": 1796625992
+    },
+    "0xda4abaf92b8f718d62a59eb3deab8e8c4effe2b2": {
+      "wins": [
+        {
+          "symbol": "YTR",
+          "token_address": "0x5ebd8efb0ff0387702365ec0baccda20621f54eb",
+          "peak_mult": 1.37,
+          "peak_mcap": 1387369.0
+        }
+      ],
+      "updated_at": 1796625992
+    },
+    "0xbe44b46bc317724e2b198eaa872d62fd2a3b0a54": {
+      "wins": [
+        {
+          "symbol": "YTR",
+          "token_address": "0x5ebd8efb0ff0387702365ec0baccda20621f54eb",
+          "peak_mult": 1.37,
+          "peak_mcap": 1387369.0
+        }
+      ],
+      "updated_at": 1796625992
+    },
+    "0xb251d67525d32f10151357891eece237d5ebf5c0": {
+      "wins": [
+        {
+          "symbol": "YTR",
+          "token_address": "0x5ebd8efb0ff0387702365ec0baccda20621f54eb",
+          "peak_mult": 1.37,
+          "peak_mcap": 1387369.0
+        }
+      ],
+      "updated_at": 1796625992
+    },
+    "0x46eee5ac48cc7e9b3dac9eddef88d6747fe5f8b4": {
+      "wins": [
+        {
+          "symbol": "YTR",
+          "token_address": "0x5ebd8efb0ff0387702365ec0baccda20621f54eb",
+          "peak_mult": 1.37,
+          "peak_mcap": 1387369.0
+        }
+      ],
+      "updated_at": 1796625992
+    },
+    "0x7466c073614ee82960a9b570a5c83c6532111b95": {
+      "wins": [
+        {
+          "symbol": "YTR",
+          "token_address": "0x5ebd8efb0ff0387702365ec0baccda20621f54eb",
+          "peak_mult": 1.37,
+          "peak_mcap": 1387369.0
+        }
+      ],
+      "updated_at": 1796625992
+    },
+    "0x927d1031b26478ee56b15349218a4220a6b5289a": {
+      "wins": [
+        {
+          "symbol": "YTR",
+          "token_address": "0x5ebd8efb0ff0387702365ec0baccda20621f54eb",
+          "peak_mult": 1.37,
+          "peak_mcap": 1387369.0
+        }
+      ],
+      "updated_at": 1796625992
+    },
+    "0xa7ae35b24c7317d2376d07ad974170234b1d9591": {
+      "wins": [
+        {
+          "symbol": "YTR",
+          "token_address": "0x5ebd8efb0ff0387702365ec0baccda20621f54eb",
+          "peak_mult": 1.37,
+          "peak_mcap": 1387369.0
+        }
+      ],
+      "updated_at": 1796625992
+    },
+    "0xb6c0bc14bfc667f56f11848f55bd99f7c59ae846": {
+      "wins": [
+        {
+          "symbol": "YTR",
+          "token_address": "0x5ebd8efb0ff0387702365ec0baccda20621f54eb",
+          "peak_mult": 1.37,
+          "peak_mcap": 1387369.0
+        }
+      ],
+      "updated_at": 1796625992
+    },
+    "0xcb8c1bfae8d32e2ab2588e3845ad6fc85d0ab75b": {
+      "wins": [
+        {
+          "symbol": "YTR",
+          "token_address": "0x5ebd8efb0ff0387702365ec0baccda20621f54eb",
+          "peak_mult": 1.37,
+          "peak_mcap": 1387369.0
+        }
+      ],
+      "updated_at": 1796625992
+    },
+    "0x2d93cf62eaa98f38fb37545abcc6343f20114bcf": {
+      "wins": [
+        {
+          "symbol": "LEASH",
+          "token_address": "0x0d442948a8748f0296af853c85ec054d875c010f",
+          "peak_mult": 1.03,
+          "peak_mcap": 407921.0
+        }
+      ],
+      "updated_at": 1796625994
+    },
+    "0xfdf843cbca8b3356f7799c0732ca06bb48b84567": {
+      "wins": [
+        {
+          "symbol": "LEASH",
+          "token_address": "0x0d442948a8748f0296af853c85ec054d875c010f",
+          "peak_mult": 1.03,
+          "peak_mcap": 407921.0
+        }
+      ],
+      "updated_at": 1796625994
+    },
+    "0xd470da19a1beb811ce670d6d93f37d4e35284b5b": {
+      "wins": [
+        {
+          "symbol": "LEASH",
+          "token_address": "0x0d442948a8748f0296af853c85ec054d875c010f",
+          "peak_mult": 1.03,
+          "peak_mcap": 407921.0
+        }
+      ],
+      "updated_at": 1796625994
+    },
+    "0x9ad8c798b0f722a3f0db8e4189f16d01fa2afdb5": {
+      "wins": [
+        {
+          "symbol": "LEASH",
+          "token_address": "0x0d442948a8748f0296af853c85ec054d875c010f",
+          "peak_mult": 1.03,
+          "peak_mcap": 407921.0
+        }
+      ],
+      "updated_at": 1796625994
+    },
+    "0x8ccd585e7f48de07f41b8d4ba7e7372fd9fa986c": {
+      "wins": [
+        {
+          "symbol": "LEASH",
+          "token_address": "0x0d442948a8748f0296af853c85ec054d875c010f",
+          "peak_mult": 1.03,
+          "peak_mcap": 407921.0
+        }
+      ],
+      "updated_at": 1796625994
+    },
+    "0x5b61bc33c1771947e503d7a6b67a1f3a1362011f": {
+      "wins": [
+        {
+          "symbol": "LEASH",
+          "token_address": "0x0d442948a8748f0296af853c85ec054d875c010f",
+          "peak_mult": 1.03,
+          "peak_mcap": 407921.0
+        }
+      ],
+      "updated_at": 1796625994
+    },
+    "0x2aa706e2a3157a1806c7a162befabb9b9c885a73": {
+      "wins": [
+        {
+          "symbol": "LEASH",
+          "token_address": "0x0d442948a8748f0296af853c85ec054d875c010f",
+          "peak_mult": 1.03,
+          "peak_mcap": 407921.0
+        }
+      ],
+      "updated_at": 1796625994
+    },
+    "0x554ab64f844156f9e2ad9d7793064450c301d1db": {
+      "wins": [
+        {
+          "symbol": "LEASH",
+          "token_address": "0x0d442948a8748f0296af853c85ec054d875c010f",
+          "peak_mult": 1.03,
+          "peak_mcap": 407921.0
+        }
+      ],
+      "updated_at": 1796625994
+    },
+    "0x91013fb48404009d10ae322f5169b38b4b6aa2db": {
+      "wins": [
+        {
+          "symbol": "LEASH",
+          "token_address": "0x0d442948a8748f0296af853c85ec054d875c010f",
+          "peak_mult": 1.03,
+          "peak_mcap": 407921.0
+        }
+      ],
+      "updated_at": 1796625994
+    },
+    "0x06184aa31592f39c02bde98ad98c4241d6ba71f9": {
+      "wins": [
+        {
+          "symbol": "LEASH",
+          "token_address": "0x0d442948a8748f0296af853c85ec054d875c010f",
+          "peak_mult": 1.03,
+          "peak_mcap": 407921.0
+        }
+      ],
+      "updated_at": 1796625994
+    },
+    "0x91b3be8ce6c172e2487074dd8ba2baadfe3cbd56": {
+      "wins": [
+        {
+          "symbol": "LEASH",
+          "token_address": "0x0d442948a8748f0296af853c85ec054d875c010f",
+          "peak_mult": 1.03,
+          "peak_mcap": 407921.0
+        }
+      ],
+      "updated_at": 1796625994
+    },
+    "0xd6e87e1df712bd3c3e6e4cbae861654845b2c086": {
+      "wins": [
+        {
+          "symbol": "LEASH",
+          "token_address": "0x0d442948a8748f0296af853c85ec054d875c010f",
+          "peak_mult": 1.03,
+          "peak_mcap": 407921.0
+        }
+      ],
+      "updated_at": 1796625994
+    },
+    "0x93764f433f1eff622f9b7649272e14c5780a929d": {
+      "wins": [
+        {
+          "symbol": "LEASH",
+          "token_address": "0x0d442948a8748f0296af853c85ec054d875c010f",
+          "peak_mult": 1.03,
+          "peak_mcap": 407921.0
+        }
+      ],
+      "updated_at": 1796625994
+    },
+    "0x871751aa324b9a148961302a4c1316084862c0b7": {
+      "wins": [
+        {
+          "symbol": "LEASH",
+          "token_address": "0x0d442948a8748f0296af853c85ec054d875c010f",
+          "peak_mult": 1.03,
+          "peak_mcap": 407921.0
+        }
+      ],
+      "updated_at": 1796625994
+    },
+    "0x195627f03fe2668d65c763cd39eec45b1d76c8ee": {
+      "wins": [
+        {
+          "symbol": "LEASH",
+          "token_address": "0x0d442948a8748f0296af853c85ec054d875c010f",
+          "peak_mult": 1.03,
+          "peak_mcap": 407921.0
+        }
+      ],
+      "updated_at": 1796625994
+    },
+    "0x0729e2a4716d9f7dd17858d5d504426d228697f7": {
+      "wins": [
+        {
+          "symbol": "LEASH",
+          "token_address": "0x0d442948a8748f0296af853c85ec054d875c010f",
+          "peak_mult": 1.03,
+          "peak_mcap": 407921.0
+        }
+      ],
+      "updated_at": 1796625994
+    },
+    "0x8731836e5e293204f0a046e869f1a8010a341a1a": {
+      "wins": [
+        {
+          "symbol": "LEASH",
+          "token_address": "0x0d442948a8748f0296af853c85ec054d875c010f",
+          "peak_mult": 1.03,
+          "peak_mcap": 407921.0
+        }
+      ],
+      "updated_at": 1796625994
+    }
+  },
+  "shadow_wallets": {
+    "0xcfb86772db7a70316a727e1766065ba54d461408": {
+      "wins": [
+        {
+          "symbol": "POCKET",
+          "token_address": "0xf0394d1e25be152c9746791f5da3b287743f0e52",
+          "peak_mult": 1.08,
+          "peak_mcap": 2894599.0
+        },
+        {
+          "symbol": "BALLAST",
+          "token_address": "0xb56c064e833f3b24a85a3e7322b6096d19510a41",
+          "peak_mult": 2.55,
+          "peak_mcap": 83614.0
+        },
+        {
+          "symbol": "YTR",
+          "token_address": "0x5ebd8efb0ff0387702365ec0baccda20621f54eb",
+          "peak_mult": 1.37,
+          "peak_mcap": 1387369.0
+        },
+        {
+          "symbol": "LEASH",
+          "token_address": "0x0d442948a8748f0296af853c85ec054d875c010f",
+          "peak_mult": 1.03,
+          "peak_mcap": 407921.0
+        }
+      ],
+      "promoted_at": 1796625994
+    },
+    "0x33ac94b8e3298d82826b718b1a3d533d4f38178b": {
+      "wins": [
+        {
+          "symbol": "PORTED",
+          "token_address": "0x21436b58f67724025a53c396f796dcd50c6d4f44",
+          "peak_mult": 1.27,
+          "peak_mcap": 605046.0
+        },
+        {
+          "symbol": "YTR",
+          "token_address": "0x5ebd8efb0ff0387702365ec0baccda20621f54eb",
+          "peak_mult": 1.37,
+          "peak_mcap": 1387369.0
+        },
+        {
+          "symbol": "LEASH",
+          "token_address": "0x0d442948a8748f0296af853c85ec054d875c010f",
+          "peak_mult": 1.03,
+          "peak_mcap": 407921.0
+        }
+      ],
+      "promoted_at": 1796625994
+    },
+    "0x5807a3b95b64adb668dc34df5b94d83c80647651": {
+      "wins": [
+        {
+          "symbol": "BALLAST",
+          "token_address": "0xb56c064e833f3b24a85a3e7322b6096d19510a41",
+          "peak_mult": 2.55,
+          "peak_mcap": 83614.0
+        },
+        {
+          "symbol": "YTR",
+          "token_address": "0x5ebd8efb0ff0387702365ec0baccda20621f54eb",
+          "peak_mult": 1.37,
+          "peak_mcap": 1387369.0
+        }
+      ],
+      "promoted_at": 1796625992
+    },
+    "0x75a86b3d56deabf45627a68b1af3df217074415f": {
+      "wins": [
+        {
+          "symbol": "BALLAST",
+          "token_address": "0xb56c064e833f3b24a85a3e7322b6096d19510a41",
+          "peak_mult": 2.55,
+          "peak_mcap": 83614.0
+        },
+        {
+          "symbol": "YTR",
+          "token_address": "0x5ebd8efb0ff0387702365ec0baccda20621f54eb",
+          "peak_mult": 1.37,
+          "peak_mcap": 1387369.0
+        }
+      ],
+      "promoted_at": 1796625992
+    },
+    "0x40d9994465381967cb355893f3d7767b66e6f1f3": {
+      "wins": [
+        {
+          "symbol": "BALLAST",
+          "token_address": "0xb56c064e833f3b24a85a3e7322b6096d19510a41",
+          "peak_mult": 2.55,
+          "peak_mcap": 83614.0
+        },
+        {
+          "symbol": "YTR",
+          "token_address": "0x5ebd8efb0ff0387702365ec0baccda20621f54eb",
+          "peak_mult": 1.37,
+          "peak_mcap": 1387369.0
+        }
+      ],
+      "promoted_at": 1796625992
+    },
+    "0xaef707a39572bc70738acab2595671afa243fa97": {
+      "wins": [
+        {
+          "symbol": "BALLAST",
+          "token_address": "0xb56c064e833f3b24a85a3e7322b6096d19510a41",
+          "peak_mult": 2.55,
+          "peak_mcap": 83614.0
+        },
+        {
+          "symbol": "YTR",
+          "token_address": "0x5ebd8efb0ff0387702365ec0baccda20621f54eb",
+          "peak_mult": 1.37,
+          "peak_mcap": 1387369.0
+        }
+      ],
+      "promoted_at": 1796625992
+    },
+    "0x642716c564c7adc0a9cf777ea69022288c5dee5c": {
+      "wins": [
+        {
+          "symbol": "YTR",
+          "token_address": "0x5ebd8efb0ff0387702365ec0baccda20621f54eb",
+          "peak_mult": 1.37,
+          "peak_mcap": 1387369.0
+        },
+        {
+          "symbol": "LEASH",
+          "token_address": "0x0d442948a8748f0296af853c85ec054d875c010f",
+          "peak_mult": 1.03,
+          "peak_mcap": 407921.0
+        }
+      ],
+      "promoted_at": 1796625994
+    }
+  },
+  "analyzed_winners": {
+    "0xe9c952cd198ff412113a465d34ff2c233f6f4ca1": 1796624188.7056632,
+    "0xf0394d1e25be152c9746791f5da3b287743f0e52": 1796624190.3960495,
+    "0x21436b58f67724025a53c396f796dcd50c6d4f44": 1796624789.0858274,
+    "0xb56c064e833f3b24a85a3e7322b6096d19510a41": 1796624790.661802,
+    "0xbb5629257e6a28fe3dbd8f9eb032129fe238d7b6": 1796625389.53059,
+    "0xc6333959d096f151dee397ac56c9259a1127b870": 1796625391.7616143,
+    "0x5ebd8efb0ff0387702365ec0baccda20621f54eb": 1796625991.2506917,
+    "0x0d442948a8748f0296af853c85ec054d875c010f": 1796625992.8506641
+  },
+  "alerted_dev_deploys": {},
+  "saved_at": 1796625994
+}
