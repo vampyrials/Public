@@ -1589,17 +1589,15 @@ async def broadcast_alert(
 
 
 def select_best_pair(pairs: list[dict[str, Any]], chain_id: str, token_address: str) -> dict[str, Any] | None:
-    """Выбирает основной пул токена в нужной сети по наибольшей USD-ликвидности."""
+    """Выбирает основной пул строго этого токена в нужной сети по наибольшей USD-ликвидности."""
+    target_addr = token_address.lower()
+    target_chain = chain_id.lower()
     matching = [
         p
         for p in pairs
-        if str(p.get("chainId") or "").lower() == chain_id.lower()
-        and str((p.get("baseToken") or {}).get("address") or "").lower() == token_address.lower()
+        if str(p.get("chainId") or "").lower() == target_chain
+        and str((p.get("baseToken") or {}).get("address") or "").lower() == target_addr
     ]
-    if not matching:
-        matching = [
-            p for p in pairs if str(p.get("chainId") or "").lower() == chain_id.lower()
-        ]
     if not matching:
         return None
 
@@ -2035,8 +2033,8 @@ async def process_fomo_radar_milestones(
         return
 
     state_dirty = False
-    for i in range(0, len(candidates), 30):
-        chunk = candidates[i : i + 30]
+    for i in range(0, len(candidates), 5):
+        chunk = candidates[i : i + 5]
         addrs_csv = ",".join(ca for ca, _ in chunk)
         tdata = await request_json_safe(
             client, "GET", DEX_TOKENS_URL.format(address=addrs_csv), timeout=10.0, max_retries=1
@@ -2048,6 +2046,8 @@ async def process_fomo_radar_milestones(
         for ca, rec in chunk:
             best_pair = select_best_pair(pairs, "elysium", ca)
             if not best_pair:
+                continue
+            if str((best_pair.get("baseToken") or {}).get("address") or "").lower() != ca:
                 continue
             liq_usd = float((best_pair.get("liquidity") or {}).get("usd") or 0.0)
             cur_mcap = float(best_pair.get("marketCap") or best_pair.get("fdv") or 0.0)
@@ -2217,7 +2217,7 @@ async def poll_once(
             logger.debug("Ошибка авто-оценки винрейтов / дайджеста: %s", exc)
 
     now = time.monotonic()
-    if now - _LAST_DEX_PROFILES_MONO < 15.0:
+    if now - _LAST_DEX_PROFILES_MONO < 25.0:
         return
     _LAST_DEX_PROFILES_MONO = now
 

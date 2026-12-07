@@ -72,7 +72,10 @@ jobs:
           git add seen_tokens.json fomo_kols.json trader_stats.json group_config.json fomo_radar_state.json 2>/dev/null || true
           if ! git diff --staged --quiet; then
             git commit -m "chore: sync state [skip ci]"
-            git pull --rebase --autostash origin main || true
+            if ! git pull --rebase -X theirs origin main; then
+              git rebase --abort 2>/dev/null || true
+              git merge -X ours --no-edit origin/main || true
+            fi
             git push origin main
           fi
 

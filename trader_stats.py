@@ -249,8 +249,8 @@ class TraderStatsEngine:
         live_best: dict[tuple[str, str], tuple[float, float]] = {}  # (chain_lower, addr_lower) -> (best_liq, mcap)
         unique_addrs = list(addr_to_keys.keys())
 
-        for i in range(0, len(unique_addrs), 15):
-            chunk = unique_addrs[i : i + 15]
+        for i in range(0, len(unique_addrs), 5):
+            chunk = unique_addrs[i : i + 5]
             try:
                 resp = await client.get(
                     DEX_TOKENS_BATCH_URL.format(addresses=",".join(chunk)),
