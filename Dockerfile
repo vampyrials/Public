@@ -2,10 +2,15 @@ FROM python:3.11-slim
 
 WORKDIR /app
 
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends fonts-dejavu-core \
+    && rm -rf /var/lib/apt/lists/*
+
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY config.py main.py fomo_tracker.py trader_stats.py group_ui.py elysium_explorer.py fomo_kols.json trader_stats.json ./
+COPY config.py main.py fomo_tracker.py fomo_ws.py alpha_hunter.py trader_stats.py chart_renderer.py group_ui.py elysium_explorer.py ./
+COPY fomo_kols.json trader_stats.json group_config.json fomo_radar_state.json alpha_wallets.json seen_tokens.json ./
 COPY launch_check_pkg ./launch_check_pkg
 
 ENV PYTHONUNBUFFERED=1

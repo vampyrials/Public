@@ -3,11 +3,15 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import random
 import re
 import time
+from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable
 
 import websockets
+
+from fomo_tracker import is_ignored_token
 
 logger = logging.getLogger("dexscreener-bot")
 
@@ -18,6 +22,18 @@ _THESIS_PREFIX_RE = re.compile(
     r"^[^\n:]{1,60}\bposted\s+a\s+thesis\s+on\s+\$?[A-Za-z0-9_.\-]{1,24}\s*:\s*",
     re.IGNORECASE,
 )
+_KEY_QS_RE = re.compile(r"([?&](?:key|api_key|token)=)[^&\s'\"]+", re.IGNORECASE)
+_BEARER_RE = re.compile(r"(Bearer\s+)[A-Za-z0-9._\-]+", re.IGNORECASE)
+
+
+def _redact_secret(text: Any, secret: str = "") -> str:
+    """Скрывает FOMO_API_KEY / query-параметры key=... перед записью в публичные логи."""
+    s = str(text or "")
+    if secret:
+        s = s.replace(secret, "***")
+    s = _KEY_QS_RE.sub(r"\1***", s)
+    s = _BEARER_RE.sub(r"\1***", s)
+    return s
 
 
 def clean_thesis_text(raw_text: str) -> str:
@@ -32,26 +48,101 @@ def clean_thesis_text(raw_text: str) -> str:
     return txt
 
 
-def parse_elysium_ws_alert(msg: dict[str, Any], max_age_sec: float = 600.0) -> dict[str, Any] | None:
+def _parse_chain_id(raw: Any) -> int | None:
+    if raw is None or raw == "":
+        return None
+    if isinstance(raw, bool):
+        return None
+    if isinstance(raw, int):
+        return raw
+    if isinstance(raw, float):
+        return int(raw) if raw.is_integer() else None
+    s = str(raw).strip().lower()
+    if not s:
+        return None
+    try:
+        if s.startswith("0x"):
+            return int(s, 16)
+        if "." in s:
+            f = float(s)
+            return int(f) if f.is_integer() else None
+        return int(s, 10)
+    except ValueError:
+        return None
+
+
+def _parse_ws_ts(msg: dict[str, Any]) -> float | None:
+    """Парсит timestamp из unix s/ms/us или ISO-8601 строки (ts / timestamp / createdAt)."""
+    for key in ("ts", "timestamp", "createdAt"):
+        raw = msg.get(key)
+        if raw is None or raw == "":
+            continue
+        if isinstance(raw, (int, float)):
+            val = float(raw)
+        else:
+            s = str(raw).strip()
+            if not s:
+                continue
+            try:
+                val = float(s)
+            except ValueError:
+                try:
+                    iso = s[:-1] + "+00:00" if s.endswith(("Z", "z")) else s
+                    dt = datetime.fromisoformat(iso)
+                    if dt.tzinfo is None:
+                        dt = dt.replace(tzinfo=timezone.utc)
+                    val = dt.timestamp()
+                except Exception:
+                    continue
+        if val <= 0:
+            continue
+        if val > 1e15:
+            val /= 1_000_000.0
+        elif val > 1e12:
+            val /= 1000.0
+        return val
+    return None
+
+
+def _safe_pos_float(val: Any) -> float:
+    if val is None or val == "":
+        return 0.0
+    try:
+        f = float(val)
+        return f if f > 0 else 0.0
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def parse_elysium_ws_alert(
+    msg: dict[str, Any],
+    max_age_sec: float = 600.0,
+    max_replay_age_sec: float = 180.0,
+) -> dict[str, Any] | None:
     """
     Нормализует событие из FOMO WS /ws/alerts строго для сети Elysium (chainId=99901).
-    Игнорирует исторический replay при подключении, старые события и чужие сети.
+    Пропускает свежий replay (<180с с валидными ts+eventId) для защиты от потерь при реконнекте,
+    отсекая старый исторический replay, стейблы/инфра-токены и чужие сети.
     """
     if not isinstance(msg, dict):
         return None
     if msg.get("type") != "alert":
-        return None
-    if msg.get("replay") is True:
         return None
 
     alert_type = str(msg.get("alertType") or "").strip().lower()
     if alert_type not in ("thesis", "buy"):
         return None
 
-    # Строго Elysium (в FOMO API это chainId=99901, при этом поле chain бывает null)
-    chain_id_raw = msg.get("chainId") or msg.get("networkId")
+    # Строго Elysium (в FOMO API это chainId=99901; при наличии chainId он имеет приоритет над chain)
+    chain_id_raw = msg.get("chainId")
+    if chain_id_raw is None:
+        chain_id_raw = msg.get("networkId")
+    parsed_cid = _parse_chain_id(chain_id_raw)
     chain_name = str(msg.get("chain") or "").strip().lower()
-    is_elysium = (str(chain_id_raw or "") == str(ELYSIUM_CHAIN_ID)) or (chain_name == "elysium")
+    if chain_id_raw is not None:
+        is_elysium = parsed_cid == ELYSIUM_CHAIN_ID
+    else:
+        is_elysium = chain_name == "elysium"
     if not is_elysium:
         return None
 
@@ -59,33 +150,55 @@ def parse_elysium_ws_alert(msg: dict[str, Any], max_age_sec: float = 600.0) -> d
     if not (token_addr.startswith("0x") and len(token_addr) == 42):
         return None
 
+    token_sym = str(msg.get("token") or "TOKEN").strip().lstrip("$")
+    if is_ignored_token(token_addr, token_sym):
+        return None
+
     trader = str(msg.get("trader") or "").strip().lstrip("@")
     if not trader:
         return None
 
-    # Защита от слишком старых событий при реконнекте
-    ts_raw = msg.get("ts")
-    if ts_raw:
-        try:
-            ts_sec = float(ts_raw) / 1000.0 if float(ts_raw) > 1e12 else float(ts_raw)
-            if abs(time.time() - ts_sec) > max_age_sec:
-                return None
-        except Exception:
-            pass
+    now_ts = time.time()
+    ts_sec = _parse_ws_ts(msg)
+    raw_event_id = str(msg.get("eventId") or msg.get("id") or "").strip()
 
-    event_id = str(msg.get("eventId") or msg.get("id") or f"{alert_type}:{trader.lower()}:{token_addr}:{ts_raw or int(time.time())}")
-    usd_val = 0.0
-    for k in ("usdValue", "positionValueUsd"):
-        v = msg.get(k)
-        if v is not None:
-            try:
-                f = float(v)
-                if f > usd_val:
-                    usd_val = f
-            except Exception:
-                pass
+    is_replay = (
+        msg.get("replay") is True
+        or str(msg.get("replay") or "").strip().lower() == "true"
+        or msg.get("isReplay") is True
+    )
+    if is_replay:
+        # Свежий replay (<180с с явными ts + eventId) пропускаем, чтобы не терять события при реконнекте/смене
+        if not raw_event_id or ts_sec is None:
+            return None
+        age_sec = now_ts - ts_sec
+        if age_sec < -30.0 or age_sec > max_replay_age_sec:
+            return None
+    elif ts_sec is not None and abs(now_ts - ts_sec) > max_age_sec:
+        return None
 
-    raw_text = str(msg.get("text") or ((msg.get("raw") or {}).get("text") if isinstance(msg.get("raw"), dict) else "") or "")
+    if raw_event_id:
+        event_id = raw_event_id
+    else:
+        ts_bucket = int(ts_sec) if ts_sec is not None else (int(now_ts) // 30)
+        event_id = f"{alert_type}:{trader.lower()}:{token_addr}:{ts_bucket}"
+
+    # Для buy берём строго размер сделки (usdValue), не раздувая его общим размером сумки positionValueUsd!
+    if alert_type == "buy":
+        usd_val = 0.0
+        for k in ("usdValue", "amountUsd", "buyUsd"):
+            f = _safe_pos_float(msg.get(k))
+            if f > 0:
+                usd_val = f
+                break
+    else:
+        usd_val = max(
+            _safe_pos_float(msg.get("usdValue")),
+            _safe_pos_float(msg.get("positionValueUsd")),
+        )
+
+    raw_obj = msg.get("raw") if isinstance(msg.get("raw"), dict) else {}
+    raw_text = str(msg.get("text") or raw_obj.get("text") or "")
     thesis_txt = clean_thesis_text(raw_text) if alert_type == "thesis" else ""
     if alert_type == "thesis" and len(thesis_txt) < 3:
         return None
@@ -95,12 +208,23 @@ def parse_elysium_ws_alert(msg: dict[str, Any], max_age_sec: float = 600.0) -> d
         "alert_type": alert_type,
         "trader": trader,
         "user_id": str(msg.get("userId") or ""),
-        "token": str(msg.get("token") or "TOKEN").strip().lstrip("$"),
+        "token": token_sym or "TOKEN",
         "token_address": token_addr,
         "usd_value": usd_val,
         "thesis_text": thesis_txt,
         "raw_text": raw_text,
     }
+
+
+def _is_auth_or_quota_error(exc: Exception) -> bool:
+    code = getattr(exc, "status_code", None)
+    if code is None:
+        resp = getattr(exc, "response", None)
+        code = getattr(resp, "status_code", None)
+    if code in (401, 402, 403):
+        return True
+    s = str(exc)
+    return any(tok in s for tok in ("HTTP 401", "HTTP 402", "HTTP 403", " 401", " 402", " 403"))
 
 
 async def run_fomo_ws_loop(
@@ -111,7 +235,7 @@ async def run_fomo_ws_loop(
     """
     0-кредитный живой WebSocket-клиент FOMO (/ws/alerts):
     ловит в реальном времени тезисы (thesis) и крупные покупки (buy) на Elysium,
-    автоматически переподключается при обрывах без блокировки основного RPC-цикла.
+    автоматически переподключается с jitter/бэкоффом, скрывает ключ в логах и корректно завершает задачи.
     """
     if not api_key:
         logger.info("FOMO WS пропущен: не задан FOMO_API_KEY")
@@ -119,41 +243,82 @@ async def run_fomo_ws_loop(
 
     url = f"{FOMO_WS_ALERTS_URL}?key={api_key}"
     backoff = 3.0
+    consecutive_errors = 0
+    inflight_tasks: set[asyncio.Task[Any]] = set()
+    event_sem = asyncio.Semaphore(8)
 
-    while not stop_event.is_set():
-        try:
-            async with websockets.connect(
-                url,
-                open_timeout=15,
-                ping_interval=25,
-                ping_timeout=15,
-                close_timeout=5,
-                max_size=1_048_576,
-            ) as ws:
-                logger.info("⚡ Подключён живой 0-кредитный FOMO WS (/ws/alerts, фильтр Elysium 99901)")
-                backoff = 3.0
-                while not stop_event.is_set():
-                    try:
-                        raw = await asyncio.wait_for(ws.recv(), timeout=30.0)
-                    except asyncio.TimeoutError:
-                        continue
-                    if not raw:
-                        continue
-                    try:
-                        payload = json.loads(raw)
-                    except Exception:
-                        continue
-                    ev = parse_elysium_ws_alert(payload)
-                    if ev is not None:
-                        asyncio.create_task(on_event(ev))
-        except asyncio.CancelledError:
-            break
-        except Exception as exc:
-            if stop_event.is_set():
-                break
-            logger.debug("FOMO WS переподключение через %.0fс (%s)", backoff, exc)
+    async def _run_event(ev: dict[str, Any]) -> None:
+        async with event_sem:
             try:
-                await asyncio.wait_for(stop_event.wait(), timeout=backoff)
-            except asyncio.TimeoutError:
-                pass
-            backoff = min(60.0, backoff * 1.8)
+                await on_event(ev)
+            except Exception as exc:
+                logger.warning("FOMO WS обработчик события упал: %s", _redact_secret(exc, api_key))
+
+    try:
+        while not stop_event.is_set():
+            try:
+                async with websockets.connect(
+                    url,
+                    open_timeout=15,
+                    ping_interval=25,
+                    ping_timeout=15,
+                    close_timeout=5,
+                    max_size=1_048_576,
+                ) as ws:
+                    logger.info("⚡ Подключён живой 0-кредитный FOMO WS (/ws/alerts, фильтр Elysium 99901)")
+                    backoff = 3.0
+                    consecutive_errors = 0
+                    while not stop_event.is_set():
+                        try:
+                            raw = await asyncio.wait_for(ws.recv(), timeout=5.0)
+                        except asyncio.TimeoutError:
+                            continue
+                        if not raw:
+                            continue
+                        try:
+                            payload = json.loads(raw)
+                        except Exception:
+                            continue
+                        items = payload if isinstance(payload, list) else [payload]
+                        for item in items:
+                            if not isinstance(item, dict):
+                                continue
+                            ev = parse_elysium_ws_alert(item)
+                            if ev is not None:
+                                task = asyncio.create_task(_run_event(ev))
+                                inflight_tasks.add(task)
+                                task.add_done_callback(inflight_tasks.discard)
+            except asyncio.CancelledError:
+                break
+            except Exception as exc:
+                if stop_event.is_set():
+                    break
+                consecutive_errors += 1
+                safe_exc = _redact_secret(exc, api_key)
+                if _is_auth_or_quota_error(exc):
+                    wait_s = min(1800.0, 600.0 * consecutive_errors) * random.uniform(0.9, 1.1)
+                    logger.warning(
+                        "FOMO WS auth/quota ошибка (%s) — длинная пауза %.0fс",
+                        safe_exc,
+                        wait_s,
+                    )
+                else:
+                    wait_s = backoff * random.uniform(0.85, 1.15)
+                    logger.warning(
+                        "FOMO WS отключён (#%d, повтор через %.0fс): %s",
+                        consecutive_errors,
+                        wait_s,
+                        safe_exc,
+                    )
+                    backoff = min(60.0, backoff * 1.8)
+                try:
+                    await asyncio.wait_for(stop_event.wait(), timeout=wait_s)
+                except asyncio.TimeoutError:
+                    pass
+    finally:
+        if inflight_tasks:
+            done, pending = await asyncio.wait(list(inflight_tasks), timeout=5.0)
+            for p in pending:
+                p.cancel()
+            if pending:
+                await asyncio.gather(*pending, return_exceptions=True)

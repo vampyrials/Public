@@ -48,6 +48,7 @@ jobs:
           HELIUS_API_KEY: ${{ secrets.HELIUS_API_KEY }}
           PUBLICNODE_TOKEN: ${{ secrets.PUBLICNODE_TOKEN }}
           GH_PAT: ${{ secrets.GH_PAT }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CHAINS: ${{ vars.CHAINS || 'elysium' }}
           POLL_INTERVAL_SECONDS: "5"
           MAX_RUNTIME_MINUTES: "325"
@@ -59,28 +60,53 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: |
-          curl -sS -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
+          curl -sS -o /dev/null -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
             -d "chat_id=${TELEGRAM_CHAT_ID}" \
             -d "parse_mode=HTML" \
+            -d "disable_notification=true" \
             --data-urlencode "text=⚠️ <b>HEX // ORACLE Watchdog:</b> воркер GitHub Actions упал с ошибкой. Следующая смена поднимется автоматически." || true
 
       - name: Save state JSON files to repo
-        if: always()
+        if: ${{ !cancelled() }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add seen_tokens.json fomo_kols.json trader_stats.json group_config.json fomo_radar_state.json alpha_wallets.json 2>/dev/null || true
           if ! git diff --staged --quiet; then
             git commit -m "chore: sync state [skip ci]"
-            if ! git pull --rebase -X theirs origin main; then
-              git rebase --abort 2>/dev/null || true
-              git merge -X ours --no-edit origin/main || true
+            pushed=0
+            for attempt in 1 2 3; do
+              if ! git pull --rebase -X theirs origin main; then
+                git rebase --abort 2>/dev/null || true
+                if ! git merge -X ours --no-edit origin/main; then
+                  git merge --abort 2>/dev/null || true
+                  sleep 3
+                  continue
+                fi
+              fi
+              if git push origin main; then
+                pushed=1
+                break
+              fi
+              sleep 3
+            done
+            if [ "$pushed" -ne 1 ]; then
+              echo "::warning::Failed to push state JSON files after 3 attempts"
+              exit 1
             fi
-            git push origin main
           fi
 
       - name: Trigger next 24/7 cycle immediately
-        if: always()
+        if: ${{ !cancelled() }}
         env:
           GH_TOKEN: ${{ secrets.GH_PAT || secrets.GITHUB_TOKEN }}
-        run: gh workflow run bot.yml || true
+        run: |
+          queued=$(gh run list --workflow=bot.yml --status=queued --json databaseId --jq 'length' 2>/dev/null || echo 0)
+          pending=$(gh run list --workflow=bot.yml --status=pending --json databaseId --jq 'length' 2>/dev/null || echo 0)
+          waiting=$(gh run list --workflow=bot.yml --status=waiting --json databaseId --jq 'length' 2>/dev/null || echo 0)
+          total=$(( ${queued:-0} + ${pending:-0} + ${waiting:-0} ))
+          if [ "$total" -eq 0 ]; then
+            gh workflow run bot.yml || true
+          else
+            echo "Next cycle already queued/pending ($total), skipping redundant dispatch."
+          fi

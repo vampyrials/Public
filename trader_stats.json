@@ -2083,28 +2083,6 @@
         }
       }
     },
-    "elysium:0xb47c4c8f73f009cc0c0d3f92b388d13e293f0b65": {
-      "chain_id": "elysium",
-      "token_address": "0xb47c4c8f73f009cc0c0d3f92b388d13e293f0b65",
-      "symbol": "USDC",
-      "peak_mcap": 61136404779.0,
-      "last_mcap": 61065521527.0,
-      "last_liq": 829447.51,
-      "last_checked_ts": 1796636967.7199163,
-      "checked_once": true,
-      "alerted": false,
-      "alert_mcap": 0.0,
-      "alert_ts": 0.0,
-      "entries": {
-        "aloneearly": {
-          "handle": "AloneEarly",
-          "entry_mcap": 61015361853.0,
-          "buy_usd": 124.6377358238,
-          "entry_ts": 1796635997.6242714,
-          "finalized": false
-        }
-      }
-    },
     "elysium:0x4dc6fb57cd7af23d928b2ab29bd4f43b300ea402": {
       "chain_id": "elysium",
       "token_address": "0x4dc6fb57cd7af23d928b2ab29bd4f43b300ea402",

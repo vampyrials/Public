@@ -1,15 +1,21 @@
 from __future__ import annotations
 
+import asyncio
 import base64
+import html
 import json
 import logging
 import os
+import re
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 
 logger = logging.getLogger("dexscreener-bot")
+
+_BOT_TOKEN_RE = re.compile(r"bot\d+:[A-Za-z0-9_-]+")
 
 # Дефолтные fallback-эмодзи (автоматически показываются, если Premium истёк или выбран /setemoji reset)
 DEFAULT_EMOJI_FALLBACKS: dict[str, str] = {
@@ -62,6 +68,17 @@ DARK_RED_PRESET_EMOJIS: dict[str, dict[str, str]] = {
 }
 
 
+def _copy_preset_emojis() -> dict[str, dict[str, str]]:
+    return {k: dict(v) for k, v in DARK_RED_PRESET_EMOJIS.items()}
+
+
+def _redact_bot_token(text: str, bot_token: str = "") -> str:
+    out = _BOT_TOKEN_RE.sub("bot<REDACTED>", str(text or ""))
+    if bot_token:
+        out = out.replace(bot_token, "<REDACTED>")
+    return out
+
+
 class GroupUIConfig:
     """
     Управляет настройками закрытой Telegram-группы с ветками (Topics),
@@ -71,12 +88,14 @@ class GroupUIConfig:
     def __init__(self, path: Path) -> None:
         self.path = path
         self.group_chat_id: str = ""
-        self.topics: dict[str, int] = {}  # combo, vip, feed, check
+        self.topics: dict[str, int] = {}  # combo, vip, feed
         self.send_to_dm: bool = True
         self.fomo_ref: str = ""
-        self.custom_emojis: dict[str, dict[str, str]] = dict(DARK_RED_PRESET_EMOJIS)
+        self.use_preset_emojis: bool = True
+        self.custom_emojis: dict[str, dict[str, str]] = _copy_preset_emojis()
         self.muted_traders: set[str] = set()
         self.last_digest_pin_msg_id: int = 0
+        self._sync_lock: asyncio.Lock | None = None
         self.load()
 
     def load(self) -> None:
@@ -91,11 +110,26 @@ class GroupUIConfig:
                 }
                 self.send_to_dm = bool(raw.get("send_to_dm", True))
                 self.fomo_ref = str(raw.get("fomo_ref") or "").strip()
+
+                raw_use_preset = raw.get("use_preset_emojis")
+                has_custom_key = "custom_emojis" in raw
                 loaded_emojis = raw.get("custom_emojis")
-                if isinstance(loaded_emojis, dict) and loaded_emojis:
-                    merged = dict(DARK_RED_PRESET_EMOJIS)
-                    merged.update(loaded_emojis)
+                if raw_use_preset is False or (
+                    has_custom_key and isinstance(loaded_emojis, dict) and len(loaded_emojis) == 0
+                ):
+                    self.use_preset_emojis = False
+                    self.custom_emojis = {}
+                elif isinstance(loaded_emojis, dict) and loaded_emojis:
+                    self.use_preset_emojis = True
+                    merged = _copy_preset_emojis()
+                    for slot, entry in loaded_emojis.items():
+                        if isinstance(entry, dict):
+                            merged[str(slot)] = dict(entry)
                     self.custom_emojis = merged
+                else:
+                    self.use_preset_emojis = True
+                    self.custom_emojis = _copy_preset_emojis()
+
                 self.muted_traders = {
                     str(h).strip().lower().lstrip("@")
                     for h in (raw.get("muted_traders") or [])
@@ -107,12 +141,14 @@ class GroupUIConfig:
 
     def save(self) -> None:
         try:
+            self.use_preset_emojis = bool(self.custom_emojis)
             tmp = self.path.with_suffix(".tmp")
             payload = {
                 "group_chat_id": self.group_chat_id,
                 "topics": self.topics,
                 "send_to_dm": self.send_to_dm,
                 "fomo_ref": self.fomo_ref,
+                "use_preset_emojis": self.use_preset_emojis,
                 "custom_emojis": self.custom_emojis,
                 "muted_traders": sorted(self.muted_traders),
                 "last_digest_pin_msg_id": self.last_digest_pin_msg_id,
@@ -121,6 +157,12 @@ class GroupUIConfig:
             tmp.replace(self.path)
         except Exception as exc:
             logger.error("Ошибка сохранения %s: %s", self.path, exc)
+
+    def reset_custom_emojis(self) -> None:
+        """Явно сбрасывает кастомные эмодзи на стандартные (переживает рестарт)."""
+        self.custom_emojis = {}
+        self.use_preset_emojis = False
+        self.save()
 
     def is_trader_muted(self, handle: str) -> bool:
         return handle.strip().lower().lstrip("@") in self.muted_traders
@@ -137,48 +179,72 @@ class GroupUIConfig:
         self.save()
         return True
 
+    def _repo_rel_path(self) -> str:
+        base_dir = Path(__file__).resolve().parent
+        try:
+            return self.path.resolve().relative_to(base_dir).as_posix()
+        except Exception:
+            return self.path.name
+
     async def sync_to_github(self, client: httpx.AsyncClient) -> bool:
-        """Мгновенно сохраняет group_config.json в GitHub-репо, чтобы настройки никогда не терялись при рестартах."""
-        token = os.getenv("GH_PAT", "").strip()
+        """Мгновенно сохраняет group_config.json в GitHub с защитой от гонок (Lock + retry на 409)."""
+        token = (os.getenv("GH_PAT") or os.getenv("GITHUB_TOKEN") or "").strip()
         repo = os.getenv("GITHUB_REPOSITORY", "vampyrials/Public").strip()
         if not token or not repo or not self.path.exists():
             return False
-        url = f"https://api.github.com/repos/{repo}/contents/{self.path.name}"
+        if self._sync_lock is None:
+            self._sync_lock = asyncio.Lock()
+
+        rel_path = self._repo_rel_path()
+        url = f"https://api.github.com/repos/{repo}/contents/{rel_path}"
         headers = {
             "Authorization": f"Bearer {token}",
             "Accept": "application/vnd.github+json",
         }
-        try:
-            sha: str | None = None
-            gr = await client.get(url, headers=headers, timeout=8.0)
-            if gr.status_code == 200:
-                sha = (gr.json() or {}).get("sha")
-            content_b64 = base64.b64encode(self.path.read_bytes()).decode("ascii")
-            body: dict[str, Any] = {
-                "message": "chore: instant sync group_config.json [skip ci]",
-                "content": content_b64,
-                "branch": "main",
-            }
-            if sha:
-                body["sha"] = sha
-            pr = await client.put(url, headers=headers, json=body, timeout=10.0)
-            if pr.status_code in (200, 201):
-                logger.info("☁️ group_config.json мгновенно сохранён в GitHub (%s).", repo)
-                return True
-            logger.warning("Не удалось синхронизировать group_config.json в GitHub: HTTP %s", pr.status_code)
-        except Exception as exc:
-            logger.debug("Ошибка sync_to_github: %s", exc)
+        async with self._sync_lock:
+            for attempt in range(2):
+                try:
+                    sha: str | None = None
+                    gr = await client.get(url, headers=headers, timeout=8.0)
+                    if gr.status_code == 200:
+                        sha = (gr.json() or {}).get("sha")
+                    content_b64 = base64.b64encode(self.path.read_bytes()).decode("ascii")
+                    body: dict[str, Any] = {
+                        "message": f"chore: instant sync {self.path.name} [skip ci]",
+                        "content": content_b64,
+                        "branch": "main",
+                    }
+                    if sha:
+                        body["sha"] = sha
+                    pr = await client.put(url, headers=headers, json=body, timeout=10.0)
+                    if pr.status_code in (200, 201):
+                        logger.info("☁️ %s мгновенно сохранён в GitHub (%s).", rel_path, repo)
+                        return True
+                    if pr.status_code == 409 and attempt == 0:
+                        logger.debug("GitHub 409 Conflict при sync %s — повторяю с новым sha.", rel_path)
+                        continue
+                    logger.warning(
+                        "Не удалось синхронизировать %s в GitHub: HTTP %s",
+                        rel_path,
+                        pr.status_code,
+                    )
+                    return False
+                except Exception as exc:
+                    logger.warning("Ошибка sync_to_github (%s): %s", rel_path, type(exc).__name__)
+                    return False
         return False
 
     def emoji(self, slot: str) -> str:
         """Возвращает HTML-тег <tg-emoji> с fallback-эмодзи (или просто обычный эмодзи)."""
         entry = self.custom_emojis.get(slot)
-        if entry and entry.get("id"):
-            fb = entry.get("fallback") or DEFAULT_EMOJI_FALLBACKS.get(slot, "🔥")
-            return f'<tg-emoji emoji-id="{entry["id"]}">{fb}</tg-emoji>'
+        if isinstance(entry, dict) and entry.get("id"):
+            eid = html.escape(str(entry["id"]), quote=True)
+            fb = html.escape(str(entry.get("fallback") or DEFAULT_EMOJI_FALLBACKS.get(slot, "🔥")))
+            return f'<tg-emoji emoji-id="{eid}">{fb}</tg-emoji>'
         return DEFAULT_EMOJI_FALLBACKS.get(slot, "🔥")
 
     def set_custom_emoji(self, slot: str, emoji_id: str, fallback_char: str) -> None:
+        self.use_preset_emojis = True
         self.custom_emojis[slot] = {
             "id": str(emoji_id),
             "fallback": fallback_char or DEFAULT_EMOJI_FALLBACKS.get(slot, "🔥"),
@@ -186,15 +252,16 @@ class GroupUIConfig:
         self.save()
 
     def fomo_token_url(self, chain_id: str, address: str) -> str:
-        url = f"https://fomo.family/tokens/{chain_id}/{address}"
+        url = f"https://fomo.family/tokens/{quote(chain_id.strip(), safe='')}/{quote(address.strip(), safe='')}"
         if self.fomo_ref:
-            url += f"?r={self.fomo_ref}"
+            url += f"?r={quote(self.fomo_ref, safe='')}"
         return url
 
     def fomo_profile_url(self, handle: str) -> str:
-        url = f"https://fomo.family/profile/{handle}"
+        clean_h = handle.strip().lstrip("@")
+        url = f"https://fomo.family/profile/{quote(clean_h, safe='')}"
         if self.fomo_ref:
-            url += f"?r={self.fomo_ref}"
+            url += f"?r={quote(self.fomo_ref, safe='')}"
         return url
 
     async def setup_forum_topics(
@@ -203,13 +270,12 @@ class GroupUIConfig:
         bot_token: str,
         group_chat_id: str,
     ) -> tuple[bool, str]:
-        """Автоматически создаёт 4 чистые ветки в приватной супергруппе с Topics."""
+        """Автоматически создаёт 3 чистые ветки в приватной супергруппе с Topics."""
         base_tg = f"https://api.telegram.org/bot{bot_token}"
         topic_specs = [
             ("combo", "🔥 FOMO КОМБО"),
             ("vip", "⭐️ VIP Smart Money"),
             ("feed", "📡 Общий поток"),
-            ("check", "🕵️‍♂️ Чекер /check"),
         ]
 
         created: dict[str, int] = {}
@@ -230,17 +296,20 @@ class GroupUIConfig:
                 if data.get("ok") and data.get("result", {}).get("message_thread_id"):
                     created[key] = int(data["result"]["message_thread_id"])
                 else:
-                    errors.append(f"{title}: {data.get('description', resp.status_code)}")
+                    desc = _redact_bot_token(str(data.get("description", resp.status_code)), bot_token)
+                    errors.append(f"{title}: {desc}")
             except Exception as exc:
-                errors.append(f"{title}: {exc}")
+                safe_err = _redact_bot_token(f"{type(exc).__name__}: {exc}", bot_token)
+                errors.append(f"{title}: {safe_err}")
 
         if not created:
+            safe_errs = html.escape("; ".join(errors[:2]))
             return (
                 False,
                 "⚠️ Не удалось создать ветки. Проверь 2 вещи:\n"
                 "1. В настройках группы включены <b>Темы (Topics)</b>.\n"
                 "2. Бот добавлен как <b>Администратор</b> с правом <b>Управление темами (Manage Topics)</b>.\n\n"
-                f"Ответ Telegram: <code>{'; '.join(errors[:2])}</code>",
+                f"Ответ Telegram: <code>{safe_errs}</code>",
             )
 
         self.group_chat_id = group_chat_id
@@ -248,10 +317,9 @@ class GroupUIConfig:
         self.save()
         return (
             True,
-            "✅ <b>Закрытая группа подключена!</b> Созданы 4 ветки:\n"
-            "• 🔥 <b>FOMO КОМБО</b> — главные сигналы (2+ кита)\n"
-            "• ⭐️ <b>VIP Smart Money</b> — входы лучших трейдеров (WR 30%+)\n"
-            "• 📡 <b>Общий поток</b> — одиночные FOMO + DexScreener\n"
-            "• 🕵️‍♂️ <b>Чекер /check</b> — сюда участники могут писать <code>/check</code> и <code>/top</code>\n\n"
-            "<i>Управление ботом (/pause, /addfomo, /chains, /setref, /setemoji) остаётся доступным только тебе в личке.</i>",
+            "✅ <b>Закрытая группа подключена!</b> Созданы 3 ветки:\n"
+            "• 🔥 <b>FOMO КОМБО</b> — главные сигналы (2+ кита) и утренний дайджест\n"
+            "• ⭐️ <b>VIP Smart Money</b> — входы лучших трейдеров, Conviction Size, FOMO Thesis и Shadow Smart\n"
+            "• 📡 <b>Общий поток</b> — одиночные входы FOMO от $500+\n\n"
+            "<i>Управление ботом (/pause, /addfomo, /chains, /setref, /setemoji, /digest) остаётся доступным тебе в личке.</i>",
         )

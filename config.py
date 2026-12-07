@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import logging
 import os
 from dataclasses import dataclass
 from pathlib import Path
 from dotenv import load_dotenv
+
+logger = logging.getLogger("dexscreener-bot")
 
 # Загружаем переменные из .env, если файл существует
 load_dotenv()
@@ -20,14 +23,22 @@ def _get_float(key: str, default: float) -> float:
     val = os.getenv(key)
     if val is None or not val.strip():
         return default
-    return float(val.strip())
+    try:
+        return float(val.strip())
+    except (ValueError, TypeError):
+        logger.warning("Некорректное число %s=%r — использую значение по умолчанию %s", key, val, default)
+        return default
 
 
 def _get_int(key: str, default: int) -> int:
     val = os.getenv(key)
     if val is None or not val.strip():
         return default
-    return int(val.strip())
+    try:
+        return int(val.strip())
+    except (ValueError, TypeError):
+        logger.warning("Некорректное целое %s=%r — использую значение по умолчанию %s", key, val, default)
+        return default
 
 
 @dataclass
@@ -122,10 +133,10 @@ class Config:
             gmgn_url_template=os.getenv(
                 "GMGN_URL_TEMPLATE", "https://gmgn.ai/{chain}/token/{address}"
             ).strip(),
-            max_age_minutes=_get_float("MAX_AGE_MINUTES", 120.0),
-            min_liquidity_usd=_get_float("MIN_LIQUIDITY_USD", 10000.0),
-            min_mcap_usd=_get_float("MIN_MCAP_USD", 15000.0),
-            max_mcap_usd=_get_float("MAX_MCAP_USD", 500000.0),
+            max_age_minutes=max(0.0, _get_float("MAX_AGE_MINUTES", 120.0)),
+            min_liquidity_usd=max(0.0, _get_float("MIN_LIQUIDITY_USD", 10000.0)),
+            min_mcap_usd=max(0.0, _get_float("MIN_MCAP_USD", 15000.0)),
+            max_mcap_usd=max(0.0, _get_float("MAX_MCAP_USD", 0.0)),
             min_price_change_h1=_get_float("MIN_PRICE_CHANGE_H1", -20.0),
             enable_ai_audit=_get_bool("ENABLE_AI_AUDIT", False),
             openai_api_key=os.getenv("OPENAI_API_KEY", "").strip(),
@@ -138,7 +149,7 @@ class Config:
                 "OPENAI_FALLBACK_MODEL", "gemini-3.5-flash-lite"
             ).strip(),
             health_port=health_port,
-            max_runtime_minutes=_get_float("MAX_RUNTIME_MINUTES", 0.0),
+            max_runtime_minutes=max(0.0, _get_float("MAX_RUNTIME_MINUTES", 0.0)),
             enable_launch_check=_get_bool("ENABLE_LAUNCH_CHECK", True),
             fomo_kols_file=fomo_path,
             trader_stats_file=stats_path,
@@ -147,7 +158,7 @@ class Config:
             alpha_wallets_file=alpha_path,
             fomo_api_key=os.getenv("FOMO_API_KEY", "").strip(),
             enable_fomo_radar=_get_bool("ENABLE_FOMO_RADAR", True),
-            min_fomo_buy_usd=_get_float("MIN_FOMO_BUY_USD", 500.0),
+            min_fomo_buy_usd=max(0.0, _get_float("MIN_FOMO_BUY_USD", 500.0)),
         )
 
     def validate(self) -> None:

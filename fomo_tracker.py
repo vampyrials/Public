@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+import html
 import json
 import logging
 import re
@@ -14,17 +16,50 @@ logger = logging.getLogger("dexscreener-bot")
 
 ELYSIUM_RPC_URL = "https://rpc.elysium.kinetiq.xyz"
 ELYSIUM_V4_POOL_MANAGER_HEX = "e2e105d3f7209a9da11f83ccf3e7398a753823f1"
+V4_POOL_MANAGER_ADDR = "0x" + ELYSIUM_V4_POOL_MANAGER_HEX
 ERC20_TRANSFER_TOPIC = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"
+ERC1967_IMPL_SLOT = "0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc"
+
+BURN_AND_ZERO_ADDRS = {
+    "0x0000000000000000000000000000000000000000",
+    "0x000000000000000000000000000000000000dead",
+    "0x0000000000000000000000000000000000000001",
+    "0x0000000000000000000000000000000000000002",
+}
+
+_EIP1167_RE = re.compile(r"363d3d373d3d3d363d73([0-9a-f]{40})5af43d82803e903d91602b57fd5bf3")
 
 
-async def check_elysium_v4_lp_trap(client: httpx.AsyncClient, token_addr: str) -> bool:
-    """
-    Мгновенная (0.2 сек) проверка шаблона рага KALOS / Bound / AKA на Elysium:
-    если внутри байткода самого токена зашит адрес Uniswap v4 PoolManager, значит сам контракт
-    токена владеет LP-позицией и дев может выдернуть 100% ликвидности в $0 одной транзакцией.
-    """
-    if not token_addr or not token_addr.lower().startswith("0x"):
-        return False
+def _safe_float(val: Any, default: float = 0.0) -> float:
+    try:
+        if val is None or val == "":
+            return default
+        return float(val)
+    except (TypeError, ValueError):
+        return default
+
+
+def _safe_int(val: Any, default: int = 0) -> int:
+    try:
+        if val is None or val == "":
+            return default
+        return int(val)
+    except (TypeError, ValueError):
+        return default
+
+
+def _parse_hex_uint(data_val: Any) -> int | None:
+    """Строго парсит непустой hex-uint из поля data ERC-20 лога; возвращает None для '0x' / мусора (например ERC-721)."""
+    s = str(data_val or "").strip()
+    if not s.startswith("0x") or len(s) <= 2:
+        return None
+    try:
+        return int(s, 16)
+    except ValueError:
+        return None
+
+
+async def _eth_get_code(client: httpx.AsyncClient, addr: str, timeout: float = 6.0) -> str | None:
     try:
         resp = await client.post(
             ELYSIUM_RPC_URL,
@@ -32,17 +67,72 @@ async def check_elysium_v4_lp_trap(client: httpx.AsyncClient, token_addr: str) -
                 "jsonrpc": "2.0",
                 "id": 1,
                 "method": "eth_getCode",
-                "params": [token_addr, "latest"],
+                "params": [addr, "latest"],
             },
             headers={"Content-Type": "application/json", "User-Agent": "launch-check/0.1"},
-            timeout=6.0,
+            timeout=timeout,
         )
         if resp.status_code != 200:
-            return False
-        code = str((resp.json() or {}).get("result") or "").lower()
-        return ELYSIUM_V4_POOL_MANAGER_HEX in code
+            return None
+        payload = resp.json()
+        if isinstance(payload, dict) and isinstance(payload.get("result"), str):
+            return payload["result"].lower()
     except Exception:
+        pass
+    return None
+
+
+async def _resolve_proxy_impl(client: httpx.AsyncClient, token_addr: str, code: str) -> str | None:
+    """Извлекает адрес implementation для EIP-1167 minimal proxy или ERC-1967 proxy."""
+    m = _EIP1167_RE.search(code)
+    if m:
+        return "0x" + m.group(1)
+    if len(code) > 1200:
+        return None
+    try:
+        resp = await client.post(
+            ELYSIUM_RPC_URL,
+            json={
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "eth_getStorageAt",
+                "params": [token_addr, ERC1967_IMPL_SLOT, "latest"],
+            },
+            headers={"Content-Type": "application/json", "User-Agent": "launch-check/0.1"},
+            timeout=5.0,
+        )
+        if resp.status_code == 200:
+            payload = resp.json()
+            res = payload.get("result") if isinstance(payload, dict) else None
+            if isinstance(res, str) and res.startswith("0x") and len(res) == 66:
+                impl = "0x" + res[-40:].lower()
+                if impl not in BURN_AND_ZERO_ADDRS:
+                    return impl
+    except Exception:
+        pass
+    return None
+
+
+async def check_elysium_v4_lp_trap(client: httpx.AsyncClient, token_addr: str) -> bool:
+    """
+    Мгновенная (0.2 сек) проверка шаблона рага KALOS / Bound / AKA на Elysium:
+    если внутри байткода самого токена (или его EIP-1167/ERC-1967 implementation) зашит адрес
+    Uniswap v4 PoolManager, значит сам контракт токена владеет LP-позицией и дев может выдернуть
+    100% ликвидности в $0 одной транзакцией.
+    """
+    if not token_addr or not token_addr.lower().startswith("0x"):
         return False
+    code = await _eth_get_code(client, token_addr)
+    if not code or len(code) <= 2:
+        return False
+    if ELYSIUM_V4_POOL_MANAGER_HEX in code:
+        return True
+    impl = await _resolve_proxy_impl(client, token_addr, code)
+    if impl:
+        impl_code = await _eth_get_code(client, impl)
+        if impl_code and ELYSIUM_V4_POOL_MANAGER_HEX in impl_code:
+            return True
+    return False
 
 # Сигнатуры реальных DEX Swap событий (Uniswap v2, v3, v4, PancakeSwap v3),
 # чтобы на 100% отсекать скамерские рассылки фейк-аирдропов на кошельки топов
@@ -53,11 +143,56 @@ DEX_SWAP_TOPICS = {
     "0x40e9cecb9f5f1f1c5b9c97dec2917b7ee92e57ba5563708daca94dd84ad7112f",  # Uniswap v4 Swap
 }
 
-# Базовые/газовые токены Elysium, которые не нужно присылать как покупку мемкоина
-IGNORED_ELYSIUM_TOKENS = {
-    "0xe45a355d9e9cad2ad85f2d03e3ee3102a036acf0",  # KNTQ
-    "0xba876237b0f021a6c6d852d6c26e107997cc5e81",  # WHYPE
+# Базовые/газовые/мостовые стейблкоины и инфраструктурные токены Elysium (проверено ончейн через Explorer/RPC)
+IGNORED_ELYSIUM_TOKENS: set[str] = {
+    "0x0000000000000000000000000000000000000000",  # HYPE (native)
+    "0x4200000000000000000000000000000000000006",  # WETH (predeploy)
+    "0xe45a355d9e9cad2ad85f2d03e3ee3102a036acf0",  # KNTQ (Kinetiq Governance)
+    "0xf2012a08b042c6a555880025a2e36bbae7f8aecd",  # sKNTQ (Staked KNTQ)
+    "0xba876237b0f021a6c6d852d6c26e107997cc5e81",  # WHYPE (canonical)
+    "0x5ab377328592c03b5e7adb09254adb043f91fa11",  # WHYPE (wrapped HYPE)
+    "0xb47c4c8f73f009cc0c0d3f92b388d13e293f0b65",  # USDC (bridged)
+    "0x87e904a076fb98eed283ae3e3410507ce95a9326",  # USDH (bridged stable)
+    "0x248888d396a546a69a188f3deb476964e581e9d0",  # kHYPE (Kinetiq Staked HYPE)
+    "0x119e8ab9f722295dc32f284ef8d4cf95671c485e",  # vkHYPE (Kinetiq Earn Vault)
+    "0xa60a69b0508500a0181c299ba4eac4b81e19ac96",  # kmHYPE (Kinetiq Markets LST)
+    "0xe9c29585eae4b9a55b02a9605aea892b40d972e8",  # UBTC (Unit Bitcoin)
+    "0x7a66a75fe41bc26867c17fe1bc7d1c076ebd4ecd",  # UETH (Unit Ethereum)
+    "0xd78ec40ac7412069ca0f223413c7e5e1d18f4315",  # USOL (Unit Solana)
 }
+
+IGNORED_TOKEN_SYMBOLS: set[str] = {
+    "USDC",
+    "USDT",
+    "USDT0",
+    "USDH",
+    "USDE",
+    "DAI",
+    "WETH",
+    "UETH",
+    "WBTC",
+    "UBTC",
+    "WHYPE",
+    "KHYPE",
+    "KNTQ",
+    "SKNTQ",
+    "VKHYPE",
+    "KMHYPE",
+    "USOL",
+    "ETH",
+    "HYPE",
+}
+
+
+def is_ignored_token(token_address: str, symbol: str = "") -> bool:
+    """Возвращает True для стейблкоинов, мостовых мажоров и инфраструктурных токенов Elysium."""
+    ca = str(token_address or "").strip().lower()
+    if ca and ca in IGNORED_ELYSIUM_TOKENS:
+        return True
+    sym = str(symbol or "").strip().lstrip("$").upper()
+    if sym and sym in IGNORED_TOKEN_SYMBOLS:
+        return True
+    return False
 
 # Подтверждённые топ-снайперы по реальной статистике Elysium (30–50% винрейт 2x–3x+):
 # их одиночные входы выделяются значком ⭐️ и проходят от $150+
@@ -107,6 +242,77 @@ def explorer_tx_url(chain_id: str, tx_hash: str) -> str:
     return f"https://etherscan.io/tx/{tx_hash}"
 
 
+def _has_real_fomo_uid(uid: Any) -> bool:
+    s = str(uid or "").strip()
+    return bool(s) and not s.lower().startswith("fomo_")
+
+
+def _trader_priority(item: dict[str, Any]) -> tuple[int, int, int]:
+    """Приоритет записи при конфликте EVM/Solana адресов: верифицированный FOMO > csv_aug > больше подписчиков."""
+    real_uid = 1 if _has_real_fomo_uid(item.get("userId")) else 0
+    wins = item.get("windows") or []
+    not_csv_only = 0 if (wins == ["csv_aug"] and real_uid == 0) else 1
+    followers = _safe_int(item.get("followers"), 0)
+    return (real_uid, not_csv_only, followers)
+
+
+def clean_fomo_kols_data(items: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, int]]:
+    """
+    Дедуплицирует fomo_kols.json по EVM-адресу (оставляя приоритетный верифицированный FOMO-профиль),
+    очищает фейковые userId вида 'fomo_*' и сортирует по убыванию followers.
+    """
+    by_handle: dict[str, dict[str, Any]] = {}
+    by_evm: dict[str, dict[str, Any]] = {}
+    removed_dups = 0
+    cleaned_uids = 0
+
+    # Сначала сортируем по убыванию приоритета, чтобы верифицированные профили шли первыми
+    valid_items = [dict(x) for x in items if isinstance(x, dict) and str(x.get("handle") or "").strip()]
+    valid_items.sort(key=_trader_priority, reverse=True)
+
+    for item in valid_items:
+        uid = item.get("userId")
+        if uid is not None and not _has_real_fomo_uid(uid):
+            item["userId"] = None
+            cleaned_uids += 1
+        h_key = str(item["handle"]).strip().lower()
+        evm = str(item.get("evm") or "").strip().lower()
+        if evm.startswith("0x") and len(evm) == 42:
+            item["evm"] = evm
+        else:
+            evm = ""
+            if item.get("evm") is not None:
+                item["evm"] = None
+
+        if evm and evm in by_evm:
+            winner = by_evm[evm]
+            # Подливаем только недостающие метаданные (например solana), не ломая handle/userId/followers
+            if not winner.get("solana") and item.get("solana"):
+                winner["solana"] = item["solana"]
+            removed_dups += 1
+            continue
+
+        if h_key in by_handle:
+            removed_dups += 1
+            continue
+
+        by_handle[h_key] = item
+        if evm:
+            by_evm[evm] = item
+
+    cleaned_rows = sorted(
+        by_handle.values(),
+        key=lambda x: _safe_int(x.get("followers"), 0),
+        reverse=True,
+    )
+    return cleaned_rows, {
+        "before": len(items),
+        "after": len(cleaned_rows),
+        "removed_dup_evms": removed_dups,
+        "cleaned_fake_uids": cleaned_uids,
+    }
+
+
 class FomoDirectory:
     """База верифицированных кошельков топ-трейдеров fomo.family (EVM + Solana)."""
 
@@ -116,7 +322,17 @@ class FomoDirectory:
         self.by_evm: dict[str, dict[str, Any]] = {}
         self.by_solana: dict[str, dict[str, Any]] = {}
         self._token_holders_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+        self._holders_lock: asyncio.Lock | None = None
+        self._holders_lock_loop_id: int | None = None
+        self._holders_inflight: dict[str, asyncio.Future[dict[str, Any] | None]] = {}
         self.load()
+
+    def _get_holders_lock(self) -> asyncio.Lock:
+        loop_id = id(asyncio.get_running_loop())
+        if self._holders_lock is None or self._holders_lock_loop_id != loop_id:
+            self._holders_lock = asyncio.Lock()
+            self._holders_lock_loop_id = loop_id
+        return self._holders_lock
 
     def load(self) -> None:
         if not self.path.exists():
@@ -143,22 +359,45 @@ class FomoDirectory:
 
     def _index_item(self, item: dict[str, Any]) -> None:
         h_key = str(item["handle"]).strip().lower()
-        self.by_handle[h_key] = item
+        existing_h = self.by_handle.get(h_key)
+        if existing_h is None or _trader_priority(item) >= _trader_priority(existing_h):
+            self.by_handle[h_key] = item
+
         evm = str(item.get("evm") or "").strip().lower()
         if evm.startswith("0x") and len(evm) == 42:
             item["evm"] = evm
-            self.by_evm[evm] = item
+            cur_evm = self.by_evm.get(evm)
+            if (
+                cur_evm is None
+                or str(cur_evm.get("handle") or "").strip().lower() == h_key
+                or _trader_priority(item) > _trader_priority(cur_evm)
+            ):
+                self.by_evm[evm] = item
+
         sol = str(item.get("solana") or "").strip()
         if len(sol) >= 32:
             item["solana"] = sol
-            self.by_solana[sol] = item
+            cur_sol = self.by_solana.get(sol)
+            if (
+                cur_sol is None
+                or str(cur_sol.get("handle") or "").strip().lower() == h_key
+                or _trader_priority(item) > _trader_priority(cur_sol)
+            ):
+                self.by_solana[sol] = item
+
+    def _harvested_count(self) -> int:
+        return sum(
+            1
+            for it in self.by_handle.values()
+            if "elysium_holders" in (it.get("windows") or [])
+        )
 
     def save(self) -> None:
         try:
             tmp = self.path.with_suffix(".tmp")
             rows = sorted(
                 self.by_handle.values(),
-                key=lambda x: int(x.get("followers") or 0),
+                key=lambda x: _safe_int(x.get("followers"), 0),
                 reverse=True,
             )
             tmp.write_text(
@@ -185,6 +424,7 @@ class FomoDirectory:
         client: httpx.AsyncClient,
         raw_input: str,
         fomo_api_key: str,
+        radar: ElysiumFomoRadar | None = None,
     ) -> tuple[bool, str]:
         """Разрешает ник или ссылку fomo.family/profile/... в Solana+EVM кошельки и сохраняет в базу."""
         clean = raw_input.strip()
@@ -193,84 +433,132 @@ class FomoDirectory:
         if not handle:
             return False, "Не удалось распознать ник FOMO."
 
+        safe_h = html.escape(handle)
         existing = self.by_handle.get(handle.lower())
         if existing and existing.get("solana") and existing.get("evm"):
+            ex_h = html.escape(str(existing["handle"]))
             return (
                 True,
-                f"Уже в базе: <b>@{existing['handle']}</b>\n"
-                f"• EVM: <code>{existing['evm']}</code>\n"
-                f"• SOL: <code>{existing['solana']}</code>",
+                f"Уже в базе: <b>@{ex_h}</b>\n"
+                f"• EVM: <code>{html.escape(str(existing['evm']))}</code>\n"
+                f"• SOL: <code>{html.escape(str(existing['solana']))}</code>",
             )
 
         if not fomo_api_key:
             return False, "Не задан FOMO_API_KEY для онлайн-поиска новых профилей."
 
+        if radar is not None and not radar.can_spend_fomo_credits(credits=250):
+            return False, "FOMO API временно на паузе по лимиту кредитов — попробуй позже."
+
         headers = {"Authorization": f"Bearer {fomo_api_key}"}
-        # Сначала пробуем быстрый store-эндпоинт /v2/wallets/{handle}, затем live /v2/users/{handle}
-        for url in (
-            f"https://api.fomoapi.io/v2/wallets/{handle}",
-            f"https://api.fomoapi.io/v2/users/{handle}",
+        # Сначала пробуем быстрый store-эндпоинт /v2/wallets/{handle} (250 кред), затем live /v2/users/{handle} (2500 кред)
+        for url, est_credits in (
+            (f"https://api.fomoapi.io/v2/wallets/{handle}", 250),
+            (f"https://api.fomoapi.io/v2/users/{handle}", 2500),
         ):
+            if radar is not None and not radar.can_spend_fomo_credits(credits=est_credits):
+                return False, "Превышен месячный/временный лимит кредитов FOMO API."
             try:
                 resp = await client.get(url, headers=headers, timeout=35.0)
+                if resp.status_code == 402:
+                    if radar is not None:
+                        radar.mark_fomo_credits_exhausted(hours=6.0)
+                    return False, "FOMO API кредиты исчерпаны (402)."
+                if resp.status_code in (401, 403):
+                    if radar is not None:
+                        radar.mark_fomo_credits_exhausted(hours=6.0)
+                    logger.warning("FOMO API auth error (%d) при /addfomo", resp.status_code)
+                    return False, f"Ошибка авторизации FOMO API ({resp.status_code})."
+                if resp.status_code == 429:
+                    if radar is not None:
+                        radar.mark_fomo_credits_exhausted(hours=0.25)
+                    return False, "FOMO API rate-limit (429) — повтори через несколько минут."
                 if resp.status_code != 200:
                     continue
+                if radar is not None:
+                    radar.record_fomo_credits(est_credits)
                 data = resp.json()
+                if not isinstance(data, dict):
+                    continue
                 wallets = data.get("wallets") or {}
                 sol = wallets.get("solana")
                 evm = (wallets.get("evm") or "").lower() or None
                 if not sol and not evm:
                     continue
 
-                resolved_handle = data.get("userHandle") or data.get("handle") or handle
+                resolved_handle = str(data.get("userHandle") or data.get("handle") or handle).strip()
                 pnl = data.get("pnl") or {}
+                uid = data.get("userId")
                 item = {
                     "handle": resolved_handle,
                     "displayName": data.get("displayName") or resolved_handle,
-                    "userId": data.get("userId"),
+                    "userId": uid if _has_real_fomo_uid(uid) else None,
                     "solana": sol,
                     "evm": evm,
-                    "followers": data.get("followers") or (existing or {}).get("followers") or 0,
-                    "pnl_24h": pnl.get("24h"),
-                    "pnl_7d": pnl.get("7d"),
-                    "pnl_30d": pnl.get("30d"),
-                    "pnl_all": data.get("pnlUsd") or pnl.get("all"),
+                    "followers": _safe_int(data.get("followers"), _safe_int((existing or {}).get("followers"), 0)),
+                    "pnl_24h": pnl.get("24h") if isinstance(pnl, dict) else None,
+                    "pnl_7d": pnl.get("7d") if isinstance(pnl, dict) else None,
+                    "pnl_30d": pnl.get("30d") if isinstance(pnl, dict) else None,
+                    "pnl_all": data.get("pnlUsd") or (pnl.get("all") if isinstance(pnl, dict) else None),
                     "windows": ["manual"],
                 }
                 self._index_item(item)
                 self.save()
+                res_h = html.escape(resolved_handle)
                 return (
                     True,
-                    f"✅ Добавлен в радар: <b>@{resolved_handle}</b>\n"
-                    f"• EVM: <code>{evm or 'нет'}</code>\n"
-                    f"• SOL: <code>{sol or 'нет'}</code>",
+                    f"✅ Добавлен в радар: <b>@{res_h}</b>\n"
+                    f"• EVM: <code>{html.escape(str(evm or 'нет'))}</code>\n"
+                    f"• SOL: <code>{html.escape(str(sol or 'нет'))}</code>",
                 )
             except Exception as exc:
                 logger.warning("Ошибка запроса FOMO API (%s): %s", url, exc)
 
-        return False, f"Не удалось найти кошельки для <code>@{handle}</code> через FOMO API."
+        return False, f"Не удалось найти кошельки для <code>@{safe_h}</code> через FOMO API."
 
     async def refresh_leaderboard_from_fomo_api(
         self,
         client: httpx.AsyncClient,
         api_key: str,
         min_pnl_usd: float = 5000.0,
+        radar: ElysiumFomoRadar | None = None,
     ) -> tuple[int, int]:
         """Раз в 2 дня тихо подтягивает новых плюсовых EVM-топов (24h + 7d) из FOMO API (500 кредитов)."""
         if not api_key:
+            return 0, 0
+        if radar is not None and not radar.can_spend_fomo_credits(credits=500):
             return 0, 0
         headers = {"Authorization": f"Bearer {api_key}", "Accept": "application/json"}
         added_cnt = 0
         updated_cnt = 0
         for win in ("24h", "7d"):
+            if radar is not None and not radar.can_spend_fomo_credits(credits=250):
+                break
             try:
                 r = await client.get(
                     f"https://api.fomoapi.io/v2/leaderboard/{win}?limit=150",
                     headers=headers,
                     timeout=18.0,
                 )
+                if r.status_code == 402:
+                    if radar is not None:
+                        radar.mark_fomo_credits_exhausted(hours=6.0)
+                    logger.info("FOMO leaderboard 402: кредиты временно исчерпаны")
+                    break
+                if r.status_code in (401, 403):
+                    if radar is not None:
+                        radar.mark_fomo_credits_exhausted(hours=6.0)
+                    logger.warning("FOMO leaderboard auth error (%d)", r.status_code)
+                    break
+                if r.status_code == 429:
+                    if radar is not None:
+                        radar.mark_fomo_credits_exhausted(hours=0.25)
+                    logger.warning("FOMO leaderboard rate-limited (429)")
+                    break
                 if r.status_code != 200:
                     continue
+                if radar is not None:
+                    radar.record_fomo_credits(250)
                 data = r.json()
                 rows = (
                     data
@@ -283,31 +571,29 @@ class FomoDirectory:
                     handle = str(row.get("handle") or row.get("username") or "").strip().lstrip("@")
                     if not handle:
                         continue
-                    wallets = row.get("wallets") or {}
+                    wallets = row.get("wallets") if isinstance(row.get("wallets"), dict) else {}
                     evm = str(wallets.get("evm") or row.get("evm") or "").strip().lower()
                     sol = str(wallets.get("solana") or row.get("solana") or "").strip()
-                    pnl_raw = row.get("pnlUsd") or row.get("pnl")
+                    pnl_raw = row.get("pnlUsd") if row.get("pnlUsd") is not None else row.get("pnl")
                     if isinstance(pnl_raw, dict):
-                        pnl_val = float(pnl_raw.get(win) or pnl_raw.get("all") or 0.0)
+                        pnl_val = _safe_float(pnl_raw.get(win) or pnl_raw.get("all"), 0.0)
                     else:
-                        try:
-                            pnl_val = float(pnl_raw or 0.0)
-                        except Exception:
-                            pnl_val = 0.0
-                    followers = int(row.get("followers") or 0)
-                    uid = row.get("userId") or row.get("id")
+                        pnl_val = _safe_float(pnl_raw, 0.0)
+                    followers = _safe_int(row.get("followers"), 0)
+                    uid_raw = row.get("userId") or row.get("id")
+                    uid = str(uid_raw).strip() if _has_real_fomo_uid(uid_raw) else None
 
                     existing = self.by_handle.get(handle.lower()) or (
-                        self.by_evm.get(evm) if evm.startswith("0x") else None
+                        self.by_evm.get(evm) if evm.startswith("0x") and len(evm) == 42 else None
                     )
                     if existing is not None:
-                        if uid and not existing.get("userId"):
+                        if uid and not _has_real_fomo_uid(existing.get("userId")):
                             existing["userId"] = uid
                         if evm.startswith("0x") and len(evm) == 42 and not existing.get("evm"):
                             existing["evm"] = evm
                         if sol and not existing.get("solana"):
                             existing["solana"] = sol
-                        if followers > int(existing.get("followers") or 0):
+                        if followers > _safe_int(existing.get("followers"), 0):
                             existing["followers"] = followers
                         if pnl_val:
                             existing[f"pnl_{win}"] = round(pnl_val, 1)
@@ -319,7 +605,7 @@ class FomoDirectory:
                         new_item = {
                             "handle": handle,
                             "displayName": row.get("displayName") or handle,
-                            "userId": uid or f"fomo_{handle.lower()}",
+                            "userId": uid,
                             "solana": sol or None,
                             "evm": evm,
                             "followers": followers,
@@ -350,133 +636,193 @@ class FomoDirectory:
         """
         Подтягивает живых FOMO-холдеров токена (/token/{ca}/holders, 250 кредитов):
         сумки ($), средняя точка входа, нереализованный PnL и тезисы.
-        Бонус: автоматически добирает новые верифицированные EVM-кошельки в fomo_kols.json (25 кред/кошелёк!).
-        При исчерпании кредитов (402) или дневном авто-лимите тихо возвращает None.
+        Бонус: строго отбирает качественных верифицированных EVM-китов (без девов и мелкого шума) в fomo_kols.json.
+        Защищено asyncio.Lock + in-flight дедупликацией + дневным/месячным лимитом кредитов + 402/429/401/403 бэкоффом.
         """
         ca = token_address.strip().lower()
-        if not api_key or not ca.startswith("0x"):
+        if not api_key or not ca.startswith("0x") or is_ignored_token(ca):
             return None
 
         cached = self._token_holders_cache.get(ca)
         if cached and (time.monotonic() - cached[0] < 600.0):
             return cached[1]
 
-        if radar is not None and not radar.can_spend_fomo_holders(is_auto=is_auto):
-            return None
+        shared_fut: asyncio.Future[dict[str, Any] | None] | None = None
+        owner_fut: asyncio.Future[dict[str, Any] | None] | None = None
+        reserved = False
 
-        try:
-            r = await client.get(
-                f"https://api.fomoapi.io/token/{ca}/holders",
-                params={"limit": max(1, min(20, int(limit)))},
-                headers={"Authorization": f"Bearer {api_key}", "Accept": "application/json"},
-                timeout=10.0,
-            )
-            if r.status_code == 402:
+        async with self._get_holders_lock():
+            cached = self._token_holders_cache.get(ca)
+            if cached and (time.monotonic() - cached[0] < 600.0):
+                return cached[1]
+            existing_fut = self._holders_inflight.get(ca)
+            if existing_fut is not None and not existing_fut.done():
+                shared_fut = existing_fut
+            else:
                 if radar is not None:
-                    radar.mark_fomo_credits_exhausted(hours=6.0)
-                logger.info("FOMO API кредиты временно исчерпаны (402) — переходим на бесплатный ончейн-фоллбэк")
+                    if not radar.reserve_fomo_holders_call(is_auto=is_auto):
+                        return None
+                    reserved = True
+                loop = asyncio.get_running_loop()
+                owner_fut = loop.create_future()
+                self._holders_inflight[ca] = owner_fut
+
+        if shared_fut is not None:
+            try:
+                return await asyncio.shield(shared_fut)
+            except Exception:
                 return None
-            if r.status_code != 200:
+
+        result: dict[str, Any] | None = None
+        try:
+            data: dict[str, Any] | None = None
+            try:
+                r = await client.get(
+                    f"https://api.fomoapi.io/token/{ca}/holders",
+                    params={"limit": max(1, min(20, int(limit)))},
+                    headers={"Authorization": f"Bearer {api_key}", "Accept": "application/json"},
+                    timeout=10.0,
+                )
+                if r.status_code == 402:
+                    if radar is not None:
+                        radar.refund_fomo_holders_call(is_auto=is_auto)
+                        radar.mark_fomo_credits_exhausted(hours=6.0)
+                    logger.info("FOMO API кредиты временно исчерпаны (402) — переходим на бесплатный ончейн-фоллбэк")
+                    return None
+                if r.status_code in (401, 403):
+                    if radar is not None:
+                        radar.refund_fomo_holders_call(is_auto=is_auto)
+                        radar.mark_fomo_credits_exhausted(hours=6.0)
+                    logger.warning("FOMO API auth error (%d) на /token/%s/holders", r.status_code, ca[:10])
+                    return None
+                if r.status_code == 429:
+                    if radar is not None:
+                        radar.refund_fomo_holders_call(is_auto=is_auto)
+                        radar.mark_fomo_credits_exhausted(hours=0.25)
+                    logger.warning("FOMO API rate-limit (429) на /token/%s/holders — пауза 15м", ca[:10])
+                    return None
+                if r.status_code != 200:
+                    if radar is not None and reserved and r.status_code >= 500:
+                        radar.refund_fomo_holders_call(is_auto=is_auto)
+                    return None
+                raw_json = r.json()
+                if isinstance(raw_json, dict):
+                    data = raw_json
+            except Exception as exc:
+                if radar is not None and reserved:
+                    radar.refund_fomo_holders_call(is_auto=is_auto)
+                logger.debug("Ошибка запроса FOMO /token/%s/holders: %s", ca[:10], exc)
                 return None
-            data = r.json()
-            if not isinstance(data, dict):
+
+            if data is None:
                 return None
-        except Exception as exc:
-            logger.debug("Ошибка запроса FOMO /token/%s/holders: %s", ca[:10], exc)
-            return None
 
-        if radar is not None:
-            radar.record_fomo_holders_call(is_auto=is_auto)
+            raw_holders = data.get("holders") or []
+            parsed_holders: list[dict[str, Any]] = []
+            harvested_new = 0
+            updated_existing = False
+            cur_harvested = self._harvested_count()
+            max_harvested_cap = 100
 
-        raw_holders = data.get("holders") or []
-        parsed_holders: list[dict[str, Any]] = []
-        harvested_new = 0
-        updated_existing = False
+            for row in raw_holders:
+                if not isinstance(row, dict):
+                    continue
+                try:
+                    handle = str(row.get("handle") or "").strip().lstrip("@")
+                    if not handle:
+                        continue
+                    wallet_obj = row.get("wallet") if isinstance(row.get("wallet"), dict) else {}
+                    evm = str(wallet_obj.get("evm") or "").strip().lower()
+                    sol = str(wallet_obj.get("solana") or "").strip()
+                    verified = bool(wallet_obj.get("verified"))
+                    followers = _safe_int(row.get("followers"), 0)
+                    val_usd = _safe_float(row.get("valueUsd"), 0.0)
+                    cost_usd = _safe_float(row.get("costBasisUsd"), 0.0)
+                    raw_pnl = row.get("unrealizedPnlUsd") if row.get("unrealizedPnlUsd") is not None else row.get("pnlUsd")
+                    pnl_usd = _safe_float(raw_pnl, 0.0)
+                    thesis = str(row.get("thesis") or "").strip()
+                    is_dev = bool(row.get("isDev"))
+                except Exception:
+                    continue
 
-        for row in raw_holders:
-            if not isinstance(row, dict):
-                continue
-            handle = str(row.get("handle") or "").strip().lstrip("@")
-            if not handle:
-                continue
-            wallet_obj = row.get("wallet") if isinstance(row.get("wallet"), dict) else {}
-            evm = str(wallet_obj.get("evm") or "").strip().lower()
-            sol = str(wallet_obj.get("solana") or "").strip()
-            verified = bool(wallet_obj.get("verified"))
-            followers = int(row.get("followers") or 0)
-            val_usd = float(row.get("valueUsd") or 0.0)
-            cost_usd = float(row.get("costBasisUsd") or 0.0)
-            pnl_usd = float(row.get("unrealizedPnlUsd") if row.get("unrealizedPnlUsd") is not None else (row.get("pnlUsd") or 0.0))
-            thesis = str(row.get("thesis") or "").strip()
-            is_dev = bool(row.get("isDev"))
-
-            parsed_holders.append(
-                {
-                    "handle": handle,
-                    "value_usd": val_usd,
-                    "cost_usd": cost_usd,
-                    "pnl_usd": pnl_usd,
-                    "followers": followers,
-                    "is_dev": is_dev,
-                    "thesis": thesis,
-                    "evm": evm,
-                }
-            )
-
-            # Автодобор верифицированного EVM-кошелька в нашу локальную базу радара (бесплатный бонус!)
-            if evm.startswith("0x") and len(evm) == 42 and (verified or val_usd >= 200.0):
-                existing = self.by_handle.get(handle.lower()) or self.by_evm.get(evm)
-                if existing is None:
-                    new_item = {
+                parsed_holders.append(
+                    {
                         "handle": handle,
-                        "displayName": str(row.get("displayName") or handle),
-                        "userId": str(row.get("userId") or f"fomo_{handle.lower()}"),
-                        "solana": sol or None,
-                        "evm": evm,
+                        "value_usd": val_usd,
+                        "cost_usd": cost_usd,
+                        "pnl_usd": pnl_usd,
                         "followers": followers,
-                        "pnl_24h": None,
-                        "pnl_7d": None,
-                        "pnl_30d": None,
-                        "pnl_all": None,
-                        "windows": ["elysium_holders"],
+                        "is_dev": is_dev,
+                        "thesis": thesis,
+                        "evm": evm,
                     }
-                    self._index_item(new_item)
-                    harvested_new += 1
-                else:
-                    if not existing.get("evm"):
-                        existing["evm"] = evm
-                        self._index_item(existing)
-                        updated_existing = True
-                    if followers > int(existing.get("followers") or 0):
-                        existing["followers"] = followers
-                        updated_existing = True
-
-        if harvested_new > 0 or updated_existing:
-            self.save()
-            if harvested_new > 0:
-                logger.info(
-                    "🧲 Автодобор из FOMO holders (%s): +%d новых EVM-кошельков (всего %d)",
-                    ca[:10],
-                    harvested_new,
-                    len(self.by_handle),
                 )
 
-        result = {
-            "total_holders": int(data.get("totalHolders") or len(parsed_holders)),
-            "holders": parsed_holders,
-            "harvested_new": harvested_new,
-        }
-        self._token_holders_cache[ca] = (time.monotonic(), result)
-        if len(self._token_holders_cache) > 200:
-            for old_k in list(self._token_holders_cache.keys())[:60]:
-                self._token_holders_cache.pop(old_k, None)
-        return result
+                # Строгий автодобор качественных верифицированных EVM-китов (без девов и 0-флв шума)
+                if evm.startswith("0x") and len(evm) == 42 and verified and not is_dev:
+                    existing = self.by_handle.get(handle.lower()) or self.by_evm.get(evm)
+                    if existing is None:
+                        qualifies_harvest = (
+                            followers >= 2000
+                            or (val_usd >= 2000.0 and pnl_usd >= 500.0)
+                        )
+                        if qualifies_harvest and (cur_harvested + harvested_new) < max_harvested_cap:
+                            uid_raw = row.get("userId")
+                            new_item = {
+                                "handle": handle,
+                                "displayName": str(row.get("displayName") or handle),
+                                "userId": str(uid_raw).strip() if _has_real_fomo_uid(uid_raw) else None,
+                                "solana": sol or None,
+                                "evm": evm,
+                                "followers": followers,
+                                "pnl_24h": None,
+                                "pnl_7d": None,
+                                "pnl_30d": None,
+                                "pnl_all": None,
+                                "windows": ["elysium_holders"],
+                            }
+                            self._index_item(new_item)
+                            harvested_new += 1
+                    else:
+                        if not existing.get("evm"):
+                            existing["evm"] = evm
+                            self._index_item(existing)
+                            updated_existing = True
+                        if followers > _safe_int(existing.get("followers"), 0):
+                            existing["followers"] = followers
+                            updated_existing = True
+
+            if harvested_new > 0 or updated_existing:
+                self.save()
+                if harvested_new > 0:
+                    logger.info(
+                        "🧲 Автодобор из FOMO holders (%s): +%d качественных EVM-китов (всего %d)",
+                        ca[:10],
+                        harvested_new,
+                        len(self.by_handle),
+                    )
+
+            result = {
+                "total_holders": _safe_int(data.get("totalHolders"), len(parsed_holders)),
+                "holders": parsed_holders,
+                "harvested_new": harvested_new,
+            }
+            self._token_holders_cache.pop(ca, None)
+            self._token_holders_cache[ca] = (time.monotonic(), result)
+            if len(self._token_holders_cache) > 200:
+                for old_k in list(self._token_holders_cache.keys())[:60]:
+                    self._token_holders_cache.pop(old_k, None)
+            return result
+        finally:
+            if owner_fut is not None and not owner_fut.done():
+                owner_fut.set_result(result)
+            self._holders_inflight.pop(ca, None)
 
 
 class ElysiumFomoRadar:
     """
-    Ончейн-радар покупок всех 400+ FOMO-китов на Elysium в реальном времени (за $0, без расхода API-кредитов).
-    Отслеживает кто и какой токен купил на DEX, отсекая рассылки аирдропов и мелкую пыль.
+    Ончейн-радар покупок всех 500+ FOMO-китов на Elysium в реальном времени (за $0, без расхода API-кредитов).
+    Отслеживает кто и какой токен купил на DEX, отсекая рассылки аирдропов, ERC-721 NFT, стейблкоины и мелкую пыль.
     """
 
     def __init__(
@@ -489,6 +835,7 @@ class ElysiumFomoRadar:
         self.min_buy_usd = min_buy_usd
         self.state_path = state_path
         self.last_block: int | None = None
+        self.last_exit_block: int | None = None
         # (handle_lower, token_lower) -> monotonic timestamp (анти-спам на докупки одного и того же чела)
         self._recent_alerts: dict[tuple[str, str], float] = {}
         # token_lower -> dict[handle, usd_bought] (история входов FOMO-челов в токен для КОМБО, сохраняется между сменами)
@@ -505,13 +852,16 @@ class ElysiumFomoRadar:
         self.tracked_alerts: dict[str, dict[str, Any]] = {}
         self.muted_tokens: dict[str, float] = {}
         self.x_milestones_sent: dict[str, set[int]] = {}
-        self.alert_html_cache: dict[str, str] = {}
-        self.alert_markup_cache: dict[str, dict[str, Any]] = {}
-        self.alert_is_photo: dict[str, bool] = {}
+        # Единый атомарный LRU-кэш карточек: "chat_id:msg_id" -> {"html": str, "markup": dict|None, "is_photo": bool}
+        self.alert_cache: dict[str, dict[str, Any]] = {}
         self.last_fomo_refresh_ts: float = 0.0
         self.last_digest_snapshot: dict[str, Any] = {}
+        self.digest_snapshots: dict[str, dict[str, Any]] = {}
         self.fomo_holders_day: str = ""
         self.fomo_holders_auto_calls: int = 0
+        self.fomo_holders_manual_calls: int = 0
+        self.fomo_credits_month: str = ""
+        self.fomo_credits_month_used: int = 0
         self.fomo_credits_exhausted_until: float = 0.0
         self.seen_ws_events: dict[str, float] = {}
         self._recent_dca: dict[tuple[str, str], float] = {}
@@ -522,6 +872,22 @@ class ElysiumFomoRadar:
         self.rpc_consecutive_errors: int = 0
         self.rpc_alert_sent: bool = False
         self.load_state()
+
+    @property
+    def alert_html_cache(self) -> dict[str, str]:
+        return {k: str(v.get("html") or "") for k, v in self.alert_cache.items() if v.get("html")}
+
+    @property
+    def alert_markup_cache(self) -> dict[str, dict[str, Any]]:
+        return {
+            k: v["markup"]
+            for k, v in self.alert_cache.items()
+            if isinstance(v.get("markup"), dict)
+        }
+
+    @property
+    def alert_is_photo(self) -> dict[str, bool]:
+        return {k: bool(v.get("is_photo", False)) for k, v in self.alert_cache.items()}
 
     def _prune_state(self) -> None:
         now_ts = time.time()
@@ -554,6 +920,12 @@ class ElysiumFomoRadar:
         if len(self.seen_ws_events) > 500:
             for old_k in list(self.seen_ws_events.keys())[:-500]:
                 self.seen_ws_events.pop(old_k, None)
+        if len(self.alert_cache) > 80:
+            for old_k in list(self.alert_cache.keys())[:-80]:
+                self.alert_cache.pop(old_k, None)
+        if len(self.digest_snapshots) > 5:
+            for old_k in list(self.digest_snapshots.keys())[:-5]:
+                self.digest_snapshots.pop(old_k, None)
 
     def load_state(self) -> None:
         if not self.state_path or not self.state_path.exists():
@@ -620,7 +992,7 @@ class ElysiumFomoRadar:
                         "total_supply_raw": int(rec.get("total_supply_raw") or 0),
                         "exit_events_ts": list(rec.get("exit_events_ts") or [])[-20:],
                         "mass_exit_alerted_at": float(rec.get("mass_exit_alerted_at") or 0.0),
-                        "dev_dump_alerted_txs": list(rec.get("dev_dump_alerted_txs") or [])[-20:],
+                        "dev_dump_alerted_txs": list(rec.get("dev_dump_alerted_txs") or [])[-40:],
                         "auto_refreshed_marks": {int(m) for m in (rec.get("auto_refreshed_marks") or [])},
                     }
                 self.tracked_alerts = loaded_tracked
@@ -629,26 +1001,56 @@ class ElysiumFomoRadar:
                         self.last_block = int(raw["last_block"])
                     except Exception:
                         self.last_block = None
-                loaded_html = raw.get("alert_html_cache")
-                if isinstance(loaded_html, dict):
-                    self.alert_html_cache = {
-                        str(k): str(v) for k, v in list(loaded_html.items())[-60:]
-                    }
-                loaded_mk = raw.get("alert_markup_cache")
-                if isinstance(loaded_mk, dict):
-                    self.alert_markup_cache = {
-                        str(k): v for k, v in list(loaded_mk.items())[-60:] if isinstance(v, dict)
-                    }
-                loaded_ph = raw.get("alert_is_photo")
-                if isinstance(loaded_ph, dict):
-                    self.alert_is_photo = {
-                        str(k): bool(v) for k, v in list(loaded_ph.items())[-60:]
-                    }
+                if raw.get("last_exit_block"):
+                    try:
+                        self.last_exit_block = int(raw["last_exit_block"])
+                    except Exception:
+                        self.last_exit_block = None
+
+                # Загружаем единый alert_cache (с обратной совместимостью со старыми 3 словарями)
+                self.alert_cache = {}
+                loaded_unified = raw.get("alert_cache")
+                if isinstance(loaded_unified, dict) and loaded_unified:
+                    for ck, cv in list(loaded_unified.items())[-80:]:
+                        if isinstance(cv, dict):
+                            self.alert_cache[str(ck)] = {
+                                "html": str(cv.get("html") or ""),
+                                "markup": cv.get("markup") if isinstance(cv.get("markup"), dict) else None,
+                                "is_photo": bool(cv.get("is_photo", False)),
+                            }
+                else:
+                    loaded_html = raw.get("alert_html_cache") if isinstance(raw.get("alert_html_cache"), dict) else {}
+                    loaded_mk = raw.get("alert_markup_cache") if isinstance(raw.get("alert_markup_cache"), dict) else {}
+                    loaded_ph = raw.get("alert_is_photo") if isinstance(raw.get("alert_is_photo"), dict) else {}
+                    all_keys: list[str] = []
+                    for d in (loaded_html, loaded_mk, loaded_ph):
+                        for dk in d.keys():
+                            sk = str(dk)
+                            if sk not in all_keys:
+                                all_keys.append(sk)
+                    for ck in all_keys[-80:]:
+                        mk_val = loaded_mk.get(ck)
+                        self.alert_cache[ck] = {
+                            "html": str(loaded_html.get(ck) or ""),
+                            "markup": mk_val if isinstance(mk_val, dict) else None,
+                            "is_photo": bool(loaded_ph.get(ck, False)),
+                        }
+
                 self.last_fomo_refresh_ts = float(raw.get("last_fomo_refresh_ts") or 0.0)
                 if isinstance(raw.get("last_digest_snapshot"), dict):
                     self.last_digest_snapshot = dict(raw["last_digest_snapshot"])
+                loaded_ds = raw.get("digest_snapshots")
+                if isinstance(loaded_ds, dict):
+                    self.digest_snapshots = {
+                        str(k): dict(v)
+                        for k, v in list(loaded_ds.items())[-5:]
+                        if isinstance(v, dict)
+                    }
                 self.fomo_holders_day = str(raw.get("fomo_holders_day") or "")
-                self.fomo_holders_auto_calls = int(raw.get("fomo_holders_auto_calls") or 0)
+                self.fomo_holders_auto_calls = _safe_int(raw.get("fomo_holders_auto_calls"), 0)
+                self.fomo_holders_manual_calls = _safe_int(raw.get("fomo_holders_manual_calls"), 0)
+                self.fomo_credits_month = str(raw.get("fomo_credits_month") or "")
+                self.fomo_credits_month_used = _safe_int(raw.get("fomo_credits_month_used"), 0)
                 self.fomo_credits_exhausted_until = float(raw.get("fomo_credits_exhausted_until") or 0.0)
                 loaded_ws = raw.get("seen_ws_events")
                 if isinstance(loaded_ws, dict):
@@ -686,7 +1088,7 @@ class ElysiumFomoRadar:
                     "total_supply_raw": int(rec.get("total_supply_raw") or 0),
                     "exit_events_ts": list(rec.get("exit_events_ts") or [])[-20:],
                     "mass_exit_alerted_at": float(rec.get("mass_exit_alerted_at") or 0.0),
-                    "dev_dump_alerted_txs": list(rec.get("dev_dump_alerted_txs") or [])[-20:],
+                    "dev_dump_alerted_txs": list(rec.get("dev_dump_alerted_txs") or [])[-40:],
                     "auto_refreshed_marks": sorted(rec.get("auto_refreshed_marks") or set()),
                 }
             payload = {
@@ -701,13 +1103,16 @@ class ElysiumFomoRadar:
                 "x_milestones_sent": {k: sorted(v) for k, v in self.x_milestones_sent.items()},
                 "tracked_alerts": serialized_tracked,
                 "last_block": self.last_block,
-                "alert_html_cache": dict(list(self.alert_html_cache.items())[-60:]),
-                "alert_markup_cache": dict(list(self.alert_markup_cache.items())[-60:]),
-                "alert_is_photo": dict(list(self.alert_is_photo.items())[-60:]),
+                "last_exit_block": self.last_exit_block,
+                "alert_cache": dict(list(self.alert_cache.items())[-80:]),
                 "last_fomo_refresh_ts": self.last_fomo_refresh_ts,
                 "last_digest_snapshot": self.last_digest_snapshot,
+                "digest_snapshots": dict(list(self.digest_snapshots.items())[-5:]),
                 "fomo_holders_day": self.fomo_holders_day,
                 "fomo_holders_auto_calls": self.fomo_holders_auto_calls,
+                "fomo_holders_manual_calls": self.fomo_holders_manual_calls,
+                "fomo_credits_month": self.fomo_credits_month,
+                "fomo_credits_month_used": self.fomo_credits_month_used,
                 "fomo_credits_exhausted_until": self.fomo_credits_exhausted_until,
                 "seen_ws_events": dict(list(self.seen_ws_events.items())[-500:]),
                 "saved_at": int(time.time()),
@@ -717,31 +1122,91 @@ class ElysiumFomoRadar:
         except Exception as exc:
             logger.debug("Ошибка сохранения %s: %s", self.state_path, exc)
 
-    def can_spend_fomo_holders(self, is_auto: bool = False, max_daily_auto: int = 20) -> bool:
-        """Дневной предохранитель FOMO-кредитов: max 20 авто-вызовов/сутки + пауза при 402."""
-        now_ts = time.time()
-        if self.fomo_credits_exhausted_until > now_ts:
-            return False
-        if not is_auto:
-            return True
-        today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    def _roll_credit_windows(self) -> None:
+        now_utc = datetime.now(timezone.utc)
+        today = now_utc.strftime("%Y-%m-%d")
+        month = now_utc.strftime("%Y-%m")
         if self.fomo_holders_day != today:
             self.fomo_holders_day = today
             self.fomo_holders_auto_calls = 0
-        return self.fomo_holders_auto_calls < max_daily_auto
+            self.fomo_holders_manual_calls = 0
+        if self.fomo_credits_month != month:
+            self.fomo_credits_month = month
+            self.fomo_credits_month_used = 0
+
+    def can_spend_fomo_credits(self, credits: int = 250, monthly_cap: int = 240_000) -> bool:
+        """Общий предохранитель месячного лимита (250K/мес с буфером) и паузы при 402/429/401."""
+        if self.fomo_credits_exhausted_until > time.time():
+            return False
+        self._roll_credit_windows()
+        return (self.fomo_credits_month_used + max(0, int(credits))) <= monthly_cap
+
+    def record_fomo_credits(self, credits: int) -> None:
+        self._roll_credit_windows()
+        self.fomo_credits_month_used += max(0, int(credits))
+        self.save_state()
+
+    def can_spend_fomo_holders(
+        self,
+        is_auto: bool = False,
+        max_daily_auto: int = 20,
+        max_daily_manual: int = 40,
+        monthly_cap: int = 240_000,
+    ) -> bool:
+        """Дневной и месячный предохранитель FOMO-кредитов: max 20 авто + 40 ручных/сутки, 240K/мес + пауза при 402."""
+        if not self.can_spend_fomo_credits(credits=250, monthly_cap=monthly_cap):
+            return False
+        if is_auto:
+            return self.fomo_holders_auto_calls < max_daily_auto
+        return self.fomo_holders_manual_calls < max_daily_manual
+
+    def reserve_fomo_holders_call(
+        self,
+        is_auto: bool = False,
+        max_daily_auto: int = 20,
+        max_daily_manual: int = 40,
+        monthly_cap: int = 240_000,
+    ) -> bool:
+        """Атомарно проверяет и резервирует 250 кредитов ДО HTTP-запроса (исключает race double-spend)."""
+        if not self.can_spend_fomo_holders(
+            is_auto=is_auto,
+            max_daily_auto=max_daily_auto,
+            max_daily_manual=max_daily_manual,
+            monthly_cap=monthly_cap,
+        ):
+            return False
+        if is_auto:
+            self.fomo_holders_auto_calls += 1
+        else:
+            self.fomo_holders_manual_calls += 1
+        self.fomo_credits_month_used += 250
+        self.save_state()
+        return True
+
+    def refund_fomo_holders_call(self, is_auto: bool = False) -> None:
+        """Возвращает зарезервированный вызов при сетевом сбое / 402 / 429 / 5xx."""
+        self._roll_credit_windows()
+        if is_auto and self.fomo_holders_auto_calls > 0:
+            self.fomo_holders_auto_calls -= 1
+        elif (not is_auto) and self.fomo_holders_manual_calls > 0:
+            self.fomo_holders_manual_calls -= 1
+        self.fomo_credits_month_used = max(0, self.fomo_credits_month_used - 250)
+        self.save_state()
 
     def record_fomo_holders_call(self, is_auto: bool = False) -> None:
-        if not is_auto:
-            return
-        today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-        if self.fomo_holders_day != today:
-            self.fomo_holders_day = today
-            self.fomo_holders_auto_calls = 0
-        self.fomo_holders_auto_calls += 1
+        self._roll_credit_windows()
+        if is_auto:
+            self.fomo_holders_auto_calls += 1
+        else:
+            self.fomo_holders_manual_calls += 1
+        self.fomo_credits_month_used += 250
         self.save_state()
 
     def mark_fomo_credits_exhausted(self, hours: float = 6.0) -> None:
-        self.fomo_credits_exhausted_until = time.time() + hours * 3600.0
+        self.fomo_credits_exhausted_until = max(
+            self.fomo_credits_exhausted_until,
+            time.time() + hours * 3600.0,
+        )
         self.save_state()
 
     def mark_ws_event_seen(self, event_id: str) -> bool:
@@ -753,6 +1218,29 @@ class ElysiumFomoRadar:
         self.seen_ws_events[event_id] = time.time()
         return True
 
+    def get_digest_snapshot(self, msg_id: int) -> dict[str, Any] | None:
+        """Возвращает снимок дайджеста по конкретному message_id с фоллбэком на last_digest_snapshot."""
+        snap = self.digest_snapshots.get(str(int(msg_id)))
+        if isinstance(snap, dict) and snap:
+            return dict(snap)
+        if isinstance(self.last_digest_snapshot, dict) and self.last_digest_snapshot:
+            return dict(self.last_digest_snapshot)
+        return None
+
+    def set_digest_snapshot(self, msg_id: int, snap: dict[str, Any]) -> None:
+        """Сохраняет снимок дайджеста по message_id (хранит последние 5) и обновляет fallback."""
+        if not isinstance(snap, dict):
+            return
+        key = str(int(msg_id))
+        snap_copy = dict(snap)
+        self.digest_snapshots.pop(key, None)
+        self.digest_snapshots[key] = snap_copy
+        if len(self.digest_snapshots) > 5:
+            for old_k in list(self.digest_snapshots.keys())[:-5]:
+                self.digest_snapshots.pop(old_k, None)
+        self.last_digest_snapshot = snap_copy
+        self.save_state()
+
     def cache_alert_html(
         self,
         chat_id: str,
@@ -762,36 +1250,40 @@ class ElysiumFomoRadar:
         is_photo: bool | None = None,
     ) -> None:
         key = f"{chat_id}:{int(message_id)}"
-        self.alert_html_cache.pop(key, None)
-        self.alert_html_cache[key] = html_text
-        if len(self.alert_html_cache) > 60:
-            for old_k in list(self.alert_html_cache.keys())[:-60]:
-                self.alert_html_cache.pop(old_k, None)
-        if isinstance(reply_markup, dict):
-            self.alert_markup_cache.pop(key, None)
-            self.alert_markup_cache[key] = reply_markup
-            if len(self.alert_markup_cache) > 60:
-                for old_k in list(self.alert_markup_cache.keys())[:-60]:
-                    self.alert_markup_cache.pop(old_k, None)
-        if is_photo is not None:
-            self.alert_is_photo[key] = bool(is_photo)
-            if len(self.alert_is_photo) > 60:
-                for old_k in list(self.alert_is_photo.keys())[:-60]:
-                    self.alert_is_photo.pop(old_k, None)
+        prev = self.alert_cache.pop(key, None) or {}
+        entry: dict[str, Any] = {
+            "html": html_text,
+            "markup": reply_markup if isinstance(reply_markup, dict) else prev.get("markup"),
+            "is_photo": bool(is_photo) if is_photo is not None else bool(prev.get("is_photo", False)),
+        }
+        self.alert_cache[key] = entry
+        if len(self.alert_cache) > 80:
+            for old_k in list(self.alert_cache.keys())[:-80]:
+                self.alert_cache.pop(old_k, None)
 
     def get_cached_alert_html(self, chat_id: str, message_id: int) -> str | None:
-        return self.alert_html_cache.get(f"{chat_id}:{int(message_id)}")
+        entry = self.alert_cache.get(f"{chat_id}:{int(message_id)}")
+        if not entry:
+            return None
+        val = entry.get("html")
+        return str(val) if val else None
 
     def get_cached_alert_markup(self, chat_id: str, message_id: int) -> dict[str, Any] | None:
-        return self.alert_markup_cache.get(f"{chat_id}:{int(message_id)}")
+        entry = self.alert_cache.get(f"{chat_id}:{int(message_id)}")
+        if not entry:
+            return None
+        mk = entry.get("markup")
+        return mk if isinstance(mk, dict) else None
 
     def is_cached_alert_photo(self, chat_id: str, message_id: int) -> bool:
-        return bool(self.alert_is_photo.get(f"{chat_id}:{int(message_id)}", False))
+        entry = self.alert_cache.get(f"{chat_id}:{int(message_id)}")
+        return bool(entry.get("is_photo", False)) if entry else False
 
     def set_token_sec_text(self, token_address: str, sec_text: str) -> None:
         rec = self.tracked_alerts.get(token_address.lower())
-        if rec is not None and sec_text:
+        if rec is not None and sec_text and rec.get("sec_text") != sec_text:
             rec["sec_text"] = sec_text
+            self.save_state()
 
     def set_token_dev_meta(self, token_address: str, creator_wallet: str, total_supply_raw: int = 0) -> None:
         """Запоминает адрес дева и totalSupply токена для 5-сек живого DEV DUMP радара ($0)."""
@@ -806,6 +1298,54 @@ class ElysiumFomoRadar:
         if total_supply_raw > 0 and int(rec.get("total_supply_raw") or 0) != int(total_supply_raw):
             rec["total_supply_raw"] = int(total_supply_raw)
             changed = True
+        if changed:
+            self.save_state()
+
+    def commit_whale_exit(self, token_address: str, handle: str, sell_usd: float) -> None:
+        """Фиксирует подтверждённый выход кита ПОСЛЕ прохождения USD-порога (не даёт тест-сейлу заглушить реальный слив)."""
+        ca = token_address.lower()
+        h_clean = str(handle or "").strip()
+        h_low = h_clean.lower()
+        if not h_low:
+            return
+        self._recent_exits[(h_low, ca)] = time.monotonic()
+        rec = self.tracked_alerts.get(ca)
+        if rec is not None:
+            exited_set = rec.setdefault("exited_handles", set())
+            already_recorded = h_low in exited_set
+            exited_set.add(h_low)
+            exited_usd = rec.setdefault("exited_usd", {})
+            prev_usd = _safe_float(exited_usd.get(h_clean), 0.0)
+            if not already_recorded:
+                exited_usd[h_clean] = round(prev_usd + max(0.0, float(sell_usd)), 1)
+            else:
+                exited_usd[h_clean] = round(max(prev_usd, max(0.0, float(sell_usd))), 1)
+            self.save_state()
+
+    def commit_dev_dump(self, token_address: str, tx_hash: str) -> None:
+        """Фиксирует отправленный DEV DUMP / DEV MOVE алерт ПОСЛЕ прохождения порогов."""
+        ca = token_address.lower()
+        tx_l = str(tx_hash or "").strip().lower()
+        rec = self.tracked_alerts.get(ca)
+        if rec is None:
+            return
+        changed = False
+        if tx_l:
+            txs = rec.setdefault("dev_dump_alerted_txs", [])
+            if tx_l not in txs:
+                txs.append(tx_l)
+                if len(txs) > 40:
+                    del txs[:-40]
+                changed = True
+        # Если creator_wallet одновременно является tracked buyer — отмечаем его выход и в exited_handles
+        cw = str(rec.get("creator_wallet") or "").lower()
+        if cw:
+            buyer_h = rec.get("buyers_wallets", {}).get(cw)
+            if buyer_h:
+                exited_set = rec.setdefault("exited_handles", set())
+                if str(buyer_h).lower() not in exited_set:
+                    exited_set.add(str(buyer_h).lower())
+                    changed = True
         if changed:
             self.save_state()
 
@@ -881,7 +1421,14 @@ class ElysiumFomoRadar:
             self.tracked_alerts[t_key] = rec
         else:
             if targets:
-                rec["targets"] = list(targets)
+                merged: list[tuple[str, int, int | None]] = list(rec.get("targets") or [])
+                seen_t = {(str(t[0]), int(t[1])) for t in merged}
+                for t in targets:
+                    tk = (str(t[0]), int(t[1]))
+                    if tk not in seen_t:
+                        merged.append((str(t[0]), int(t[1]), t[2] if len(t) >= 3 else None))
+                        seen_t.add(tk)
+                rec["targets"] = merged[-6:]
             if not rec.get("entry_mcap") and entry_mcap > 0:
                 rec["entry_mcap"] = entry_mcap
             if pool_address and not rec.get("pool_address"):
@@ -919,13 +1466,18 @@ class ElysiumFomoRadar:
                 "eth_call",
                 [{"to": token_addr, "data": "0x313ce567"}, "latest"],
             )
-            dec = int(res, 16) if res and res != "0x" else 18
-            if dec < 0 or dec > 36:
-                dec = 18
+            parsed = _parse_hex_uint(res)
+            if parsed is None:
+                return 18
+            dec = parsed if 0 <= parsed <= 36 else 18
+            self._decimals_cache[token_addr] = dec
+            if len(self._decimals_cache) > 500:
+                for old_k in list(self._decimals_cache.keys())[:100]:
+                    self._decimals_cache.pop(old_k, None)
+            return dec
         except Exception:
-            dec = 18
-        self._decimals_cache[token_addr] = dec
-        return dec
+            # НЕ кэшируем fallback 18 при сбое RPC, чтобы не сломать оценку 6/8/9-decimal токенов на всю смену
+            return 18
 
     async def _get_token_balance_raw(self, client: httpx.AsyncClient, token_addr: str, holder_addr: str) -> int:
         """Читает balanceOf(holder) напрямую через RPC (для показа остатка у дева после DEV DUMP)."""
@@ -938,7 +1490,8 @@ class ElysiumFomoRadar:
                 "eth_call",
                 [{"to": token_addr, "data": "0x70a08231" + ("0" * 24) + h_clean}, "latest"],
             )
-            return int(res, 16) if res and res != "0x" else 0
+            parsed = _parse_hex_uint(res)
+            return parsed if parsed is not None else 0
         except Exception:
             return 0
 
@@ -979,31 +1532,57 @@ class ElysiumFomoRadar:
             self._last_block_range = None
             return []
 
-        from_block = max(self.last_block + 1, head - 2500)
-        self.last_block = head
-        self._last_block_range = (from_block, head)
+        scan_start = max(self.last_block + 1, head - 2400)
+        topic_chunks = [topics_to[i : i + 300] for i in range(0, len(topics_to), 300)]
 
-        try:
-            logs = await self._rpc_call(
-                client,
-                "eth_getLogs",
-                [
-                    {
-                        "fromBlock": hex(from_block),
-                        "toBlock": hex(head),
-                        "topics": [ERC20_TRANSFER_TOPIC, None, topics_to],
-                    }
-                ],
-            )
+        all_logs: list[dict[str, Any]] = []
+        seen_log_keys: set[tuple[str, str]] = set()
+        cur_from = scan_start
+        scanned_to: int | None = None
+
+        # Сканируем чанками <= 400 блоков и <= 300 адресов; last_block сдвигаем ТОЛЬКО после успеха чанка
+        while cur_from <= head:
+            cur_to = min(head, cur_from + 399)
+            chunk_logs: list[dict[str, Any]] = []
+            try:
+                for t_chunk in topic_chunks:
+                    res = await self._rpc_call(
+                        client,
+                        "eth_getLogs",
+                        [
+                            {
+                                "fromBlock": hex(cur_from),
+                                "toBlock": hex(cur_to),
+                                "topics": [ERC20_TRANSFER_TOPIC, None, t_chunk],
+                            }
+                        ],
+                    )
+                    if isinstance(res, list):
+                        chunk_logs.extend(res)
+            except Exception as exc:
+                self.rpc_consecutive_errors += 1
+                logger.warning("ElysiumFomoRadar eth_getLogs error (%d-%d): %s", cur_from, cur_to, exc)
+                break
+
+            self.last_block = cur_to
+            scanned_to = cur_to
             self.last_rpc_ok_mono = time.monotonic()
             self.rpc_consecutive_errors = 0
             self.rpc_alert_sent = False
-        except Exception as exc:
-            self.rpc_consecutive_errors += 1
-            logger.warning("ElysiumFomoRadar eth_getLogs error: %s", exc)
-            return []
 
-        if not isinstance(logs, list) or not logs:
+            for lg in chunk_logs:
+                if not isinstance(lg, dict):
+                    continue
+                lk = (str(lg.get("transactionHash") or "").lower(), str(lg.get("logIndex") or ""))
+                if lk in seen_log_keys:
+                    continue
+                seen_log_keys.add(lk)
+                all_logs.append(lg)
+
+            cur_from = cur_to + 1
+
+        self._last_block_range = (scan_start, scanned_to) if scanned_to is not None else None
+        if not all_logs:
             return []
 
         # Очистка старых кулдаунов (>60 мин)
@@ -1011,19 +1590,24 @@ class ElysiumFomoRadar:
         for k in [k for k, ts in self._recent_alerts.items() if now - ts > 3600.0]:
             self._recent_alerts.pop(k, None)
 
-        # Группируем входящие трансферы по (txHash, token_addr, kol_addr)
+        # Группируем входящие ERC-20 трансферы (строго len(topics)==3 и непустой hex data — защита от ERC-721!)
         grouped: dict[tuple[str, str, str], int] = {}
-        for lg in logs:
+        for lg in all_logs:
             token_addr = str(lg.get("address") or "").lower()
-            if not token_addr or token_addr in IGNORED_ELYSIUM_TOKENS:
+            if not token_addr or is_ignored_token(token_addr):
                 continue
             topics = lg.get("topics") or []
-            if len(topics) < 3:
+            if len(topics) != 3:
                 continue
-            kol_addr = "0x" + str(topics[2])[26:].lower()
+            raw_amt = _parse_hex_uint(lg.get("data"))
+            if raw_amt is None or raw_amt <= 0:
+                continue
+            t2 = str(topics[2])
+            if len(t2) < 42:
+                continue
+            kol_addr = "0x" + t2[-40:].lower()
             tx_hash = str(lg.get("transactionHash") or "").lower()
-            raw_amt = int(str(lg.get("data") or "0x0"), 16)
-            if raw_amt > 0 and tx_hash:
+            if tx_hash:
                 grouped[(tx_hash, token_addr, kol_addr)] = (
                     grouped.get((tx_hash, token_addr, kol_addr), 0) + raw_amt
                 )
@@ -1073,30 +1657,38 @@ class ElysiumFomoRadar:
             rcpt_logs = rcpt.get("logs") or []
             # 1. Анти-аирдроп проверка: в транзакции обязан быть реальный Swap на DEX
             has_dex_swap = any(
-                (rl.get("topics") or [""])[0].lower() in DEX_SWAP_TOPICS
+                str((rl.get("topics") or [""])[0] or "").lower() in DEX_SWAP_TOPICS
                 for rl in rcpt_logs
+                if isinstance(rl, dict)
             )
             if not has_dex_swap:
                 continue
 
-            # 2. Анти-арбитраж / MEV: если в ЭТОЙ ЖЕ транзакции кошелёк сразу отправил этот же токен наружу — это арб/сэндвич-бот, скипаем!
-            has_same_tx_sell = any(
-                str(rl.get("address") or "").lower() == token_addr
-                and len(rl.get("topics") or []) >= 3
-                and str((rl.get("topics") or [""])[0]).lower() == ERC20_TRANSFER_TOPIC
-                and ("0x" + str((rl.get("topics") or ["", "", ""])[1])[26:].lower()) == kol_addr
-                for rl in rcpt_logs
-            )
-            if has_same_tx_sell:
+            # 2. Анти-арбитраж / MEV (с защитой tax/fee-on-transfer токенов):
+            # скипаем только если в этой же tx обратно ушло >= 50% купленного объёма
+            same_tx_out = 0
+            unique_recipients: set[str] = set()
+            for rl in rcpt_logs:
+                if not isinstance(rl, dict):
+                    continue
+                if str(rl.get("address") or "").lower() != token_addr:
+                    continue
+                rl_topics = rl.get("topics") or []
+                if len(rl_topics) != 3 or str(rl_topics[0]).lower() != ERC20_TRANSFER_TOPIC:
+                    continue
+                t_from = str(rl_topics[1])
+                t_to = str(rl_topics[2])
+                if len(t_to) >= 42:
+                    unique_recipients.add("0x" + t_to[-40:].lower())
+                if len(t_from) >= 42 and ("0x" + t_from[-40:].lower()) == kol_addr:
+                    out_v = _parse_hex_uint(rl.get("data"))
+                    if out_v and out_v > 0:
+                        same_tx_out += out_v
+
+            if same_tx_out >= raw_amt * 0.5:
                 continue
 
-            # 3. В транзакции не должно быть массовой рассылки этого токена десяткам получателей
-            unique_recipients = {
-                "0x" + str((rl.get("topics") or ["", "", ""])[2])[26:].lower()
-                for rl in rcpt_logs
-                if str(rl.get("address") or "").lower() == token_addr
-                and len(rl.get("topics") or []) >= 3
-            }
+            # 3. В транзакции не должно быть массовой ERC-20 рассылки этого токена десяткам получателей
             if len(unique_recipients) > 4:
                 continue
 
@@ -1120,10 +1712,11 @@ class ElysiumFomoRadar:
 
     async def poll_new_exits(self, client: httpx.AsyncClient) -> list[dict[str, Any]]:
         """
-        Отслеживает продажи (Smart Exit) FOMO-китов, которые ранее заходили в алертованные токены.
-        Делает 1 лёгкий eth_getLogs только по активным алертованным токенам и их покупателям ($0).
+        Отслеживает продажи (Smart Exit / DEV DUMP) и прямые крупные переводы дева (DEV MOVE >= 2% supply без Swap).
+        Использует независимый курсор last_exit_block (не пропускает блоки при сбое RPC) и НЕ фиксирует
+        _recent_exits / dev_dump_alerted_txs до подтверждения порогов через commit_whale_exit / commit_dev_dump.
         """
-        if not self._last_block_range or not self.tracked_alerts:
+        if self.last_block is None:
             return []
 
         now = time.monotonic()
@@ -1132,14 +1725,30 @@ class ElysiumFomoRadar:
         for k in [k for k, ts in self._recent_exits.items() if now - ts > 900.0]:
             self._recent_exits.pop(k, None)
 
-        # Для Smart Exit берём активные не-замученные токены не старше 6ч
+        if not self.tracked_alerts:
+            self.last_exit_block = self.last_block
+            return []
+
+        # Для Smart Exit / DEV DUMP берём активные не-замученные токены не старше 6ч
         active_exit_tokens = {
             k: v
             for k, v in self.tracked_alerts.items()
             if not self.is_token_muted(k)
+            and not is_ignored_token(k, str(v.get("symbol") or ""))
             and (now_ts - float(v.get("alerted_at_ts") or 0.0)) <= 6 * 3600.0
         }
         if not active_exit_tokens:
+            self.last_exit_block = self.last_block
+            return []
+
+        target_head = self.last_block
+        if self.last_exit_block is None or self.last_exit_block > target_head:
+            if self._last_block_range:
+                self.last_exit_block = max(0, self._last_block_range[0] - 1)
+            else:
+                self.last_exit_block = max(0, target_head - 120)
+
+        if target_head <= self.last_exit_block:
             return []
 
         token_addrs = list(active_exit_tokens.keys())
@@ -1150,65 +1759,102 @@ class ElysiumFomoRadar:
             if cw.startswith("0x") and len(cw) == 42:
                 all_wallets.add(cw)
         if not all_wallets:
+            self.last_exit_block = target_head
             return []
 
         topics_from = ["0x" + ("0" * 24) + w[2:] for w in all_wallets if w.startswith("0x") and len(w) == 42]
-        from_block, head = self._last_block_range
+        topic_chunks = [topics_from[i : i + 300] for i in range(0, len(topics_from), 300)]
 
-        try:
-            logs = await self._rpc_call(
-                client,
-                "eth_getLogs",
-                [
-                    {
-                        "fromBlock": hex(from_block),
-                        "toBlock": hex(head),
-                        "address": token_addrs,
-                        "topics": [ERC20_TRANSFER_TOPIC, topics_from, None],
-                    }
-                ],
-            )
-        except Exception as exc:
-            logger.debug("ElysiumFomoRadar poll_new_exits eth_getLogs error: %s", exc)
+        scan_start = max(self.last_exit_block + 1, target_head - 2400)
+        all_logs: list[dict[str, Any]] = []
+        seen_log_keys: set[tuple[str, str]] = set()
+        cur_from = scan_start
+
+        while cur_from <= target_head:
+            cur_to = min(target_head, cur_from + 399)
+            chunk_logs: list[dict[str, Any]] = []
+            try:
+                for t_chunk in topic_chunks:
+                    res = await self._rpc_call(
+                        client,
+                        "eth_getLogs",
+                        [
+                            {
+                                "fromBlock": hex(cur_from),
+                                "toBlock": hex(cur_to),
+                                "address": token_addrs,
+                                "topics": [ERC20_TRANSFER_TOPIC, t_chunk, None],
+                            }
+                        ],
+                    )
+                    if isinstance(res, list):
+                        chunk_logs.extend(res)
+            except Exception as exc:
+                logger.debug("ElysiumFomoRadar poll_new_exits eth_getLogs error (%d-%d): %s", cur_from, cur_to, exc)
+                break
+
+            self.last_exit_block = cur_to
+            for lg in chunk_logs:
+                if not isinstance(lg, dict):
+                    continue
+                lk = (str(lg.get("transactionHash") or "").lower(), str(lg.get("logIndex") or ""))
+                if lk in seen_log_keys:
+                    continue
+                seen_log_keys.add(lk)
+                all_logs.append(lg)
+            cur_from = cur_to + 1
+
+        if not all_logs:
             return []
 
-        if not isinstance(logs, list) or not logs:
-            return []
-
-        grouped: dict[tuple[str, str, str], int] = {}
-        for lg in logs:
+        # Группируем исходящие ERC-20 трансферы (строго len(topics)==3, исключаем burn и self-transfer)
+        grouped_amt: dict[tuple[str, str, str], int] = {}
+        grouped_tos: dict[tuple[str, str, str], set[str]] = {}
+        for lg in all_logs:
             token_addr = str(lg.get("address") or "").lower()
             rec = self.tracked_alerts.get(token_addr)
             if not rec:
                 continue
             topics = lg.get("topics") or []
-            if len(topics) < 3:
+            if len(topics) != 3:
                 continue
-            seller_addr = "0x" + str(topics[1])[26:].lower()
+            raw_amt = _parse_hex_uint(lg.get("data"))
+            if raw_amt is None or raw_amt <= 0:
+                continue
+            t1 = str(topics[1])
+            t2 = str(topics[2])
+            if len(t1) < 42 or len(t2) < 42:
+                continue
+            seller_addr = "0x" + t1[-40:].lower()
+            to_addr = "0x" + t2[-40:].lower()
+            # Пропускаем сжигания и переводы самому себе (исключает ложные DEV DUMP на burn/self-transfer)
+            if to_addr in BURN_AND_ZERO_ADDRS or to_addr == seller_addr:
+                continue
             is_known_buyer = seller_addr in rec.get("buyers_wallets", {})
             is_creator = bool(rec.get("creator_wallet")) and (seller_addr == str(rec.get("creator_wallet")).lower())
             if not (is_known_buyer or is_creator):
                 continue
             tx_hash = str(lg.get("transactionHash") or "").lower()
-            raw_amt = int(str(lg.get("data") or "0x0"), 16)
-            if raw_amt > 0 and tx_hash:
-                grouped[(tx_hash, token_addr, seller_addr)] = (
-                    grouped.get((tx_hash, token_addr, seller_addr), 0) + raw_amt
-                )
+            if tx_hash:
+                gk = (tx_hash, token_addr, seller_addr)
+                grouped_amt[gk] = grouped_amt.get(gk, 0) + raw_amt
+                grouped_tos.setdefault(gk, set()).add(to_addr)
 
-        if not grouped:
+        if not grouped_amt:
             return []
 
         receipt_cache: dict[str, dict[str, Any] | None] = {}
+        eoa_cache: dict[str, bool] = {}
         confirmed_exits: list[dict[str, Any]] = []
 
-        for (tx_hash, token_addr, seller_addr), raw_amt in grouped.items():
+        for (tx_hash, token_addr, seller_addr), raw_out in grouped_amt.items():
             rec = self.tracked_alerts.get(token_addr)
             if not rec:
                 continue
             creator_w = str(rec.get("creator_wallet") or "").lower()
             is_dev_seller = bool(creator_w) and (seller_addr == creator_w)
-            handle = "DEV" if is_dev_seller else str(rec["buyers_wallets"].get(seller_addr) or "")
+            buyer_handle = str(rec.get("buyers_wallets", {}).get(seller_addr) or "")
+            handle = "DEV" if is_dev_seller else buyer_handle
             if not handle:
                 continue
 
@@ -1216,7 +1862,6 @@ class ElysiumFomoRadar:
                 if tx_hash in (rec.get("dev_dump_alerted_txs") or []):
                     continue
             else:
-                # Один SMART EXIT на уникального кита в рамках 6ч окна токена (без дублей при дробных продажах)
                 if handle.lower() in rec.get("exited_handles", set()):
                     continue
                 dedupe_key = (handle.lower(), token_addr)
@@ -1235,22 +1880,103 @@ class ElysiumFomoRadar:
             if not isinstance(rcpt, dict):
                 continue
 
-            has_dex_swap = any(
-                (rl.get("topics") or [""])[0].lower() in DEX_SWAP_TOPICS
-                for rl in (rcpt.get("logs") or [])
-            )
-            if not has_dex_swap:
+            rcpt_logs = rcpt.get("logs") or []
+
+            # Вычитаем встречные входящие трансферы этого же токена обратно продавцу (анти-арб / возврат / рефанд)
+            same_tx_in = 0
+            has_dex_swap = False
+            for rl in rcpt_logs:
+                if not isinstance(rl, dict):
+                    continue
+                rl_topics = rl.get("topics") or []
+                if rl_topics and str(rl_topics[0] or "").lower() in DEX_SWAP_TOPICS:
+                    has_dex_swap = True
+                if (
+                    str(rl.get("address") or "").lower() == token_addr
+                    and len(rl_topics) == 3
+                    and str(rl_topics[0]).lower() == ERC20_TRANSFER_TOPIC
+                ):
+                    t_to = str(rl_topics[2])
+                    if len(t_to) >= 42 and ("0x" + t_to[-40:].lower()) == seller_addr:
+                        in_v = _parse_hex_uint(rl.get("data"))
+                        if in_v and in_v > 0:
+                            same_tx_in += in_v
+
+            net_out = raw_out - same_tx_in
+            if net_out <= 0:
                 continue
 
+            supply_raw = int(rec.get("total_supply_raw") or 0)
+            has_supply = supply_raw > 0
             decimals = await self._get_decimals(client, token_addr)
-            token_amount = raw_amt / (10 ** decimals)
+            token_amount = net_out / (10 ** decimals)
 
-            if is_dev_seller:
-                supply_raw = int(rec.get("total_supply_raw") or 0)
-                dumped_pct = (raw_amt / supply_raw * 100.0) if supply_raw > 0 else 0.0
+            if has_dex_swap:
+                if is_dev_seller:
+                    dumped_pct = (net_out / supply_raw * 100.0) if has_supply else 0.0
+                    rem_pct = 0.0
+                    if has_supply:
+                        rem_raw = await self._get_token_balance_raw(client, token_addr, creator_w)
+                        rem_pct = rem_raw / supply_raw * 100.0
+                    confirmed_exits.append(
+                        {
+                            "chain_id": "elysium",
+                            "token_address": token_addr,
+                            "token_amount": token_amount,
+                            "tx_hash": tx_hash,
+                            "handle": "DEV",
+                            "wallet": seller_addr,
+                            "also_buyer_handle": buyer_handle,
+                            "alert_meta": rec,
+                            "is_dev_dump": True,
+                            "is_dev_transfer": False,
+                            "dumped_pct": round(dumped_pct, 2),
+                            "dev_remaining_pct": round(rem_pct, 2),
+                            "has_supply": has_supply,
+                        }
+                    )
+                else:
+                    confirmed_exits.append(
+                        {
+                            "chain_id": "elysium",
+                            "token_address": token_addr,
+                            "token_amount": token_amount,
+                            "tx_hash": tx_hash,
+                            "handle": handle,
+                            "wallet": seller_addr,
+                            "alert_meta": rec,
+                            "is_dev_dump": False,
+                            "is_dev_transfer": False,
+                            "dumped_pct": 0.0,
+                            "dev_remaining_pct": 0.0,
+                            "has_supply": has_supply,
+                        }
+                    )
+            elif is_dev_seller and has_supply:
+                # Без DEX Swap: ловим прямой перевод девом >= 2.0% сапплая на сторонний EOA (подготовка к дампу с бёрнера!)
+                moved_pct = net_out / supply_raw * 100.0
+                if moved_pct < 2.0:
+                    continue
+                pool_addr = str(rec.get("pool_address") or "").lower()
+                excluded_tos = set(BURN_AND_ZERO_ADDRS)
+                excluded_tos.add(V4_POOL_MANAGER_ADDR)
+                excluded_tos.add(seller_addr)
+                if pool_addr:
+                    excluded_tos.add(pool_addr)
+                cand_tos = [a for a in sorted(grouped_tos.get((tx_hash, token_addr, seller_addr), set())) if a not in excluded_tos]
+                target_eoa = ""
+                for dst in cand_tos:
+                    if dst not in eoa_cache:
+                        code = await _eth_get_code(client, dst, timeout=5.0)
+                        # Fail-closed: считаем EOA только при валидном ответе RPC ('0x' или EIP-7702 '0xef0100')
+                        eoa_cache[dst] = bool(code is not None and (len(code) <= 2 or code.startswith("0xef0100")))
+                    if eoa_cache[dst]:
+                        target_eoa = dst
+                        break
+                if not target_eoa:
+                    continue
                 rem_raw = await self._get_token_balance_raw(client, token_addr, creator_w)
-                rem_pct = (rem_raw / supply_raw * 100.0) if supply_raw > 0 else 0.0
-                rec.setdefault("dev_dump_alerted_txs", []).append(tx_hash)
+                rem_pct = rem_raw / supply_raw * 100.0
                 confirmed_exits.append(
                     {
                         "chain_id": "elysium",
@@ -1259,24 +1985,14 @@ class ElysiumFomoRadar:
                         "tx_hash": tx_hash,
                         "handle": "DEV",
                         "wallet": seller_addr,
-                        "alert_meta": rec,
-                        "is_dev_dump": True,
-                        "dumped_pct": round(dumped_pct, 2),
-                        "dev_remaining_pct": round(rem_pct, 2),
-                    }
-                )
-            else:
-                self._recent_exits[(handle.lower(), token_addr)] = now
-                confirmed_exits.append(
-                    {
-                        "chain_id": "elysium",
-                        "token_address": token_addr,
-                        "token_amount": token_amount,
-                        "tx_hash": tx_hash,
-                        "handle": handle,
-                        "wallet": seller_addr,
+                        "to_wallet": target_eoa,
+                        "also_buyer_handle": buyer_handle,
                         "alert_meta": rec,
                         "is_dev_dump": False,
+                        "is_dev_transfer": True,
+                        "dumped_pct": round(moved_pct, 2),
+                        "dev_remaining_pct": round(rem_pct, 2),
+                        "has_supply": True,
                     }
                 )
 
