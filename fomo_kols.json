@@ -2258,7 +2258,7 @@
   {
     "handle": "HimReaper",
     "displayName": "HimReaper",
-    "userId": "fomo_himreaper",
+    "userId": null,
     "solana": "3kaZ25mojdsPZaxyFmFks9cr1WW44SujAJjLKFWGzYrP",
     "evm": "0x41e08ff3eee67cec633b0a15c47f2ef9a3af28cf",
     "followers": 16298,
@@ -7268,7 +7268,7 @@
   {
     "handle": "DrBankOG",
     "displayName": "Dr Bank",
-    "userId": "fomo_drbankog",
+    "userId": null,
     "solana": "EUUyPUz8W7QmfiC6EV17k1kzs2PfU2voQPBrRokmuTnh",
     "evm": "0x20dc374d479a1c86904eb521fe74365a3ddb18db",
     "followers": 360,
@@ -7941,21 +7941,6 @@
     ]
   },
   {
-    "handle": "theveeman",
-    "displayName": "theveeman",
-    "userId": null,
-    "solana": null,
-    "evm": "0xa0670863bd5cd0d60022bab2eed78e81e1a06bce",
-    "followers": 0,
-    "pnl_24h": null,
-    "pnl_7d": null,
-    "pnl_30d": null,
-    "pnl_all": null,
-    "windows": [
-      "csv_aug"
-    ]
-  },
-  {
     "handle": "picadura",
     "displayName": "picadura",
     "userId": null,
@@ -8021,21 +8006,6 @@
     "userId": null,
     "solana": null,
     "evm": null,
-    "followers": 0,
-    "pnl_24h": null,
-    "pnl_7d": null,
-    "pnl_30d": null,
-    "pnl_all": null,
-    "windows": [
-      "csv_aug"
-    ]
-  },
-  {
-    "handle": "Chubbicorn230",
-    "displayName": "Chubbicorn230",
-    "userId": null,
-    "solana": null,
-    "evm": "0x8405a524d977d0998c8b585ad98d6edc41cdc943",
     "followers": 0,
     "pnl_24h": null,
     "pnl_7d": null,
@@ -8156,21 +8126,6 @@
     "userId": null,
     "solana": null,
     "evm": "0x2836056c5d02dde4d2887e8dcea7db15e5f93aa2",
-    "followers": 0,
-    "pnl_24h": null,
-    "pnl_7d": null,
-    "pnl_30d": null,
-    "pnl_all": null,
-    "windows": [
-      "csv_aug"
-    ]
-  },
-  {
-    "handle": "alpinestar17",
-    "displayName": "alpinestar17",
-    "userId": null,
-    "solana": null,
-    "evm": "0x124cef73f47627f3f919bbab725b5fe924445d69",
     "followers": 0,
     "pnl_24h": null,
     "pnl_7d": null,
@@ -8321,21 +8276,6 @@
     "userId": null,
     "solana": null,
     "evm": "0x56612ed804fcef43f86baed0c616d3ae9a0d0bf7",
-    "followers": 0,
-    "pnl_24h": null,
-    "pnl_7d": null,
-    "pnl_30d": null,
-    "pnl_all": null,
-    "windows": [
-      "csv_aug"
-    ]
-  },
-  {
-    "handle": "claymorepx",
-    "displayName": "claymorepx",
-    "userId": null,
-    "solana": null,
-    "evm": "0x709874171eb69207327da50026dd5e3457f92edc",
     "followers": 0,
     "pnl_24h": null,
     "pnl_7d": null,
@@ -8811,21 +8751,6 @@
     ]
   },
   {
-    "handle": "Aurelius0121",
-    "displayName": "Aurelius0121",
-    "userId": null,
-    "solana": null,
-    "evm": "0x0c175c6a0065ee05f871a68783d2de432a1e6cbe",
-    "followers": 0,
-    "pnl_24h": null,
-    "pnl_7d": null,
-    "pnl_30d": null,
-    "pnl_all": null,
-    "windows": [
-      "csv_aug"
-    ]
-  },
-  {
     "handle": "phon_ro",
     "displayName": "phon_ro",
     "userId": null,
@@ -9111,21 +9036,6 @@
     ]
   },
   {
-    "handle": "smol_intern",
-    "displayName": "smol_intern",
-    "userId": null,
-    "solana": null,
-    "evm": "0x194db29f5bebacf3201abc9dbdda452116a3ff23",
-    "followers": 0,
-    "pnl_24h": null,
-    "pnl_7d": null,
-    "pnl_30d": null,
-    "pnl_all": null,
-    "windows": [
-      "csv_aug"
-    ]
-  },
-  {
     "handle": "sebdegen",
     "displayName": "sebdegen",
     "userId": null,
@@ -9221,51 +9131,6 @@
     "userId": null,
     "solana": null,
     "evm": null,
-    "followers": 0,
-    "pnl_24h": null,
-    "pnl_7d": null,
-    "pnl_30d": null,
-    "pnl_all": null,
-    "windows": [
-      "csv_aug"
-    ]
-  },
-  {
-    "handle": "game_for_one",
-    "displayName": "game_for_one",
-    "userId": null,
-    "solana": null,
-    "evm": "0xd4ba7169e9f89ffa94cbbb41b0df668eee25737d",
-    "followers": 0,
-    "pnl_24h": null,
-    "pnl_7d": null,
-    "pnl_30d": null,
-    "pnl_all": null,
-    "windows": [
-      "csv_aug"
-    ]
-  },
-  {
-    "handle": "Iknowwhyy",
-    "displayName": "Iknowwhyy",
-    "userId": null,
-    "solana": null,
-    "evm": "0x1c7a74cd8a4944aacfd61716e874e0f1bf4df38a",
-    "followers": 0,
-    "pnl_24h": null,
-    "pnl_7d": null,
-    "pnl_30d": null,
-    "pnl_all": null,
-    "windows": [
-      "csv_aug"
-    ]
-  },
-  {
-    "handle": "Thokani",
-    "displayName": "Thokani",
-    "userId": null,
-    "solana": null,
-    "evm": "0xe6a5f7f6de90d5693fac766fca4d0d3214f95083",
     "followers": 0,
     "pnl_24h": null,
     "pnl_7d": null,
