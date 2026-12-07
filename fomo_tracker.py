@@ -616,6 +616,11 @@ class ElysiumFomoRadar:
                         "alerted_at_ts": float(rec.get("alerted_at_ts") or time.time()),
                         "sec_text": str(rec.get("sec_text") or ""),
                         "pool_address": str(rec.get("pool_address") or ""),
+                        "creator_wallet": str(rec.get("creator_wallet") or "").lower(),
+                        "total_supply_raw": int(rec.get("total_supply_raw") or 0),
+                        "exit_events_ts": list(rec.get("exit_events_ts") or [])[-20:],
+                        "mass_exit_alerted_at": float(rec.get("mass_exit_alerted_at") or 0.0),
+                        "dev_dump_alerted_txs": list(rec.get("dev_dump_alerted_txs") or [])[-20:],
                         "auto_refreshed_marks": {int(m) for m in (rec.get("auto_refreshed_marks") or [])},
                     }
                 self.tracked_alerts = loaded_tracked
@@ -677,6 +682,11 @@ class ElysiumFomoRadar:
                     "alerted_at_ts": float(rec.get("alerted_at_ts") or time.time()),
                     "sec_text": str(rec.get("sec_text") or ""),
                     "pool_address": str(rec.get("pool_address") or ""),
+                    "creator_wallet": str(rec.get("creator_wallet") or "").lower(),
+                    "total_supply_raw": int(rec.get("total_supply_raw") or 0),
+                    "exit_events_ts": list(rec.get("exit_events_ts") or [])[-20:],
+                    "mass_exit_alerted_at": float(rec.get("mass_exit_alerted_at") or 0.0),
+                    "dev_dump_alerted_txs": list(rec.get("dev_dump_alerted_txs") or [])[-20:],
                     "auto_refreshed_marks": sorted(rec.get("auto_refreshed_marks") or set()),
                 }
             payload = {
@@ -783,6 +793,22 @@ class ElysiumFomoRadar:
         if rec is not None and sec_text:
             rec["sec_text"] = sec_text
 
+    def set_token_dev_meta(self, token_address: str, creator_wallet: str, total_supply_raw: int = 0) -> None:
+        """Запоминает адрес дева и totalSupply токена для 5-сек живого DEV DUMP радара ($0)."""
+        rec = self.tracked_alerts.get(token_address.lower())
+        if rec is None:
+            return
+        cw = (creator_wallet or "").strip().lower()
+        changed = False
+        if cw.startswith("0x") and len(cw) == 42 and rec.get("creator_wallet") != cw:
+            rec["creator_wallet"] = cw
+            changed = True
+        if total_supply_raw > 0 and int(rec.get("total_supply_raw") or 0) != int(total_supply_raw):
+            rec["total_supply_raw"] = int(total_supply_raw)
+            changed = True
+        if changed:
+            self.save_state()
+
     def is_token_muted(self, token_address: str) -> bool:
         ts = self.muted_tokens.get(token_address.lower())
         return bool(ts and (time.time() - ts <= 24 * 3600.0))
@@ -845,6 +871,11 @@ class ElysiumFomoRadar:
                 "alerted_at_ts": time.time(),
                 "sec_text": "",
                 "pool_address": pool_address.lower(),
+                "creator_wallet": "",
+                "total_supply_raw": 0,
+                "exit_events_ts": [],
+                "mass_exit_alerted_at": 0.0,
+                "dev_dump_alerted_txs": [],
                 "auto_refreshed_marks": set(),
             }
             self.tracked_alerts[t_key] = rec
@@ -895,6 +926,21 @@ class ElysiumFomoRadar:
             dec = 18
         self._decimals_cache[token_addr] = dec
         return dec
+
+    async def _get_token_balance_raw(self, client: httpx.AsyncClient, token_addr: str, holder_addr: str) -> int:
+        """Читает balanceOf(holder) напрямую через RPC (для показа остатка у дева после DEV DUMP)."""
+        h_clean = holder_addr.lower().removeprefix("0x")
+        if len(h_clean) != 40:
+            return 0
+        try:
+            res = await self._rpc_call(
+                client,
+                "eth_call",
+                [{"to": token_addr, "data": "0x70a08231" + ("0" * 24) + h_clean}, "latest"],
+            )
+            return int(res, 16) if res and res != "0x" else 0
+        except Exception:
+            return 0
 
     async def poll_new_buys(
         self,
@@ -1100,6 +1146,9 @@ class ElysiumFomoRadar:
         all_wallets: set[str] = set()
         for rec in active_exit_tokens.values():
             all_wallets.update(rec.get("buyers_wallets", {}).keys())
+            cw = str(rec.get("creator_wallet") or "").lower()
+            if cw.startswith("0x") and len(cw) == 42:
+                all_wallets.add(cw)
         if not all_wallets:
             return []
 
@@ -1136,7 +1185,9 @@ class ElysiumFomoRadar:
             if len(topics) < 3:
                 continue
             seller_addr = "0x" + str(topics[1])[26:].lower()
-            if seller_addr not in rec.get("buyers_wallets", {}):
+            is_known_buyer = seller_addr in rec.get("buyers_wallets", {})
+            is_creator = bool(rec.get("creator_wallet")) and (seller_addr == str(rec.get("creator_wallet")).lower())
+            if not (is_known_buyer or is_creator):
                 continue
             tx_hash = str(lg.get("transactionHash") or "").lower()
             raw_amt = int(str(lg.get("data") or "0x0"), 16)
@@ -1155,15 +1206,22 @@ class ElysiumFomoRadar:
             rec = self.tracked_alerts.get(token_addr)
             if not rec:
                 continue
-            handle = str(rec["buyers_wallets"].get(seller_addr) or "")
+            creator_w = str(rec.get("creator_wallet") or "").lower()
+            is_dev_seller = bool(creator_w) and (seller_addr == creator_w)
+            handle = "DEV" if is_dev_seller else str(rec["buyers_wallets"].get(seller_addr) or "")
             if not handle:
                 continue
-            # Один SMART EXIT на уникального кита в рамках 6ч окна токена (без дублей при дробных продажах)
-            if handle.lower() in rec.get("exited_handles", set()):
-                continue
-            dedupe_key = (handle.lower(), token_addr)
-            if dedupe_key in self._recent_exits:
-                continue
+
+            if is_dev_seller:
+                if tx_hash in (rec.get("dev_dump_alerted_txs") or []):
+                    continue
+            else:
+                # Один SMART EXIT на уникального кита в рамках 6ч окна токена (без дублей при дробных продажах)
+                if handle.lower() in rec.get("exited_handles", set()):
+                    continue
+                dedupe_key = (handle.lower(), token_addr)
+                if dedupe_key in self._recent_exits:
+                    continue
 
             if tx_hash not in receipt_cache:
                 try:
@@ -1186,18 +1244,40 @@ class ElysiumFomoRadar:
 
             decimals = await self._get_decimals(client, token_addr)
             token_amount = raw_amt / (10 ** decimals)
-            self._recent_exits[dedupe_key] = now
 
-            confirmed_exits.append(
-                {
-                    "chain_id": "elysium",
-                    "token_address": token_addr,
-                    "token_amount": token_amount,
-                    "tx_hash": tx_hash,
-                    "handle": handle,
-                    "wallet": seller_addr,
-                    "alert_meta": rec,
-                }
-            )
+            if is_dev_seller:
+                supply_raw = int(rec.get("total_supply_raw") or 0)
+                dumped_pct = (raw_amt / supply_raw * 100.0) if supply_raw > 0 else 0.0
+                rem_raw = await self._get_token_balance_raw(client, token_addr, creator_w)
+                rem_pct = (rem_raw / supply_raw * 100.0) if supply_raw > 0 else 0.0
+                rec.setdefault("dev_dump_alerted_txs", []).append(tx_hash)
+                confirmed_exits.append(
+                    {
+                        "chain_id": "elysium",
+                        "token_address": token_addr,
+                        "token_amount": token_amount,
+                        "tx_hash": tx_hash,
+                        "handle": "DEV",
+                        "wallet": seller_addr,
+                        "alert_meta": rec,
+                        "is_dev_dump": True,
+                        "dumped_pct": round(dumped_pct, 2),
+                        "dev_remaining_pct": round(rem_pct, 2),
+                    }
+                )
+            else:
+                self._recent_exits[(handle.lower(), token_addr)] = now
+                confirmed_exits.append(
+                    {
+                        "chain_id": "elysium",
+                        "token_address": token_addr,
+                        "token_amount": token_amount,
+                        "tx_hash": tx_hash,
+                        "handle": handle,
+                        "wallet": seller_addr,
+                        "alert_meta": rec,
+                        "is_dev_dump": False,
+                    }
+                )
 
         return confirmed_exits

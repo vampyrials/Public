@@ -26,7 +26,7 @@ from chart_renderer import (
     render_token_chart_png,
 )
 from config import Config
-from elysium_explorer import fetch_elysium_deep_snapshot
+from elysium_explorer import detect_elysium_bundles, fetch_elysium_deep_snapshot
 from fomo_tracker import (
     ElysiumFomoRadar,
     FomoDirectory,
@@ -1446,7 +1446,7 @@ async def unpin_telegram_message(
 
 
 def format_sec_compact(snap: dict[str, Any] | None) -> str:
-    """Компактная строка безопасности для вклейки в <blockquote> (без слова v4 и воды)."""
+    """Компактная строка безопасности для вклейки в <blockquote> (без слова SEC/v4 и лишнего шума)."""
     if not snap or not snap.get("ok"):
         return ""
     parts: list[str] = []
@@ -1457,11 +1457,16 @@ def format_sec_compact(snap: dict[str, Any] | None) -> str:
         parts.append(f"⚠️ Дев {creator_pct:.0f}%")
     elif snap.get("creator"):
         parts.append(f"Дев {creator_pct:.0f}%")
-    top10 = float(snap.get("people_top10_pct") or 0.0)
-    if top10 >= 50.0:
-        parts.append(f"⚠️ Топ-10 {top10:.0f}%")
-    elif top10 > 0:
-        parts.append(f"Топ-10 {top10:.0f}%")
+    bundle = snap.get("bundle") if isinstance(snap.get("bundle"), dict) else None
+    b_pct = float((bundle or {}).get("pct") or 0.0)
+    if b_pct >= 12.0:
+        parts.append(f"⚠️ Бандл {b_pct:.0f}%")
+    else:
+        top10 = float(snap.get("people_top10_pct") or 0.0)
+        if top10 >= 50.0:
+            parts.append(f"⚠️ Топ-10 {top10:.0f}%")
+        elif top10 > 0:
+            parts.append(f"Топ-10 {top10:.0f}%")
     if not snap.get("is_verified"):
         parts.append("не вериф.")
     if snap.get("is_proxy"):
@@ -1666,6 +1671,20 @@ def _extract_tier_from_html(html_text: str) -> str:
     return m.group(1) if m else "A"
 
 
+def _downgrade_tier_badge_html(html_text: str, new_tier: str = "B") -> str:
+    """Понижает премиум-бейдж [S]/[A] в шапке до [B], если анти-бандл нашёл тяжёлый кластер >= 20%."""
+    new_badge = _tier_badge_html(new_tier)
+    out = html_text
+    for old_t in ("S", "A"):
+        if old_t == new_tier:
+            continue
+        old_badge = _tier_badge_html(old_t)
+        if old_badge in out:
+            out = out.replace(old_badge, new_badge, 1)
+            return out
+    return re.sub(r"<code>\[(S|A)\]</code>", new_badge, out, count=1)
+
+
 def build_metrics_blockquote(
     cur_mcap: float | int | None,
     liq_usd: float | int | None,
@@ -1789,6 +1808,15 @@ def build_holders_blockquote(
     if p_top:
         top_str = " · ".join(f"{p:.1f}" for _, p in p_top) + "%"
         lines.append(f"<b>Топ-5</b> <code>{top_str}</code>")
+
+    bundle = snap.get("bundle") if isinstance(snap.get("bundle"), dict) else None
+    b_pct = float((bundle or {}).get("pct") or 0.0)
+    b_cnt = int((bundle or {}).get("wallets") or 0)
+    if b_pct >= 8.0 and b_cnt >= 2:
+        b_reasons = " · ".join(str(r) for r in ((bundle or {}).get("reasons") or [])[:2])
+        r_part = f" <i>({html.escape(b_reasons)})</i>" if b_reasons else ""
+        warn_ico = "⚠️ " if b_pct >= 12.0 else ""
+        lines.append(f"{warn_ico}<b>Бандл</b> <code>{b_pct:.0f}% · {b_cnt} кош.</code>{r_part}")
 
     big_c = [(a, p) for a, p in (snap.get("contracts_top") or []) if p >= 3.0][:2]
     if big_c:
@@ -2303,7 +2331,19 @@ async def handle_callback_query(
                     for p in (pairs or [])
                     if isinstance(p, dict) and p.get("pairAddress")
                 }
-                return await fetch_elysium_deep_snapshot(client, ca, p_addrs, _FOMO_DIR)
+                s_res = await fetch_elysium_deep_snapshot(client, ca, p_addrs, _FOMO_DIR)
+                if s_res and s_res.get("ok"):
+                    bp_h = select_best_pair(pairs or [], "elysium", ca) if isinstance(pairs, list) else None
+                    mc_h = float((bp_h or {}).get("marketCap") or (bp_h or {}).get("fdv") or 0.0)
+                    cr_h = (bp_h or {}).get("pairCreatedAt")
+                    age_h = (
+                        max(0.0, (time.time() * 1000.0 - float(cr_h)) / 60_000.0)
+                        if cr_h
+                        else 0.0
+                    )
+                    if age_h < 2880.0 and (mc_h <= 0 or mc_h < 3_000_000.0):
+                        s_res["bundle"] = await detect_elysium_bundles(client, ca, s_res, p_addrs)
+                return s_res
 
             snap, fomo_h_data = await asyncio.gather(_fetch_oc(), fomo_h_task)
             if snap and snap.get("ok"):
@@ -2901,6 +2941,11 @@ async def process_fomo_radar_buys(
                     handle=sh_label,
                     pool_address=str(best_pair.get("pairAddress") or ""),
                 )
+                asyncio.create_task(
+                    _bg_attach_dev_and_bundle(
+                        client, cfg, s_targets, token_address, best_pair, pairs, age_min, buys, sells, buys_pct
+                    )
+                )
                 logger.info("🕵️ SHADOW SMART алерт: %s -> $%s ($%.0f, [%s])", short_w, sym_raw, buy_usd, sig_tier)
             continue
 
@@ -3237,7 +3282,18 @@ async def process_fomo_radar_buys(
                         )
                         (tw_line, tw_ai), snap, _fh_res = await asyncio.gather(tw_task, oc_task, fh_task)
                         sec_compact = ""
+                        heavy_bundle = False
                         if isinstance(snap, dict) and snap.get("ok"):
+                            if _FOMO_RADAR is not None and snap.get("creator"):
+                                _FOMO_RADAR.set_token_dev_meta(
+                                    _addr,
+                                    str(snap.get("creator") or ""),
+                                    int(snap.get("total_supply") or 0),
+                                )
+                            mc_f_bg = float(_mcap or 0.0)
+                            if _age < 2880.0 and (mc_f_bg <= 0 or mc_f_bg < 3_000_000.0):
+                                snap["bundle"] = await detect_elysium_bundles(client, _addr, snap, _p_addrs)
+                                heavy_bundle = float((snap.get("bundle") or {}).get("pct") or 0.0) >= 20.0
                             _SNAP_CACHE[_addr.lower()] = (time.monotonic(), snap)
                             sec_compact = format_sec_compact(snap)
                             if sec_compact and _FOMO_RADAR is not None:
@@ -3269,6 +3325,8 @@ async def process_fomo_radar_buys(
                         )
                         soc_line = format_socials_inline(_links, tw_line)
                         new_lines = list(_prefix)
+                        if heavy_bundle and new_lines:
+                            new_lines[0] = _downgrade_tier_badge_html(new_lines[0], "B")
                         new_lines.append(
                             ("\n" if not _prefix[-1].endswith("</blockquote>") else "") + fresh_bq
                         )
@@ -3290,13 +3348,66 @@ async def process_fomo_radar_buys(
                 asyncio.create_task(_bg_enrich())
 
 
+async def _bg_attach_dev_and_bundle(
+    client: httpx.AsyncClient,
+    cfg: Config,
+    targets: list[tuple[str, int, int | None]],
+    token_address: str,
+    best_pair: dict[str, Any],
+    pairs: list[dict[str, Any]],
+    age_min: float,
+    buys: int = 0,
+    sells: int = 0,
+    buys_pct: int | None = None,
+) -> None:
+    """Лёгкий фоновый скан для SHADOW / THESIS / WS-карточек: регистрирует дева на DEV DUMP и вклеивает Анти-бандл."""
+    try:
+        ca = token_address.lower()
+        p_addrs = {str(p.get("pairAddress") or "").lower() for p in pairs if p.get("pairAddress")}
+        snap = await fetch_elysium_deep_snapshot(client, ca, p_addrs, _FOMO_DIR)
+        if not (isinstance(snap, dict) and snap.get("ok")):
+            return
+        if _FOMO_RADAR is not None and snap.get("creator"):
+            _FOMO_RADAR.set_token_dev_meta(ca, str(snap.get("creator") or ""), int(snap.get("total_supply") or 0))
+        mcap = best_pair.get("marketCap") or best_pair.get("fdv")
+        mc_f = float(mcap or 0.0)
+        heavy_bundle = False
+        if age_min < 2880.0 and (mc_f <= 0 or mc_f < 3_000_000.0):
+            snap["bundle"] = await detect_elysium_bundles(client, ca, snap, p_addrs)
+            heavy_bundle = float((snap.get("bundle") or {}).get("pct") or 0.0) >= 20.0
+        _SNAP_CACHE[ca] = (time.monotonic(), snap)
+        sec_compact = format_sec_compact(snap)
+        if not sec_compact:
+            return
+        if _FOMO_RADAR is not None:
+            _FOMO_RADAR.set_token_sec_text(ca, sec_compact)
+        liq_usd = float((best_pair.get("liquidity") or {}).get("usd") or 0.0)
+        vol_h1 = (best_pair.get("volume") or {}).get("h1")
+        pc_m5 = (best_pair.get("priceChange") or {}).get("m5")
+        pc_h1 = (best_pair.get("priceChange") or {}).get("h1")
+        fresh_bq = build_metrics_blockquote(
+            mcap, liq_usd, vol_h1, pc_m5, pc_h1, age_min, sec_text=sec_compact, buys=buys, sells=sells, buys_pct=buys_pct
+        )
+        for t_chat, t_msg_id, _ in targets:
+            cur_h = _get_cached_alert_html(t_chat, t_msg_id) or ""
+            if not cur_h or "<blockquote>" not in cur_h or "ХОЛДЕРЫ · ОНЧЕЙН" in cur_h or "ПОТОК FOMO" in cur_h:
+                continue
+            upd_h = _replace_metrics_blockquote(cur_h, fresh_bq)
+            if heavy_bundle:
+                upd_h = _downgrade_tier_badge_html(upd_h, "B")
+            cur_mk = _get_cached_alert_markup(t_chat, t_msg_id)
+            await edit_alert_smart(client, cfg, t_chat, t_msg_id, upd_h, cur_mk)
+    except Exception as exc:
+        logger.debug("Фоновый скан дева/бандла (%s): %s", token_address[:10], exc)
+
+
 async def process_fomo_radar_exits(
     client: httpx.AsyncClient,
     cfg: Config,
     fomo_radar: ElysiumFomoRadar,
     stats: BotRuntimeStats,
 ) -> None:
-    """Отслеживает продажи (Smart Exit) FOMO-китов по ранее алертованным монетам и шлёт реплай в ветку."""
+    """Отслеживает продажи (Smart Exit / громкий MASS EXIT / громкий DEV DUMP) по алертованным монетам."""
     if stats.paused or not cfg.enable_fomo_radar or "elysium" not in cfg.chains:
         return
 
@@ -3323,21 +3434,8 @@ async def process_fomo_radar_exits(
         price_usd = float(best_pair.get("priceUsd") or 0.0)
         sell_usd = float(ev["token_amount"]) * price_usd
         cur_mcap = float(best_pair.get("marketCap") or best_pair.get("fdv") or 0.0)
-        # Динамический порог: на крупных монетах от $5M не спамим мелкими продажами по $200–$500
-        min_exit_usd = 1500.0 if cur_mcap >= 5_000_000.0 else (500.0 if cur_mcap >= 1_000_000.0 else 150.0)
-        if sell_usd < min_exit_usd:
-            continue
-
         entry_mcap = float(alert_meta.get("entry_mcap") or 0.0)
         sym = html.escape(str(alert_meta.get("symbol") or (best_pair.get("baseToken") or {}).get("symbol") or "TOKEN"))
-
-        exited_set = alert_meta.setdefault("exited_handles", set())
-        exited_set.add(handle.lower())
-        exited_usd = alert_meta.setdefault("exited_usd", {})
-        exited_usd[handle] = round(float(exited_usd.get(handle) or 0.0) + sell_usd, 1)
-        total_buyers = max(len(fomo_radar.token_buyers.get(token_address.lower(), {})), len(alert_meta.get("buyers_wallets", {})))
-        exited_cnt = len(exited_set)
-        remaining_cnt = max(0, total_buyers - exited_cnt)
 
         mult_str = ""
         if entry_mcap > 0 and cur_mcap > 0:
@@ -3349,6 +3447,66 @@ async def process_fomo_radar_exits(
                 mult_str = f" (<b>{pct_drop:+.0f}%</b>)"
 
         tx_url = explorer_tx_url("elysium", str(ev.get("tx_hash") or ""))
+
+        # ── ВЕТКА 1: ГРОМКИЙ DEV DUMP (слив девом >= 1% supply или >= $300) ────
+        if ev.get("is_dev_dump"):
+            dumped_pct = float(ev.get("dumped_pct") or 0.0)
+            rem_pct = float(ev.get("dev_remaining_pct") or 0.0)
+            if sell_usd < 300.0 and dumped_pct < 1.0:
+                continue
+            dev_w = str(ev.get("wallet") or "")
+            dev_url = html.escape(explorer_address_url("elysium", dev_w), quote=True)
+            pct_tag = f"-{dumped_pct:.1f}% · " if dumped_pct >= 0.1 else ""
+            text = (
+                f"{_ui_emoji('alert')} <b>DEV DUMP · ${sym}</b>  "
+                f'<code>{pct_tag}-{format_usd(sell_usd)}</code>\n'
+                f"<blockquote>"
+                f'<b>Дев</b> <a href="{dev_url}">{dev_w[:6]}..{dev_w[-4:]}</a> · '
+                f"<b>Осталось</b> <code>{rem_pct:.1f}%</code> · "
+                f"<b>MC</b> <code>{format_usd(cur_mcap)}</code>{mult_str} · "
+                f'<a href="{html.escape(tx_url, quote=True)}">Tx</a>'
+                f"</blockquote>"
+            )
+            for t_chat, t_reply_id, t_thread_id in targets:
+                await send_telegram_message(
+                    client,
+                    cfg,
+                    text,
+                    chat_id=t_chat,
+                    reply_to_message_id=t_reply_id,
+                    message_thread_id=t_thread_id,
+                    disable_notification=False,
+                )
+            fomo_radar.save_state()
+            logger.info("🚨 Громкий DEV DUMP: дев $%s слил %.1f%% ($%.0f, осталось %.1f%%)", sym, dumped_pct, sell_usd, rem_pct)
+            continue
+
+        # ── ВЕТКА 2: ВЫХОД КИТА (обычный тихий EXIT или громкий MASS EXIT при 2+ за 10м) ──
+        # Динамический порог: на крупных монетах от $5M не спамим мелкими продажами по $200–$500
+        min_exit_usd = 1500.0 if cur_mcap >= 5_000_000.0 else (500.0 if cur_mcap >= 1_000_000.0 else 150.0)
+        if sell_usd < min_exit_usd:
+            continue
+
+        exited_set = alert_meta.setdefault("exited_handles", set())
+        exited_set.add(handle.lower())
+        exited_usd = alert_meta.setdefault("exited_usd", {})
+        exited_usd[handle] = round(float(exited_usd.get(handle) or 0.0) + sell_usd, 1)
+        total_buyers = max(len(fomo_radar.token_buyers.get(token_address.lower(), {})), len(alert_meta.get("buyers_wallets", {})))
+        exited_cnt = len(exited_set)
+
+        # Трекинг 10-минутного окна выходов для детекта MASS EXIT (без дубля сообщений!)
+        now_ts = time.time()
+        recent_exits = [
+            x for x in (alert_meta.get("exit_events_ts") or [])
+            if isinstance(x, list) and len(x) >= 3 and (now_ts - float(x[0])) <= 600.0
+        ]
+        recent_exits.append([now_ts, handle, round(sell_usd, 1)])
+        alert_meta["exit_events_ts"] = recent_exits[-20:]
+        recent_unique = {str(x[1]).lower() for x in recent_exits}
+        recent_sum_usd = sum(float(x[2]) for x in recent_exits)
+        last_mass_ts = float(alert_meta.get("mass_exit_alerted_at") or 0.0)
+        is_mass_exit = len(recent_unique) >= 2 and (now_ts - last_mass_ts) >= 300.0
+
         if handle.startswith("Shadow "):
             prof_url = explorer_address_url("elysium", str(ev.get("wallet") or ""))
             actor_label = html.escape(handle)
@@ -3356,16 +3514,31 @@ async def process_fomo_radar_exits(
             prof_url = _fomo_profile_url(handle)
             actor_label = f"@{html.escape(handle)}"
 
-        text = (
-            f"{_ui_emoji('alert')} <b>EXIT · ${sym}</b>  "
-            f'<a href="{html.escape(prof_url, quote=True)}"><b>{actor_label}</b></a> '
-            f"<code>-{format_usd(sell_usd)}</code>\n"
-            f"<blockquote>"
-            f"<b>MC</b> <code>{format_usd(cur_mcap)}</code>{mult_str} · "
-            f"<b>Вышли</b> <code>{exited_cnt}/{total_buyers}</code> · "
-            f'<a href="{html.escape(tx_url, quote=True)}">Tx</a>'
-            f"</blockquote>"
-        )
+        if is_mass_exit:
+            alert_meta["mass_exit_alerted_at"] = now_ts
+            text = (
+                f"{_ui_emoji('alert')} <b>MASS EXIT · ${sym}</b>  "
+                f"<code>{_ru_whales(len(recent_unique))} за 10м · -{format_usd(recent_sum_usd)}</code>\n"
+                f"<blockquote>"
+                f'<a href="{html.escape(prof_url, quote=True)}"><b>{actor_label}</b></a> <code>-{format_usd(sell_usd)}</code> · '
+                f"<b>MC</b> <code>{format_usd(cur_mcap)}</code>{mult_str} · "
+                f"<b>Вышли</b> <code>{exited_cnt}/{total_buyers}</code> · "
+                f'<a href="{html.escape(tx_url, quote=True)}">Tx</a>'
+                f"</blockquote>"
+            )
+            quiet_flag = False
+        else:
+            text = (
+                f"{_ui_emoji('alert')} <b>EXIT · ${sym}</b>  "
+                f'<a href="{html.escape(prof_url, quote=True)}"><b>{actor_label}</b></a> '
+                f"<code>-{format_usd(sell_usd)}</code>\n"
+                f"<blockquote>"
+                f"<b>MC</b> <code>{format_usd(cur_mcap)}</code>{mult_str} · "
+                f"<b>Вышли</b> <code>{exited_cnt}/{total_buyers}</code> · "
+                f'<a href="{html.escape(tx_url, quote=True)}">Tx</a>'
+                f"</blockquote>"
+            )
+            quiet_flag = True
 
         for t_chat, t_reply_id, t_thread_id in targets:
             await send_telegram_message(
@@ -3375,10 +3548,13 @@ async def process_fomo_radar_exits(
                 chat_id=t_chat,
                 reply_to_message_id=t_reply_id,
                 message_thread_id=t_thread_id,
-                disable_notification=True,
+                disable_notification=quiet_flag,
             )
         fomo_radar.save_state()
-        logger.info("🔔 Отправлен SMART EXIT алерт: @%s продал $%s на $%.0f", handle, sym, sell_usd)
+        if is_mass_exit:
+            logger.info("🚨 Громкий MASS EXIT: %d китов вышли из $%s за 10м (-$%.0f)", len(recent_unique), sym, recent_sum_usd)
+        else:
+            logger.info("🔔 Отправлен SMART EXIT алерт: @%s продал $%s на $%.0f", handle, sym, sell_usd)
 
 
 async def process_fomo_radar_milestones(
@@ -3828,6 +4004,11 @@ async def handle_fomo_ws_event(
                     handle=handle,
                     pool_address=str(best_pair.get("pairAddress") or ""),
                 )
+                asyncio.create_task(
+                    _bg_attach_dev_and_bundle(
+                        client, cfg, targets, ca, best_pair, pairs, age_min, buys, sells, buys_pct
+                    )
+                )
                 if known_trader is None and _FOMO_DIR is not None and cfg.fomo_api_key:
                     asyncio.create_task(
                         _FOMO_DIR.fetch_token_fomo_holders(
@@ -3939,6 +4120,11 @@ async def handle_fomo_ws_event(
                     buyer_wallet="",
                     handle=handle,
                     pool_address=str(best_pair.get("pairAddress") or ""),
+                )
+                asyncio.create_task(
+                    _bg_attach_dev_and_bundle(
+                        client, cfg, targets, ca, best_pair, pairs, age_min, buys, sells, buys_pct
+                    )
                 )
                 # Тихо добираем верифицированный EVM-кошелёк нового кита в fomo_kols.json (под дневным лимитом!)
                 if _FOMO_DIR is not None and cfg.fomo_api_key:
