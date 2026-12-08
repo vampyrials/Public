@@ -162,7 +162,7 @@ class Config:
             alpha_wallets_file=alpha_path,
             fomo_api_key=os.getenv("FOMO_API_KEY", "").strip(),
             enable_fomo_radar=_get_bool("ENABLE_FOMO_RADAR", True),
-            min_fomo_buy_usd=max(0.0, _get_float("MIN_FOMO_BUY_USD", 500.0)),
+            min_fomo_buy_usd=max(0.0, _get_float("MIN_FOMO_BUY_USD", 1000.0)),
             cloud_bridge_url=os.getenv("CLOUD_BRIDGE_URL", "").strip().rstrip("/"),
             cloud_bridge_secret=os.getenv("CLOUD_BRIDGE_SECRET", "").strip(),
         )

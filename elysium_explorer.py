@@ -585,7 +585,16 @@ async def detect_elysium_bundles(
     3) Прямой EOA-сплит токенов (fail-closed проверка EOA, исключая пулы и Uniswap v4 PoolManager).
     4) Ферма одинаковых долей (с защитой от чистых 1–2% max-wallet монет и FOMO-китов).
     """
-    empty: dict[str, Any] = {"pct": 0.0, "wallets": 0, "reasons": [], "clusters": []}
+    empty: dict[str, Any] = {
+        "pct": 0.0,
+        "wallets": 0,
+        "reasons": [],
+        "clusters": [],
+        "fresh_pct": 0.0,
+        "fresh_wallets": 0,
+        "early_insiders_pct": 0.0,
+        "early_insiders_cnt": 0,
+    }
     if not snap or not snap.get("ok"):
         return empty
 
@@ -603,12 +612,13 @@ async def detect_elysium_bundles(
     pools_set.add(V4_POOL_MANAGER)
     pools_set.update(BURN_ADDRESSES)
 
-    # Фаза A: параллельно тянем первые 100 трансферов токена и обычный txlist (value > 0) для топ-10 холдеров
-    async def _fetch_funder_txlist(addr: str) -> tuple[str, str]:
+    # Фаза A: параллельно тянем первые 100 трансферов токена и обычный txlist (value > 0 + tx_count для Fresh %) для топ-10 холдеров
+    async def _fetch_funder_txlist(addr: str) -> tuple[str, str, int]:
         res = await _explorer_get(
             client,
             {"module": "account", "action": "txlist", "address": addr, "page": 1, "offset": 10, "sort": "asc"},
         )
+        tx_cnt = len(res) if isinstance(res, list) else 0
         if isinstance(res, list) and res:
             for tx in res:
                 if not isinstance(tx, dict):
@@ -617,8 +627,8 @@ async def detect_elysium_bundles(
                 to = str(tx.get("to") or "").lower()
                 val = _safe_int(tx.get("value"), 0)
                 if to == addr and fr and fr != addr and val > 0:
-                    return addr, fr
-        return addr, ""
+                    return addr, fr, tx_cnt
+        return addr, "", tx_cnt
 
     ttx_task = _explorer_get(
         client,
@@ -627,13 +637,22 @@ async def detect_elysium_bundles(
     funder_tasks = [_fetch_funder_txlist(a) for a, _ in people_top[:10]]
     results = await asyncio.gather(ttx_task, *funder_tasks)
     ttxs = results[0] if isinstance(results[0], list) else []
-    funder_pairs: list[tuple[str, str]] = list(results[1:])  # type: ignore[arg-type]
+    funder_triples: list[tuple[str, str, int]] = list(results[1:])  # type: ignore[arg-type]
+
+    # Свежие одноразовые кошельки в Топ-10 (1..5 tx в истории сети, без FOMO и без EIP-7702 с tx_cnt==0)
+    fresh_list = [
+        holder_a
+        for holder_a, _, tx_cnt in funder_triples
+        if holder_a not in fomo_addrs and holder_a != creator and 1 <= tx_cnt <= 5
+    ]
+    fresh_pct = round(sum(top_pct.get(w, 0.0) for w in fresh_list), 1)
+    fresh_wallets = len(fresh_list)
 
     # Фаза B: последовательный фоллбэк txlistinternal (без пересечения с txlist — защита от rate-limit Blockscout!)
     # Ловит EIP-7702 и Disperse-фандинг для кошельков, у которых в обычном txlist нет входящего native value > 0
     resolved_pairs: list[tuple[str, str]] = []
     internal_checked = 0
-    for holder_a, funder_a in funder_pairs:
+    for holder_a, funder_a, _ in funder_triples:
         if not funder_a and internal_checked < 4:
             if internal_checked > 0:
                 await asyncio.sleep(0.45)
@@ -720,8 +739,10 @@ async def detect_elysium_bundles(
                 reasons.append("1 фандер")
             clusters.append({"kind": "same_funder", "funder": f_addr, "wallets": ws, "pct": round(c_pct, 1)})
 
-    # ── 2. БАНДЛ В ОДНОМ БЛОКЕ НА СТАРТЕ + 3. ПРЯМОЙ EOA-СПЛИТ ──────────────
+    # ── 2. БАНДЛ В ОДНОМ БЛОКЕ НА СТАРТЕ + 3. ПРЯМОЙ EOA-СПЛИТ + РАННИЕ ИНСАЙДЕРЫ (2м) ─
     first_blk_by_holder: dict[str, int] = {}
+    first_ts_by_holder: dict[str, int] = {}
+    first_trade_ts: int | None = None
     if ttxs:
         holders_by_blk: dict[int, list[str]] = {}
         direct_senders: dict[str, set[str]] = {}
@@ -733,15 +754,20 @@ async def detect_elysium_bundles(
             frm = str(tx.get("from") or "").lower()
             to = str(tx.get("to") or "").lower()
             blk = _safe_int(tx.get("blockNumber"), 0)
+            ts_tx = _safe_int(tx.get("timeStamp"), 0)
             if blk <= 0:
                 continue
-            # Якорим min_trade_blk на первый не-минтовый перевод реальному покупателю (не пулу/деву/бёрну)
+            # Якорим min_trade_blk / first_trade_ts на первый не-минтовый перевод реальному покупателю
             if frm != ZERO_ADDR and to not in pools_set and to != creator:
                 if min_trade_blk is None or blk < min_trade_blk:
                     min_trade_blk = blk
+                if ts_tx > 0 and (first_trade_ts is None or ts_tx < first_trade_ts):
+                    first_trade_ts = ts_tx
             # Исключаем минт (frm == ZERO_ADDR) и верифицированных FOMO-китов из обвинений в same-block бандле
             if frm != ZERO_ADDR and to in top_set and to not in first_blk_by_holder:
                 first_blk_by_holder[to] = blk
+                if ts_tx > 0:
+                    first_ts_by_holder[to] = ts_tx
                 if to not in fomo_addrs:
                     holders_by_blk.setdefault(blk, []).append(to)
             if to in top_set and frm and frm != ZERO_ADDR and frm not in pools_set and frm != to:
@@ -830,10 +856,26 @@ async def detect_elysium_bundles(
                 reasons.append("ферма")
             clusters.append({"kind": "equal_farm", "wallets": group, "pct": round(c_pct, 1)})
 
+    early_insiders = (
+        [
+            w
+            for w, ts_w in first_ts_by_holder.items()
+            if w not in fomo_addrs and w != creator and ts_w <= first_trade_ts + 120
+        ]
+        if first_trade_ts is not None
+        else []
+    )
+    early_insiders_pct = round(sum(top_pct.get(w, 0.0) for w in early_insiders), 1)
+    early_insiders_cnt = len(early_insiders)
+
     total_bundle_pct = round(sum(top_pct.get(w, 0.0) for w in bundled_wallets), 1)
     return {
         "pct": total_bundle_pct,
         "wallets": len(bundled_wallets),
         "reasons": reasons[:3],
         "clusters": clusters[:4],
+        "fresh_pct": fresh_pct,
+        "fresh_wallets": fresh_wallets,
+        "early_insiders_pct": early_insiders_pct,
+        "early_insiders_cnt": early_insiders_cnt,
     }

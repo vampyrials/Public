@@ -1488,6 +1488,10 @@ def format_sec_compact(snap: dict[str, Any] | None) -> str:
 
     bundle = snap.get("bundle") if isinstance(snap.get("bundle"), dict) else None
     b_pct = float((bundle or {}).get("pct") or 0.0)
+    fresh_pct = float((bundle or {}).get("fresh_pct") or 0.0)
+    fresh_cnt = int((bundle or {}).get("fresh_wallets") or 0)
+    early_pct = float((bundle or {}).get("early_insiders_pct") or 0.0)
+    early_cnt = int((bundle or {}).get("early_insiders_cnt") or 0)
     top10 = float(snap.get("people_top10_pct") or 0.0)
     top1 = float(snap.get("top1_pct") or 0.0)
     if b_pct >= 12.0:
@@ -1499,6 +1503,10 @@ def format_sec_compact(snap: dict[str, Any] | None) -> str:
 
     if top1 >= 6.0:
         parts.append(f"⚠️ Топ-1 {top1:.0f}%")
+    if fresh_cnt >= 2 and fresh_pct >= 10.0:
+        parts.append(f"⚠️ Fresh {fresh_pct:.0f}%")
+    if early_cnt >= 3 and early_pct >= 20.0 and b_pct < 12.0:
+        parts.append(f"⚠️ Старт {early_pct:.0f}%")
 
     pool_pct = float(snap.get("pool_pct") or 0.0)
     burn_pct = float(snap.get("burn_pct") or 0.0)
@@ -1934,6 +1942,18 @@ def build_holders_blockquote(
             lines.append(base_b)
             if b_reasons:
                 lines.append(f"<i>{html.escape(b_reasons)}</i>")
+
+    fresh_pct = float((bundle or {}).get("fresh_pct") or 0.0)
+    fresh_cnt = int((bundle or {}).get("fresh_wallets") or 0)
+    if fresh_cnt >= 2 and fresh_pct >= 6.0:
+        f_ico = "⚠️ " if fresh_pct >= 15.0 else ""
+        lines.append(f"{f_ico}<b>Свежие</b> <code>{fresh_pct:.0f}% · {fresh_cnt} кош.</code>")
+
+    early_pct = float((bundle or {}).get("early_insiders_pct") or 0.0)
+    early_cnt = int((bundle or {}).get("early_insiders_cnt") or 0)
+    if early_cnt >= 2 and early_pct >= 8.0:
+        e_ico = "⚠️ " if early_pct >= 20.0 else ""
+        lines.append(f"{e_ico}<b>Старт (2м)</b> <code>{early_pct:.0f}% · {early_cnt} кош.</code>")
 
     big_c = [(a, p) for a, p in (snap.get("contracts_top") or []) if p >= 3.0][:2]
     if len(big_c) == 1:
@@ -3352,16 +3372,16 @@ async def _apply_bg_enrichment_to_target(
                 msg_id,
                 new_canonical,
                 cur_mk,
-                photo_bytes=downgraded_png if heavy_bundle else None,
+                photo_bytes=None,
                 update_canonical=True,
                 active_tab="overview",
             )
         else:
-            # Сохраняем обновлённый канонический Обзор (с SEC, [B], X, AI), не сбрасывая открытую вкладку!
+            # Сохраняем обновлённый канонический Обзор (с SEC, X, AI), не сбрасывая открытую вкладку!
             _cache_alert_html(chat_id, msg_id, new_canonical, cur_mk, active_tab=active_tab)
             rendered_cur = _ALERT_RENDERED_TEXT_CACHE.get((str(chat_id), int(msg_id))) or ""
             active_bq = _extract_metrics_blockquote(rendered_cur)
-            if active_bq and (heavy_bundle or soc_line or ai_text):
+            if active_bq and (soc_line or ai_text):
                 display_html = _replace_metrics_blockquote(new_canonical, active_bq)
                 await edit_alert_smart(
                     client,
@@ -3370,9 +3390,32 @@ async def _apply_bg_enrichment_to_target(
                     msg_id,
                     display_html,
                     cur_mk,
-                    photo_bytes=downgraded_png if heavy_bundle else None,
+                    photo_bytes=None,
                     update_canonical=False,
                     active_tab=active_tab,
+                )
+        # Синхронизируем обновлённый канонический Обзор (с Дев/Топ-10/Fresh/X/AI) в Cloudflare D1
+        if _CLOUD_BRIDGE is not None and _CLOUD_BRIDGE.is_enabled:
+            meta_d = _ALERT_META_CACHE.get((str(chat_id), int(msg_id))) or {}
+            ca_m = str(meta_d.get("ca") or "").lower()
+            if ca_m:
+                _spawn_bg(
+                    _CLOUD_BRIDGE.push_sync(
+                        client,
+                        cards=[
+                            {
+                                "card_key": f"{chat_id}:{int(msg_id)}",
+                                "ca": ca_m,
+                                "chat_id": str(chat_id),
+                                "msg_id": int(msg_id),
+                                "is_photo": _is_cached_alert_photo(chat_id, msg_id),
+                                "entry_mcap": float(meta_d.get("entry_mcap") or 0.0),
+                                "overview_html": new_canonical,
+                                "markup": cur_mk,
+                                "active_tab": active_tab,
+                            }
+                        ],
+                    )
                 )
 
 
@@ -3428,131 +3471,141 @@ async def process_fomo_radar_buys(
         now_mono = time.monotonic()
         mcap_val = float(best_pair.get("marketCap") or best_pair.get("fdv") or 0.0)
 
-        # Ветка SHADOW SMART (скрытый кошелёк-победитель вне базы FOMO!)
+        # Ветка SHADOW SMART (проверенные алмазные кошельки вне базы FOMO, без микро-скальперов!)
+        shadow_promoted_combo = False
         if is_shadow:
-            if buy_usd < 400.0 or liq_usd < 5000.0 or is_repeat:
-                continue
-            shadow_meta = _ALPHA_HUNTER.lookup_shadow(str(ev.get("wallet") or "")) if _ALPHA_HUNTER else None
-            prev_wins = [f"${x.get('symbol')}" for x in ((shadow_meta or {}).get("wins") or [])[-4:] if x.get("symbol")]
-            wins_str = ", ".join(prev_wins) if prev_wins else "ранние иксы Elysium"
-            symbol = html.escape(sym_raw)
-            mcap = best_pair.get("marketCap") or best_pair.get("fdv")
-            vol_h1 = (best_pair.get("volume") or {}).get("h1")
-            pc_m5 = (best_pair.get("priceChange") or {}).get("m5")
-            pc_h1 = (best_pair.get("priceChange") or {}).get("h1")
-            created_ms = best_pair.get("pairCreatedAt")
-            age_min: float | None = (
-                max(0.0, (time.time() * 1000.0 - float(created_ms)) / 60_000.0)
-                if created_ms
+            w_addr = str(ev.get("wallet") or "")
+            short_w = f"{w_addr[:6]}..{w_addr[-4:]}" if len(w_addr) > 12 else w_addr
+            sh_label = f"Shadow {short_w}"
+            # Всегда учитываем Shadow-вход (>= $50) в общем окне COMBO и трекинге выходов!
+            sh_buyers = fomo_radar.token_buyers.setdefault(t_key, {})
+            if not sh_buyers or t_key not in fomo_radar.token_first_buy_ts:
+                fomo_radar.token_first_buy_ts[t_key] = time.time()
+            sh_buyers[sh_label] = sh_buyers.get(sh_label, 0.0) + buy_usd
+            fomo_radar.add_buyer_to_tracked(token_address, w_addr, sh_label)
+
+            sent_ms_sh = fomo_radar.alerted_milestones.setdefault(t_key, set())
+            already_combo = any(m >= 2 for m in sent_ms_sh)
+            combo_cnt_sh = len(sh_buyers)
+            next_combo_ms = (
+                next((m for m in (10, 5, 2) if combo_cnt_sh >= m), None)
+                if (combo_cnt_sh >= 2 and mcap_val >= 15_000.0 and sum(sh_buyers.values()) >= 500.0)
                 else None
             )
-            w_addr = str(ev.get("wallet") or "")
-            w_url = html.escape(explorer_address_url("elysium", w_addr), quote=True)
-            short_w = f"{w_addr[:6]}..{w_addr[-4:]}" if len(w_addr) > 12 else w_addr
-            has_lp_risk = await check_elysium_v4_lp_trap(client, token_address)
-            links = extract_links({}, best_pair)
-            buys, sells, buys_pct = extract_buys_sells(best_pair, age_min)
-            sig_tier, _ = compute_signal_score(
-                combo_count=1,
-                is_shadow=True,
-                buy_usd=buy_usd,
-                liq_usd=liq_usd,
-                mcap_val=mcap_val,
-                buys_pct=buys_pct,
-                has_lp_risk=has_lp_risk,
-                has_socials=bool(links),
-            )
-            existing_sec = str((fomo_radar.tracked_alerts.get(t_key) or {}).get("sec_text") or "")
-            s_head = [
-                f"{_ui_emoji('vip')} <b>SHADOW SMART · ${symbol}</b>",
-                f'{_ui_emoji("user")} <a href="{w_url}"><b>Shadow {html.escape(short_w)}</b></a> · <b>{format_usd(buy_usd)}</b> <i>(ранний в {html.escape(wins_str)})</i>',
-            ]
-            if has_lp_risk:
-                s_head.append(f"{_ui_emoji('alert')} <b>РИСК вывода LP</b>")
-            s_head.append(
-                "\n"
-                + build_metrics_blockquote(
-                    mcap,
-                    liq_usd,
-                    vol_h1,
-                    pc_m5,
-                    pc_h1,
-                    age_min,
-                    sec_text=existing_sec,
-                    buys=buys,
-                    sells=sells,
-                    buys_pct=buys_pct,
+            # Если Shadow-кошелёк довёл монету до нового COMBO (2/5/10) — шлём COMBO вместо соло-дубля!
+            if next_combo_ms is not None and next_combo_ms not in sent_ms_sh:
+                handle = sh_label
+                is_shadow = False
+                shadow_promoted_combo = True
+            else:
+                # Соло SHADOW SMART: порог $200+ (как VIP), без дубля, если монета уже в COMBO
+                if buy_usd < 200.0 or liq_usd < 5000.0 or is_repeat or already_combo:
+                    continue
+                shadow_meta = _ALPHA_HUNTER.lookup_shadow(w_addr) if _ALPHA_HUNTER else None
+                prev_wins = [f"${x.get('symbol')}" for x in ((shadow_meta or {}).get("wins") or [])[-4:] if x.get("symbol")]
+                wins_str = ", ".join(prev_wins) if prev_wins else "ранние иксы Elysium"
+                symbol = html.escape(sym_raw)
+                mcap = best_pair.get("marketCap") or best_pair.get("fdv")
+                vol_h1 = (best_pair.get("volume") or {}).get("h1")
+                pc_m5 = (best_pair.get("priceChange") or {}).get("m5")
+                pc_h1 = (best_pair.get("priceChange") or {}).get("h1")
+                created_ms = best_pair.get("pairCreatedAt")
+                age_min: float | None = (
+                    max(0.0, (time.time() * 1000.0 - float(created_ms)) / 60_000.0)
+                    if created_ms
+                    else None
                 )
-            )
-            soc_s = format_socials_inline(links)
-            if soc_s:
-                s_head.append(soc_s)
-            ca_line = f"<code>{html.escape(token_address)}</code>"
-            dex_url = str(best_pair.get("url") or f"https://dexscreener.com/elysium/{token_address}")
-            tx_url = explorer_tx_url("elysium", str(ev.get("tx_hash") or ""))
-            s_markup = build_pro_keyboard(
-                cfg=cfg,
-                token_address=token_address,
-                dex_url=dex_url,
-                tx_url=tx_url,
-                cur_mcap=mcap,
-                entry_mcap=mcap_val,
-                topic_slot="vip",
-                token_muted=fomo_radar.is_token_muted(token_address),
-            )
-            s_chart_png = await _render_live_chart_for_pair(
-                client,
-                best_pair,
-                age_min,
-                entry_mcap=mcap_val,
-                tier=sig_tier,
-                buys_pct=buys_pct,
-            )
-            s_targets = await broadcast_alert(
-                client,
-                cfg,
-                "vip",
-                "\n".join(s_head + [ca_line]),
-                s_markup,
-                photo_bytes=s_chart_png,
-                meta={"entry_mcap": mcap_val, "ca": t_key},
-            )
-            if s_targets:
-                fomo_radar._recent_alerts[dedupe_key] = now_mono
-                stats.alerts_sent += 1
-                sh_label = f"Shadow {short_w}"
-                sh_buyers = fomo_radar.token_buyers.setdefault(t_key, {})
-                if not sh_buyers or t_key not in fomo_radar.token_first_buy_ts:
-                    fomo_radar.token_first_buy_ts[t_key] = time.time()
-                sh_buyers[sh_label] = sh_buyers.get(sh_label, 0.0) + buy_usd
-                fomo_radar.mark_token_activity(token_address, is_mature=(age_min is not None and age_min >= 2880.0))
-                if _TRADER_STATS is not None and mcap_val > 0:
-                    _TRADER_STATS.mark_alerted("elysium", token_address, sym_raw, mcap_val, alert_liq=liq_usd)
-                fomo_radar.register_alert_for_exit_tracking(
-                    token_address=token_address,
-                    symbol=sym_raw,
-                    entry_mcap=mcap_val,
-                    targets=s_targets,
-                    buyer_wallet=w_addr,
-                    handle=sh_label,
-                    pool_address=str(best_pair.get("pairAddress") or ""),
-                )
-                _spawn_bg(
-                    _bg_attach_dev_and_bundle(
-                        client, cfg, s_targets, token_address, best_pair, pairs, age_min, buys, sells, buys_pct, entry_mcap=mcap_val
+                w_url = html.escape(explorer_address_url("elysium", w_addr), quote=True)
+                has_lp_risk = await check_elysium_v4_lp_trap(client, token_address)
+                links = extract_links({}, best_pair)
+                buys, sells, buys_pct = extract_buys_sells(best_pair, age_min)
+                existing_sec = str((fomo_radar.tracked_alerts.get(t_key) or {}).get("sec_text") or "")
+                s_head = [
+                    f"{_ui_emoji('vip')} <b>SHADOW SMART · ${symbol}</b>",
+                    f'{_ui_emoji("user")} <a href="{w_url}"><b>Shadow {html.escape(short_w)}</b></a> · <b>{format_usd(buy_usd)}</b> <i>(ранний в {html.escape(wins_str)})</i>',
+                ]
+                if has_lp_risk:
+                    s_head.append(f"{_ui_emoji('alert')} <b>РИСК вывода LP</b>")
+                s_head.append(
+                    "\n"
+                    + build_metrics_blockquote(
+                        mcap,
+                        liq_usd,
+                        vol_h1,
+                        pc_m5,
+                        pc_h1,
+                        age_min,
+                        sec_text=existing_sec,
+                        buys=buys,
+                        sells=sells,
+                        buys_pct=buys_pct,
                     )
                 )
-                logger.info("🕵️ SHADOW SMART алерт: %s -> $%s ($%.0f, [%s])", short_w, sym_raw, buy_usd, sig_tier)
-            continue
+                soc_s = format_socials_inline(links)
+                if soc_s:
+                    s_head.append(soc_s)
+                ca_line = f"<code>{html.escape(token_address)}</code>"
+                dex_url = str(best_pair.get("url") or f"https://dexscreener.com/elysium/{token_address}")
+                tx_url = explorer_tx_url("elysium", str(ev.get("tx_hash") or ""))
+                s_markup = build_pro_keyboard(
+                    cfg=cfg,
+                    token_address=token_address,
+                    dex_url=dex_url,
+                    tx_url=tx_url,
+                    cur_mcap=mcap,
+                    entry_mcap=mcap_val,
+                    topic_slot="vip",
+                    token_muted=fomo_radar.is_token_muted(token_address),
+                )
+                s_chart_png = await _render_live_chart_for_pair(
+                    client,
+                    best_pair,
+                    age_min,
+                    entry_mcap=mcap_val,
+                    buys_pct=buys_pct,
+                )
+                s_targets = await broadcast_alert(
+                    client,
+                    cfg,
+                    "vip",
+                    "\n".join(s_head + [ca_line]),
+                    s_markup,
+                    photo_bytes=s_chart_png,
+                    meta={"entry_mcap": mcap_val, "ca": t_key},
+                )
+                if s_targets:
+                    fomo_radar._recent_alerts[dedupe_key] = now_mono
+                    sent_ms_sh.add(1)
+                    stats.alerts_sent += 1
+                    fomo_radar.mark_token_activity(token_address, is_mature=(age_min is not None and age_min >= 2880.0))
+                    if _TRADER_STATS is not None and mcap_val > 0:
+                        _TRADER_STATS.mark_alerted("elysium", token_address, sym_raw, mcap_val, alert_liq=liq_usd)
+                    fomo_radar.register_alert_for_exit_tracking(
+                        token_address=token_address,
+                        symbol=sym_raw,
+                        entry_mcap=mcap_val,
+                        targets=s_targets,
+                        buyer_wallet=w_addr,
+                        handle=sh_label,
+                        pool_address=str(best_pair.get("pairAddress") or ""),
+                    )
+                    _spawn_bg(
+                        _bg_attach_dev_and_bundle(
+                            client, cfg, s_targets, token_address, best_pair, pairs, age_min, buys, sells, buys_pct, entry_mcap=mcap_val
+                        )
+                    )
+                    logger.info("🕵️ SHADOW SMART алерт: %s -> $%s ($%.0f)", short_w, sym_raw, buy_usd)
+                continue
 
         buyers_map = fomo_radar.token_buyers.setdefault(t_key, {})
-        if not buyers_map or t_key not in fomo_radar.token_first_buy_ts:
-            fomo_radar.token_first_buy_ts[t_key] = time.time()
-        buyers_map[handle] = buyers_map.get(handle, 0.0) + buy_usd
-        fomo_radar.add_buyer_to_tracked(token_address, str(ev.get("wallet") or ""), handle)
+        if not shadow_promoted_combo:
+            if not buyers_map or t_key not in fomo_radar.token_first_buy_ts:
+                fomo_radar.token_first_buy_ts[t_key] = time.time()
+            buyers_map[handle] = buyers_map.get(handle, 0.0) + buy_usd
+            fomo_radar.add_buyer_to_tracked(token_address, str(ev.get("wallet") or ""), handle)
 
-        # Всегда фиксируем вход в движок авто-статистики (даже для приглушённых трейдеров!)
-        if _TRADER_STATS is not None and mcap_val > 0 and not is_repeat:
+        # Всегда фиксируем вход в движок авто-статистики (кроме Shadow-адресов)
+        if _TRADER_STATS is not None and mcap_val > 0 and not is_repeat and not shadow_promoted_combo:
             _TRADER_STATS.record_entry(
                 "elysium", token_address, sym_raw, handle, mcap_val, buy_usd, entry_liq=liq_usd
             )
@@ -3616,14 +3669,15 @@ async def process_fomo_radar_buys(
             if 1 in sent_milestones or is_muted_solo:
                 continue
 
-        # Чистые пороги (отсекаем мелочь!):
+        # Чистые пороги (отсекаем шум и не дублируем монету в FEED/VIP после выхода в COMBO!):
         # - VIP SMART / Conviction (3x+ от чека): от $200
-        # - LIVE FEED (обычные FOMO-киты): от $500
+        # - LIVE FEED (обычные FOMO-киты): от $1,000
         # - FOMO COMBO (2 / 5 / 10 китов): MCap >= $15K и сумма >= $500
+        already_combo = any(m >= 2 for m in sent_milestones)
         if combo_count == 1:
-            if is_muted_solo or 1 in sent_milestones:
+            if is_muted_solo or 1 in sent_milestones or already_combo:
                 continue
-            solo_floor = 200.0 if (is_vip or is_conviction) else max(cfg.min_fomo_buy_usd, 500.0)
+            solo_floor = 200.0 if (is_vip or is_conviction) else max(cfg.min_fomo_buy_usd, 1000.0)
             effective_buy = cum_buy_usd
             if effective_buy < solo_floor:
                 continue
@@ -3693,7 +3747,12 @@ async def process_fomo_radar_buys(
             header = f"{_ui_emoji('whale')} <b>SMART BUY · ${symbol}</b>"
             topic_slot = "feed"
 
-        fomo_prof_url = html.escape(_fomo_profile_url(handle), quote=True)
+        if handle.lower().startswith("shadow "):
+            fomo_prof_url = html.escape(explorer_address_url("elysium", str(ev.get("wallet") or "")), quote=True)
+            actor_disp = f"<b>{html.escape(handle)}</b>"
+        else:
+            fomo_prof_url = html.escape(_fomo_profile_url(handle), quote=True)
+            actor_disp = f"<b>@{html.escape(handle)}</b>"
         vip_tag = f" {_ui_emoji('vip')}" if is_vip else ""
         avg_badge = _TRADER_STATS.format_badge(handle) if _TRADER_STATS is not None else ""
         meta_parts: list[str] = []
@@ -3707,7 +3766,7 @@ async def process_fomo_radar_buys(
 
         head_prefix: list[str] = [
             header,
-            f'{_ui_emoji("user")} <a href="{fomo_prof_url}"><b>@{html.escape(handle)}</b></a>{vip_tag} · <b>{format_usd(display_buy_usd)}</b>{meta_suffix}',
+            f'{_ui_emoji("user")} <a href="{fomo_prof_url}">{actor_disp}</a>{vip_tag} · <b>{format_usd(display_buy_usd)}</b>{meta_suffix}',
         ]
         if is_conviction and combo_count >= 2:
             head_prefix.append(
@@ -6064,6 +6123,7 @@ async def main() -> None:
     ) as client:
         if _CLOUD_BRIDGE is not None and _CLOUD_BRIDGE.is_enabled:
             logger.info("☁️ Cloudflare Edge + D1 Bridge активен (%s) — Webhook-очередь включена", _CLOUD_BRIDGE.base_url)
+            await _CLOUD_BRIDGE.sync_edge_mutes_into_local(client, fomo_radar, _GROUP_UI)
             _spawn_bg(
                 _CLOUD_BRIDGE.push_sync(
                     client,

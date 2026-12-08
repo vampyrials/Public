@@ -984,7 +984,8 @@
           "peak_mcap": 133905.0
         }
       ],
-      "updated_at": 1796629536
+      "updated_at": 1796629536,
+      "rejected_bot": true
     },
     "0x0659bc75e983dae7b7b94a286ad5e12b22c26666": {
       "wins": [
@@ -1230,7 +1231,8 @@
           "peak_mcap": 21427.0
         }
       ],
-      "updated_at": 1796646834
+      "updated_at": 1796646834,
+      "rejected_bot": true
     },
     "0x80f19aa65f9b4af0239650224dde8c514b038bfe": {
       "wins": [
@@ -1253,7 +1255,8 @@
           "peak_mcap": 21427.0
         }
       ],
-      "updated_at": 1796646834
+      "updated_at": 1796646834,
+      "rejected_bot": true
     },
     "0x9d9678ae862a69cb8cea0f03c88f62b62cb42c2d": {
       "wins": [
@@ -1420,7 +1423,8 @@
           "peak_mcap": 86509.0
         }
       ],
-      "updated_at": 1796629564
+      "updated_at": 1796629564,
+      "rejected_bot": true
     },
     "0x33ac94b8e3298d82826b718b1a3d533d4f38178b": {
       "wins": [
@@ -1586,7 +1590,8 @@
           "peak_mcap": 94825.0
         }
       ],
-      "updated_at": 1796629548
+      "updated_at": 1796629548,
+      "rejected_bot": true
     },
     "0x927d1031b26478ee56b15349218a4220a6b5289a": {
       "wins": [
@@ -2611,7 +2616,8 @@
           "peak_mcap": 111366.0
         }
       ],
-      "updated_at": 1796627835
+      "updated_at": 1796627835,
+      "rejected_bot": true
     },
     "0x93764f433f1eff622f9b7649272e14c5780a929d": {
       "wins": [
@@ -2717,7 +2723,8 @@
           "peak_mcap": 40121.0
         }
       ],
-      "updated_at": 1796702589
+      "updated_at": 1796702589,
+      "rejected_bot": true
     },
     "0x5e49b646635b0810ee383d74bbdd059a5a761903": {
       "wins": [
@@ -2745,7 +2752,8 @@
           "peak_mcap": 352565.0
         }
       ],
-      "updated_at": 1796630811
+      "updated_at": 1796630811,
+      "rejected_bot": true
     },
     "0x2fccfe7b6caf7ee19406481c2c4dfb917ff640bd": {
       "wins": [
@@ -5231,104 +5239,6 @@
       ],
       "promoted_at": 1796702589
     },
-    "0x642716c564c7adc0a9cf777ea69022288c5dee5c": {
-      "wins": [
-        {
-          "symbol": "YTR",
-          "token_address": "0x5ebd8efb0ff0387702365ec0baccda20621f54eb",
-          "peak_mult": 2.6,
-          "peak_mcap": 1387369.0
-        },
-        {
-          "symbol": "LEASH",
-          "token_address": "0x0d442948a8748f0296af853c85ec054d875c010f",
-          "peak_mult": 2.6,
-          "peak_mcap": 407921.0
-        },
-        {
-          "symbol": "KURVO",
-          "token_address": "0x46e64ff6c5becd6af8bfcb9d79e2d64d13efb47f",
-          "peak_mult": 2.6,
-          "peak_mcap": 140084.0
-        },
-        {
-          "symbol": "INDEX",
-          "token_address": "0xbdf7119c6fa191ea0576792910c8db8ca3f0e801",
-          "peak_mult": 2.6,
-          "peak_mcap": 86509.0
-        }
-      ],
-      "promoted_at": 1796629564
-    },
-    "0xa05b4ead5ba2ccf35b5ee72d255b30de89a61baa": {
-      "wins": [
-        {
-          "symbol": "POCKET",
-          "token_address": "0xf0394d1e25be152c9746791f5da3b287743f0e52",
-          "peak_mult": 2.6,
-          "peak_mcap": 2894599.0
-        },
-        {
-          "symbol": "EVERMOR",
-          "token_address": "0x7f4f3b9770648262fe5133b9cb8a2155173be0d4",
-          "peak_mult": 2.6,
-          "peak_mcap": 278535.0
-        },
-        {
-          "symbol": "QUOTED",
-          "token_address": "0x66f46517d0c2cfa489bcbf776d127d59c79fa499",
-          "peak_mult": 2.6,
-          "peak_mcap": 133905.0
-        }
-      ],
-      "promoted_at": 1796629536
-    },
-    "0x7466c073614ee82960a9b570a5c83c6532111b95": {
-      "wins": [
-        {
-          "symbol": "YTR",
-          "token_address": "0x5ebd8efb0ff0387702365ec0baccda20621f54eb",
-          "peak_mult": 2.6,
-          "peak_mcap": 1387369.0
-        },
-        {
-          "symbol": "ISOB",
-          "token_address": "0xadaab8e4c0048d230dd67c9db920f23c7bf8eb43",
-          "peak_mult": 3.0,
-          "peak_mcap": 283077.0
-        },
-        {
-          "symbol": "HYDRA",
-          "token_address": "0x800c19e154a472edf6140973336b728223cdaba4",
-          "peak_mult": 3.09,
-          "peak_mcap": 94825.0
-        }
-      ],
-      "promoted_at": 1796629548
-    },
-    "0x91b3be8ce6c172e2487074dd8ba2baadfe3cbd56": {
-      "wins": [
-        {
-          "symbol": "LEASH",
-          "token_address": "0x0d442948a8748f0296af853c85ec054d875c010f",
-          "peak_mult": 2.6,
-          "peak_mcap": 407921.0
-        },
-        {
-          "symbol": "AEGIS",
-          "token_address": "0x0b2b4f680f75a9893a0b0796fe43073b5a1ea377",
-          "peak_mult": 2.6,
-          "peak_mcap": 132302.0
-        },
-        {
-          "symbol": "MONETA",
-          "token_address": "0x04449e5e8b410461f2404e18a575a76d383a477d",
-          "peak_mult": 2.6,
-          "peak_mcap": 87103.0
-        }
-      ],
-      "promoted_at": 1796629556
-    },
     "0x0010c45791de723f51f9e5ff2cbfb92282a7398b": {
       "wins": [
         {
@@ -5352,29 +5262,6 @@
       ],
       "promoted_at": 1796629556
     },
-    "0xbd70720fbd22f812100660935f986e26db7ee378": {
-      "wins": [
-        {
-          "symbol": "ISOB",
-          "token_address": "0xadaab8e4c0048d230dd67c9db920f23c7bf8eb43",
-          "peak_mult": 3.0,
-          "peak_mcap": 283077.0
-        },
-        {
-          "symbol": "HYDRA",
-          "token_address": "0x800c19e154a472edf6140973336b728223cdaba4",
-          "peak_mult": 3.09,
-          "peak_mcap": 94825.0
-        },
-        {
-          "symbol": "INDEX",
-          "token_address": "0xbdf7119c6fa191ea0576792910c8db8ca3f0e801",
-          "peak_mult": 2.6,
-          "peak_mcap": 86509.0
-        }
-      ],
-      "promoted_at": 1796629564
-    },
     "0xdaaacd9a44d201c43f86845264eb60814ec9234b": {
       "wins": [
         {
@@ -5397,75 +5284,6 @@
         }
       ],
       "promoted_at": 1796639602
-    },
-    "0xd25586ef60ee131a77c758e9217052de215bcf84": {
-      "wins": [
-        {
-          "symbol": "BALLAST",
-          "token_address": "0xb56c064e833f3b24a85a3e7322b6096d19510a41",
-          "peak_mult": 2.55,
-          "peak_mcap": 83614.0
-        },
-        {
-          "symbol": "ISOB",
-          "token_address": "0xadaab8e4c0048d230dd67c9db920f23c7bf8eb43",
-          "peak_mult": 2.58,
-          "peak_mcap": 352565.0
-        },
-        {
-          "symbol": "TABULA",
-          "token_address": "0x1f4a240a97df9190bfe4a0924d91b9bfc8b087e4",
-          "peak_mult": 3.73,
-          "peak_mcap": 21427.0
-        }
-      ],
-      "promoted_at": 1796646834
-    },
-    "0x80f19aa65f9b4af0239650224dde8c514b038bfe": {
-      "wins": [
-        {
-          "symbol": "BALLAST",
-          "token_address": "0xb56c064e833f3b24a85a3e7322b6096d19510a41",
-          "peak_mult": 2.55,
-          "peak_mcap": 83614.0
-        },
-        {
-          "symbol": "ISOB",
-          "token_address": "0xadaab8e4c0048d230dd67c9db920f23c7bf8eb43",
-          "peak_mult": 2.58,
-          "peak_mcap": 352565.0
-        },
-        {
-          "symbol": "TABULA",
-          "token_address": "0x1f4a240a97df9190bfe4a0924d91b9bfc8b087e4",
-          "peak_mult": 3.73,
-          "peak_mcap": 21427.0
-        }
-      ],
-      "promoted_at": 1796646834
-    },
-    "0xb684277a3873031d3ffd1dc7b1d114f55e7db10a": {
-      "wins": [
-        {
-          "symbol": "HYDRA",
-          "token_address": "0x800c19e154a472edf6140973336b728223cdaba4",
-          "peak_mult": 3.09,
-          "peak_mcap": 54259.0
-        },
-        {
-          "symbol": "e/acc",
-          "token_address": "0x8df4f39d592de2aaee15838b265c2392d19a4128",
-          "peak_mult": 1.0,
-          "peak_mcap": 514278.0
-        },
-        {
-          "symbol": "ELYT",
-          "token_address": "0xdf0e34a17cdc564a129edbdf3a272a0492ef0d4b",
-          "peak_mult": 2.51,
-          "peak_mcap": 40121.0
-        }
-      ],
-      "promoted_at": 1796702589
     }
   },
   "analyzed_winners": {
@@ -5511,5 +5329,5 @@
     "0xdf0e34a17cdc564a129edbdf3a272a0492ef0d4b": 1796702590.3212254
   },
   "alerted_dev_deploys": {},
-  "saved_at": 1796721564
+  "saved_at": 1796728284
 }

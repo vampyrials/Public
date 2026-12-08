@@ -528,7 +528,7 @@ class AlphaHunter:
                     if len(wins) >= 3:
                         if w not in self.shadow_wallets:
                             is_human = await self._is_human_cadence(client, w)
-                            if not is_human:
+                            if not is_human or await self._is_fast_scalper(client, w):
                                 cand["rejected_bot"] = True
                                 continue
                             promoted_shadows.append(w)
@@ -631,12 +631,52 @@ class AlphaHunter:
             pass
         return None
 
+    async def _is_fast_scalper(self, client: httpx.AsyncClient, wallet: str) -> bool:
+        """Отсекает микро-скальпер ботов, которые массово покупают и льют токены за <15 минут (3+ быстрых флипа)."""
+        res = await self._explorer_get(
+            client,
+            {
+                "module": "account",
+                "action": "tokentx",
+                "address": wallet,
+                "page": 1,
+                "offset": 20,
+                "sort": "desc",
+            },
+        )
+        txs = res.get("result") if isinstance(res, dict) else None
+        if not isinstance(txs, list) or not txs:
+            return False
+        w_low = wallet.lower()
+        by_tok: dict[str, list[tuple[int, str]]] = {}
+        for tx in txs:
+            if not isinstance(tx, dict):
+                continue
+            ca = str(tx.get("contractAddress") or "").lower()
+            try:
+                ts = int(tx.get("timeStamp") or 0)
+            except Exception:
+                ts = 0
+            if not ca or ts <= 0:
+                continue
+            direction = "B" if str(tx.get("to") or "").lower() == w_low else "S"
+            by_tok.setdefault(ca, []).append((ts, direction))
+        fast_flips = 0
+        for evs in by_tok.values():
+            buys = [ts for ts, d in evs if d == "B"]
+            sells = [ts for ts, d in evs if d == "S"]
+            if buys and sells:
+                min_b = min(buys)
+                if any(0 < (s - min_b) <= 900 for s in sells):
+                    fast_flips += 1
+        return fast_flips >= 3
+
     async def poll_winner_dev_launches(self, client: httpx.AsyncClient) -> list[dict[str, Any]]:
-        """Раз в 3 мин ПАРАЛЛЕЛЬНО проверяет до 10 Winner-девов (offset=15) на новые верифицированные ERC-20 деплои."""
+        """Раз в 60 сек ПАРАЛЛЕЛЬНО проверяет до 16 Winner-девов (offset=15) на новые верифицированные ERC-20 деплои."""
         if not self.winner_devs:
             return []
         now_mono = time.monotonic()
-        if now_mono - self._last_dev_poll_mono < 180.0:
+        if now_mono - self._last_dev_poll_mono < 60.0:
             return []
         self._last_dev_poll_mono = now_mono
 
@@ -649,7 +689,7 @@ class AlphaHunter:
         if not devs_list:
             return []
 
-        batch_size = min(10, len(devs_list))
+        batch_size = min(16, len(devs_list))
         start = self._dev_poll_cursor % len(devs_list)
         selected = [devs_list[(start + i) % len(devs_list)] for i in range(batch_size)]
         self._dev_poll_cursor = (start + batch_size) % len(devs_list)
