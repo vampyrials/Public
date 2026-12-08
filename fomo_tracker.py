@@ -29,6 +29,12 @@ BURN_AND_ZERO_ADDRS = {
 
 _EIP1167_RE = re.compile(r"363d3d373d3d3d363d73([0-9a-f]{40})5af43d82803e903d91602b57fd5bf3")
 
+# Канонические шаблоны лаунчпадов Elysium (EIP-1167 clones), которые легитимно содержат адрес
+# Uniswap v4 PoolManager для инициализации пула и НЕ являются v4-ловушкой вывода LP
+SAFE_LAUNCHPAD_IMPLEMENTATIONS = {
+    "0x10b0292fb853966d3039d80bbef98b1a9507f55f",  # Main Elysium Launchpad (0x38d3..cd15)
+}
+
 
 def _safe_float(val: Any, default: float = 0.0) -> float:
     try:
@@ -129,6 +135,8 @@ async def check_elysium_v4_lp_trap(client: httpx.AsyncClient, token_addr: str) -
         return True
     impl = await _resolve_proxy_impl(client, token_addr, code)
     if impl:
+        if impl.lower() in SAFE_LAUNCHPAD_IMPLEMENTATIONS:
+            return False
         impl_code = await _eth_get_code(client, impl)
         if impl_code and ELYSIUM_V4_POOL_MANAGER_HEX in impl_code:
             return True
@@ -864,6 +872,7 @@ class ElysiumFomoRadar:
         self.fomo_credits_month_used: int = 0
         self.fomo_credits_exhausted_until: float = 0.0
         self.seen_ws_events: dict[str, float] = {}
+        self.last_ws_buy_alert_ts: dict[str, float] = {}
         self._recent_dca: dict[tuple[str, str], float] = {}
         self._recent_exits: dict[tuple[str, str], float] = {}
         self._last_block_range: tuple[int, int] | None = None
@@ -917,6 +926,8 @@ class ElysiumFomoRadar:
                 self.x_milestones_sent.pop(ca, None)
         for ev_id in [k for k, ts in self.seen_ws_events.items() if now_ts - ts > 24 * 3600.0]:
             self.seen_ws_events.pop(ev_id, None)
+        for ca in [k for k, ts in self.last_ws_buy_alert_ts.items() if now_ts - ts > 24 * 3600.0]:
+            self.last_ws_buy_alert_ts.pop(ca, None)
         if len(self.seen_ws_events) > 500:
             for old_k in list(self.seen_ws_events.keys())[:-500]:
                 self.seen_ws_events.pop(old_k, None)
@@ -1055,6 +1066,11 @@ class ElysiumFomoRadar:
                 loaded_ws = raw.get("seen_ws_events")
                 if isinstance(loaded_ws, dict):
                     self.seen_ws_events = {str(k): float(v) for k, v in list(loaded_ws.items())[-500:]}
+                loaded_ws_buy = raw.get("last_ws_buy_alert_ts")
+                if isinstance(loaded_ws_buy, dict):
+                    self.last_ws_buy_alert_ts = {
+                        str(k).lower(): float(v) for k, v in loaded_ws_buy.items()
+                    }
                 self._prune_state()
                 logger.info(
                     "Загружен кэш FOMO-радара: %d активных токенов, %d трекинг-алертов, %d в муте, last_block=%s",
@@ -1115,6 +1131,7 @@ class ElysiumFomoRadar:
                 "fomo_credits_month_used": self.fomo_credits_month_used,
                 "fomo_credits_exhausted_until": self.fomo_credits_exhausted_until,
                 "seen_ws_events": dict(list(self.seen_ws_events.items())[-500:]),
+                "last_ws_buy_alert_ts": self.last_ws_buy_alert_ts,
                 "saved_at": int(time.time()),
             }
             tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -1217,6 +1234,15 @@ class ElysiumFomoRadar:
             return False
         self.seen_ws_events[event_id] = time.time()
         return True
+
+    def can_alert_ws_buy(self, token_address: str, cooldown_sec: float = 7200.0) -> bool:
+        """Проверяет анти-спам кулдаун на одиночные FOMO WS BUY карточки по одному токену (по умолчанию 2ч)."""
+        ts = self.last_ws_buy_alert_ts.get(token_address.lower())
+        return not bool(ts and (time.time() - ts < cooldown_sec))
+
+    def mark_ws_buy_alerted(self, token_address: str) -> None:
+        self.last_ws_buy_alert_ts[token_address.lower()] = time.time()
+        self.save_state()
 
     def get_digest_snapshot(self, msg_id: int) -> dict[str, Any] | None:
         """Возвращает снимок дайджеста по конкретному message_id с фоллбэком на last_digest_snapshot."""
@@ -1442,6 +1468,42 @@ class ElysiumFomoRadar:
         w_key = buyer_wallet.lower()
         if rec is not None and w_key.startswith("0x") and len(w_key) == 42:
             rec["buyers_wallets"][w_key] = handle
+
+    def get_primary_reply_targets(
+        self,
+        token_address: str,
+        topics_map: dict[str, int] | None = None,
+    ) -> list[tuple[str, int, int | None]]:
+        """
+        Возвращает ровно 1 приоритетную цель для реплая на каждый chat_id
+        (приоритет тем: combo > vip > feed, при равенстве — самый свежий message_id).
+        Полный список rec['targets'] сохраняется для авто-обновления карточек.
+        """
+        rec = self.tracked_alerts.get(token_address.lower())
+        raw_targets = (rec or {}).get("targets") or []
+        if not raw_targets:
+            return []
+        prio_by_thread: dict[int, int] = {}
+        if isinstance(topics_map, dict):
+            for slot, score in (("feed", 1), ("vip", 2), ("combo", 3)):
+                tid = topics_map.get(slot)
+                if tid is not None:
+                    try:
+                        prio_by_thread[int(tid)] = score
+                    except (TypeError, ValueError):
+                        pass
+        best_by_chat: dict[str, tuple[tuple[int, int], tuple[str, int, int | None]]] = {}
+        for item in raw_targets:
+            if not isinstance(item, (list, tuple)) or len(item) < 2:
+                continue
+            c_id = str(item[0])
+            m_id = int(item[1])
+            th_id = int(item[2]) if len(item) >= 3 and item[2] is not None else None
+            rank = (prio_by_thread.get(th_id, 0) if th_id is not None else 0, m_id)
+            prev = best_by_chat.get(c_id)
+            if prev is None or rank > prev[0]:
+                best_by_chat[c_id] = (rank, (c_id, m_id, th_id))
+        return [v[1] for v in best_by_chat.values()]
 
     async def _rpc_call(self, client: httpx.AsyncClient, method: str, params: list[Any]) -> Any:
         resp = await client.post(

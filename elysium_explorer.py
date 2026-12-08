@@ -10,7 +10,10 @@ import httpx
 
 from fomo_tracker import (
     ELYSIUM_RPC_URL,
+    SAFE_LAUNCHPAD_IMPLEMENTATIONS,
     FomoDirectory,
+    _eth_get_code,
+    _resolve_proxy_impl,
     check_elysium_v4_lp_trap,
 )
 
@@ -41,19 +44,19 @@ KNOWN_MEME_LAUNCHPAD_FACTORIES = {
 }
 
 # Модульный глобальный троттлинг Explorer API (ленивая привязка к loop для полной совместимости с Python 3.9)
-_EXPLORER_LOOP_STATE: dict[int, tuple[asyncio.Semaphore, asyncio.Lock]] = {}
+_EXPLORER_LOOP_STATE: dict[int, tuple[asyncio.Semaphore, asyncio.Lock, asyncio.Semaphore]] = {}
 _EXPLORER_LAST_REQ_MONO: float = 0.0
-_EXPLORER_MIN_INTERVAL: float = 0.12
+_EXPLORER_MIN_INTERVAL: float = 0.16
 
 
-def _get_explorer_primitives() -> tuple[asyncio.Semaphore, asyncio.Lock]:
+def _get_explorer_primitives() -> tuple[asyncio.Semaphore, asyncio.Lock, asyncio.Semaphore]:
     loop = asyncio.get_running_loop()
     lid = id(loop)
     pair = _EXPLORER_LOOP_STATE.get(lid)
     if pair is None:
         if len(_EXPLORER_LOOP_STATE) > 4:
             _EXPLORER_LOOP_STATE.clear()
-        pair = (asyncio.Semaphore(4), asyncio.Lock())
+        pair = (asyncio.Semaphore(3), asyncio.Lock(), asyncio.Semaphore(1))
         _EXPLORER_LOOP_STATE[lid] = pair
     return pair
 
@@ -78,10 +81,11 @@ async def _explorer_get_raw(
     Возвращает сырой JSON dict (или None при сбое).
     """
     global _EXPLORER_LAST_REQ_MONO
-    sem, rate_lock = _get_explorer_primitives()
+    sem, rate_lock, heavy_sem = _get_explorer_primitives()
+    use_sem = heavy_sem if str(params.get("action") or "") == "txlistinternal" else sem
 
     for attempt in range(max_retries + 1):
-        async with sem:
+        async with use_sem:
             async with rate_lock:
                 now_m = time.monotonic()
                 wait_gap = _EXPLORER_MIN_INTERVAL - (now_m - _EXPLORER_LAST_REQ_MONO)
@@ -162,6 +166,31 @@ async def _eth_call_owner(client: httpx.AsyncClient, token_address: str) -> str 
     return None
 
 
+async def _eth_call_total_supply(client: httpx.AsyncClient, token_address: str) -> int:
+    """Читает totalSupply() (selector 0x18160ddd) напрямую через RPC как фоллбэк к Explorer API."""
+    try:
+        r = await client.post(
+            ELYSIUM_RPC_URL,
+            json={
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "eth_call",
+                "params": [{"to": token_address, "data": "0x18160ddd"}, "latest"],
+            },
+            headers={"Content-Type": "application/json", "User-Agent": "launch-check/0.1"},
+            timeout=6.0,
+        )
+        if r.status_code != 200:
+            return 0
+        payload = r.json()
+        res = payload.get("result") if isinstance(payload, dict) else None
+        if isinstance(res, str) and res.startswith("0x") and len(res) > 2:
+            return int(res, 16)
+    except Exception:
+        pass
+    return 0
+
+
 async def fetch_elysium_deep_snapshot(
     client: httpx.AsyncClient,
     token_address: str,
@@ -169,8 +198,11 @@ async def fetch_elysium_deep_snapshot(
     fomo_dir: FomoDirectory | None = None,
 ) -> dict[str, Any]:
     """
-    Быстрый (1–2 сек) и полный ончейн-снимок любого токена на Elysium (даже 24+ дней и $100M+ капы)
-    через открытый Elysium Explorer API + fail-closed batch RPC eth_getCode.
+    Быстрый (1–2 сек) и честный ончейн-снимок сапплая и холдеров на Elysium:
+    - единая шкала circulating supply для пулов, дева, контрактов и топ-40 холдеров;
+    - fail-closed классификация топ-40 через _batch_is_eoa (с поддержкой EIP-7702);
+    - разграничение стандартного лаунчпада и кастомного контракта/owner/proxy/LP-ловушки;
+    - реальный статус дева (держит / продал всё / сжёг / не брал) + прямые переводы дева.
     """
     ca = token_address.lower()
     pools_set = {p.lower() for p in (pair_addresses or set()) if p}
@@ -194,6 +226,8 @@ async def fetch_elysium_deep_snapshot(
         factory_addr = str(c0.get("contractFactory") or "").lower()
 
     total_supply = _safe_int(supply_res, 0)
+    if total_supply <= 0:
+        total_supply = await _eth_call_total_supply(client, ca)
 
     is_verified = False
     is_proxy = False
@@ -205,83 +239,24 @@ async def fetch_elysium_deep_snapshot(
         is_proxy = str(s0.get("Proxy") or "0") == "1"
         contract_name = str(s0.get("ContractName") or "").strip()
 
-    # Шаг 2: если нашли дева — параллельно берём его баланс токена и историю транзакций (с самого начала для поиска спонсора)
-    creator_pct = 0.0
-    creator_txs = 0
-    creator_deploys = 0
-    creator_funder = ""
-    creator_funder_eth = 0.0
-    if creator_addr:
-        dev_bal_res, dev_tx_res = await asyncio.gather(
-            _explorer_get(client, {"module": "account", "action": "tokenbalance", "contractaddress": ca, "address": creator_addr}),
-            _explorer_get(client, {"module": "account", "action": "txlist", "address": creator_addr, "page": 1, "offset": 50, "sort": "asc"}),
-        )
-        dev_bal = _safe_int(dev_bal_res, 0)
-        if total_supply > 0:
-            creator_pct = dev_bal / total_supply * 100.0
-        if isinstance(dev_tx_res, list):
-            creator_txs = len(dev_tx_res)
-            launchpad_targets = set(KNOWN_MEME_LAUNCHPAD_FACTORIES)
-            if factory_addr.startswith("0x") and len(factory_addr) == 42 and factory_addr not in NON_LAUNCHPAD_FACTORIES:
-                launchpad_targets.add(factory_addr)
-            deploys_cnt = 0
-            for tx in dev_tx_res:
-                if not isinstance(tx, dict):
-                    continue
-                to_a = str(tx.get("to") or "").strip().lower()
-                fr_a = str(tx.get("from") or "").strip().lower()
-                ca_created = str(tx.get("contractAddress") or "").strip()
-                is_err = str(tx.get("isError") or "0") != "0"
-                # Считаем и прямые деплои (to == ""), и запуски через мем-фабрики Elysium
-                if not is_err and fr_a == creator_addr:
-                    if (not to_a and ca_created) or (to_a in launchpad_targets):
-                        deploys_cnt += 1
-                if not creator_funder:
-                    val_wei = _safe_int(tx.get("value"), 0)
-                    if to_a == creator_addr and fr_a and fr_a != creator_addr and val_wei > 0:
-                        creator_funder = fr_a
-                        creator_funder_eth = val_wei / 1e18
-            creator_deploys = deploys_cnt
+    is_launchpad = bool(factory_addr and factory_addr in KNOWN_MEME_LAUNCHPAD_FACTORIES)
+    if not is_launchpad and not factory_addr:
+        # Фоллбэк: если getcontractcreation не вернул фабрику, проверяем EIP-1167 шаблон каноничного лаунчпада
+        tok_code = await _eth_get_code(client, ca, timeout=5.0)
+        if tok_code and len(tok_code) > 2:
+            impl_addr = await _resolve_proxy_impl(client, ca, tok_code)
+            if impl_addr and impl_addr.lower() in SAFE_LAUNCHPAD_IMPLEMENTATIONS:
+                is_launchpad = True
 
-    # Шаг 3: классифицируем топ-25 холдеров одним fail-closed batch eth_getCode + пробиваем все топ-50 по базе FOMO
+    is_custom_contract = bool(
+        not is_launchpad and (creator_addr or factory_addr or is_verified or is_proxy or owner_addr)
+    )
+    has_v4_lp_trap = bool(has_v4_trap and not is_launchpad)
+    has_active_owner = bool(owner_addr and owner_addr != ZERO_ADDR and not is_launchpad)
+    has_upgradable_proxy = bool(is_proxy and not is_launchpad)
+
+    # Единая шкала: считаем сожжённый сапплай (от total_supply) и живой circulating supply для всех долей
     holders_raw = holders_res if isinstance(holders_res, list) else []
-    top25 = holders_raw[:25]
-    code_map: dict[str, str] = {}
-    if top25:
-        try:
-            batch = [
-                {
-                    "jsonrpc": "2.0",
-                    "id": i,
-                    "method": "eth_getCode",
-                    "params": [str(h.get("TokenHolderAddress") or ""), "latest"],
-                }
-                for i, h in enumerate(top25)
-                if isinstance(h, dict) and h.get("TokenHolderAddress")
-            ]
-            if batch:
-                r = await client.post(
-                    ELYSIUM_RPC_URL,
-                    json=batch,
-                    headers={"Content-Type": "application/json", "User-Agent": "launch-check/0.1"},
-                    timeout=10.0,
-                )
-                if r.status_code == 200:
-                    payload = r.json()
-                    if isinstance(payload, list):
-                        for item in payload:
-                            if not isinstance(item, dict):
-                                continue
-                            # Fail-closed: доверяем только элементам с валидной строкой result (игнорируем error-объекты RPC)
-                            res_code = item.get("result")
-                            idx = item.get("id")
-                            if isinstance(idx, int) and 0 <= idx < len(top25) and isinstance(res_code, str):
-                                addr_k = str(top25[idx].get("TokenHolderAddress") or "").lower()
-                                code_map[addr_k] = res_code.lower()
-        except Exception as exc:
-            logger.debug("Batch eth_getCode error: %s", exc)
-
-    # Предподсчёт сожжённого сапплая для честного расчёта circulating % у живых холдеров
     burned_raw = 0
     for h in holders_raw:
         if not isinstance(h, dict):
@@ -289,49 +264,166 @@ async def fetch_elysium_deep_snapshot(
         addr_b = str(h.get("TokenHolderAddress") or "").lower()
         if addr_b in BURN_ADDRESSES:
             burned_raw += _safe_int(h.get("TokenHolderQuantity"), 0)
-    circ_supply = (total_supply - burned_raw) if (total_supply > 0 and 0 < burned_raw < int(total_supply * 0.99)) else total_supply
+    has_meaningful_burn = bool(total_supply > 0 and 0 < burned_raw < int(total_supply * 0.99))
+    circ_supply = (total_supply - burned_raw) if has_meaningful_burn else total_supply
+    burn_pct = (burned_raw / total_supply * 100.0) if total_supply > 0 else 0.0
 
-    burn_pct = 0.0
-    pool_pct = 0.0
-    contracts_top: list[tuple[str, float]] = []
-    people_top: list[tuple[str, float]] = []
+    # Шаг 2: если нашли дева — параллельно берём баланс, txlist и tokentx по этому токену (статус + переводы)
+    creator_pct = 0.0
+    creator_txs = 0
+    creator_deploys = 0
+    creator_funder = ""
+    creator_funder_eth = 0.0
+    dev_status = ""
+    dev_direct_recipients: list[str] = []
+    if creator_addr:
+        dev_bal_res, dev_tx_res, dev_ttx_raw = await asyncio.gather(
+            _explorer_get(client, {"module": "account", "action": "tokenbalance", "contractaddress": ca, "address": creator_addr}),
+            _explorer_get(client, {"module": "account", "action": "txlist", "address": creator_addr, "page": 1, "offset": 50, "sort": "asc"}),
+            _explorer_get_raw(
+                client,
+                {"module": "account", "action": "tokentx", "address": creator_addr, "contractaddress": ca, "page": 1, "offset": 25, "sort": "asc"},
+            ),
+        )
+        dev_bal = _safe_int(dev_bal_res, 0)
+        if circ_supply > 0:
+            creator_pct = dev_bal / circ_supply * 100.0
+
+        dev_ttx_list: list[dict[str, Any]] | None = None
+        if isinstance(dev_ttx_raw, dict):
+            raw_res = dev_ttx_raw.get("result")
+            msg_l = str(dev_ttx_raw.get("message") or "").lower()
+            if isinstance(raw_res, list) and (dev_ttx_raw.get("status") == "1" or "no transactions" in msg_l):
+                dev_ttx_list = [x for x in raw_res if isinstance(x, dict)]
+
+        if dev_ttx_list is not None:
+            seen_direct: set[str] = set()
+            for ttx in dev_ttx_list:
+                fr_t = str(ttx.get("from") or "").lower()
+                to_t = str(ttx.get("to") or "").lower()
+                if (
+                    fr_t == creator_addr
+                    and to_t.startswith("0x")
+                    and len(to_t) == 42
+                    and to_t != creator_addr
+                    and to_t not in pools_set
+                    and to_t not in BURN_ADDRESSES
+                    and to_t not in KNOWN_MEME_LAUNCHPAD_FACTORIES
+                    and to_t not in seen_direct
+                ):
+                    seen_direct.add(to_t)
+                    dev_direct_recipients.append(to_t)
+
+        if creator_pct >= 0.05:
+            dev_status = "держит"
+        elif dev_ttx_list is not None:
+            if not dev_ttx_list:
+                dev_status = "не брал"
+            else:
+                out_tos = [
+                    str(tx.get("to") or "").lower()
+                    for tx in dev_ttx_list
+                    if str(tx.get("from") or "").lower() == creator_addr
+                ]
+                in_from_zero = sum(
+                    _safe_int(tx.get("value"), 0)
+                    for tx in dev_ttx_list
+                    if str(tx.get("from") or "").lower() == ZERO_ADDR
+                    and str(tx.get("to") or "").lower() == creator_addr
+                )
+                if out_tos and len(dev_ttx_list) < 25 and all(t in BURN_ADDRESSES for t in out_tos):
+                    dev_status = "сжёг"
+                elif (
+                    out_tos
+                    and len(dev_ttx_list) < 25
+                    and total_supply > 0
+                    and in_from_zero >= int(total_supply * 0.90)
+                    and all(t in pools_set for t in out_tos)
+                ):
+                    dev_status = "в пул"
+                else:
+                    dev_status = "продал всё"
+
+        if isinstance(dev_tx_res, list):
+            creator_txs = len(dev_tx_res)
+            launchpad_targets = set(KNOWN_MEME_LAUNCHPAD_FACTORIES)
+            if factory_addr.startswith("0x") and len(factory_addr) == 42 and factory_addr not in NON_LAUNCHPAD_FACTORIES:
+                launchpad_targets.add(factory_addr)
+            deploy_hashes: set[str] = set()
+            deploy_kw = ("create", "deploy", "launch", "new", "mint", "init")
+            for tx in dev_tx_res:
+                if not isinstance(tx, dict):
+                    continue
+                to_a = str(tx.get("to") or "").strip().lower()
+                fr_a = str(tx.get("from") or "").strip().lower()
+                ca_created = str(tx.get("contractAddress") or "").strip()
+                fn_low = str(tx.get("functionName") or "").strip().lower()
+                tx_h = str(tx.get("hash") or "").strip().lower()
+                is_err = str(tx.get("isError") or "0") != "0"
+                # Считаем прямые деплои (to == "") и реальные запуски через фабрики (исключая claim/swap с известным fn)
+                if not is_err and fr_a == creator_addr:
+                    is_direct_deploy = bool(not to_a and ca_created)
+                    is_factory_deploy = bool(
+                        to_a in launchpad_targets
+                        and (not fn_low or any(kw in fn_low for kw in deploy_kw))
+                    )
+                    if is_direct_deploy or is_factory_deploy:
+                        deploy_hashes.add(tx_h or f"{len(deploy_hashes)}")
+                if not creator_funder:
+                    val_wei = _safe_int(tx.get("value"), 0)
+                    if to_a == creator_addr and fr_a and fr_a != creator_addr and val_wei > 0:
+                        creator_funder = fr_a
+                        creator_funder_eth = val_wei / 1e18
+            creator_deploys = len(deploy_hashes)
+
+    # Шаг 3: пробиваем все топ-50 по базе FOMO и fail-closed классифицируем топ-40 через _batch_is_eoa
     fomo_holders: list[tuple[str, float]] = []
     fomo_holder_addrs: set[str] = set()
-
-    for i, h in enumerate(holders_raw):
+    parsed_holders: list[tuple[str, float]] = []
+    for h in holders_raw:
         if not isinstance(h, dict):
             continue
         addr = str(h.get("TokenHolderAddress") or "").lower()
         if not addr:
             continue
         qty = _safe_int(h.get("TokenHolderQuantity"), 0)
-        pct_total = (qty / total_supply * 100.0) if total_supply > 0 else 0.0
-        pct_circ = (qty / circ_supply * 100.0) if circ_supply > 0 else pct_total
+        pct_circ = (qty / circ_supply * 100.0) if circ_supply > 0 else 0.0
+        parsed_holders.append((addr, pct_circ))
 
         fomo_match = fomo_dir.lookup_wallet(addr) if fomo_dir is not None else None
         if fomo_match:
             fomo_holders.append((str(fomo_match["handle"]), pct_circ))
             fomo_holder_addrs.add(addr)
 
-        if i < 25:
-            if addr in BURN_ADDRESSES:
-                burn_pct += pct_total
-            elif addr in pools_set:
-                pool_pct += pct_total
-            elif fomo_match:
-                # FOMO-кошельки (даже с EIP-7702 delegation) всегда считаем людьми
-                people_top.append((addr, pct_circ))
-            elif addr in code_map:
-                code = code_map[addr]
-                # EIP-7702 delegation bytecode начинается с 0xef0100 — это тоже EOA-кошелёк человека!
-                is_eoa = (len(code) <= 2) or code.startswith("0xef0100")
-                if is_eoa:
-                    people_top.append((addr, pct_circ))
-                else:
-                    contracts_top.append((addr, pct_total))
-            else:
-                # Fail-closed: при сбое RPC не записываем неизвестный адрес в people_top (защита от контрактов/пулов)
-                contracts_top.append((addr, pct_total))
+    top40 = parsed_holders[:40]
+    need_code_check = [
+        addr
+        for addr, _ in top40
+        if addr not in BURN_ADDRESSES and addr not in pools_set and addr not in fomo_holder_addrs
+    ]
+    eoa_map = await _batch_is_eoa(client, need_code_check)
+
+    pool_pct = 0.0
+    contracts_top: list[tuple[str, float]] = []
+    people_top: list[tuple[str, float]] = []
+
+    for addr, pct_circ in top40:
+        if addr in BURN_ADDRESSES:
+            continue
+        if addr in pools_set:
+            pool_pct += pct_circ
+        elif addr in fomo_holder_addrs:
+            # FOMO-кошельки (даже с EIP-7702 delegation) всегда считаем людьми
+            people_top.append((addr, pct_circ))
+        elif eoa_map.get(addr) is True:
+            people_top.append((addr, pct_circ))
+        else:
+            # Fail-closed: контракты и неразрешённые из-за сбоя RPC адреса не загрязняют people_top
+            contracts_top.append((addr, pct_circ))
+
+    top1_addr = people_top[0][0] if people_top else ""
+    top1_pct = people_top[0][1] if people_top else 0.0
+    contracts_total_pct = sum(p for _, p in contracts_top)
 
     return {
         "ok": bool(holders_raw or creator_addr or total_supply),
@@ -342,11 +434,17 @@ async def fetch_elysium_deep_snapshot(
         "creator_deploys": creator_deploys,
         "creator_funder": creator_funder,
         "creator_funder_eth": creator_funder_eth,
+        "dev_status": dev_status,
+        "dev_direct_recipients": dev_direct_recipients[:10],
         "total_supply": total_supply,
+        "circ_supply": circ_supply,
         "holders_fetched": len(holders_raw),
         "burn_pct": burn_pct,
         "pool_pct": pool_pct,
+        "top1_addr": top1_addr,
+        "top1_pct": top1_pct,
         "contracts_top": contracts_top[:5],
+        "contracts_total_pct": contracts_total_pct,
         "people_top": people_top[:12],
         "people_top10_pct": sum(p for _, p in people_top[:10]),
         "fomo_holders": fomo_holders[:8],
@@ -356,7 +454,11 @@ async def fetch_elysium_deep_snapshot(
         "contract_name": contract_name,
         "owner": owner_addr,
         "owner_renounced": (owner_addr == ZERO_ADDR) if owner_addr is not None else None,
-        "has_v4_lp_trap": has_v4_trap,
+        "is_launchpad": is_launchpad,
+        "is_custom_contract": is_custom_contract,
+        "has_v4_lp_trap": has_v4_lp_trap,
+        "has_active_owner": has_active_owner,
+        "has_upgradable_proxy": has_upgradable_proxy,
     }
 
 
@@ -445,8 +547,8 @@ async def detect_elysium_bundles(
     pools_set.add(V4_POOL_MANAGER)
     pools_set.update(BURN_ADDRESSES)
 
-    # Параллельно тянем первые 100 трансферов токена и реального спонсора (value > 0) для топ-10 холдеров
-    async def _fetch_first_funder(addr: str) -> tuple[str, str]:
+    # Фаза A: параллельно тянем первые 100 трансферов токена и обычный txlist (value > 0) для топ-10 холдеров
+    async def _fetch_funder_txlist(addr: str) -> tuple[str, str]:
         res = await _explorer_get(
             client,
             {"module": "account", "action": "txlist", "address": addr, "page": 1, "offset": 10, "sort": "asc"},
@@ -460,17 +562,45 @@ async def detect_elysium_bundles(
                 val = _safe_int(tx.get("value"), 0)
                 if to == addr and fr and fr != addr and val > 0:
                     return addr, fr
-        # НЕ откатываемся на 0-value res[0]['from'], чтобы не связывать чужие кошельки через релееры/аирдропы
         return addr, ""
 
     ttx_task = _explorer_get(
         client,
         {"module": "account", "action": "tokentx", "contractaddress": ca, "page": 1, "offset": 100, "sort": "asc"},
     )
-    funder_tasks = [_fetch_first_funder(a) for a, _ in people_top[:10]]
+    funder_tasks = [_fetch_funder_txlist(a) for a, _ in people_top[:10]]
     results = await asyncio.gather(ttx_task, *funder_tasks)
     ttxs = results[0] if isinstance(results[0], list) else []
-    funder_pairs: list[tuple[str, str]] = results[1:]  # type: ignore[assignment]
+    funder_pairs: list[tuple[str, str]] = list(results[1:])  # type: ignore[arg-type]
+
+    # Фаза B: последовательный фоллбэк txlistinternal (без пересечения с txlist — защита от rate-limit Blockscout!)
+    # Ловит EIP-7702 и Disperse-фандинг для кошельков, у которых в обычном txlist нет входящего native value > 0
+    resolved_pairs: list[tuple[str, str]] = []
+    internal_checked = 0
+    for holder_a, funder_a in funder_pairs:
+        if not funder_a and internal_checked < 4:
+            if internal_checked > 0:
+                await asyncio.sleep(0.45)
+            internal_checked += 1
+            raw_i = await _explorer_get_raw(
+                client,
+                {"module": "account", "action": "txlistinternal", "address": holder_a, "page": 1, "offset": 10, "sort": "asc"},
+                timeout=6.0,
+                max_retries=1,
+            )
+            ires = raw_i.get("result") if (isinstance(raw_i, dict) and (raw_i.get("status") == "1" or raw_i.get("message") == "OK")) else None
+            if isinstance(ires, list) and ires:
+                for itx in ires:
+                    if not isinstance(itx, dict) or str(itx.get("isError") or "0") != "0":
+                        continue
+                    fr = str(itx.get("from") or "").lower()
+                    to = str(itx.get("to") or "").lower()
+                    val = _safe_int(itx.get("value"), 0)
+                    if to == holder_a and fr and fr != holder_a and val > 0:
+                        funder_a = fr
+                        break
+        resolved_pairs.append((holder_a, funder_a))
+    funder_pairs = resolved_pairs
 
     bundled_wallets: set[str] = set()
     reasons: list[str] = []
@@ -587,6 +717,30 @@ async def detect_elysium_bundles(
                     if "сплит" not in reasons:
                         reasons.append("сплит")
                     clusters.append({"kind": "direct_split", "sender": frm, "wallets": ws, "pct": round(c_pct, 1)})
+
+    # 3b. Прямой перевод от дева на топ-холдера (ловит сброс сапплая на бёрнер, даже если перевод был позже первых 100 tx!)
+    if creator:
+        dev_to_top_set = {
+            str(w).lower()
+            for w in (snap.get("dev_direct_recipients") or [])
+            if str(w).lower() in top_set and str(w).lower() != creator
+        }
+        if ttxs:
+            for tx in ttxs:
+                if not isinstance(tx, dict):
+                    continue
+                if str(tx.get("from") or "").lower() == creator:
+                    dst_w = str(tx.get("to") or "").lower()
+                    if dst_w in top_set and dst_w != creator:
+                        dev_to_top_set.add(dst_w)
+        dev_to_top = sorted(dev_to_top_set)
+        if dev_to_top:
+            c_pct = sum(top_pct.get(w, 0.0) for w in dev_to_top)
+            if (len(dev_to_top) >= 2 and c_pct >= 3.0) or (len(dev_to_top) == 1 and c_pct >= 5.0):
+                bundled_wallets.update(dev_to_top)
+                if "от дева" not in reasons:
+                    reasons.append("от дева")
+                clusters.append({"kind": "dev_transfer", "sender": creator, "wallets": dev_to_top, "pct": round(c_pct, 1)})
 
     # ── 4. ФЕРМА ОДИНАКОВЫХ ДОЛЕЙ (3+ не-FOMO кошелька с разбросом <=4% + защита от max-wallet) ─
     significant = [(a, p) for a, p in people_top if p >= 1.0 and a not in fomo_addrs]

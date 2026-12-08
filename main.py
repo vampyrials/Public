@@ -972,26 +972,49 @@ def format_elysium_snapshot_telegram(
             f"<b>24H</b> <code>{format_usd(vol24)}</code> ({format_pct(pc24)})"
         )
 
-    ver_lbl = "Вериф." if snap.get("is_verified") else "не вериф."
-    sec_row1 = [f"<b>Код</b> <code>{ver_lbl}</code>"]
+    is_lp_factory = bool(snap.get("is_launchpad"))
+    is_custom = bool(snap.get("is_custom_contract"))
+    if is_lp_factory:
+        sec_row1 = ["<b>Тип</b> <code>Лаунчпад</code>"]
+    elif is_custom:
+        ver_tag = "Кастом · Вериф." if snap.get("is_verified") else "⚠️ Кастом"
+        sec_row1 = [f"<b>Тип</b> <code>{ver_tag}</code>"]
+    else:
+        ver_lbl = "Вериф." if snap.get("is_verified") else "Контракт"
+        sec_row1 = [f"<b>Тип</b> <code>{ver_lbl}</code>"]
     if snap.get("has_v4_lp_trap"):
         sec_row1.append("<b>LP</b> <code>⚠️ РИСК</code>")
-    if snap.get("is_proxy"):
-        sec_row1.append("<code>Proxy</code>")
-    if snap.get("owner_renounced") is True:
+    if snap.get("has_upgradable_proxy"):
+        sec_row1.append("<code>⚠️ Proxy</code>")
+    if snap.get("has_active_owner"):
+        sec_row1.append("<code>⚠️ Owner</code>")
+    elif snap.get("owner_renounced") is True:
         sec_row1.append("<code>Renounced</code>")
     bq_lines.append(" · ".join(sec_row1))
 
     dist_bits: list[str] = []
-    if float(snap.get("pool_pct") or 0.0) > 0:
-        dist_bits.append(f"<b>Пулы</b> <code>{float(snap['pool_pct']):.1f}%</code>")
-    if float(snap.get("burn_pct") or 0.0) > 0:
-        dist_bits.append(f"<b>Burn</b> <code>{float(snap['burn_pct']):.1f}%</code>")
+    pool_p = float(snap.get("pool_pct") or 0.0)
+    top1_p = float(snap.get("top1_pct") or 0.0)
+    burn_p = float(snap.get("burn_pct") or 0.0)
     top10_p = float(snap.get("people_top10_pct") or 0.0)
+    if pool_p > 0:
+        p_warn = "⚠️ " if (pool_p < 3.0 or pool_p >= 90.0) else ""
+        dist_bits.append(f"{p_warn}<b>Пул</b> <code>{pool_p:.1f}%</code>")
+    if top1_p > 0:
+        t1_warn = "⚠️ " if top1_p >= 6.0 else ""
+        dist_bits.append(f"{t1_warn}<b>Топ-1</b> <code>{top1_p:.1f}%</code>")
     if top10_p > 0:
         dist_bits.append(f"<b>Топ-10</b> <code>{top10_p:.1f}%</code>")
     if dist_bits:
         bq_lines.append(" · ".join(dist_bits))
+    dist_bits2: list[str] = []
+    if burn_p >= 1.0:
+        dist_bits2.append(f"<b>Burn</b> <code>{burn_p:.1f}%</code>")
+    c_tot = float(snap.get("contracts_total_pct") or 0.0)
+    if c_tot >= 3.0:
+        dist_bits2.append(f"<b>Контр.</b> <code>{c_tot:.1f}%</code>")
+    if dist_bits2:
+        bq_lines.append(" · ".join(dist_bits2))
 
     lines.append("\n<blockquote>" + "\n".join(bq_lines) + "</blockquote>")
 
@@ -1001,13 +1024,16 @@ def format_elysium_snapshot_telegram(
         short_dev = f"{creator[:6]}..{creator[-4:]}"
         dev_url = explorer_address_url("elysium", creator)
         dev_pct = float(snap.get("creator_pct") or 0.0)
+        dev_st = str(snap.get("dev_status") or "")
         txs = int(snap.get("creator_txs") or 0)
         deploys = int(snap.get("creator_deploys") or 0)
         dev_meta = [f"<b>{dev_pct:.1f}%</b>"]
-        if txs:
-            dev_meta.append(f"{txs}+ tx" if txs >= 50 else f"{txs} tx")
+        if dev_st and dev_st != "держит":
+            dev_meta.append(html.escape(dev_st))
         if deploys > 1:
             dev_meta.append(_ru_plural(deploys, "деплой", "деплоя", "деплоев"))
+        elif txs:
+            dev_meta.append(f"{txs}+ tx" if txs >= 50 else f"{txs} tx")
         funder_part = ""
         if snap.get("creator_funder"):
             f_addr = str(snap["creator_funder"])
@@ -1435,31 +1461,48 @@ async def unpin_telegram_message(
 
 
 def format_sec_compact(snap: dict[str, Any] | None) -> str:
-    """Компактная строка безопасности для вклейки в <blockquote> (без слова SEC/v4 и лишнего шума)."""
+    """Компактная строка сапплая и реальных рисков для <blockquote> (без шума 'не вериф.' и ложных лаунчпад-флагов)."""
     if not snap or not snap.get("ok"):
         return ""
     parts: list[str] = []
     if snap.get("has_v4_lp_trap"):
         parts.append("⚠️ РИСК LP")
+    if snap.get("has_upgradable_proxy"):
+        parts.append("⚠️ Proxy")
+    if snap.get("has_active_owner"):
+        parts.append("⚠️ Owner")
+    elif snap.get("is_custom_contract") and not snap.get("is_verified") and not snap.get("has_upgradable_proxy"):
+        parts.append("⚠️ Кастом")
+
     creator_pct = float(snap.get("creator_pct") or 0.0)
     if creator_pct >= 5.0:
         parts.append(f"⚠️ Дев {creator_pct:.0f}%")
     elif snap.get("creator"):
         parts.append(f"Дев {creator_pct:.0f}%")
+
     bundle = snap.get("bundle") if isinstance(snap.get("bundle"), dict) else None
     b_pct = float((bundle or {}).get("pct") or 0.0)
+    top10 = float(snap.get("people_top10_pct") or 0.0)
+    top1 = float(snap.get("top1_pct") or 0.0)
     if b_pct >= 12.0:
         parts.append(f"⚠️ Бандл {b_pct:.0f}%")
-    else:
-        top10 = float(snap.get("people_top10_pct") or 0.0)
-        if top10 >= 50.0:
-            parts.append(f"⚠️ Топ-10 {top10:.0f}%")
-        elif top10 > 0:
-            parts.append(f"Топ-10 {top10:.0f}%")
-    if not snap.get("is_verified"):
-        parts.append("не вериф.")
-    if snap.get("is_proxy"):
-        parts.append("Proxy")
+    elif top10 >= 50.0:
+        parts.append(f"⚠️ Топ-10 {top10:.0f}%")
+    elif top10 >= 0.5:
+        parts.append(f"Топ-10 {top10:.0f}%")
+
+    if top1 >= 6.0:
+        parts.append(f"⚠️ Топ-1 {top1:.0f}%")
+
+    pool_pct = float(snap.get("pool_pct") or 0.0)
+    burn_pct = float(snap.get("burn_pct") or 0.0)
+    if 0.0 < pool_pct < 3.0:
+        parts.append(f"⚠️ Сухой LP {pool_pct:.1f}%")
+    elif pool_pct >= 90.0:
+        parts.append(f"⚠️ Пул {pool_pct:.0f}%")
+    if burn_pct >= 20.0:
+        parts.append(f"Burn {burn_pct:.0f}%")
+
     return " · ".join(parts)
 
 
@@ -1802,31 +1845,88 @@ def build_holders_blockquote(
     token_address: str,
     fomo_holders_data: dict[str, Any] | None = None,
 ) -> str:
-    """Вкладка [Холдеры] прямо внутри <blockquote>: ончейн-снимок + живые FOMO-сумки и PnL (<= 38 симв./строку)."""
-    lines = ["<b>ХОЛДЕРЫ · ОНЧЕЙН</b>"]
+    """Вкладка [Холдеры · Сапплай] внутри <blockquote>: единая шкала circ supply, статус дева, риски, бандл и FOMO сумки."""
+    if snap.get("is_launchpad"):
+        hdr_tag = " <i>· Лаунчпад</i>"
+    elif snap.get("is_custom_contract"):
+        hdr_tag = " <i>· Кастом</i>"
+    else:
+        hdr_tag = ""
+    lines = [f"<b>ХОЛДЕРЫ · САППЛАЙ</b>{hdr_tag}"]
+
+    risk_flags: list[str] = []
     if snap.get("has_v4_lp_trap"):
-        lines.append("⚠️ <b>РИСК вывода LP</b>")
+        risk_flags.append("⚠️ <b>РИСК LP</b>")
+    if snap.get("has_active_owner"):
+        risk_flags.append("⚠️ <b>Owner</b>")
+    if snap.get("has_upgradable_proxy"):
+        risk_flags.append("⚠️ <b>Proxy</b>")
+    if risk_flags:
+        lines.append(" · ".join(risk_flags))
 
     creator = str(snap.get("creator") or "")
     if creator:
         short_dev = f"{creator[:6]}..{creator[-4:]}"
         dev_url = html.escape(explorer_address_url("elysium", creator), quote=True)
         dev_pct = float(snap.get("creator_pct") or 0.0)
+        dev_st = str(snap.get("dev_status") or "")
+        deploys = int(snap.get("creator_deploys") or 0)
         txs = int(snap.get("creator_txs") or 0)
-        tx_str = f" <i>({txs}+ tx)</i>" if txs >= 50 else (f" <i>({txs} tx)</i>" if txs else "")
-        lines.append(f'<b>Дев</b> <a href="{dev_url}">{short_dev}</a> · <code>{dev_pct:.1f}%</code>{tx_str}')
+        st_part = f" <i>({html.escape(dev_st)})</i>" if (dev_st and dev_st != "держит") else ""
+        if deploys >= 2:
+            extra_lbl = _ru_plural(deploys, "деплой", "деплоя", "деплоев")
+            extra_inline = f" <i>· {extra_lbl}</i>"
+            extra_next = f"<i>{extra_lbl}</i>"
+        elif not st_part and txs > 0:
+            tx_lbl = f"{txs}+ tx" if txs >= 50 else f"{txs} tx"
+            extra_inline = f" <i>({tx_lbl})</i>"
+            extra_next = f"<i>({tx_lbl})</i>"
+        else:
+            extra_inline = ""
+            extra_next = ""
+        dev_line = f'<b>Дев</b> <a href="{dev_url}">{short_dev}</a> · <code>{dev_pct:.1f}%</code>{st_part}'
+        if extra_inline:
+            plain_len = len(html.unescape(re.sub(r"<[^>]+>", "", dev_line + extra_inline)))
+            if plain_len <= 38:
+                dev_line += extra_inline
+            else:
+                lines.append(dev_line)
+                lines.append(extra_next)
+                dev_line = ""
+        if dev_line:
+            lines.append(dev_line)
 
-    meta_bits: list[str] = []
-    if float(snap.get("pool_pct") or 0.0) > 0:
-        meta_bits.append(f"<b>Пулы</b> <code>{float(snap['pool_pct']):.1f}%</code>")
-    if float(snap.get("burn_pct") or 0.0) > 0:
-        meta_bits.append(f"<b>Burn</b> <code>{float(snap['burn_pct']):.1f}%</code>")
-    if float(snap.get("people_top10_pct") or 0.0) > 0:
-        meta_bits.append(f"<b>Топ-10</b> <code>{float(snap['people_top10_pct']):.1f}%</code>")
-    if meta_bits:
-        lines.append(" · ".join(meta_bits))
+    pool_p = float(snap.get("pool_pct") or 0.0)
+    top1_p = float(snap.get("top1_pct") or 0.0)
+    top10_p = float(snap.get("people_top10_pct") or 0.0)
+    burn_p = float(snap.get("burn_pct") or 0.0)
+    c_tot = float(snap.get("contracts_total_pct") or 0.0)
 
-    p_top = (snap.get("people_top") or [])[:5]
+    row_a: list[str] = []
+    if pool_p >= 0.05:
+        p_w = "⚠️ " if (pool_p < 3.0 or pool_p >= 90.0) else ""
+        row_a.append(f"{p_w}<b>Пул</b> <code>{pool_p:.1f}%</code>")
+    if top1_p >= 0.05:
+        t1_w = "⚠️ " if top1_p >= 6.0 else ""
+        row_a.append(f"{t1_w}<b>Топ-1</b> <code>{top1_p:.1f}%</code>")
+    if top10_p >= 0.05:
+        row_a.append(f"<b>Топ-10</b> <code>{top10_p:.1f}%</code>")
+    if row_a:
+        joined_a = " · ".join(row_a)
+        if len(html.unescape(re.sub(r"<[^>]+>", "", joined_a))) <= 38:
+            lines.append(joined_a)
+        else:
+            lines.extend(_pack_lines_38(row_a))
+
+    row_b: list[str] = []
+    if burn_p >= 1.0:
+        row_b.append(f"<b>Burn</b> <code>{burn_p:.1f}%</code>")
+    if c_tot >= 3.0:
+        row_b.append(f"<b>Контр.</b> <code>{c_tot:.1f}%</code>")
+    if row_b:
+        lines.append(" · ".join(row_b))
+
+    p_top = [(a, p) for a, p in (snap.get("people_top") or [])[:5] if p >= 0.05]
     if p_top:
         top_str = " · ".join(f"{p:.1f}" for _, p in p_top) + "%"
         lines.append(f"<b>Топ-5</b> <code>{top_str}</code>")
@@ -1873,8 +1973,10 @@ def build_holders_blockquote(
                 f'• <a href="{h_url}">@{html.escape(h_name)}</a>{dev_tag} <code>{format_usd(val_u)}</code> (<code>{pnl_s}</code>)'
             )
             if not thesis_note and h_row.get("thesis"):
-                t_raw = re.sub(r"\s+", " ", str(h_row["thesis"]).strip())
-                thesis_note = t_raw[:85] + ("…" if len(t_raw) > 85 else "")
+                t_no_url = re.sub(r"https?://\S+", "", str(h_row["thesis"]))
+                t_raw = re.sub(r"\s+", " ", t_no_url).strip()
+                if t_raw:
+                    thesis_note = t_raw[:85] + ("…" if len(t_raw) > 85 else "")
         if thesis_note:
             lines.append(f"💬 <i>«{html.escape(thesis_note)}»</i>")
     else:
@@ -3476,7 +3578,7 @@ async def process_fomo_radar_buys(
                         f'<a href="{tx_esc}">Tx</a>'
                         f"</blockquote>"
                     )
-                    for t_chat, t_reply_id, t_thread_id in rec["targets"]:
+                    for t_chat, t_reply_id, t_thread_id in _reply_targets_for(fomo_radar, token_address, rec.get("targets")):
                         await send_telegram_message(
                             client,
                             cfg,
@@ -3525,7 +3627,7 @@ async def process_fomo_radar_buys(
             else None
         )
 
-        followers = format_compact_num(trader.get("followers") or 0)
+        followers_n = int(trader.get("followers") or 0)
         pnl_30d = trader.get("pnl_30d") or trader.get("pnl_7d") or trader.get("pnl_all")
         pnl_badge = f"PnL {format_usd(float(pnl_30d))}" if pnl_30d and float(pnl_30d) > 0 else ""
 
@@ -3571,15 +3673,18 @@ async def process_fomo_radar_buys(
         fomo_prof_url = html.escape(_fomo_profile_url(handle), quote=True)
         vip_tag = f" {_ui_emoji('vip')}" if is_vip else ""
         avg_badge = _TRADER_STATS.format_badge(handle) if _TRADER_STATS is not None else ""
-        meta_parts = [f"{followers} sub"]
+        meta_parts: list[str] = []
+        if followers_n > 0:
+            meta_parts.append(f"{format_compact_num(followers_n)} sub")
         if avg_badge:
             meta_parts.append(avg_badge)
         elif pnl_badge:
             meta_parts.append(pnl_badge)
+        meta_suffix = f' <i>({" · ".join(meta_parts)})</i>' if meta_parts else ""
 
         head_prefix: list[str] = [
             header,
-            f'{_ui_emoji("user")} <a href="{fomo_prof_url}"><b>@{html.escape(handle)}</b></a>{vip_tag} · <b>{format_usd(display_buy_usd)}</b> <i>({" · ".join(meta_parts)})</i>',
+            f'{_ui_emoji("user")} <a href="{fomo_prof_url}"><b>@{html.escape(handle)}</b></a>{vip_tag} · <b>{format_usd(display_buy_usd)}</b>{meta_suffix}',
         ]
         if is_conviction and combo_count >= 2:
             head_prefix.append(
@@ -3886,6 +3991,31 @@ async def _bg_attach_dev_and_bundle(
         logger.debug("Фоновый скан дева/бандла (%s): %s", token_address[:10], _redact_secrets(exc))
 
 
+def _reply_targets_for(
+    fomo_radar: ElysiumFomoRadar | None,
+    token_address: str,
+    fallback_targets: list[tuple[str, int, int | None]] | None = None,
+) -> list[tuple[str, int, int | None]]:
+    """Возвращает строго 1 приоритетную цель для реплая на каждый chat_id (combo > vip > feed, самый свежий msg_id)."""
+    topics_map = _GROUP_UI.topics if _GROUP_UI is not None else None
+    if fomo_radar is not None and hasattr(fomo_radar, "get_primary_reply_targets"):
+        primary = fomo_radar.get_primary_reply_targets(token_address, topics_map)
+        if primary:
+            return primary
+    if not fallback_targets:
+        return []
+    seen_c: dict[str, tuple[str, int, int | None]] = {}
+    for t in fallback_targets:
+        if isinstance(t, (list, tuple)) and len(t) >= 2:
+            c_id = str(t[0])
+            m_id = int(t[1])
+            th_id = int(t[2]) if len(t) >= 3 and t[2] is not None else None
+            prev = seen_c.get(c_id)
+            if prev is None or m_id > prev[1]:
+                seen_c[c_id] = (c_id, m_id, th_id)
+    return list(seen_c.values())
+
+
 async def process_fomo_radar_exits(
     client: httpx.AsyncClient,
     cfg: Config,
@@ -3901,7 +4031,7 @@ async def process_fomo_radar_exits(
         token_address = str(ev["token_address"])
         handle = str(ev["handle"])
         alert_meta = ev["alert_meta"]
-        targets = alert_meta.get("targets") or []
+        targets = _reply_targets_for(fomo_radar, token_address, alert_meta.get("targets") or [])
         if not targets:
             continue
         is_dev_transfer = bool(ev.get("is_dev_transfer"))
@@ -4267,7 +4397,7 @@ async def process_fomo_radar_milestones(
                 f"<b>LIQ</b> <code>{format_usd(liq_usd)}</code> · <b>1h</b> <code>{format_pct(pc_h1)}</code>"
                 f"</blockquote>"
             )
-            for t_chat, t_reply_id, t_thread_id in rec["targets"]:
+            for t_chat, t_reply_id, t_thread_id in _reply_targets_for(fomo_radar, ca, rec.get("targets")):
                 await send_telegram_message(
                     client,
                     cfg,
@@ -4520,7 +4650,7 @@ async def handle_fomo_ws_event(
                     f'<a href="{prof_url}"><b>@{html.escape(handle)}</b></a>\n'
                     f"<blockquote><i>«{html.escape(thesis_text)}»</i></blockquote>"
                 )
-                for t_chat, t_reply_id, t_thread_id in rec["targets"]:
+                for t_chat, t_reply_id, t_thread_id in _reply_targets_for(fomo_radar, ca, rec.get("targets")):
                     await send_telegram_message(
                         client,
                         cfg,
@@ -4721,6 +4851,30 @@ async def handle_fomo_ws_event(
             )
             promote_combo = bool(combo_ms is not None and combo_ms not in sent_milestones)
 
+            # Анти-спам: если токен уже алертовался (tracked_alerts / solo milestone) или недавно получал WS-карточку,
+            # не плодим дубли FOMO WS в LIVE FEED (кита в token_buyers уже учли + тихо добираем его EVM-кошелёк).
+            if not promote_combo and (
+                ca in fomo_radar.tracked_alerts
+                or 1 in sent_milestones
+                or not fomo_radar.can_alert_ws_buy(ca, 7200.0)
+            ):
+                fomo_radar._recent_alerts[dedupe_key] = time.monotonic()
+                fomo_radar.mark_token_activity(ca, is_mature=(age_min is not None and age_min >= 2880.0))
+                if _TRADER_STATS is not None and mcap_val > 0:
+                    _TRADER_STATS.record_entry("elysium", ca, sym_raw, handle, mcap_val, usd_val, entry_liq=liq_usd)
+                if _FOMO_DIR is not None and cfg.fomo_api_key:
+                    _spawn_bg(
+                        _FOMO_DIR.fetch_token_fomo_holders(
+                            client, ca, cfg.fomo_api_key, limit=10, is_auto=True, radar=fomo_radar
+                        )
+                    )
+                logger.debug(
+                    "🔇 Пропуск дубля FOMO WS solo (@%s -> $%s, уже в трекинге или 2ч кулдаун)",
+                    handle,
+                    sym_raw,
+                )
+                return
+
             has_lp_risk = await check_elysium_v4_lp_trap(client, ca)
             links = extract_links({}, best_pair)
             buys, sells, buys_pct = extract_buys_sells(best_pair, age_min)
@@ -4827,6 +4981,7 @@ async def handle_fomo_ws_event(
                     sent_milestones.add(combo_ms)
                 else:
                     sent_milestones.add(1)
+                    fomo_radar.mark_ws_buy_alerted(ca)
                 stats.alerts_sent += 1
                 fomo_radar.mark_token_activity(ca, is_mature=(age_min is not None and age_min >= 2880.0))
                 if _TRADER_STATS is not None and mcap_val > 0:

@@ -391,7 +391,7 @@ def render_token_chart_png(
         val = y_min + (y_max - y_min) * (step / 4.0)
         yy = y_of(val)
         draw.line([(plot_l, yy), (plot_r, yy)], fill=GRID, width=1)
-        if abs(yy - yc) >= 16:
+        if abs(yy - yc) >= 22:
             draw.text(
                 (plot_r + 12, yy - 8),
                 _fmt_compact_usd(val, high_precision=tight_span),
