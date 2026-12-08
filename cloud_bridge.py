@@ -46,6 +46,7 @@ class CloudBridge:
         snapshots: list[dict[str, Any]] | None = None,
         traders: list[dict[str, Any]] | None = None,
         alpha: list[dict[str, Any]] | None = None,
+        outcomes: list[dict[str, Any]] | None = None,
         kv: dict[str, Any] | None = None,
     ) -> bool:
         if not self.is_enabled:
@@ -63,6 +64,8 @@ class CloudBridge:
             payload["traders"] = traders
         if alpha:
             payload["alpha"] = alpha
+        if outcomes:
+            payload["outcomes"] = outcomes
         if kv:
             payload["kv"] = kv
         if not payload:
@@ -98,6 +101,29 @@ class CloudBridge:
                     return data
         except Exception as exc:
             logger.debug("CloudBridge pull_state error: %s", exc)
+        return None
+
+    async def fetch_learning_summary(
+        self,
+        client: httpx.AsyncClient,
+        days: int = 7,
+    ) -> dict[str, Any] | None:
+        """Читает сводку самообучения за N дней из вечной таблицы trade_outcomes в Cloudflare D1."""
+        if not self.is_enabled:
+            return None
+        try:
+            r = await client.get(
+                f"{self.base_url}/api/learning/summary",
+                params={"days": int(days)},
+                headers=self._headers(),
+                timeout=8.0,
+            )
+            if r.status_code == 200:
+                data = r.json()
+                if isinstance(data, dict) and data.get("ok"):
+                    return data
+        except Exception as exc:
+            logger.debug("CloudBridge fetch_learning_summary error: %s", exc)
         return None
 
     async def sync_edge_mutes_into_local(
@@ -371,6 +397,49 @@ def build_full_sync_payload(
                     "peak_mcap": pk,
                 }
             )
+        for r_addr, r_meta in (getattr(alpha_hunter, "rugger_devs", None) or {}).items():
+            if not isinstance(r_meta, dict):
+                continue
+            rugs_list = r_meta.get("rugs") or []
+            syms = [str(x.get("symbol") or "?") for x in rugs_list[-6:] if isinstance(x, dict)]
+            cnt = int(r_meta.get("count") or len(rugs_list))
+            alpha.append(
+                {
+                    "kind": "rugger_dev",
+                    "address": str(r_addr).lower(),
+                    "label": f"{cnt} рагов",
+                    "hits": cnt,
+                    "tokens": syms,
+                    "peak_mcap": 0.0,
+                }
+            )
+
+    # 3b. Вечный архив закрытых сделок (идемпотентный upsert в D1 trade_outcomes — защита от 48ч амнезии и сбоев сети)
+    outcomes: list[dict[str, Any]] = []
+    if trader_stats is not None:
+        raw_closed = list(getattr(trader_stats, "recent_closed", [])[-80:])
+        for item in raw_closed:
+            if not isinstance(item, dict) or not item.get("token_address"):
+                continue
+            ca_l = str(item["token_address"]).lower()
+            rec_tr = (fomo_radar.tracked_alerts.get(ca_l) if fomo_radar is not None else None) or {}
+            outcomes.append(
+                {
+                    "ca": ca_l,
+                    "symbol": str(item.get("symbol") or "TOKEN"),
+                    "alerted": bool(item.get("alerted")),
+                    "entry_mcap": float(item.get("entry_mcap") or 0.0),
+                    "peak_mcap": float(item.get("peak_mcap") or 0.0),
+                    "last_mcap": float(item.get("last_mcap") or 0.0),
+                    "last_liq": float(item.get("last_liq") or 0.0),
+                    "peak_mult": float(item.get("peak_mult") or 0.0),
+                    "is_rug": bool(item.get("is_rug")),
+                    "buyers": list(item.get("buyers") or [])[:15],
+                    "creator_wallet": str(item.get("creator_wallet") or rec_tr.get("creator_wallet") or "").lower(),
+                    "bundle_pct": float(item.get("bundle_pct") or 0.0),
+                    "closed_at": int(item.get("closed_at") or time.time()),
+                }
+            )
 
     # 4. Recent alert cards (для мгновенных вкладок на Edge)
     cards: list[dict[str, Any]] = []
@@ -413,4 +482,5 @@ def build_full_sync_payload(
         "cards": cards,
         "traders": traders,
         "alpha": alpha,
+        "outcomes": outcomes,
     }

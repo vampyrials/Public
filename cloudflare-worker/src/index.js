@@ -433,8 +433,72 @@ async function handleApiSync(request, env) {
       ).bind(String(a.kind), String(a.address).toLowerCase(), String(a.label || ""), Number(a.hits || 0), JSON.stringify(a.tokens || []), Number(a.peak_mcap || 0), nowSec));
     }
   }
+  if (Array.isArray(body.outcomes)) {
+    for (const o of body.outcomes.slice(0, 120)) {
+      if (!o || !o.ca || !o.closed_at) continue;
+      stmts.push(env.DB.prepare(
+        "INSERT INTO trade_outcomes (ca, symbol, alerted, entry_mcap, peak_mcap, last_mcap, last_liq, peak_mult, is_rug, buyers_json, creator_wallet, bundle_pct, closed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(ca, closed_at, alerted) DO UPDATE SET peak_mcap=MAX(trade_outcomes.peak_mcap, excluded.peak_mcap), peak_mult=MAX(trade_outcomes.peak_mult, excluded.peak_mult), is_rug=MAX(trade_outcomes.is_rug, excluded.is_rug), creator_wallet=CASE WHEN excluded.creator_wallet!='' THEN excluded.creator_wallet ELSE trade_outcomes.creator_wallet END, bundle_pct=MAX(trade_outcomes.bundle_pct, excluded.bundle_pct)"
+      ).bind(
+        String(o.ca).toLowerCase(), String(o.symbol || "TOKEN"), o.alerted ? 1 : 0,
+        Number(o.entry_mcap || 0), Number(o.peak_mcap || 0), Number(o.last_mcap || 0),
+        Number(o.last_liq || 0), Number(o.peak_mult || 0), o.is_rug ? 1 : 0,
+        JSON.stringify(Array.isArray(o.buyers) ? o.buyers : []),
+        String(o.creator_wallet || "").toLowerCase(), Number(o.bundle_pct || 0), Number(o.closed_at || nowSec)
+      ));
+    }
+  }
   for (let i = 0; i < stmts.length; i += 50) await env.DB.batch(stmts.slice(i, i + 50));
   return jsonResp({ ok: true, applied: stmts.length, ts: nowSec });
+}
+
+async function handleLearningSummary(request, env) {
+  const url = new URL(request.url);
+  const days = Math.max(1, Math.min(30, Number(url.searchParams.get("days") || 7)));
+  const since = Math.floor(Date.now() / 1000) - days * 86400;
+  const rows = await env.DB.prepare(
+    "SELECT entry_mcap, peak_mult, is_rug, alerted FROM trade_outcomes WHERE closed_at >= ?"
+  ).bind(since).all();
+  const items = rows.results || [];
+  const buckets = {
+    "<$50K": { n: 0, w2: 0, rugs: 0 },
+    "$50K–$300K": { n: 0, w2: 0, rugs: 0 },
+    "$300K+": { n: 0, w2: 0, rugs: 0 },
+  };
+  let total = 0, alertedTotal = 0, alerted2x = 0, totalRugs = 0;
+  for (const r of items) {
+    total++;
+    const em = Number(r.entry_mcap || 0);
+    const pm = Number(r.peak_mult || 0);
+    const rug = Number(r.is_rug || 0) === 1;
+    const isAl = Number(r.alerted || 0) === 1;
+    if (isAl) { alertedTotal++; if (pm >= 2.0 && !rug) alerted2x++; }
+    if (rug) totalRugs++;
+    const bk = em < 50000 ? "<$50K" : (em < 300000 ? "$50K–$300K" : "$300K+");
+    buckets[bk].n++;
+    if (pm >= 2.0 && !rug) buckets[bk].w2++;
+    if (rug) buckets[bk].rugs++;
+  }
+  let bestBucket = "", bestWr = -1, bestN = 0;
+  for (const [k, v] of Object.entries(buckets)) {
+    if (v.n >= 3) {
+      const wr = v.w2 / v.n;
+      if (wr > bestWr || (wr === bestWr && v.n > bestN)) { bestBucket = k; bestWr = wr; bestN = v.n; }
+    }
+  }
+  const rugDevsRow = await env.DB.prepare("SELECT COUNT(*) AS cnt FROM alpha_entities WHERE kind = 'rugger_dev' AND hits >= 2").first();
+  return jsonResp({
+    ok: true,
+    days,
+    total_closed: total,
+    alerted_total: alertedTotal,
+    alerted_2x: alerted2x,
+    rugs_total: totalRugs,
+    best_bucket: bestBucket,
+    best_bucket_wr: bestWr >= 0 ? Math.round(bestWr * 100) : 0,
+    best_bucket_n: bestN,
+    buckets,
+    rugger_devs_count: Number(rugDevsRow?.cnt || 0),
+  });
 }
 
 async function handleApiCommands(env) {
@@ -481,6 +545,10 @@ export default {
     if (path === "/api/commands/ack" && request.method === "POST") {
       if (!(await isApiAuthed(request, env))) return jsonResp({ ok: false, error: "unauthorized" }, 401);
       return handleApiCommandsAck(request, env);
+    }
+    if (path === "/api/learning/summary" && request.method === "GET") {
+      if (!(await isApiAuthed(request, env))) return jsonResp({ ok: false, error: "unauthorized" }, 401);
+      return handleLearningSummary(request, env);
     }
     return jsonResp({ ok: false, error: "not_found" }, 404);
   },

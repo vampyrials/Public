@@ -1449,6 +1449,10 @@ def format_sec_compact(snap: dict[str, Any] | None) -> str:
     if not snap or not snap.get("ok"):
         return ""
     parts: list[str] = []
+    if _ALPHA_HUNTER is not None and snap.get("creator"):
+        r_meta = _ALPHA_HUNTER.get_rugger_dev(str(snap.get("creator") or ""))
+        if r_meta:
+            parts.append(f"⚠️ РАГЕР ({int(r_meta.get('count') or 2)})")
     if snap.get("has_v4_lp_trap"):
         parts.append("⚠️ РИСК LP")
     if snap.get("has_custom_v4_hook"):
@@ -3013,6 +3017,21 @@ def format_digest_tab_caption(
             )
     else:
         lines.append("<i>За 24ч сигналов в группе пока не было.</i>")
+
+    # По воскресеньям добавляем компактный блок «Самообучение за 7д» из Cloudflare D1
+    learn = digest.get("learning_7d") if isinstance(digest.get("learning_7d"), dict) else None
+    if learn and int(learn.get("total_closed") or 0) >= 5:
+        b_bk = str(learn.get("best_bucket") or "")
+        b_wr = int(learn.get("best_bucket_wr") or 0)
+        r_devs = int(learn.get("rugger_devs_count") or 0)
+        tot_7 = int(learn.get("total_closed") or 0)
+        bits: list[str] = [f"сделок <code>{tot_7}</code>"]
+        if b_bk:
+            bits.append(f"топ-капа <code>{html.escape(b_bk)}</code> (<b>{b_wr}%</b> 2x+)")
+        if r_devs > 0:
+            bits.append(f"рагеров в ЧС <code>{r_devs}</code>")
+        lines.append("")
+        lines.append(f"{_ui_emoji('brain')} <b>Самообучение 7д:</b> " + " · ".join(bits))
     return _trim_caption_html("\n".join(lines), limit=1000)
 
 
@@ -3022,9 +3041,15 @@ async def post_and_pin_digest(
     digest_data: dict[str, Any],
 ) -> list[tuple[str, int, int | None]]:
     """Тихо отправляет утренний PNG-дайджест с интерактивными вкладками в FOMO COMBO и автозакрепляет его."""
-    date_str = datetime.now(timezone.utc).strftime("%d.%m.%Y")
+    now_utc = datetime.now(timezone.utc)
+    date_str = now_utc.strftime("%d.%m.%Y")
     snap = dict(digest_data)
     snap["date_str"] = date_str
+    # По воскресеньям подтягиваем 7-дневный итог самообучения из вечной таблицы trade_outcomes в D1
+    if now_utc.weekday() == 6 and _CLOUD_BRIDGE is not None and _CLOUD_BRIDGE.is_enabled:
+        learn_7d = await _CLOUD_BRIDGE.fetch_learning_summary(client, days=7)
+        if learn_7d:
+            snap["learning_7d"] = learn_7d
 
     png_bytes: bytes | None = None
     try:
@@ -3130,14 +3155,15 @@ def _combo_milestone_for(
     mcap_val: float,
     age_min: float | None,
     sent_milestones: set[int],
+    liq_usd: float = 5000.0,
 ) -> int | None:
     """
-    Единый фильтр COMBO (Weighted + Mature-aware):
+    Единый фильтр COMBO (Weighted + Early $8K + Mature-aware v12):
     - Минимум 1 не-замученный кит (две exit-liquidity обезьяны НЕ триггерят COMBO 2);
-    - Свежие монеты (<$300K и <=24ч): 2 / 5 / 10 китов, сумма >= $500, MC >= $15K;
+    - Свежие монеты (<$300K и <=24ч): 2 / 5 / 10 китов, сумма >= $500, MC >= $8K, Liq >= $4K;
     - Тяжёлые/старые (>= $300K или >24ч): 3 / 5 / 10 китов, сумма >= $3,000.
     """
-    if float(mcap_val or 0.0) < 15_000.0:
+    if float(mcap_val or 0.0) < 8_000.0 or float(liq_usd or 0.0) < 4_000.0:
         return None
     combo_count = len(buyers_map)
     if combo_count < 2:
@@ -3157,6 +3183,55 @@ def _combo_milestone_for(
     if ms is None or ms in sent_milestones:
         return None
     return ms
+
+
+async def _fast_solo_precheck(
+    client: httpx.AsyncClient,
+    token_address: str,
+    pairs: list[dict[str, Any]],
+    mcap_val: float,
+    age_min: float | None,
+) -> tuple[str | None, dict[str, Any] | None]:
+    """
+    Быстрый (~1.5–2.2с) пре-чек для соло LIVE FEED:
+    блокирует очевидный скам ДО отправки карточки (серийный рагер-дев 2+, бандл >= 35%, кастом-хук, LP-ловушка).
+    Fail-open по таймауту (2.2с), чтобы никогда не зависать.
+    """
+    ca_l = token_address.lower()
+    p_addrs = {
+        str(p.get("pairAddress") or "").lower()
+        for p in (pairs or [])
+        if str(p.get("chainId") or "").lower() == "elysium" and p.get("pairAddress")
+    }
+    try:
+        async def _probe() -> dict[str, Any] | None:
+            snap = await fetch_elysium_deep_snapshot(client, token_address, p_addrs, fomo_dir=_FOMO_DIR)
+            if snap and snap.get("ok"):
+                age_f = float(age_min or 0.0)
+                if age_f < 2880.0 and (mcap_val <= 0.0 or mcap_val < 3_000_000.0):
+                    snap["bundle"] = await detect_elysium_bundles(client, token_address, snap, p_addrs)
+                _SNAP_CACHE[ca_l] = (time.monotonic(), snap)
+            return snap
+
+        snap = await asyncio.wait_for(_probe(), timeout=2.2)
+    except Exception:
+        return None, None
+
+    if not snap or not snap.get("ok"):
+        return None, None
+    creator = str(snap.get("creator") or "").lower()
+    if creator and _ALPHA_HUNTER is not None:
+        r_meta = _ALPHA_HUNTER.get_rugger_dev(creator)
+        if r_meta:
+            return f"серийный рагер ({int(r_meta.get('count') or 2)} рагов)", snap
+    if snap.get("has_v4_lp_trap"):
+        return "РИСК вывода LP", snap
+    if snap.get("has_custom_v4_hook"):
+        return "опасный кастом-хук v4", snap
+    b_pct = float(((snap.get("bundle") or {}).get("pct")) or 0.0)
+    if b_pct >= 35.0:
+        return f"тяжёлый бандл {b_pct:.0f}%", snap
+    return None, snap
 
 
 async def _maybe_send_second_wave_reply(
@@ -3450,7 +3525,7 @@ async def process_fomo_radar_buys(
 
             sent_ms_sh = fomo_radar.alerted_milestones.setdefault(t_key, set())
             already_combo = any(m >= 2 for m in sent_ms_sh)
-            next_combo_ms = _combo_milestone_for(sh_buyers, mcap_val, age_min, sent_ms_sh)
+            next_combo_ms = _combo_milestone_for(sh_buyers, mcap_val, age_min, sent_ms_sh, liq_usd=liq_usd)
             # Если Shadow-кошелёк довёл монету до нового COMBO — шлём COMBO вместо соло-дубля!
             if next_combo_ms is not None:
                 handle = sh_label
@@ -3627,9 +3702,9 @@ async def process_fomo_radar_buys(
             if 1 in sent_milestones or is_muted_solo:
                 continue
 
-        # Чистые пороги v10 (Weighted COMBO + Mature >= $300K / >24ч + Вторая Волна на откате -35%+):
+        # Чистые пороги v12 (Weighted COMBO от $8K + Mature >= $300K / >24ч + Вторая Волна на откате -35%+):
         already_combo = any(m >= 2 for m in sent_milestones)
-        combo_ms = _combo_milestone_for(buyers_map, mcap_val, age_min, sent_milestones)
+        combo_ms = _combo_milestone_for(buyers_map, mcap_val, age_min, sent_milestones, liq_usd=liq_usd)
         if combo_ms is not None:
             milestone = combo_ms
             display_buy_usd = buy_usd
@@ -3763,12 +3838,49 @@ async def process_fomo_radar_buys(
                 head_prefix.append(
                     f"{_ui_emoji('gem')} <b>Внутри ({format_usd(total_combo_u)}):</b> " + " · ".join(buyer_items)
                 )
-        if has_lp_risk:
-            head_prefix.append(f"{_ui_emoji('alert')} <b>РИСК вывода LP</b>")
-
         existing_rec = fomo_radar.tracked_alerts.get(t_key) or {}
         existing_sec = str(existing_rec.get("sec_text") or "")
         existing_creator = str(existing_rec.get("creator_wallet") or "")
+        rugger_meta = (
+            _ALPHA_HUNTER.get_rugger_dev(existing_creator)
+            if (_ALPHA_HUNTER is not None and existing_creator)
+            else None
+        )
+
+        # Гибридный анти-раг щит v12:
+        # - 0с локальная проверка ЧС серийных рагеров везде;
+        # - для соло LIVE FEED — быстрый ~1.5–2.2с пре-чек (бандл >= 35% / кастом-хук / LP-ловушка / рагер = блок!);
+        # - для COMBO / VIP — 0с мгновенная отправка без задержки!
+        if topic_slot == "feed":
+            if rugger_meta or has_lp_risk:
+                logger.info("🛡 Блок соло LIVE FEED $%s: серийный рагер / LP-ловушка", sym_raw)
+                continue
+            block_reason, pre_snap = await _fast_solo_precheck(client, token_address, pairs, mcap_val, age_min)
+            if block_reason:
+                fomo_radar._recent_alerts[dedupe_key] = now_mono
+                logger.info("🛡 Пре-чек заблокировал соло LIVE FEED $%s: %s", sym_raw, block_reason)
+                continue
+            if pre_snap and pre_snap.get("ok"):
+                pre_sec = format_sec_compact(pre_snap)
+                if pre_sec:
+                    existing_sec = pre_sec
+                if pre_snap.get("creator") and not existing_creator:
+                    existing_creator = str(pre_snap.get("creator") or "").lower()
+
+        if milestone >= 2 and _TRADER_STATS is not None:
+            syn = _TRADER_STATS.get_best_synergy(list(buyers_map.keys()))
+            if syn is not None:
+                s_h1, s_h2, s_w, s_n = syn
+                head_prefix.append(
+                    f"{_ui_emoji('combo')} <b>СВЯЗКА</b> @{html.escape(s_h1)} + @{html.escape(s_h2)} <i>({s_w}/{s_n} иксов)</i>"
+                )
+        if rugger_meta is not None:
+            head_prefix.append(
+                f"{_ui_emoji('alert')} <b>СЕРИЙНЫЙ РАГЕР ({int(rugger_meta.get('count') or 2)} рагов)</b>"
+            )
+        if has_lp_risk:
+            head_prefix.append(f"{_ui_emoji('alert')} <b>РИСК вывода LP</b>")
+
         metrics_block = build_metrics_blockquote(
             mcap,
             liq_usd,
@@ -3815,12 +3927,14 @@ async def process_fomo_radar_buys(
             tier=sig_tier,
             buys_pct=buys_pct,
         )
+        quiet_rugger = bool(rugger_meta is not None and combo_count < 3)
         sent_targets = await broadcast_alert(
             client,
             cfg,
             topic_slot,
             initial_text,
             reply_markup_obj,
+            disable_notification=quiet_rugger,
             photo_bytes=chart_png,
             meta={"entry_mcap": mcap_val, "ca": t_key},
         )
@@ -4209,6 +4323,8 @@ async def process_fomo_radar_exits(
             if hasattr(fomo_radar, "commit_dev_dump"):
                 for item_b in buf:
                     fomo_radar.commit_dev_dump(token_address, str(item_b[1]))
+            if _ALPHA_HUNTER is not None and dev_w and (pct_show >= 3.0 or usd_show >= 500.0):
+                _ALPHA_HUNTER.record_rugger_dev(dev_w, token_address, sym_raw, reason=f"DEV DUMP -{pct_show:.0f}%")
             alert_meta["dev_dump_buf"] = []
             fomo_radar.save_state()
             logger.info("🚨 Громкий DEV DUMP: дев $%s слил %.1f%% ($%.0f, buf=%d)", sym_raw, pct_show, usd_show, len(buf))
@@ -4402,7 +4518,97 @@ async def process_fomo_radar_lp_removals(
                 disable_notification=False,
             )
         fomo_radar.commit_lp_removal(ca, tx_hash)
+        if _ALPHA_HUNTER is not None and (removed_pct >= 2.0 or cur_liq < 2000.0):
+            dev_c = str(alert_meta.get("creator_wallet") or actor or "").lower()
+            if dev_c:
+                _ALPHA_HUNTER.record_rugger_dev(dev_c, ca, sym_raw, reason="LP REMOVED")
         logger.info("🚨 Громкий LP REMOVED: $%s (%s, liq=$%.0f)", sym_raw, amt_tag, cur_liq)
+
+
+_LAST_DEX_PAID_POLL_MONO: float = 0.0
+
+
+async def process_dexscreener_paid_boosts(
+    client: httpx.AsyncClient,
+    cfg: Config,
+    fomo_radar: ElysiumFomoRadar,
+    stats: BotRuntimeStats,
+) -> None:
+    """
+    Тихое подтверждение DEX PAID / DEX BOOST ($0, 2 GET раз в 45с):
+    шлёт тихий реплай СТРОГО на уже алертованные монеты в tracked_alerts (0 спама на чужой мусор!).
+    """
+    global _LAST_DEX_PAID_POLL_MONO
+    if stats.paused or not cfg.enable_fomo_radar or "elysium" not in cfg.chains:
+        return
+    if not fomo_radar.tracked_alerts:
+        return
+    now_m = time.monotonic()
+    if (now_m - _LAST_DEX_PAID_POLL_MONO) < 45.0:
+        return
+    _LAST_DEX_PAID_POLL_MONO = now_m
+
+    prof_data, boost_data = await asyncio.gather(
+        request_json_safe(client, "GET", "https://api.dexscreener.com/token-profiles/latest/v1", timeout=8.0, max_retries=0),
+        request_json_safe(client, "GET", "https://api.dexscreener.com/token-boosts/latest/v1", timeout=8.0, max_retries=0),
+        return_exceptions=True,
+    )
+    events: list[tuple[str, str, int]] = []  # (ca_lower, kind, amount)
+    if isinstance(prof_data, list):
+        for item in prof_data:
+            if isinstance(item, dict) and str(item.get("chainId") or "").lower() == "elysium":
+                ca = str(item.get("tokenAddress") or "").strip().lower()
+                if ca.startswith("0x") and len(ca) == 42:
+                    events.append((ca, "paid", 0))
+    if isinstance(boost_data, list):
+        for item in boost_data:
+            if isinstance(item, dict) and str(item.get("chainId") or "").lower() == "elysium":
+                ca = str(item.get("tokenAddress") or "").strip().lower()
+                amt = int(item.get("amount") or item.get("totalAmount") or 0)
+                if ca.startswith("0x") and len(ca) == 42:
+                    events.append((ca, "boost", amt))
+
+    if not events:
+        return
+
+    now_ts = time.time()
+    dirty = False
+    for ca, kind, amt in events:
+        rec = fomo_radar.tracked_alerts.get(ca)
+        if not rec or fomo_radar.is_token_muted(ca):
+            continue
+        seen_key = f"{kind}:{ca}"
+        if seen_key in fomo_radar.dex_paid_seen:
+            continue
+        targets = _reply_targets_for(fomo_radar, ca, rec.get("targets") or [])
+        if not targets:
+            continue
+        fomo_radar.dex_paid_seen[seen_key] = now_ts
+        dirty = True
+
+        sym = html.escape(str(rec.get("symbol") or "TOKEN"))
+        dex_u = html.escape(f"https://dexscreener.com/elysium/{ca}", quote=True)
+        if kind == "boost":
+            amt_s = f" (+{amt})" if amt > 0 else ""
+            title = f"{_ui_emoji('combo')} <b>DEX BOOST{amt_s} · ${sym}</b>"
+            note = "Оплачен буст продвижения на DexScreener"
+        else:
+            title = f"{_ui_emoji('gem')} <b>DEX PAID · ${sym}</b>"
+            note = "Оплачен профиль и соцсети на DexScreener"
+        text = f'{title}\n<blockquote>{note} · <a href="{dex_u}">Dex</a></blockquote>'
+        for t_chat, t_reply_id, t_thread_id in targets:
+            await send_telegram_message(
+                client,
+                cfg,
+                text,
+                chat_id=t_chat,
+                reply_to_message_id=t_reply_id,
+                message_thread_id=t_thread_id,
+                disable_notification=True,
+            )
+        logger.info("💎 Тихий реплай %s: $%s", kind.upper(), rec.get("symbol"))
+    if dirty:
+        fomo_radar.save_state()
 
 
 async def _handle_edge_refresh_card(
@@ -5104,7 +5310,7 @@ async def handle_fomo_ws_event(
             buyers_map[handle] = buyers_map.get(handle, 0.0) + usd_val
             combo_count = len(buyers_map)
             sent_milestones = fomo_radar.alerted_milestones.setdefault(ca, set())
-            combo_ms = _combo_milestone_for(buyers_map, mcap_val, age_min, sent_milestones)
+            combo_ms = _combo_milestone_for(buyers_map, mcap_val, age_min, sent_milestones, liq_usd=liq_usd)
             promote_combo = bool(combo_ms is not None)
             ws_solo_floor = 2500.0 if is_mature_ws else 1000.0
 
@@ -5138,6 +5344,18 @@ async def handle_fomo_ws_event(
                 return
 
             has_lp_risk = await check_elysium_v4_lp_trap(client, ca)
+            ws_pre_sec = ""
+            if not promote_combo:
+                if has_lp_risk:
+                    logger.info("🛡 Блок соло FOMO WS $%s: LP-ловушка", sym_raw)
+                    return
+                block_ws, pre_ws_snap = await _fast_solo_precheck(client, ca, pairs, mcap_val, age_min)
+                if block_ws:
+                    fomo_radar._recent_alerts[dedupe_key] = time.monotonic()
+                    logger.info("🛡 Пре-чек заблокировал соло FOMO WS $%s: %s", sym_raw, block_ws)
+                    return
+                if pre_ws_snap and pre_ws_snap.get("ok"):
+                    ws_pre_sec = format_sec_compact(pre_ws_snap)
             links = extract_links({}, best_pair)
             buys, sells, buys_pct = extract_buys_sells(best_pair, age_min)
             elapsed_s = (
@@ -5200,7 +5418,7 @@ async def handle_fomo_ws_event(
                 topic_slot = "feed"
             if has_lp_risk:
                 head_lines.append(f"{_ui_emoji('alert')} <b>РИСК вывода LP</b>")
-            existing_sec = str((fomo_radar.tracked_alerts.get(ca) or {}).get("sec_text") or "")
+            existing_sec = ws_pre_sec or str((fomo_radar.tracked_alerts.get(ca) or {}).get("sec_text") or "")
             head_lines.append(
                 ("\n" if not head_lines[-1].endswith("</blockquote>") else "")
                 + build_metrics_blockquote(
@@ -5292,7 +5510,18 @@ async def poll_once(
             await process_fomo_radar_exits(client, cfg, fomo_radar, stats)
             await process_fomo_radar_lp_removals(client, cfg, fomo_radar, stats)
             await process_fomo_radar_milestones(client, cfg, fomo_radar, stats)
+            await process_dexscreener_paid_boosts(client, cfg, fomo_radar, stats)
             await process_alpha_hunter(client, cfg, stats)
+            # Раз в 30 мин бесплатно ($0) подпитываем AlphaHunter из GeckoTerminal trending_pools Elysium
+            if _ALPHA_HUNTER is not None and _FOMO_DIR is not None and "elysium" in cfg.chains:
+                now_gt_m = time.monotonic()
+                if (now_gt_m - _ALPHA_HUNTER._last_gt_trending_mono) >= 1800.0:
+                    _ALPHA_HUNTER._last_gt_trending_mono = now_gt_m
+                    _spawn_bg(
+                        _ALPHA_HUNTER.discover_from_geckoterminal_trending(
+                            client, set(_FOMO_DIR.by_evm.keys()), min_interval_sec=0.0
+                        )
+                    )
             # Тихий Watchdog: 1 уведомление в личку ТОЛЬКО если Elysium RPC лежит 15+ мин подряд
             if (
                 fomo_radar.rpc_consecutive_errors >= 10
@@ -5328,6 +5557,16 @@ async def poll_once(
     if _TRADER_STATS is not None:
         try:
             await _TRADER_STATS.evaluate_active_trades(client)
+            # Авто-обучение ЧС рагеров-девов из закрытых рагов (если creator_wallet известен в tracked_alerts)
+            if _ALPHA_HUNTER is not None and fomo_radar is not None:
+                for cl in (_TRADER_STATS.recent_closed or [])[-25:]:
+                    if not isinstance(cl, dict) or not cl.get("is_rug"):
+                        continue
+                    cl_ca = str(cl.get("token_address") or "").lower()
+                    tr_rec = fomo_radar.tracked_alerts.get(cl_ca)
+                    cw = str((tr_rec or {}).get("creator_wallet") or "").lower()
+                    if cw:
+                        _ALPHA_HUNTER.record_rugger_dev(cw, cl_ca, str(cl.get("symbol") or "TOKEN"), reason="closed_rug")
             # Ежедневный дайджест в 09:00 МСК (06:00 UTC), PNG-инфографика + вкладки + тихий автозакреп в FOMO COMBO
             if _TRADER_STATS.should_send_daily_digest(target_utc_hour=6):
                 alerted_set = (

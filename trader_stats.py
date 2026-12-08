@@ -116,6 +116,7 @@ class TraderStatsEngine:
         self.traders: dict[str, dict[str, Any]] = {}
         self.active_trades: dict[str, dict[str, Any]] = {}
         self.recent_closed: list[dict[str, Any]] = []
+        self.pair_stats: dict[str, dict[str, int]] = {}
         self.last_digest_day: str = ""
         self._last_eval_monotonic: float = 0.0
         self._sync_lock: asyncio.Lock | None = None
@@ -130,22 +131,46 @@ class TraderStatsEngine:
                 self.traders = raw.get("traders") or {}
                 self.active_trades = raw.get("active_trades") or {}
                 self.recent_closed = raw.get("recent_closed") or []
+                self.pair_stats = raw.get("pair_stats") or {}
                 self.last_digest_day = str(raw.get("last_digest_day") or "")
+                # Одноразовый бутстрап связок китов из существующего recent_closed, если pair_stats пуст
+                if not self.pair_stats and self.recent_closed:
+                    seen_cas: set[str] = set()
+                    for c in self.recent_closed:
+                        ca_k = str(c.get("token_address") or "").lower()
+                        if not ca_k or ca_k in seen_cas:
+                            continue
+                        seen_cas.add(ca_k)
+                        bs = list(c.get("buyers") or [])
+                        if len(bs) >= 2:
+                            pm = float(c.get("peak_mult") or 0.0)
+                            rug = bool(c.get("is_rug"))
+                            self._record_pair_outcome(bs, pm >= 2.0 and not rug, rug)
                 logger.info(
-                    "Загружена статистика винрейтов: %d трейдеров, %d активных токенов на трекинге",
+                    "Загружена статистика винрейтов: %d трейдеров, %d активных токенов, %d связок",
                     len(self.traders),
                     len(self.active_trades),
+                    len(self.pair_stats),
                 )
         except Exception as exc:
             logger.warning("Не удалось прочитать %s: %s", self.path, exc)
 
     def save(self) -> None:
         try:
+            # Ограничиваем pair_stats топ-400 самых частых пар
+            if len(self.pair_stats) > 400:
+                top_p = sorted(
+                    self.pair_stats.items(),
+                    key=lambda kv: (int((kv[1] or {}).get("n") or 0), int((kv[1] or {}).get("w2") or 0)),
+                    reverse=True,
+                )[:400]
+                self.pair_stats = dict(top_p)
             tmp = self.path.with_suffix(".tmp")
             payload = {
                 "traders": self.traders,
                 "active_trades": self.active_trades,
                 "recent_closed": self.recent_closed[-600:],
+                "pair_stats": self.pair_stats,
                 "last_digest_day": self.last_digest_day,
                 "updated_at": int(time.time()),
             }
@@ -337,10 +362,59 @@ class TraderStatsEngine:
             rec["wins_2x"] = int(rec.get("wins_2x", 0)) + 1
         if mult >= 3.0:
             rec["wins_3x"] = int(rec.get("wins_3x", 0)) + 1
-        if self._is_rug_or_dump(entry_mcap, eff_peak, last_mcap, now_liq, checked=checked):
+        is_rug = self._is_rug_or_dump(entry_mcap, eff_peak, last_mcap, now_liq, checked=checked)
+        if is_rug:
             rec["rugs"] = int(rec.get("rugs", 0)) + 1
         rec["sum_peak_mult"] = round(float(rec.get("sum_peak_mult", 0.0)) + min(mult, 25.0), 2)
         rec["sum_buy_usd"] = round(float(rec.get("sum_buy_usd", 0.0)) + _safe_positive_float(entry.get("buy_usd")), 1)
+        # Скользящая форма (последние 10 сделок): [peak_mult, is_rug] для горячей/холодной адаптации VIP
+        hist = rec.get("recent")
+        if not isinstance(hist, list):
+            hist = []
+        hist.append([round(min(mult, 25.0), 2), 1 if is_rug else 0])
+        rec["recent"] = hist[-10:]
+
+    def _record_pair_outcome(self, buyers: list[str], is_win_2x: bool, is_rug: bool) -> None:
+        """Записывает совместный результат всех пар китов (до 8 покупателей), вошедших в одну монету."""
+        uniq = sorted({str(b).strip().lower().lstrip("@") for b in buyers if b and not str(b).lower().startswith("shadow ")})[:8]
+        if len(uniq) < 2:
+            return
+        for i in range(len(uniq)):
+            for j in range(i + 1, len(uniq)):
+                pk = f"{uniq[i]}|{uniq[j]}"
+                st = self.pair_stats.setdefault(pk, {"n": 0, "w2": 0, "rugs": 0})
+                st["n"] = int(st.get("n") or 0) + 1
+                if is_win_2x:
+                    st["w2"] = int(st.get("w2") or 0) + 1
+                if is_rug:
+                    st["rugs"] = int(st.get("rugs") or 0) + 1
+
+    def get_best_synergy(self, handles: list[str]) -> tuple[str, str, int, int] | None:
+        """Возвращает лучшую проверенную связку среди покупателей монеты (n >= 3, WR 2x+ >= 60%, 0 рагов)."""
+        clean: dict[str, str] = {}
+        for h in handles:
+            hs = str(h or "").strip().lstrip("@")
+            if hs and not hs.lower().startswith("shadow "):
+                clean[hs.lower()] = hs
+        keys = sorted(clean.keys())
+        if len(keys) < 2:
+            return None
+        best: tuple[float, int, str, str, int, int] | None = None
+        for i in range(len(keys)):
+            for j in range(i + 1, len(keys)):
+                st = self.pair_stats.get(f"{keys[i]}|{keys[j]}")
+                if not isinstance(st, dict):
+                    continue
+                n = int(st.get("n") or 0)
+                w2 = int(st.get("w2") or 0)
+                rugs = int(st.get("rugs") or 0)
+                if n >= 3 and rugs == 0 and (w2 / n) >= 0.60:
+                    cand = (w2 / n, n, clean[keys[i]], clean[keys[j]], w2, n)
+                    if best is None or cand[:2] > best[:2]:
+                        best = cand
+        if best is None:
+            return None
+        return best[2], best[3], best[4], best[5]
 
     def _collect_unflushed_flow(self, trade: dict[str, Any], mark_flushed: bool = True) -> tuple[float, list[str], float]:
         """Собирает ещё не перенесённый в recent_closed объём покупок и полный список покупателей."""
@@ -515,6 +589,12 @@ class TraderStatsEngine:
                     if alert_mc > 0.0:
                         flow_usd, all_buyers, _ = self._collect_unflushed_flow(trade, mark_flushed=True)
                         pmult = round(min(alert_peak / alert_mc, 100.0), 2)
+                        is_alert_rug = self._is_rug_or_dump(
+                            alert_mc, alert_peak, last_mcap, now_liq, checked=checked_once
+                        )
+                        if not trade.get("pair_recorded") and len(all_buyers) >= 2:
+                            self._record_pair_outcome(all_buyers, pmult >= 2.0 and not is_alert_rug, is_alert_rug)
+                            trade["pair_recorded"] = True
                         self.recent_closed.append(
                             {
                                 "chain_id": ch_l,
@@ -529,9 +609,7 @@ class TraderStatsEngine:
                                 "total_buy_usd": flow_usd,
                                 "alerted": True,
                                 "alert_ts": int(alert_ts),
-                                "is_rug": self._is_rug_or_dump(
-                                    alert_mc, alert_peak, last_mcap, now_liq, checked=checked_once
-                                ),
+                                "is_rug": is_alert_rug,
                                 "closed_at": int(now_ts),
                             }
                         )
@@ -550,6 +628,12 @@ class TraderStatsEngine:
                         _safe_positive_float(trade.get("peak_mcap")),
                     )
                     pmult = round(min(peak_mc / base_mc, 100.0), 2) if base_mc > 0.0 else 0.0
+                    is_tail_rug = self._is_rug_or_dump(
+                        base_mc, peak_mc, last_mcap, now_liq, checked=checked_once
+                    )
+                    if not trade.get("pair_recorded") and len(all_buyers) >= 2:
+                        self._record_pair_outcome(all_buyers, pmult >= 2.0 and not is_tail_rug, is_tail_rug)
+                        trade["pair_recorded"] = True
                     self.recent_closed.append(
                         {
                             "chain_id": ch_l,
@@ -564,9 +648,7 @@ class TraderStatsEngine:
                             "total_buy_usd": flow_usd,
                             "alerted": False,
                             "alert_ts": int(first_ts or now_ts),
-                            "is_rug": self._is_rug_or_dump(
-                                base_mc, peak_mc, last_mcap, now_liq, checked=checked_once
-                            ),
+                            "is_rug": is_tail_rug,
                             "closed_at": int(now_ts),
                         }
                     )
@@ -594,9 +676,10 @@ class TraderStatsEngine:
 
     def get_tier(self, handle: str, static_vips: set[str], static_muted: set[str]) -> str:
         """
-        Динамически определяет статус трейдера:
-        - 'vip': WR 2x+ >= 30% (8+ сделок, раги <= 25%), ИЛИ ранний снайпер WR >= 40% (5+ сделок, раги <= 20%),
-                 ИЛИ высокий средний пик avg >= 2.8x (6+ сделок, 0 рагов);
+        Динамически определяет статус трейдера с учётом свежей формы (последние 5–6 сделок):
+        - 'vip': WR 2x+ >= 30% (8+ сд., раги <= 25%), ИЛИ ранний снайпер WR >= 40% (5+ сд., раги <= 20%),
+                 ИЛИ высокий средний пик avg >= 2.8x (6+ сд., 0 рагов), ИЛИ горячая серия (3+/5 иксов, 0 рагов);
+                 остывший VIP (0 побед 2x+ в последних 6 сделках ИЛИ >=3 рагов в последних 6) понижается до 'normal'.
         - 'muted': 0 побед 2x+ на 7+ сделках ИЛИ WR 2x+ <= 15% на 10+ сделках (exit-liquidity авто-мут);
         - 'normal': обычный кит из базы.
         """
@@ -609,15 +692,35 @@ class TraderStatsEngine:
             wr2 = w2 / n
             rug_rate = rugs / n
             avg_mult = float(rec.get("sum_peak_mult") or 0.0) / n
-            if n >= AUTO_VIP_MIN_CALLS and wr2 >= AUTO_VIP_MIN_WR2 and rug_rate <= AUTO_VIP_MAX_RUG_RATE:
-                return "vip"
-            if n >= AUTO_VIP_FAST_MIN_CALLS and wr2 >= AUTO_VIP_FAST_MIN_WR2 and rug_rate <= AUTO_VIP_FAST_MAX_RUG_RATE:
-                return "vip"
-            if n >= AUTO_VIP_MULT_MIN_CALLS and avg_mult >= AUTO_VIP_MULT_MIN_AVG and rugs == 0:
+
+            recent = [x for x in (rec.get("recent") or []) if isinstance(x, list) and len(x) >= 2]
+            is_cold = False
+            if len(recent) >= 6:
+                last6 = recent[-6:]
+                l6_wins = sum(1 for x in last6 if float(x[0]) >= 2.0 and int(x[1]) == 0)
+                l6_rugs = sum(1 for x in last6 if int(x[1]) == 1)
+                if l6_wins == 0 or l6_rugs >= 3:
+                    is_cold = True
+
+            is_hot = False
+            if len(recent) >= 5:
+                last5 = recent[-5:]
+                l5_wins = sum(1 for x in last5 if float(x[0]) >= 2.0 and int(x[1]) == 0)
+                l5_rugs = sum(1 for x in last5 if int(x[1]) == 1)
+                if l5_wins >= 3 and l5_rugs == 0:
+                    is_hot = True
+
+            vip_qual = (
+                is_hot
+                or (n >= AUTO_VIP_MIN_CALLS and wr2 >= AUTO_VIP_MIN_WR2 and rug_rate <= AUTO_VIP_MAX_RUG_RATE)
+                or (n >= AUTO_VIP_FAST_MIN_CALLS and wr2 >= AUTO_VIP_FAST_MIN_WR2 and rug_rate <= AUTO_VIP_FAST_MAX_RUG_RATE)
+                or (n >= AUTO_VIP_MULT_MIN_CALLS and avg_mult >= AUTO_VIP_MULT_MIN_AVG and rugs == 0)
+            )
+            if vip_qual and not is_cold:
                 return "vip"
             if (n >= AUTO_MUTE_ZERO_WINS_CALLS and w2 == 0) or (n >= AUTO_MUTE_MIN_CALLS and wr2 <= AUTO_MUTE_MAX_WR2):
                 return "muted"
-            if h in static_vips and n < 10 and wr2 >= 0.25 and rug_rate <= AUTO_VIP_MAX_RUG_RATE:
+            if h in static_vips and not is_cold and n < 10 and wr2 >= 0.25 and rug_rate <= AUTO_VIP_MAX_RUG_RATE:
                 return "vip"
             if h in static_muted and wr2 < 0.25:
                 return "muted"

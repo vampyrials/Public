@@ -883,6 +883,7 @@ class ElysiumFomoRadar:
         self.fomo_credits_exhausted_until: float = 0.0
         self.seen_ws_events: dict[str, float] = {}
         self.last_ws_buy_alert_ts: dict[str, float] = {}
+        self.dex_paid_seen: dict[str, float] = {}
         self._recent_dca: dict[tuple[str, str], float] = {}
         self._recent_exits: dict[tuple[str, str], float] = {}
         self._last_block_range: tuple[int, int] | None = None
@@ -938,6 +939,8 @@ class ElysiumFomoRadar:
             self.seen_ws_events.pop(ev_id, None)
         for ca in [k for k, ts in self.last_ws_buy_alert_ts.items() if now_ts - ts > 24 * 3600.0]:
             self.last_ws_buy_alert_ts.pop(ca, None)
+        for dp_k in [k for k, ts in self.dex_paid_seen.items() if now_ts - ts > 24 * 3600.0]:
+            self.dex_paid_seen.pop(dp_k, None)
         if len(self.seen_ws_events) > 500:
             for old_k in list(self.seen_ws_events.keys())[:-500]:
                 self.seen_ws_events.pop(old_k, None)
@@ -1091,6 +1094,9 @@ class ElysiumFomoRadar:
                     self.last_ws_buy_alert_ts = {
                         str(k).lower(): float(v) for k, v in loaded_ws_buy.items()
                     }
+                loaded_dp = raw.get("dex_paid_seen")
+                if isinstance(loaded_dp, dict):
+                    self.dex_paid_seen = {str(k).lower(): float(v) for k, v in loaded_dp.items()}
                 self._prune_state()
                 logger.info(
                     "Загружен кэш FOMO-радара: %d активных токенов, %d трекинг-алертов, %d в муте, last_block=%s",
@@ -1158,6 +1164,7 @@ class ElysiumFomoRadar:
                 "fomo_credits_exhausted_until": self.fomo_credits_exhausted_until,
                 "seen_ws_events": dict(list(self.seen_ws_events.items())[-500:]),
                 "last_ws_buy_alert_ts": self.last_ws_buy_alert_ts,
+                "dex_paid_seen": self.dex_paid_seen,
                 "saved_at": int(time.time()),
             }
             tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")

@@ -82,12 +82,14 @@ class AlphaHunter:
     def __init__(self, state_path: Path) -> None:
         self.state_path = state_path
         self.winner_devs: dict[str, dict[str, Any]] = {}
+        self.rugger_devs: dict[str, dict[str, Any]] = {}
         self.known_factories: set[str] = set()
         self.early_candidates: dict[str, dict[str, Any]] = {}
         self.shadow_wallets: dict[str, dict[str, Any]] = {}
         self.analyzed_winners: dict[str, float] = {}
         self.alerted_dev_deploys: dict[str, float] = {}
         self._last_dev_poll_mono: float = 0.0
+        self._last_gt_trending_mono: float = -1800.0
         self._dev_poll_cursor: int = 0
         self._analyze_lock: asyncio.Lock | None = None
         self._analyze_lock_loop_id: int | None = None
@@ -112,6 +114,16 @@ class AlphaHunter:
                     if isinstance(v, dict)
                     and str(k).lower() not in IGNORED_PROTOCOL_DEPLOYERS
                     and not is_ignored_token(str(v.get("token_address") or ""), str(v.get("symbol") or ""))
+                }
+                self.rugger_devs = {
+                    str(k).lower(): dict(v)
+                    for k, v in (raw.get("rugger_devs") or {}).items()
+                    if isinstance(v, dict)
+                    and str(k).lower().startswith("0x")
+                    and len(str(k)) == 42
+                    and str(k).lower() not in IGNORED_PROTOCOL_DEPLOYERS
+                    and str(k).lower() not in IGNORED_FACTORIES
+                    and str(k).lower() not in BURN_AND_SYSTEM_ADDRS
                 }
                 self.known_factories = {
                     str(x).lower()
@@ -188,9 +200,17 @@ class AlphaHunter:
                 sorted_aw = sorted(self.analyzed_winners.items(), key=lambda kv: kv[1], reverse=True)
                 self.analyzed_winners = dict(sorted_aw[:500])
 
+            if len(self.rugger_devs) > 300:
+                sorted_r = sorted(
+                    self.rugger_devs.items(),
+                    key=lambda kv: (int((kv[1] or {}).get("count") or 0), float((kv[1] or {}).get("updated_at") or 0.0)),
+                    reverse=True,
+                )
+                self.rugger_devs = dict(sorted_r[:300])
             tmp = self.state_path.with_suffix(".tmp")
             payload = {
                 "winner_devs": self.winner_devs,
+                "rugger_devs": self.rugger_devs,
                 "known_factories": sorted(f for f in self.known_factories if f not in IGNORED_FACTORIES),
                 "early_candidates": self.early_candidates,
                 "shadow_wallets": self.shadow_wallets,
@@ -805,6 +825,137 @@ class AlphaHunter:
             self.save()
         return launches
 
+    def record_rugger_dev(
+        self,
+        creator_wallet: str,
+        token_address: str,
+        symbol: str,
+        reason: str = "rug",
+    ) -> int:
+        """
+        Запоминает дева-рагера в локальный ЧС (дедупликация по CA токена).
+        Игнорирует фабрики, мосты и системные адреса. Возвращает число рагов этого дева.
+        """
+        cw = str(creator_wallet or "").strip().lower()
+        ca = str(token_address or "").strip().lower()
+        if (
+            not cw.startswith("0x")
+            or len(cw) != 42
+            or not ca.startswith("0x")
+            or cw in BURN_AND_SYSTEM_ADDRS
+            or cw in IGNORED_PROTOCOL_DEPLOYERS
+            or cw in IGNORED_FACTORIES
+            or cw in self.known_factories
+        ):
+            return 0
+        now_ts = time.time()
+        rec = self.rugger_devs.setdefault(cw, {"rugs": [], "count": 0, "updated_at": now_ts})
+        rugs = [x for x in (rec.get("rugs") or []) if isinstance(x, dict)]
+        if any(str(x.get("ca") or "").lower() == ca for x in rugs):
+            return int(rec.get("count") or len(rugs))
+        rugs.append({"ca": ca, "symbol": str(symbol or "TOKEN")[:16], "reason": str(reason or "rug")[:24], "ts": int(now_ts)})
+        rec["rugs"] = rugs[-12:]
+        rec["count"] = len(rugs)
+        rec["updated_at"] = now_ts
+        self.save()
+        if rec["count"] >= 2:
+            logger.info("🚨 Серийный рагер-дев в ЧС: %s (%d рагов, последний $%s · %s)", cw[:10], rec["count"], symbol, reason)
+        return int(rec["count"])
+
+    def get_rugger_dev(self, creator_wallet: str, min_rugs: int = 2) -> dict[str, Any] | None:
+        """Возвращает запись ЧС, если дев засветился минимум в min_rugs подтверждённых рагах."""
+        cw = str(creator_wallet or "").strip().lower()
+        if not cw:
+            return None
+        rec = self.rugger_devs.get(cw)
+        if isinstance(rec, dict) and int(rec.get("count") or 0) >= min_rugs:
+            return rec
+        return None
+
+    async def discover_from_geckoterminal_trending(
+        self,
+        client: httpx.AsyncClient,
+        fomo_evm_set: set[str],
+        min_interval_sec: float = 1800.0,
+    ) -> int:
+        """
+        Бесплатная ($0) подпитка AlphaHunter из живого GeckoTerminal trending_pools Elysium:
+        находит свежие (<7д) ракеты от $150K FDV (даже если FOMO их пропустил) и учит новых Shadow-инсайдеров и Winner-девов.
+        """
+        now_m = time.monotonic()
+        if (now_m - self._last_gt_trending_mono) < min_interval_sec:
+            return 0
+        self._last_gt_trending_mono = now_m
+
+        try:
+            r = await client.get(
+                "https://api.geckoterminal.com/api/v2/networks/elysium/trending_pools",
+                params={"page": 1},
+                headers={"Accept": "application/json", "User-Agent": "hex-oracle/12.0"},
+                timeout=10.0,
+            )
+            if r.status_code != 200:
+                return 0
+            pools = (r.json() or {}).get("data") or []
+        except Exception as exc:
+            logger.debug("GeckoTerminal trending_pools error: %s", exc)
+            return 0
+
+        from datetime import datetime, timezone
+
+        now_ts = time.time()
+        scanned = 0
+        for p in pools:
+            if scanned >= 2:
+                break
+            if not isinstance(p, dict):
+                continue
+            attrs = p.get("attributes") or {}
+            rel = (p.get("relationships") or {}).get("base_token") or {}
+            bt_id = str(((rel.get("data") or {}).get("id")) or "").strip().lower()
+            if not bt_id.startswith("elysium_0x"):
+                continue
+            ca = bt_id[len("elysium_"):]
+            if len(ca) != 42 or ca in self.analyzed_winners:
+                continue
+            raw_name = str(attrs.get("name") or "")
+            sym = raw_name.split("/")[0].strip() if "/" in raw_name else raw_name.strip()
+            if not sym or is_ignored_token(ca, sym):
+                continue
+            try:
+                fdv = float(attrs.get("market_cap_usd") or attrs.get("fdv_usd") or 0.0)
+                liq = float(attrs.get("reserve_in_usd") or 0.0)
+            except Exception:
+                continue
+            if fdv < 150_000.0 or (liq > 0.0 and liq < 15_000.0):
+                continue
+            created_str = str(attrs.get("pool_created_at") or "").strip()
+            if created_str:
+                try:
+                    dt = datetime.fromisoformat(created_str.replace("Z", "+00:00"))
+                    if (now_ts - dt.timestamp()) > 7 * 86400.0:
+                        continue
+                except Exception:
+                    pass
+            res = await self.analyze_winner_token(
+                client=client,
+                token_address=ca,
+                symbol=sym,
+                peak_mcap=fdv,
+                peak_mult=3.0,
+                fomo_evm_set=fomo_evm_set,
+            )
+            if not res.get("skipped"):
+                scanned += 1
+                logger.info(
+                    "🔥 GeckoTerminal AlphaHunter: проанализирована ракета $%s (FDV $%.0fK) → dev=%s, new_shadow=%d",
+                    sym,
+                    fdv / 1000.0,
+                    res.get("added_dev"),
+                    len(res.get("new_shadows") or []),
+                )
+        return scanned
+
 
 async def clean_json_databases(
     fomo_kols_path: Path | None = None,
@@ -913,6 +1064,7 @@ async def clean_json_databases(
             }
             out_aw = {
                 "winner_devs": clean_devs,
+                "rugger_devs": raw_aw.get("rugger_devs") or {},
                 "known_factories": clean_facs,
                 "early_candidates": clean_cands,
                 "shadow_wallets": clean_shadows,
