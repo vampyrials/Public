@@ -101,7 +101,7 @@
     "userId": "d676a05f-0b3e-57d1-86dc-d6986927c6c8",
     "solana": "9BMzTpSo4URse1oN666pmexhdjpU1vA5p7LtroCFQdLU",
     "evm": "0x0c175c6a0065ee05f871a68783d2de432a1e6cbe",
-    "followers": 419871,
+    "followers": 420004,
     "pnl_24h": 238739.0,
     "pnl_7d": 111627.0,
     "pnl_30d": null,
@@ -212,7 +212,7 @@
     "userId": "e89522ff-73b5-52f3-b1e3-ef8f60e90775",
     "solana": "CzU8MaRcwvwUoNkwJFLbvtFWJugcEXAhDDQqNFE4ybb7",
     "evm": "0x03ba951f72e59899ac8dab30cb5624dbe5d52bb8",
-    "followers": 257532,
+    "followers": 257563,
     "pnl_24h": 175479,
     "pnl_7d": 364640,
     "pnl_30d": null,
@@ -521,7 +521,7 @@
     "userId": "0339343d-cb6c-5223-bfd7-721203a5f024",
     "solana": "CBKJmhjDp7mxBYGAFWxCaPjD2BSJWpb4nQqnLd7rhSaM",
     "evm": "0xefe9764acb00822338a80f907075c53f60a5781e",
-    "followers": 110607,
+    "followers": 110676,
     "pnl_24h": 318866,
     "pnl_7d": 718345,
     "pnl_30d": 62098.0,
@@ -5622,6 +5622,21 @@
     ]
   },
   {
+    "handle": "_unknown_trader",
+    "displayName": "unknown",
+    "userId": null,
+    "solana": "7iEZe18xKy8Ei1wvsTcgohrG5MTaGNUBnmpTtze53zQH",
+    "evm": "0x1172e61ae40ed5e8c1cf74f2d201c3444f7d1574",
+    "followers": 1415,
+    "pnl_24h": null,
+    "pnl_7d": null,
+    "pnl_30d": null,
+    "pnl_all": null,
+    "windows": [
+      "elysium_holders"
+    ]
+  },
+  {
     "handle": "M4TRIXXX",
     "displayName": "M4TRIXXX",
     "userId": "a5dfaea0-3107-5053-b096-dd67e73f5cce",
@@ -6163,6 +6178,21 @@
     "pnl_all": 294861.0,
     "windows": [
       "all"
+    ]
+  },
+  {
+    "handle": "voidborn",
+    "displayName": "void",
+    "userId": null,
+    "solana": "H2zUTjXc81pdY5j1YY49QvCi4w6H5Bn16pVFpnK1MFEp",
+    "evm": "0xec56672bdd31ad76183a8b1e74d19620e35421d9",
+    "followers": 1049,
+    "pnl_24h": null,
+    "pnl_7d": null,
+    "pnl_30d": null,
+    "pnl_all": null,
+    "windows": [
+      "elysium_holders"
     ]
   },
   {
