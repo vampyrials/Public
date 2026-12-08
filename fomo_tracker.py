@@ -999,11 +999,13 @@ class ElysiumFomoRadar:
                     loaded_tracked[str(k).lower()] = {
                         "symbol": str(rec.get("symbol") or "TOKEN"),
                         "entry_mcap": float(rec.get("entry_mcap") or 0.0),
+                        "peak_mcap": float(rec.get("peak_mcap") or rec.get("entry_mcap") or 0.0),
                         "targets": targets_clean,
                         "buyers_wallets": {
                             str(w).lower(): str(h)
                             for w, h in (rec.get("buyers_wallets") or {}).items()
                         },
+                        "initial_buyers": {str(h).lower() for h in (rec.get("initial_buyers") or [])},
                         "exited_handles": {str(h).lower() for h in (rec.get("exited_handles") or [])},
                         "exited_usd": {str(h): float(u) for h, u in (rec.get("exited_usd") or {}).items()},
                         "alerted_at_ts": float(rec.get("alerted_at_ts") or time.time()),
@@ -1013,6 +1015,8 @@ class ElysiumFomoRadar:
                         "total_supply_raw": int(rec.get("total_supply_raw") or 0),
                         "exit_events_ts": list(rec.get("exit_events_ts") or [])[-20:],
                         "mass_exit_alerted_at": float(rec.get("mass_exit_alerted_at") or 0.0),
+                        "second_wave_buyers": list(rec.get("second_wave_buyers") or [])[-20:],
+                        "second_wave_alerted_at": float(rec.get("second_wave_alerted_at") or 0.0),
                         "dev_dump_alerted_txs": list(rec.get("dev_dump_alerted_txs") or [])[-40:],
                         "lp_alerted_txs": list(rec.get("lp_alerted_txs") or [])[-40:],
                         "auto_refreshed_marks": {int(m) for m in (rec.get("auto_refreshed_marks") or [])},
@@ -1109,8 +1113,10 @@ class ElysiumFomoRadar:
                 serialized_tracked[k] = {
                     "symbol": str(rec.get("symbol") or "TOKEN"),
                     "entry_mcap": float(rec.get("entry_mcap") or 0.0),
+                    "peak_mcap": float(rec.get("peak_mcap") or rec.get("entry_mcap") or 0.0),
                     "targets": [list(t) for t in (rec.get("targets") or [])],
                     "buyers_wallets": dict(rec.get("buyers_wallets") or {}),
+                    "initial_buyers": sorted(rec.get("initial_buyers") or set()),
                     "exited_handles": sorted(rec.get("exited_handles") or set()),
                     "exited_usd": dict(rec.get("exited_usd") or {}),
                     "alerted_at_ts": float(rec.get("alerted_at_ts") or time.time()),
@@ -1120,6 +1126,8 @@ class ElysiumFomoRadar:
                     "total_supply_raw": int(rec.get("total_supply_raw") or 0),
                     "exit_events_ts": list(rec.get("exit_events_ts") or [])[-20:],
                     "mass_exit_alerted_at": float(rec.get("mass_exit_alerted_at") or 0.0),
+                    "second_wave_buyers": list(rec.get("second_wave_buyers") or [])[-20:],
+                    "second_wave_alerted_at": float(rec.get("second_wave_alerted_at") or 0.0),
                     "dev_dump_alerted_txs": list(rec.get("dev_dump_alerted_txs") or [])[-40:],
                     "lp_alerted_txs": list(rec.get("lp_alerted_txs") or [])[-40:],
                     "auto_refreshed_marks": sorted(rec.get("auto_refreshed_marks") or set()),
@@ -1345,8 +1353,15 @@ class ElysiumFomoRadar:
         if changed:
             self.save_state()
 
-    def commit_whale_exit(self, token_address: str, handle: str, sell_usd: float) -> None:
-        """Фиксирует подтверждённый выход кита ПОСЛЕ прохождения USD-порога (не даёт тест-сейлу заглушить реальный слив)."""
+    def commit_whale_exit(
+        self,
+        token_address: str,
+        handle: str,
+        sell_usd: float,
+        count_as_exited: bool = True,
+    ) -> None:
+        """Фиксирует подтверждённый выход/TP кита ПОСЛЕ прохождения порогов.
+        Только крупный выход (count_as_exited=True, >= 60% позиции) добавляет кита в exited_handles (MASS EXIT)."""
         ca = token_address.lower()
         h_clean = str(handle or "").strip()
         h_low = h_clean.lower()
@@ -1357,7 +1372,8 @@ class ElysiumFomoRadar:
         if rec is not None:
             exited_set = rec.setdefault("exited_handles", set())
             already_recorded = h_low in exited_set
-            exited_set.add(h_low)
+            if count_as_exited:
+                exited_set.add(h_low)
             exited_usd = rec.setdefault("exited_usd", {})
             prev_usd = _safe_float(exited_usd.get(h_clean), 0.0)
             if not already_recorded:
@@ -1459,11 +1475,16 @@ class ElysiumFomoRadar:
         w_key = buyer_wallet.lower()
         rec = self.tracked_alerts.get(t_key)
         if rec is None:
+            existing_b = {h.lower() for h in (self.token_buyers.get(t_key) or {}).keys() if h}
+            if handle:
+                existing_b.add(handle.lower())
             rec = {
                 "symbol": symbol,
                 "entry_mcap": entry_mcap,
+                "peak_mcap": entry_mcap,
                 "targets": list(targets),
                 "buyers_wallets": {},
+                "initial_buyers": existing_b,
                 "exited_handles": set(),
                 "exited_usd": {},
                 "alerted_at_ts": time.time(),
@@ -1473,6 +1494,8 @@ class ElysiumFomoRadar:
                 "total_supply_raw": 0,
                 "exit_events_ts": [],
                 "mass_exit_alerted_at": 0.0,
+                "second_wave_buyers": [],
+                "second_wave_alerted_at": 0.0,
                 "dev_dump_alerted_txs": [],
                 "lp_alerted_txs": [],
                 "auto_refreshed_marks": set(),
@@ -1490,6 +1513,10 @@ class ElysiumFomoRadar:
                 rec["targets"] = merged[-6:]
             if not rec.get("entry_mcap") and entry_mcap > 0:
                 rec["entry_mcap"] = entry_mcap
+            if entry_mcap > float(rec.get("peak_mcap") or 0.0):
+                rec["peak_mcap"] = entry_mcap
+            if handle and (time.time() - float(rec.get("alerted_at_ts") or 0.0)) <= 900.0:
+                rec.setdefault("initial_buyers", set()).add(handle.lower())
             if pool_address and not rec.get("pool_address"):
                 rec["pool_address"] = pool_address.lower()
         if w_key.startswith("0x") and len(w_key) == 42:
@@ -1574,21 +1601,27 @@ class ElysiumFomoRadar:
             # НЕ кэшируем fallback 18 при сбое RPC, чтобы не сломать оценку 6/8/9-decimal токенов на всю смену
             return 18
 
-    async def _get_token_balance_raw(self, client: httpx.AsyncClient, token_addr: str, holder_addr: str) -> int:
-        """Читает balanceOf(holder) напрямую через RPC (для показа остатка у дева после DEV DUMP)."""
+    async def _get_token_balance_raw_strict(
+        self, client: httpx.AsyncClient, token_addr: str, holder_addr: str
+    ) -> int | None:
+        """Читает balanceOf(holder) напрямую через RPC. Возвращает None при сбое RPC (fail-safe)."""
         h_clean = holder_addr.lower().removeprefix("0x")
         if len(h_clean) != 40:
-            return 0
+            return None
         try:
             res = await self._rpc_call(
                 client,
                 "eth_call",
                 [{"to": token_addr, "data": "0x70a08231" + ("0" * 24) + h_clean}, "latest"],
             )
-            parsed = _parse_hex_uint(res)
-            return parsed if parsed is not None else 0
+            return _parse_hex_uint(res)
         except Exception:
-            return 0
+            return None
+
+    async def _get_token_balance_raw(self, client: httpx.AsyncClient, token_addr: str, holder_addr: str) -> int:
+        """Читает balanceOf(holder) напрямую через RPC (для показа остатка у дева после DEV DUMP)."""
+        val = await self._get_token_balance_raw_strict(client, token_addr, holder_addr)
+        return val if val is not None else 0
 
     async def poll_new_buys(
         self,
@@ -2031,6 +2064,16 @@ class ElysiumFomoRadar:
                         }
                     )
                 else:
+                    rem_raw_w = await self._get_token_balance_raw_strict(client, token_addr, seller_addr)
+                    if rem_raw_w is not None:
+                        total_before_w = net_out + rem_raw_w
+                        sold_pct_w: float | None = round((net_out / total_before_w) * 100.0, 1) if total_before_w > 0 else 100.0
+                        rem_tokens_w = rem_raw_w / (10 ** decimals)
+                        has_bal_w = True
+                    else:
+                        sold_pct_w = None
+                        rem_tokens_w = 0.0
+                        has_bal_w = False
                     confirmed_exits.append(
                         {
                             "chain_id": "elysium",
@@ -2045,6 +2088,9 @@ class ElysiumFomoRadar:
                             "dumped_pct": 0.0,
                             "dev_remaining_pct": 0.0,
                             "has_supply": has_supply,
+                            "sold_pct": sold_pct_w,
+                            "rem_tokens": rem_tokens_w,
+                            "has_balance": has_bal_w,
                         }
                     )
             elif is_dev_seller and has_supply:

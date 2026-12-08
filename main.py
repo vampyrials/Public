@@ -280,21 +280,6 @@ def _fomo_profile_url(handle: str) -> str:
     return f"https://fomo.family/profile/{handle}"
 
 
-def _extract_custom_emoji(text: str, entities: list[dict[str, Any]]) -> tuple[str, str] | None:
-    """Извлекает (custom_emoji_id, fallback_char) из entities сообщения Telegram (UTF-16 offsets)."""
-    utf16 = text.encode("utf-16-le")
-    for ent in entities:
-        if ent.get("type") == "custom_emoji" and ent.get("custom_emoji_id"):
-            cid = str(ent["custom_emoji_id"])
-            off = int(ent.get("offset") or 0) * 2
-            length = int(ent.get("length") or 0) * 2
-            try:
-                fb = utf16[off : off + length].decode("utf-16-le").strip()
-            except Exception:
-                fb = ""
-            return cid, fb
-    return None
-
 # Настройка логирования
 logging.basicConfig(
     level=logging.INFO,
@@ -3328,6 +3313,183 @@ def _is_vip_handle(handle: str) -> bool:
     return handle.strip().lower().lstrip("@") in VIP_FOMO_TRADERS
 
 
+def _is_muted_handle(handle: str) -> bool:
+    """True для авто-замученных (exit-liquidity) и вручную замученных трейдеров; Shadow-кошельки никогда не в муте."""
+    h = str(handle or "").strip()
+    if not h or h.lower().startswith("shadow "):
+        return False
+    if _GROUP_UI is not None and _GROUP_UI.is_trader_muted(h):
+        return True
+    if _TRADER_STATS is not None:
+        return _TRADER_STATS.get_tier(h, VIP_FOMO_TRADERS, MUTED_SOLO_TRADERS) == "muted"
+    return h.lower().lstrip("@") in MUTED_SOLO_TRADERS
+
+
+def _is_mature_token(mcap_val: float, age_min: float | None) -> bool:
+    """Тяжёлая или старая монета (MC >= $300K или возраст > 24ч) требует повышенного порога входа."""
+    return (float(mcap_val or 0.0) >= 300_000.0) or (age_min is not None and float(age_min) > 1440.0)
+
+
+def _early_badge(mcap_val: float) -> str:
+    """Метка раннего входа (< $50K MCap) — без буквенных тиров S/A/B."""
+    mc = float(mcap_val or 0.0)
+    return "⚡ РАННИЙ" if (0.0 < mc < 50_000.0) else ""
+
+
+def _combo_milestone_for(
+    buyers_map: dict[str, float],
+    mcap_val: float,
+    age_min: float | None,
+    sent_milestones: set[int],
+) -> int | None:
+    """
+    Единый фильтр COMBO (Weighted + Mature-aware):
+    - Минимум 1 не-замученный кит (две exit-liquidity обезьяны НЕ триггерят COMBO 2);
+    - Свежие монеты (<$300K и <=24ч): 2 / 5 / 10 китов, сумма >= $500, MC >= $15K;
+    - Тяжёлые/старые (>= $300K или >24ч): 3 / 5 / 10 китов, сумма >= $3,000.
+    """
+    if float(mcap_val or 0.0) < 15_000.0:
+        return None
+    combo_count = len(buyers_map)
+    if combo_count < 2:
+        return None
+    # Защита от мусорных COMBO: хотя бы 1 кит не должен быть в авто/ручном муте
+    if not any(not _is_muted_handle(h) for h in buyers_map.keys()):
+        return None
+    total_usd = sum(float(v or 0.0) for v in buyers_map.values())
+    if _is_mature_token(mcap_val, age_min):
+        if combo_count < 3 or total_usd < 3_000.0:
+            return None
+        ms = next((m for m in (10, 5, 3) if combo_count >= m), None)
+    else:
+        if total_usd < 500.0:
+            return None
+        ms = next((m for m in (10, 5, 2) if combo_count >= m), None)
+    if ms is None or ms in sent_milestones:
+        return None
+    return ms
+
+
+async def _maybe_send_second_wave_reply(
+    client: httpx.AsyncClient,
+    cfg: Config,
+    fomo_radar: ElysiumFomoRadar,
+    token_address: str,
+    symbol: str,
+    handle: str,
+    buy_usd: float,
+    mcap_val: float,
+    liq_usd: float,
+    age_min: float | None,
+) -> bool:
+    """
+    Автоматический реплай «ВТОРАЯ ВОЛНА» (без команд):
+    если алертованная монета откатилась на -35%+ от пика (спустя >=20м)
+    и 2+ НОВЫХ не-замученных кита откупают дип (>= $500; >= $2,500 на тяжёлых) за 45м — шлём громкий реплай.
+    """
+    t_key = token_address.lower()
+    rec = fomo_radar.tracked_alerts.get(t_key)
+    if rec is None or not rec.get("targets") or fomo_radar.is_token_muted(token_address):
+        return False
+
+    # Всегда актуализируем пик при живой ликвидности
+    if liq_usd >= 3000.0 and mcap_val > float(rec.get("peak_mcap") or 0.0):
+        rec["peak_mcap"] = mcap_val
+
+    if _is_muted_handle(handle) or buy_usd < 150.0 or liq_usd < 8000.0 or mcap_val < 15_000.0:
+        return False
+
+    now_ts = time.time()
+    alerted_ts = float(rec.get("alerted_at_ts") or now_ts)
+    if (now_ts - alerted_ts) < 1200.0:
+        return False
+    last_sw = float(rec.get("second_wave_alerted_at") or 0.0)
+    if (now_ts - last_sw) < 14_400.0:
+        return False
+
+    peak_mc = max(float(rec.get("peak_mcap") or 0.0), float(rec.get("entry_mcap") or 0.0))
+    if peak_mc <= 0.0:
+        return False
+    drawdown_pct = (1.0 - (mcap_val / peak_mc)) * 100.0
+    if drawdown_pct < 35.0:
+        return False
+
+    init_buyers = rec.get("initial_buyers") or set()
+    if handle.lower() in init_buyers:
+        return False
+
+    # Копим новых дип-покупателей в скользящем 45-минутном окне
+    sw_raw = [
+        x
+        for x in (rec.get("second_wave_buyers") or [])
+        if isinstance(x, list) and len(x) >= 3 and (now_ts - float(x[0])) <= 2700.0
+    ]
+    sw_raw.append([now_ts, handle, round(float(buy_usd), 1)])
+    rec["second_wave_buyers"] = sw_raw[-20:]
+
+    wave_by_h: dict[str, tuple[str, float]] = {}
+    for _, h_item, u_item in sw_raw:
+        hk = str(h_item).lower()
+        prev_h, prev_u = wave_by_h.get(hk, (str(h_item), 0.0))
+        wave_by_h[hk] = (prev_h, prev_u + float(u_item))
+
+    min_wave_usd = 2500.0 if _is_mature_token(mcap_val, age_min) else 500.0
+    wave_sum = sum(v[1] for v in wave_by_h.values())
+    if len(wave_by_h) < 2 or wave_sum < min_wave_usd:
+        fomo_radar.save_state()
+        return False
+
+    targets = _reply_targets_for(fomo_radar, token_address, rec.get("targets"))
+    if not targets:
+        return False
+
+    rec["second_wave_alerted_at"] = now_ts
+    rec["second_wave_buyers"] = []
+    # Переносим участников второй волны в initial_buyers, чтобы не дублировать их в следующей волне
+    init_set = rec.setdefault("initial_buyers", set())
+    for hk in wave_by_h.keys():
+        init_set.add(hk)
+    fomo_radar.save_state()
+
+    ranked_w = sorted(wave_by_h.values(), key=lambda x: x[1], reverse=True)
+    w_parts = [
+        (
+            f"<b>{html.escape(h)}</b> {format_usd(u)}"
+            if h.lower().startswith("shadow ")
+            else f'<a href="{html.escape(_fomo_profile_url(h), quote=True)}">@{html.escape(h)}</a> {format_usd(u)}'
+        )
+        for h, u in ranked_w[:5]
+    ]
+    sym_esc = html.escape(symbol)
+    sw_text = (
+        f"{_ui_emoji('combo')} <b>ВТОРАЯ ВОЛНА · ${sym_esc}</b>  "
+        f"<code>-{drawdown_pct:.0f}% от пика · {_ru_whales(len(wave_by_h))} · +{format_usd(wave_sum)}</code>\n"
+        f"<blockquote>"
+        f"<b>Вход</b> {' · '.join(w_parts)}\n"
+        f"<b>MC</b> <code>{format_usd(mcap_val)}</code> <i>(пик {format_usd(peak_mc)})</i> · "
+        f"<b>Liq</b> <code>{format_usd(liq_usd)}</code>"
+        f"</blockquote>"
+    )
+    for t_chat, t_reply_id, t_thread_id in targets:
+        await send_telegram_message(
+            client,
+            cfg,
+            sw_text,
+            chat_id=t_chat,
+            reply_to_message_id=t_reply_id,
+            message_thread_id=t_thread_id,
+            disable_notification=False,
+        )
+    logger.info(
+        "🔄 Громкая ВТОРАЯ ВОЛНА: $%s (-%.0f%% от пика, %d новых китов, +$%.0f)",
+        symbol,
+        drawdown_pct,
+        len(wave_by_h),
+        wave_sum,
+    )
+    return True
+
+
 async def _apply_bg_enrichment_to_target(
     client: httpx.AsyncClient,
     cfg: Config,
@@ -3470,6 +3632,19 @@ async def process_fomo_radar_buys(
 
         now_mono = time.monotonic()
         mcap_val = float(best_pair.get("marketCap") or best_pair.get("fdv") or 0.0)
+        created_ms = best_pair.get("pairCreatedAt")
+        age_min: float | None = (
+            max(0.0, (time.time() * 1000.0 - float(created_ms)) / 60_000.0)
+            if created_ms
+            else None
+        )
+        is_mature = _is_mature_token(mcap_val, age_min)
+        early_lbl = _early_badge(mcap_val)
+
+        # Обновляем пик капы у уже трекаемых алертов (для честного расчёта отката Второй Волны)
+        tracked_rec = fomo_radar.tracked_alerts.get(t_key)
+        if tracked_rec is not None and mcap_val > float(tracked_rec.get("peak_mcap") or 0.0):
+            tracked_rec["peak_mcap"] = mcap_val
 
         # Ветка SHADOW SMART (проверенные алмазные кошельки вне базы FOMO, без микро-скальперов!)
         shadow_promoted_combo = False
@@ -3486,20 +3661,19 @@ async def process_fomo_radar_buys(
 
             sent_ms_sh = fomo_radar.alerted_milestones.setdefault(t_key, set())
             already_combo = any(m >= 2 for m in sent_ms_sh)
-            combo_cnt_sh = len(sh_buyers)
-            next_combo_ms = (
-                next((m for m in (10, 5, 2) if combo_cnt_sh >= m), None)
-                if (combo_cnt_sh >= 2 and mcap_val >= 15_000.0 and sum(sh_buyers.values()) >= 500.0)
-                else None
-            )
-            # Если Shadow-кошелёк довёл монету до нового COMBO (2/5/10) — шлём COMBO вместо соло-дубля!
-            if next_combo_ms is not None and next_combo_ms not in sent_ms_sh:
+            next_combo_ms = _combo_milestone_for(sh_buyers, mcap_val, age_min, sent_ms_sh)
+            # Если Shadow-кошелёк довёл монету до нового COMBO — шлём COMBO вместо соло-дубля!
+            if next_combo_ms is not None:
                 handle = sh_label
                 is_shadow = False
                 shadow_promoted_combo = True
             else:
-                # Соло SHADOW SMART: порог $200+ (как VIP), без дубля, если монета уже в COMBO
-                if buy_usd < 200.0 or liq_usd < 5000.0 or is_repeat or already_combo:
+                # Соло SHADOW SMART: $200+ (или $2,500+ для тяжёлых/старых), без дубля, если монета уже в COMBO
+                shadow_floor = 2500.0 if is_mature else 200.0
+                if buy_usd < shadow_floor or liq_usd < 5000.0 or is_repeat or already_combo or 1 in sent_ms_sh:
+                    await _maybe_send_second_wave_reply(
+                        client, cfg, fomo_radar, token_address, sym_raw, sh_label, buy_usd, mcap_val, liq_usd, age_min
+                    )
                     continue
                 shadow_meta = _ALPHA_HUNTER.lookup_shadow(w_addr) if _ALPHA_HUNTER else None
                 prev_wins = [f"${x.get('symbol')}" for x in ((shadow_meta or {}).get("wins") or [])[-4:] if x.get("symbol")]
@@ -3509,19 +3683,14 @@ async def process_fomo_radar_buys(
                 vol_h1 = (best_pair.get("volume") or {}).get("h1")
                 pc_m5 = (best_pair.get("priceChange") or {}).get("m5")
                 pc_h1 = (best_pair.get("priceChange") or {}).get("h1")
-                created_ms = best_pair.get("pairCreatedAt")
-                age_min: float | None = (
-                    max(0.0, (time.time() * 1000.0 - float(created_ms)) / 60_000.0)
-                    if created_ms
-                    else None
-                )
                 w_url = html.escape(explorer_address_url("elysium", w_addr), quote=True)
                 has_lp_risk = await check_elysium_v4_lp_trap(client, token_address)
                 links = extract_links({}, best_pair)
                 buys, sells, buys_pct = extract_buys_sells(best_pair, age_min)
                 existing_sec = str((fomo_radar.tracked_alerts.get(t_key) or {}).get("sec_text") or "")
+                early_sh_suffix = f"  <i>{early_lbl}</i>" if early_lbl else ""
                 s_head = [
-                    f"{_ui_emoji('vip')} <b>SHADOW SMART · ${symbol}</b>",
+                    f"{_ui_emoji('vip')} <b>SHADOW SMART · ${symbol}</b>{early_sh_suffix}",
                     f'{_ui_emoji("user")} <a href="{w_url}"><b>Shadow {html.escape(short_w)}</b></a> · <b>{format_usd(buy_usd)}</b> <i>(ранний в {html.escape(wins_str)})</i>',
                 ]
                 if has_lp_risk:
@@ -3669,27 +3838,31 @@ async def process_fomo_radar_buys(
             if 1 in sent_milestones or is_muted_solo:
                 continue
 
-        # Чистые пороги (отсекаем шум и не дублируем монету в FEED/VIP после выхода в COMBO!):
-        # - VIP SMART / Conviction (3x+ от чека): от $200
-        # - LIVE FEED (обычные FOMO-киты): от $1,000
-        # - FOMO COMBO (2 / 5 / 10 китов): MCap >= $15K и сумма >= $500
+        # Чистые пороги v10 (Weighted COMBO + Mature >= $300K / >24ч + Вторая Волна на откате -35%+):
         already_combo = any(m >= 2 for m in sent_milestones)
-        if combo_count == 1:
-            if is_muted_solo or 1 in sent_milestones or already_combo:
-                continue
-            solo_floor = 200.0 if (is_vip or is_conviction) else max(cfg.min_fomo_buy_usd, 1000.0)
+        combo_ms = _combo_milestone_for(buyers_map, mcap_val, age_min, sent_milestones)
+        if combo_ms is not None:
+            milestone = combo_ms
+            display_buy_usd = buy_usd
+        elif (not is_muted_solo) and (1 not in sent_milestones) and (not already_combo):
+            solo_floor = (
+                2500.0
+                if is_mature
+                else (200.0 if (is_vip or is_conviction) else max(cfg.min_fomo_buy_usd, 1000.0))
+            )
             effective_buy = cum_buy_usd
             if effective_buy < solo_floor:
+                await _maybe_send_second_wave_reply(
+                    client, cfg, fomo_radar, token_address, sym_raw, handle, buy_usd, mcap_val, liq_usd, age_min
+                )
                 continue
             milestone = 1
             display_buy_usd = effective_buy
         else:
-            if mcap_val < 15_000.0 or sum(buyers_map.values()) < 500.0:
-                continue
-            milestone = next((m for m in (10, 5, 2) if combo_count >= m), None)
-            if milestone is None or milestone in sent_milestones:
-                continue
-            display_buy_usd = buy_usd
+            await _maybe_send_second_wave_reply(
+                client, cfg, fomo_radar, token_address, sym_raw, handle, buy_usd, mcap_val, liq_usd, age_min
+            )
+            continue
 
         base = best_pair.get("baseToken") or {}
         symbol = html.escape(str(base.get("symbol") or "TOKEN"))
@@ -3697,12 +3870,6 @@ async def process_fomo_radar_buys(
         vol_h1 = (best_pair.get("volume") or {}).get("h1")
         pc_m5 = (best_pair.get("priceChange") or {}).get("m5")
         pc_h1 = (best_pair.get("priceChange") or {}).get("h1")
-        created_ms = best_pair.get("pairCreatedAt")
-        age_min = (
-            max(0.0, (time.time() * 1000.0 - float(created_ms)) / 60_000.0)
-            if created_ms
-            else None
-        )
 
         followers_n = int(trader.get("followers") or 0)
         pnl_30d = trader.get("pnl_30d") or trader.get("pnl_7d") or trader.get("pnl_all")
@@ -3713,11 +3880,11 @@ async def process_fomo_radar_buys(
         buys, sells, buys_pct = extract_buys_sells(best_pair, age_min)
         elapsed_s = (
             max(0.0, time.time() - float(fomo_radar.token_first_buy_ts.get(t_key) or time.time()))
-            if combo_count >= 2
+            if milestone >= 2
             else 9999.0
         )
         sig_tier, _ = compute_signal_score(
-            combo_count=combo_count,
+            combo_count=combo_count if milestone >= 2 else 1,
             elapsed_s=elapsed_s,
             is_vip=is_vip,
             is_conviction=is_conviction,
@@ -3729,7 +3896,8 @@ async def process_fomo_radar_buys(
             has_socials=bool(links),
         )
 
-        if combo_count >= 2:
+        early_sub = f" · {early_lbl}" if early_lbl else ""
+        if milestone >= 2:
             if elapsed_s < 60.0:
                 speed_lbl = "<1м"
             elif elapsed_s < 3600.0:
@@ -3737,14 +3905,20 @@ async def process_fomo_radar_buys(
             else:
                 speed_lbl = f"{elapsed_s / 3600.0:.1f}ч"
             combo_title = "FAST COMBO" if elapsed_s <= 300.0 else "COMBO"
-            header = f"{_ui_emoji('combo')} <b>{combo_title} · ${symbol}</b>  <i>{_ru_whales(combo_count)} · {speed_lbl}</i>"
+            header = f"{_ui_emoji('combo')} <b>{combo_title} · ${symbol}</b>  <i>{_ru_whales(combo_count)} · {speed_lbl}{early_sub}</i>"
             topic_slot = "combo"
         elif is_vip or is_conviction:
-            conv_hdr = f"  <i>Сайз ×{size_mult:.1f}</i>" if is_conviction else ""
-            header = f"{_ui_emoji('vip')} <b>VIP SMART · ${symbol}</b>{conv_hdr}"
+            vip_sub_parts: list[str] = []
+            if is_conviction:
+                vip_sub_parts.append(f"Сайз ×{size_mult:.1f}")
+            if early_lbl:
+                vip_sub_parts.append(early_lbl)
+            vip_sub = f"  <i>{' · '.join(vip_sub_parts)}</i>" if vip_sub_parts else ""
+            header = f"{_ui_emoji('vip')} <b>VIP SMART · ${symbol}</b>{vip_sub}"
             topic_slot = "vip"
         else:
-            header = f"{_ui_emoji('whale')} <b>SMART BUY · ${symbol}</b>"
+            early_hdr = f"  <i>{early_lbl}</i>" if early_lbl else ""
+            header = f"{_ui_emoji('whale')} <b>SMART BUY · ${symbol}</b>{early_hdr}"
             topic_slot = "feed"
 
         if handle.lower().startswith("shadow "):
@@ -3768,7 +3942,7 @@ async def process_fomo_radar_buys(
             header,
             f'{_ui_emoji("user")} <a href="{fomo_prof_url}">{actor_disp}</a>{vip_tag} · <b>{format_usd(display_buy_usd)}</b>{meta_suffix}',
         ]
-        if is_conviction and combo_count >= 2:
+        if is_conviction and milestone >= 2:
             head_prefix.append(
                 f"{_ui_emoji('combo')} <b>Сайз ×{size_mult:.1f}</b> <i>(обычно {format_usd(avg_buy_u)})</i>"
             )
@@ -4253,37 +4427,56 @@ async def process_fomo_radar_exits(
             logger.info("🚨 Громкий DEV DUMP: дев $%s слил %.1f%% ($%.0f, buf=%d)", sym_raw, pct_show, usd_show, len(buf))
             continue
 
-        # ── ВЕТКА 2: ВЫХОД КИТА (обычный тихий EXIT или громкий MASS EXIT при 2+ за 10м) ──
-        # Динамический порог: на крупных монетах от $5M не спамим мелкими продажами по $200–$500
+        # ── ВЕТКА 2: ВЫХОД КИТА (честный FULL EXIT / TP по balanceOf; <30% игнор, >=60% в MASS EXIT) ──
+        sold_pct_raw = ev.get("sold_pct")
+        has_bal = bool(ev.get("has_balance")) and (sold_pct_raw is not None)
+        sold_pct = float(sold_pct_raw) if has_bal else 100.0
+        rem_tokens = float(ev.get("rem_tokens") or 0.0)
+        rem_usd = rem_tokens * price_usd
+
+        # Мелкие подрезки (< 30% позиции) отсекаем полностью — не спамим и не считаем выходом!
+        if has_bal and sold_pct < 30.0:
+            continue
+
+        # Динамический USD-порог: на крупных монетах от $5M не спамим мелкими продажами по $200–$500
         min_exit_usd = 1500.0 if cur_mcap >= 5_000_000.0 else (500.0 if cur_mcap >= 1_000_000.0 else 150.0)
         if sell_usd < min_exit_usd:
             continue
 
+        is_full_exit = (not has_bal) or (sold_pct >= 80.0)
+        counts_as_exited = (not has_bal) or (sold_pct >= 60.0)
+
         if hasattr(fomo_radar, "commit_whale_exit"):
-            fomo_radar.commit_whale_exit(token_address, handle, sell_usd)
+            fomo_radar.commit_whale_exit(token_address, handle, sell_usd, count_as_exited=counts_as_exited)
         else:
             exited_set_fb = alert_meta.setdefault("exited_handles", set())
-            exited_set_fb.add(handle.lower())
+            if counts_as_exited:
+                exited_set_fb.add(handle.lower())
             exited_usd_fb = alert_meta.setdefault("exited_usd", {})
             exited_usd_fb[handle] = round(float(exited_usd_fb.get(handle) or 0.0) + sell_usd, 1)
 
         exited_set = alert_meta.setdefault("exited_handles", set())
-        exited_set.add(handle.lower())
+        if counts_as_exited:
+            exited_set.add(handle.lower())
         total_buyers = max(len(fomo_radar.token_buyers.get(token_address.lower(), {})), len(alert_meta.get("buyers_wallets", {})))
         exited_cnt = len(exited_set)
 
-        # Трекинг 10-минутного окна выходов для детекта MASS EXIT (без дубля сообщений!)
+        # Трекинг 10-минутного окна РЕАЛЬНЫХ выходов (>=60% позиции) для громкого MASS EXIT
         now_ts = time.time()
         recent_exits = [
             x for x in (alert_meta.get("exit_events_ts") or [])
             if isinstance(x, list) and len(x) >= 3 and (now_ts - float(x[0])) <= 600.0
         ]
-        recent_exits.append([now_ts, handle, round(sell_usd, 1)])
-        alert_meta["exit_events_ts"] = recent_exits[-20:]
-        recent_unique = {str(x[1]).lower() for x in recent_exits}
-        recent_sum_usd = sum(float(x[2]) for x in recent_exits)
-        last_mass_ts = float(alert_meta.get("mass_exit_alerted_at") or 0.0)
-        is_mass_exit = len(recent_unique) >= 2 and (now_ts - last_mass_ts) >= 300.0
+        is_mass_exit = False
+        recent_unique: set[str] = set()
+        recent_sum_usd = 0.0
+        if counts_as_exited:
+            recent_exits.append([now_ts, handle, round(sell_usd, 1)])
+            alert_meta["exit_events_ts"] = recent_exits[-20:]
+            recent_unique = {str(x[1]).lower() for x in recent_exits}
+            recent_sum_usd = sum(float(x[2]) for x in recent_exits)
+            last_mass_ts = float(alert_meta.get("mass_exit_alerted_at") or 0.0)
+            is_mass_exit = len(recent_unique) >= 2 and (now_ts - last_mass_ts) >= 300.0
 
         if handle.lower().startswith("shadow "):
             prof_url = explorer_address_url("elysium", str(ev.get("wallet") or ""))
@@ -4294,19 +4487,34 @@ async def process_fomo_radar_exits(
 
         if is_mass_exit:
             alert_meta["mass_exit_alerted_at"] = now_ts
+            pct_note = f" (-{sold_pct:.0f}%)" if (has_bal and sold_pct < 95.0) else ""
             text = (
                 f"{_ui_emoji('alert')} <b>MASS EXIT · ${sym}</b>  "
                 f"<code>{_ru_whales(len(recent_unique))} за 10м · -{format_usd(recent_sum_usd)}</code>\n"
                 f"<blockquote>"
-                f'<a href="{html.escape(prof_url, quote=True)}"><b>{actor_label}</b></a> <code>-{format_usd(sell_usd)}</code> · '
+                f'<a href="{html.escape(prof_url, quote=True)}"><b>{actor_label}</b></a> <code>-{format_usd(sell_usd)}{pct_note}</code> · '
                 f"<b>Вышли</b> <code>{exited_cnt}/{total_buyers}</code>\n"
                 f'<b>MC</b> <code>{format_usd(cur_mcap)}</code>{mult_str} · <a href="{tx_esc}">Tx</a>'
                 f"</blockquote>"
             )
             quiet_flag = False
-        else:
+        elif has_bal and not is_full_exit:
+            rem_part = f"<b>Ост.</b> <code>{format_usd(rem_usd)}</code> · " if rem_usd >= 10.0 else ""
             text = (
-                f"{_ui_emoji('alert')} <b>EXIT · ${sym}</b>  "
+                f"{_ui_emoji('alert')} <b>TP · ${sym}</b>  "
+                f'<a href="{html.escape(prof_url, quote=True)}"><b>{actor_label}</b></a> '
+                f"<code>-{sold_pct:.0f}% (-{format_usd(sell_usd)})</code>\n"
+                f"<blockquote>"
+                f"{rem_part}<b>MC</b> <code>{format_usd(cur_mcap)}</code>{mult_str} · "
+                f"<b>Вышли</b> <code>{exited_cnt}/{total_buyers}</code> · "
+                f'<a href="{tx_esc}">Tx</a>'
+                f"</blockquote>"
+            )
+            quiet_flag = True
+        else:
+            exit_title = "FULL EXIT" if has_bal else "EXIT"
+            text = (
+                f"{_ui_emoji('alert')} <b>{exit_title} · ${sym}</b>  "
                 f'<a href="{html.escape(prof_url, quote=True)}"><b>{actor_label}</b></a> '
                 f"<code>-{format_usd(sell_usd)}</code>\n"
                 f"<blockquote>"
@@ -4330,8 +4538,10 @@ async def process_fomo_radar_exits(
         fomo_radar.save_state()
         if is_mass_exit:
             logger.info("🚨 Громкий MASS EXIT: %d китов вышли из $%s за 10м (-$%.0f)", len(recent_unique), sym_raw, recent_sum_usd)
+        elif has_bal and not is_full_exit:
+            logger.info("💰 Тихий TP: @%s зафиксировал -%.0f%% $%s (-$%.0f, ост. $%.0f)", handle, sold_pct, sym_raw, sell_usd, rem_usd)
         else:
-            logger.info("🔔 Отправлен SMART EXIT алерт: @%s продал $%s на $%.0f", handle, sym_raw, sell_usd)
+            logger.info("🔔 Отправлен %s алерт: @%s продал $%s на $%.0f", "FULL EXIT" if has_bal else "EXIT", handle, sym_raw, sell_usd)
 
 
 async def process_fomo_radar_lp_removals(
@@ -4533,6 +4743,11 @@ async def process_fomo_radar_milestones(
             entry_mcap = float(rec.get("entry_mcap") or 0.0)
             if liq_usd < 3000.0 or cur_mcap <= 0 or entry_mcap <= 0:
                 continue
+
+            # Обновляем пик капы для точного детекта отката Второй Волны (-35%+ от пика)
+            if cur_mcap > float(rec.get("peak_mcap") or 0.0):
+                rec["peak_mcap"] = cur_mcap
+                state_dirty = True
 
             # 1. Тихое авто-обновление живой кнопки MC + <blockquote> через 5м / 15м / 60м после сигнала
             age_since_alert_min = (time.time() - float(rec.get("alerted_at_ts") or time.time())) / 60.0
@@ -5087,31 +5302,41 @@ async def handle_fomo_ws_event(
                 else None
             )
 
-            # Учитываем нового WS-кита в общем окне COMBO!
+            # Учитываем нового WS-кита в общем окне COMBO (Weighted + Mature v10)!
+            is_mature_ws = _is_mature_token(mcap_val, age_min)
+            early_ws = _early_badge(mcap_val)
+            early_ws_sub = f" · {early_ws}" if early_ws else ""
+
+            tracked_ws = fomo_radar.tracked_alerts.get(ca)
+            if tracked_ws is not None and mcap_val > float(tracked_ws.get("peak_mcap") or 0.0):
+                tracked_ws["peak_mcap"] = mcap_val
+
             buyers_map = fomo_radar.token_buyers.setdefault(ca, {})
             if not buyers_map or ca not in fomo_radar.token_first_buy_ts:
                 fomo_radar.token_first_buy_ts[ca] = time.time()
             buyers_map[handle] = buyers_map.get(handle, 0.0) + usd_val
             combo_count = len(buyers_map)
             sent_milestones = fomo_radar.alerted_milestones.setdefault(ca, set())
-            combo_ms = (
-                next((m for m in (10, 5, 2) if combo_count >= m), None)
-                if (combo_count >= 2 and mcap_val >= 15_000.0 and sum(buyers_map.values()) >= 500.0)
-                else None
-            )
-            promote_combo = bool(combo_ms is not None and combo_ms not in sent_milestones)
+            combo_ms = _combo_milestone_for(buyers_map, mcap_val, age_min, sent_milestones)
+            promote_combo = bool(combo_ms is not None)
+            ws_solo_floor = 2500.0 if is_mature_ws else 1000.0
 
-            # Анти-спам: если токен уже алертовался (tracked_alerts / solo milestone) или недавно получал WS-карточку,
-            # не плодим дубли FOMO WS в LIVE FEED (кита в token_buyers уже учли + тихо добираем его EVM-кошелёк).
+            # Анти-спам: если токен уже алертовался (tracked_alerts / solo milestone), не добрал порог для тяжёлых или 2ч кулдаун —
+            # не плодим дубли FOMO WS в LIVE FEED (кита в token_buyers учли + проверяем Вторую Волну + добираем EVM).
             if not promote_combo and (
-                ca in fomo_radar.tracked_alerts
+                usd_val < ws_solo_floor
+                or ca in fomo_radar.tracked_alerts
                 or 1 in sent_milestones
+                or any(m >= 2 for m in sent_milestones)
                 or not fomo_radar.can_alert_ws_buy(ca, 7200.0)
             ):
                 fomo_radar._recent_alerts[dedupe_key] = time.monotonic()
                 fomo_radar.mark_token_activity(ca, is_mature=(age_min is not None and age_min >= 2880.0))
                 if _TRADER_STATS is not None and mcap_val > 0:
                     _TRADER_STATS.record_entry("elysium", ca, sym_raw, handle, mcap_val, usd_val, entry_liq=liq_usd)
+                await _maybe_send_second_wave_reply(
+                    client, cfg, fomo_radar, ca, sym_raw, handle, usd_val, mcap_val, liq_usd, age_min
+                )
                 if _FOMO_DIR is not None and cfg.fomo_api_key:
                     _spawn_bg(
                         _FOMO_DIR.fetch_token_fomo_holders(
@@ -5119,7 +5344,7 @@ async def handle_fomo_ws_event(
                         )
                     )
                 logger.debug(
-                    "🔇 Пропуск дубля FOMO WS solo (@%s -> $%s, уже в трекинге или 2ч кулдаун)",
+                    "🔇 Пропуск дубля/порога FOMO WS solo (@%s -> $%s)",
                     handle,
                     sym_raw,
                 )
@@ -5153,7 +5378,7 @@ async def handle_fomo_ws_event(
                     speed_lbl = f"{elapsed_s / 3600.0:.1f}ч"
                 combo_title = "FAST COMBO" if elapsed_s <= 300.0 else "COMBO"
                 head_lines = [
-                    f"{_ui_emoji('combo')} <b>{combo_title} · ${symbol}</b>  <i>{_ru_whales(combo_count)} · {speed_lbl}</i>",
+                    f"{_ui_emoji('combo')} <b>{combo_title} · ${symbol}</b>  <i>{_ru_whales(combo_count)} · {speed_lbl}{early_ws_sub}</i>",
                     f'{_ui_emoji("user")} <a href="{prof_url}"><b>@{html.escape(handle)}</b></a> · <b>{format_usd(usd_val)}</b> <i>(FOMO WS)</i>',
                 ]
                 total_combo_u = sum(buyers_map.values())
@@ -5182,7 +5407,7 @@ async def handle_fomo_ws_event(
                 topic_slot = "combo"
             else:
                 head_lines = [
-                    f"{_ui_emoji('whale')} <b>SMART BUY · ${symbol}</b>  <i>FOMO WS</i>",
+                    f"{_ui_emoji('whale')} <b>SMART BUY · ${symbol}</b>  <i>FOMO WS{early_ws_sub}</i>",
                     f'{_ui_emoji("user")} <a href="{prof_url}"><b>@{html.escape(handle)}</b></a> · <b>{format_usd(usd_val)}</b> <i>(новый кит)</i>',
                 ]
                 topic_slot = "feed"
@@ -5359,47 +5584,32 @@ async def telegram_commands_loop(
     stop_event: asyncio.Event,
 ) -> None:
     """
-    Позволяет управлять ботом и проверять его работу удалённо с телефона прямо в Telegram:
-    /status, /digest, /top, /stats, /check, /bind, /setup_group, /setref, /setemoji, /dm, /addfomo, /fomo, /ai, /pause, /resume, /help
+    Полностью автономный цикл обработки интерактивных кнопок карточек (callback_query)
+    и пассивной проверки голого контракта 0x... в личке владельца.
+    Все slash-команды удалены; бот работает 100% автоматически.
     """
     offset = 0
     base_tg = f"https://api.telegram.org/bot{cfg.telegram_bot_token}"
 
-    # Регистрируем меню команд в Telegram, чтобы на телефоне была удобная кнопка «Меню»
-    await request_json_safe(
-        client,
-        "POST",
-        f"{base_tg}/setMyCommands",
-        json_body={
-            "commands": [
-                {"command": "status", "description": "Статус бота, группа, рефка и база FOMO"},
-                {"command": "digest", "description": "Собрать ежедневный дайджест итогов за 24ч"},
-                {"command": "top", "description": "Топ-10 FOMO-трейдеров по реальному винрейту"},
-                {"command": "stats", "description": "Статистика конкретного чела (/stats realred)"},
-                {"command": "check", "description": "Ончейн launch-check любого контракта (/check 0x...)"},
-                {"command": "setup_group", "description": "Подключить закрытую группу с 3 ветками (Topics)"},
-                {"command": "bind", "description": "Привязать ветку группы (/bind combo|vip|feed)"},
-                {"command": "setref", "description": "Задать реферальный код FOMO (/setref код)"},
-                {"command": "setemoji", "description": "Настроить премиум-эмодзи бота (/setemoji)"},
-                {"command": "dm", "description": "Дублировать алерты в личку (/dm on|off)"},
-                {"command": "addfomo", "description": "Добавить чела с FOMO (/addfomo realred)"},
-                {"command": "fomo", "description": "Радар FOMO-кошельков (/fomo on или /fomo off)"},
-                {"command": "chains", "description": "Текущие сети радара (/chains elysium)"},
-                {"command": "ai", "description": "Вкл/выкл AI-сводку (/ai on или /ai off)"},
-                {"command": "pause", "description": "Поставить сканирование на паузу"},
-                {"command": "resume", "description": "Возобновить сканирование"},
-                {"command": "help", "description": "Список всех команд управления"},
-            ]
-        },
-    )
-
-    public_group_cmds = {"/check", "/top", "/stats", "/help"}
+    # Очищаем меню slash-команд в Telegram во всех скоупах (никакого мусора в UI)
+    for scope_body in (
+        {},
+        {"scope": {"type": "all_private_chats"}},
+        {"scope": {"type": "all_group_chats"}},
+        {"scope": {"type": "all_chat_administrators"}},
+    ):
+        await request_json_safe(
+            client,
+            "POST",
+            f"{base_tg}/deleteMyCommands",
+            json_body=scope_body,
+        )
 
     while not stop_event.is_set():
         try:
             updates_batch: list[dict[str, Any]] = []
             if _CLOUD_BRIDGE is not None and _CLOUD_BRIDGE.is_enabled:
-                # Edge Webhook режим (Cloudflare Worker принимает обновления 24/7 без 409 Conflict с getUpdates!)
+                # Edge Webhook режим (Cloudflare Worker принимает нажатия кнопок 24/7 без 409 Conflict)
                 cmds = await _CLOUD_BRIDGE.poll_commands(client)
                 ack_ids: list[int] = []
                 for item in cmds:
@@ -5441,602 +5651,39 @@ async def telegram_commands_loop(
                 if upd.get("callback_query"):
                     _spawn_bg(handle_callback_query(client, cfg, upd["callback_query"]))
                     continue
+                # Пассивная проверка голого адреса 0x... в личке владельца (без slash-команд)
                 msg = upd.get("message") or {}
                 chat_id = str((msg.get("chat") or {}).get("id") or "")
                 from_user_id = str((msg.get("from") or {}).get("id") or "")
-                thread_id_raw = msg.get("message_thread_id")
-                thread_id = int(thread_id_raw) if thread_id_raw else None
                 text = str(msg.get("text") or "").strip()
-
-                is_owner = (from_user_id == cfg.telegram_chat_id) or (chat_id == cfg.telegram_chat_id)
-                is_private_group = bool(_GROUP_UI and _GROUP_UI.group_chat_id and chat_id == _GROUP_UI.group_chat_id)
-
-                # В личке владельца достаточно кинуть голый контракт 0x... без команды /check!
-                if not text.startswith("/"):
-                    if is_owner and chat_id == cfg.telegram_chat_id:
-                        ca_match = re.search(r"\b(0x[0-9a-fA-F]{40})\b", text)
-                        if ca_match:
-                            target_ca = ca_match.group(1)
-                            msg_id = int(msg.get("message_id") or 0) or None
-                            _spawn_bg(
-                                run_and_reply_launch_check(
-                                    client=client,
-                                    cfg=cfg,
-                                    chain_id="",
-                                    token_address=target_ca,
-                                    reply_to_message_id=msg_id,
-                                    chat_id=chat_id,
-                                    message_thread_id=thread_id,
-                                    manual=True,
-                                    deep=False,
-                                )
-                            )
+                if not text or text.startswith("/"):
                     continue
-
-                parts = text.split(maxsplit=1)
-                cmd = parts[0].split("@")[0].lower()
-                arg = parts[1].strip() if len(parts) > 1 else ""
-
-                # Владелец может вызывать любые команды (в личке или в группе).
-                # Участники закрытой группы могут вызывать только /check, /top, /stats, /help.
-                if not is_owner:
-                    if not (is_private_group and cmd in public_group_cmds):
-                        continue
-
-                if cmd in ("/start", "/status"):
-                    state_str = f"{_ui_emoji('mute')} НА ПАУЗЕ" if stats.paused else f"{_ui_emoji('ok')} РАБОТАЕТ 24/7"
-                    ai_str = (
-                        f"ВКЛ (<code>{html.escape(cfg.openai_model)}</code> → fallback <code>{html.escape(cfg.openai_fallback_model)}</code>)"
-                        if cfg.enable_ai_audit
-                        else "ВЫКЛ"
-                    )
-                    fomo_cnt = len(_FOMO_DIR.by_handle) if _FOMO_DIR else 0
-                    fomo_evm_cnt = len(_FOMO_DIR.by_evm) if _FOMO_DIR else 0
-                    fomo_state = f"ВКЛ {_ui_emoji('whale')}" if cfg.enable_fomo_radar else "ВЫКЛ"
-                    ws_state = "ВКЛ (0-кредит)" if cfg.fomo_api_key else "ВЫКЛ"
-                    shadow_cnt = len(_ALPHA_HUNTER.shadow_wallets) if _ALPHA_HUNTER else 0
-                    devs_cnt = len(_ALPHA_HUNTER.winner_devs) if _ALPHA_HUNTER else 0
-                    tracked_cnt = len(_FOMO_RADAR.tracked_alerts) if _FOMO_RADAR else 0
-                    auto_fh_used = int(_FOMO_RADAR.fomo_holders_auto_calls) if _FOMO_RADAR else 0
-                    grp_state = (
-                        f"ПОДКЛЮЧЕНА ({len(_GROUP_UI.topics)} ветки) | DM: {'ВКЛ' if _GROUP_UI.send_to_dm else 'ВЫКЛ'}"
-                        if (_GROUP_UI and _GROUP_UI.group_chat_id)
-                        else "не подключена (добавь бота в группу и напиши /setup_group)"
-                    )
-                    ref_state = f"<code>?r={html.escape(_GROUP_UI.fomo_ref)}</code>" if (_GROUP_UI and _GROUP_UI.fomo_ref) else "не задан (/setref)"
-                    emoji_cnt = len(_GROUP_UI.custom_emojis) if _GROUP_UI else 0
-                    live_floor = int(max(cfg.min_fomo_buy_usd, 500.0))
-                    reply = (
-                        f"{_ui_emoji('fomo')} <b>HEX // ORACLE:</b> {state_str}\n"
-                        f"{_ui_emoji('time')} <b>Аптайм:</b> {format_uptime(time.time() - stats.started_at)}\n"
-                        f"{_ui_emoji('net')} <b>Сеть:</b> <code>{', '.join(sorted(cfg.chains))}</code>\n"
-                        f"{_ui_emoji('gem')} <b>FOMO Радар:</b> {fomo_state} ({fomo_cnt} топов / {fomo_evm_cnt} EVM) · WS: {ws_state}\n"
-                        f"{_ui_emoji('vip')} <b>AlphaHunter:</b> Shadow <code>{shadow_cnt}</code> · Winner Devs <code>{devs_cnt}</code>\n"
-                        f"{_ui_emoji('shield')} <b>Группа:</b> {grp_state}\n"
-                        f"{_ui_emoji('link')} <b>Рефка:</b> {ref_state} | {_ui_emoji('star')} <b>Эмодзи:</b> {emoji_cnt}\n"
-                        f"{_ui_emoji('brain')} <b>AI-сводка:</b> {ai_str}\n"
-                        f"{_ui_emoji('news')} <b>Последняя модель:</b> <code>{html.escape(stats.last_model_used)}</code>\n\n"
-                        f"{_ui_emoji('check')} <b>Пороги потока (без потолка MCap):</b>\n"
-                        f"• LIVE FEED: от <code>${live_floor}</code> | VIP / Conviction: от <code>$200</code>\n"
-                        f"• COMBO: <code>2+</code> кита, сумма <code>≥$500</code>, MC <code>≥$15K</code>\n"
-                        f"• Shadow Smart: от <code>$400</code> | FOMO WS: от <code>$1K</code>\n"
-                        f"• Лимит FOMO holders (авто): <code>{auto_fh_used}/20</code> за сегодня\n\n"
-                        f"{_ui_emoji('money')} <b>Сессия:</b> циклов <code>{stats.cycles}</code> · "
-                        f"алертов <code>{stats.alerts_sent}</code> · на трекинге <code>{tracked_cnt}</code>"
-                    )
-                    await send_telegram_message(client, cfg, reply, chat_id=chat_id, message_thread_id=thread_id)
-
-                elif cmd == "/setup_group":
-                    if _GROUP_UI is None:
-                        await send_telegram_message(client, cfg, "⚠️ Модуль группы не инициализирован.", chat_id=chat_id, message_thread_id=thread_id)
-                    elif chat_id == cfg.telegram_chat_id:
-                        await send_telegram_message(
-                            client,
-                            cfg,
-                            "🔒 <b>Как подключить закрытую группу с ветками:</b>\n"
-                            "1. Создай новую <b>Приватную группу</b> в Telegram.\n"
-                            "2. В настройках группы включи <b>Темы (Topics)</b>.\n"
-                            "3. Добавь этого бота как <b>Администратора</b> (с правом <b>Управление темами</b>).\n"
-                            "4. Напиши прямо в той группе команду <code>/setup_group</code> — бот сам создаст 3 ветки и привяжет группу!",
-                            chat_id=chat_id,
-                        )
-                    else:
-                        ok_setup, res_text = await _GROUP_UI.setup_forum_topics(client, cfg.telegram_bot_token, chat_id)
-                        if ok_setup:
-                            await _GROUP_UI.sync_to_github(client)
-                        await send_telegram_message(client, cfg, res_text, chat_id=chat_id, message_thread_id=thread_id)
-
-                elif cmd == "/bind":
-                    if _GROUP_UI is None:
-                        continue
-                    slot = arg.strip().lower()
-                    valid_slots = ("combo", "vip", "feed")
-                    if chat_id == cfg.telegram_chat_id or slot not in valid_slots or not thread_id:
-                        await send_telegram_message(
-                            client,
-                            cfg,
-                            "🔗 Зайди внутрь нужной ветки твоей группы и напиши одну из команд:\n"
-                            "• <code>/bind combo</code> — привязать ветку для FOMO COMBO\n"
-                            "• <code>/bind vip</code> — привязать ветку для VIP SMART\n"
-                            "• <code>/bind feed</code> — привязать ветку для LIVE FEED",
-                            chat_id=chat_id,
-                            message_thread_id=thread_id,
-                        )
-                    else:
-                        _GROUP_UI.group_chat_id = chat_id
-                        _GROUP_UI.topics[slot] = thread_id
-                        _GROUP_UI.save()
-                        synced = await _GROUP_UI.sync_to_github(client)
-                        sync_note = " (сохранено в облако ☁️)" if synced else ""
-                        await send_telegram_message(
-                            client,
-                            cfg,
-                            f"{_ui_emoji('ok')} Ветка <b>{slot}</b> привязана (thread <code>{thread_id}</code>){sync_note}!",
-                            chat_id=chat_id,
-                            message_thread_id=thread_id,
-                        )
-
-                elif cmd == "/setref":
-                    if _GROUP_UI is None:
-                        continue
-                    if not arg:
-                        cur = f"<code>{html.escape(_GROUP_UI.fomo_ref)}</code>" if _GROUP_UI.fomo_ref else "не задан"
-                        await send_telegram_message(
-                            client,
-                            cfg,
-                            f"🔗 Текущий реф-код FOMO: {cur}\n"
-                            f"Задать: <code>/setref твой_код</code>\n"
-                            f"Убрать: <code>/setref off</code>",
-                            chat_id=chat_id,
-                            message_thread_id=thread_id,
-                        )
-                    elif arg.lower() in ("off", "none", "clear", "удалить"):
-                        _GROUP_UI.fomo_ref = ""
-                        _GROUP_UI.save()
-                        await _GROUP_UI.sync_to_github(client)
-                        await send_telegram_message(client, cfg, "✅ Реферальный код FOMO очищен.", chat_id=chat_id, message_thread_id=thread_id)
-                    else:
-                        clean_ref = arg.split("?r=")[-1].strip().split()[0]
-                        _GROUP_UI.fomo_ref = clean_ref
-                        _GROUP_UI.save()
-                        await _GROUP_UI.sync_to_github(client)
-                        await send_telegram_message(
-                            client,
-                            cfg,
-                            f"✅ Реф-код FOMO сохранён: <code>?r={html.escape(clean_ref)}</code>\n"
-                            f"Теперь все ссылки и кнопки FOMO в алертах ведут по твоей рефке!",
-                            chat_id=chat_id,
-                            message_thread_id=thread_id,
-                        )
-
-                elif cmd == "/dm":
-                    if _GROUP_UI is None:
-                        continue
-                    if arg.lower() in ("on", "1", "true", "вкл"):
-                        _GROUP_UI.send_to_dm = True
-                        _GROUP_UI.save()
-                        await _GROUP_UI.sync_to_github(client)
-                        await send_telegram_message(client, cfg, "✅ Дублирование алертов в твою личку <b>ВКЛЮЧЕНО</b>.", chat_id=chat_id, message_thread_id=thread_id)
-                    elif arg.lower() in ("off", "0", "false", "выкл"):
-                        if not _GROUP_UI.group_chat_id:
-                            await send_telegram_message(
-                                client,
-                                cfg,
-                                "⚠️ Сначала подключи закрытую группу через <code>/setup_group</code> или <code>/bind</code>, иначе алерты будет некуда слать.",
-                                chat_id=chat_id,
-                                message_thread_id=thread_id,
-                            )
-                        else:
-                            _GROUP_UI.send_to_dm = False
-                            _GROUP_UI.save()
-                            await _GROUP_UI.sync_to_github(client)
-                            await send_telegram_message(
-                                client,
-                                cfg,
-                                "✅ Дублирование в личку <b>ВЫКЛЮЧЕНО</b> — алерты идут только в ветки закрытой группы.",
-                                chat_id=chat_id,
-                                message_thread_id=thread_id,
-                            )
-                    else:
-                        st = "ВКЛЮЧЕНО" if _GROUP_UI.send_to_dm else "ВЫКЛЮЧЕНО"
-                        await send_telegram_message(
-                            client,
-                            cfg,
-                            f"📩 Дублирование алертов в личку: <b>{st}</b>\nПереключить: <code>/dm on</code> или <code>/dm off</code>",
-                            chat_id=chat_id,
-                            message_thread_id=thread_id,
-                        )
-
-                elif cmd == "/setemoji":
-                    if _GROUP_UI is None:
-                        continue
-                    if not arg:
-                        slot_lines = [
-                            "✨ <b>Кастомные премиум-эмодзи бота (Bot API 9.4+):</b>",
-                            "",
-                        ]
-                        for s_key in DEFAULT_EMOJI_FALLBACKS:
-                            slot_lines.append(f"• <code>{s_key}</code> → {_GROUP_UI.emoji(s_key)}")
-                        slot_lines.extend(
-                            [
-                                "",
-                                "<b>Как поставить свой премиум-эмодзи:</b>",
-                                "Отправь команду, название слота и сам премиум-эмодзи из твоего пака:",
-                                "<code>/setemoji combo</code> + <i>твой премиум-эмодзи</i>",
-                                "<code>/setemoji vip</code> + <i>твой премиум-эмодзи</i>",
-                                "",
-                                "Сбросить всё на стандартные: <code>/setemoji reset</code>",
-                            ]
-                        )
-                        await send_telegram_message(client, cfg, "\n".join(slot_lines), chat_id=chat_id, message_thread_id=thread_id)
-                    elif arg.lower() in ("reset", "clear", "сброс"):
-                        if hasattr(_GROUP_UI, "reset_custom_emojis"):
-                            _GROUP_UI.reset_custom_emojis()
-                        else:
-                            _GROUP_UI.custom_emojis = {}
-                            _GROUP_UI.save()
-                        await _GROUP_UI.sync_to_github(client)
-                        await send_telegram_message(client, cfg, "✅ Все премиум-эмодзи сброшены на стандартные.", chat_id=chat_id, message_thread_id=thread_id)
-                    else:
-                        slot = arg.split()[0].strip().lower()
-                        if slot not in DEFAULT_EMOJI_FALLBACKS:
-                            await send_telegram_message(
-                                client,
-                                cfg,
-                                f"⚠️ Неизвестный слот <code>{html.escape(slot)}</code>.\n"
-                                f"Доступные слоты: <code>{', '.join(DEFAULT_EMOJI_FALLBACKS.keys())}</code>",
-                                chat_id=chat_id,
-                                message_thread_id=thread_id,
-                            )
-                        else:
-                            extracted = _extract_custom_emoji(text, msg.get("entities") or [])
-                            if not extracted:
-                                await send_telegram_message(
-                                    client,
-                                    cfg,
-                                    f"⚠️ В сообщении не найден <b>Telegram Premium эмодзи</b>.\n"
-                                    f"Выбери именно кастомный/анимированный эмодзи из премиум-пака и отправь:\n"
-                                    f"<code>/setemoji {slot}</code> [премиум-эмодзи]",
-                                    chat_id=chat_id,
-                                    message_thread_id=thread_id,
-                                )
-                            else:
-                                cid, fb = extracted
-                                _GROUP_UI.set_custom_emoji(slot, cid, fb)
-                                await _GROUP_UI.sync_to_github(client)
-                                await send_telegram_message(
-                                    client,
-                                    cfg,
-                                    f"✅ Премиум-эмодзи для слота <code>{slot}</code> сохранён!\n"
-                                    f"Превью в боте: {_GROUP_UI.emoji(slot)} <b>Вот так будет выглядеть в алертах</b>",
-                                    chat_id=chat_id,
-                                    message_thread_id=thread_id,
-                                )
-
-                elif cmd == "/digest":
-                    if _TRADER_STATS is None:
-                        await send_telegram_message(client, cfg, "⚠️ Движок статистики не инициализирован.", chat_id=chat_id, message_thread_id=thread_id)
-                    else:
-                        await _TRADER_STATS.evaluate_active_trades(client, force=True)
-                        alerted_set = (
-                            {k for k, v in _FOMO_RADAR.alerted_milestones.items() if v}
-                            if _FOMO_RADAR is not None
-                            else None
-                        )
-                        digest_data = _TRADER_STATS.get_daily_digest_data(24.0, alerted_addrs=alerted_set)
-                        if arg.lower() in ("post", "group", "send"):
-                            sent = await post_and_pin_digest(client, cfg, digest_data)
-                            if sent:
-                                _TRADER_STATS.mark_digest_sent()
-                                await _TRADER_STATS.sync_to_github(client)
-                            else:
-                                await send_telegram_message(
-                                    client,
-                                    cfg,
-                                    "⚠️ Не удалось отправить дайджест в группу.",
-                                    chat_id=chat_id,
-                                    message_thread_id=thread_id,
-                                )
-                        else:
-                            date_str = datetime.now(timezone.utc).strftime("%d.%m.%Y")
-                            snap = dict(digest_data)
-                            snap["date_str"] = date_str
-                            png_b: bytes | None = None
-                            try:
-                                png_b = render_digest_card_png(
-                                    date_str=date_str,
-                                    digest=snap,
-                                    fomo_flow_24h=float(snap.get("fomo_flow_24h") or 0.0),
-                                    active_whales_24h=int(snap.get("active_whales_24h") or 0),
-                                    shadow_count=len(_ALPHA_HUNTER.shadow_wallets) if _ALPHA_HUNTER else 0,
-                                    devs_count=len(_ALPHA_HUNTER.winner_devs) if _ALPHA_HUNTER else 0,
-                                )
-                            except Exception as exc:
-                                logger.warning("Ошибка рендера PNG в /digest: %s", exc)
-                            cap = format_digest_tab_caption("coins", snap, _ALPHA_HUNTER)
-                            mk = build_digest_keyboard("coins")
-                            mid: int | None = None
-                            used_ph = False
-                            if png_b:
-                                mid = await send_telegram_photo(
-                                    client,
-                                    cfg,
-                                    png_b,
-                                    cap,
-                                    reply_markup=mk,
-                                    chat_id=chat_id,
-                                    message_thread_id=thread_id,
-                                )
-                                used_ph = bool(mid)
-                            if not mid:
-                                mid = await send_telegram_message(
-                                    client, cfg, cap, reply_markup=mk, chat_id=chat_id, message_thread_id=thread_id
-                                )
-                            if mid:
-                                _cache_alert_html(chat_id, mid, cap, mk, is_photo=used_ph, rendered_text=cap)
-                                if _FOMO_RADAR is not None and hasattr(_FOMO_RADAR, "set_digest_snapshot"):
-                                    # Сохраняем снимок только для превью-сообщения, не затирая утренний закреп!
-                                    prev_last = dict(_FOMO_RADAR.last_digest_snapshot) if _FOMO_RADAR.last_digest_snapshot else {}
-                                    _FOMO_RADAR.set_digest_snapshot(mid, snap)
-                                    if prev_last:
-                                        _FOMO_RADAR.last_digest_snapshot = prev_last
-                                        _FOMO_RADAR.save_state()
-
-                elif cmd == "/top":
-                    if _TRADER_STATS is None:
-                        await send_telegram_message(client, cfg, "⚠️ Движок статистики не инициализирован.", chat_id=chat_id, message_thread_id=thread_id)
-                    else:
-                        top_snipers, auto_muted = _TRADER_STATS.get_leaderboard(min_calls=5)
-                        out_lines = [
-                            f"{_ui_emoji('vip')} <b>Топ FOMO-трейдеров по реальному винрейту (2x+):</b>",
-                            f"<i>В базе: {len(_TRADER_STATS.traders)} трейдеров | На 6ч-трекинге сейчас: {len(_TRADER_STATS.active_trades)} монет</i>",
-                            "",
-                        ]
-                        if top_snipers:
-                            for i, t in enumerate(top_snipers, 1):
-                                vip_m = f" {_ui_emoji('star')}" if t["wr2"] >= 0.30 else ""
-                                out_lines.append(
-                                    f'{i}. <a href="{html.escape(_fomo_profile_url(t["handle"]), quote=True)}"><b>@{html.escape(t["handle"])}</b></a>{vip_m} — '
-                                    f'<b>WR {t["wr2"]*100:.0f}%</b> ({t["w2"]}/{t["n"]}) • 3x: {t["w3"]} • avg {t["avg_mult"]:.1f}x • чек {format_usd(t["avg_usd"])}'
-                                )
-                        else:
-                            out_lines.append("<i>Пока недостаточно закрытых сделок (нужно ≥5 на трейдера).</i>")
-                        if auto_muted:
-                            out_lines.extend(["", f"{_ui_emoji('mute')} <b>Авто-мут (много шума / низкий WR):</b>"])
-                            for t in auto_muted:
-                                out_lines.append(
-                                    f'• @{html.escape(t["handle"])} — WR {t["wr2"]*100:.0f}% ({t["w2"]}/{t["n"]}) • чек {format_usd(t["avg_usd"])}'
-                                )
-                        await send_telegram_message(client, cfg, "\n".join(out_lines), chat_id=chat_id, message_thread_id=thread_id)
-
-                elif cmd == "/stats":
-                    if not arg or _TRADER_STATS is None:
-                        await send_telegram_message(
-                            client,
-                            cfg,
-                            "📊 Укажи ник трейдера: <code>/stats realred</code>",
-                            chat_id=chat_id,
-                            message_thread_id=thread_id,
-                        )
-                    else:
-                        rec = _TRADER_STATS.get_stats(arg)
-                        if not rec:
-                            await send_telegram_message(
-                                client,
-                                cfg,
-                                f"По трейдеру <code>@{html.escape(arg.lstrip('@'))}</code> пока нет завершённых сделок в статистике.",
-                                chat_id=chat_id,
-                                message_thread_id=thread_id,
-                            )
-                        else:
-                            n = int(rec.get("total_calls") or 0)
-                            w2 = int(rec.get("wins_2x") or 0)
-                            w3 = int(rec.get("wins_3x") or 0)
-                            rugs = int(rec.get("rugs") or 0)
-                            wr2_pct = (w2 / n * 100.0) if n > 0 else 0.0
-                            wr3_pct = (w3 / n * 100.0) if n > 0 else 0.0
-                            avg_m = float(rec.get("sum_peak_mult") or 0.0) / n if n > 0 else 0.0
-                            avg_u = float(rec.get("sum_buy_usd") or 0.0) / n if n > 0 else 0.0
-                            tier = _TRADER_STATS.get_tier(rec["handle"], VIP_FOMO_TRADERS, MUTED_SOLO_TRADERS)
-                            manual_muted = bool(_GROUP_UI and _GROUP_UI.is_trader_muted(rec["handle"]))
-                            if manual_muted:
-                                tier_label = f"{_ui_emoji('mute')} РУЧНОЙ МУТ (только КОМБО)"
-                            else:
-                                tier_label = {
-                                    "vip": f"{_ui_emoji('vip')} VIP SMART MONEY",
-                                    "muted": f"{_ui_emoji('mute')} АВТО-МУТ (только КОМБО)",
-                                    "normal": f"{_ui_emoji('whale')} ОБЫЧНЫЙ",
-                                }.get(tier, tier)
-                            await send_telegram_message(
-                                client,
-                                cfg,
-                                f'{_ui_emoji("news")} <b>Статистика <a href="{html.escape(_fomo_profile_url(rec["handle"]), quote=True)}">@{html.escape(rec["handle"])}</a></b>\n'
-                                f"• Статус в боте: <b>{tier_label}</b>\n"
-                                f"• Сделок учтено: <b>{n}</b>\n"
-                                f"• Винрейт 2x+: <b>{wr2_pct:.0f}%</b> ({w2}/{n})\n"
-                                f"• Дали 3x+: <b>{w3}</b> ({wr3_pct:.0f}%)\n"
-                                f"• Средний пик: <b>{avg_m:.1f}x</b> | Средний чек: <b>{format_usd(avg_u)}</b>\n"
-                                f"• Рагов (Liq &lt;$1.5K / -65%): <b>{rugs}</b>",
-                                chat_id=chat_id,
-                                message_thread_id=thread_id,
-                            )
-
-                elif cmd == "/addfomo":
-                    if not arg or _FOMO_DIR is None:
-                        await send_telegram_message(
-                            client,
-                            cfg,
-                            "🟣 Кинь ник или ссылку на профиль FOMO:\n"
-                            "<code>/addfomo realred</code>\n"
-                            "или\n"
-                            "<code>/addfomo https://fomo.family/profile/wrld_sol</code>",
-                            chat_id=chat_id,
-                            message_thread_id=thread_id,
-                        )
-                    else:
+                if from_user_id == cfg.telegram_chat_id and chat_id == cfg.telegram_chat_id:
+                    ca_match = re.search(r"\b(0x[0-9a-fA-F]{40})\b", text)
+                    if ca_match:
+                        target_ca = ca_match.group(1)
                         msg_id = int(msg.get("message_id") or 0) or None
-                        await send_telegram_message(
-                            client,
-                            cfg,
-                            f"🔍 Ищу кошельки FOMO для <code>{html.escape(arg)}</code>...",
-                            chat_id=chat_id,
-                            reply_to_message_id=msg_id,
-                            message_thread_id=thread_id,
-                        )
-                        _, res_text = await _FOMO_DIR.resolve_and_add_handle(
-                            client, arg, cfg.fomo_api_key, radar=_FOMO_RADAR
-                        )
-                        await send_telegram_message(
-                            client,
-                            cfg,
-                            res_text,
-                            chat_id=chat_id,
-                            reply_to_message_id=msg_id,
-                            message_thread_id=thread_id,
-                        )
-
-                elif cmd == "/fomo":
-                    if arg.lower() in ("on", "1", "true", "вкл"):
-                        cfg.enable_fomo_radar = True
-                        await send_telegram_message(client, cfg, "🐋 Живой FOMO-радар покупок <b>ВКЛЮЧЁН</b>.", chat_id=chat_id, message_thread_id=thread_id)
-                    elif arg.lower() in ("off", "0", "false", "выкл"):
-                        cfg.enable_fomo_radar = False
-                        await send_telegram_message(client, cfg, "⏸ Живой FOMO-радар покупок <b>ВЫКЛЮЧЕН</b> (подсветка в /check остаётся).", chat_id=chat_id, message_thread_id=thread_id)
-                    else:
-                        fomo_cnt = len(_FOMO_DIR.by_handle) if _FOMO_DIR else 0
-                        st = "ВКЛЮЧЁН 🟢" if cfg.enable_fomo_radar else "ВЫКЛЮЧЕН ⏸"
-                        await send_telegram_message(
-                            client,
-                            cfg,
-                            f"🟣 <b>FOMO Smart-Money Радар:</b> {st}\n"
-                            f"• Под прицелом: <b>{fomo_cnt}</b> топ-трейдеров (вкл. @wrld_sol, @realred, @unipcs)\n"
-                            f"• Добавить нового: <code>/addfomo ник_или_ссылка</code>\n"
-                            f"• Переключить: <code>/fomo on</code> или <code>/fomo off</code>",
-                            chat_id=chat_id,
-                            message_thread_id=thread_id,
-                        )
-
-                elif cmd == "/check":
-                    if not arg:
-                        await send_telegram_message(
-                            client,
-                            cfg,
-                            f"{_ui_emoji('check')} Кинь контракт токена (в личке можно даже без /check):\n"
-                            "<code>/check 0x0b2b4f680f75a9893a0b0796fe43073b5a1ea377</code>\n"
-                            "или глубокий скан старта:\n"
-                            "<code>/check 0x... deep</code>",
-                            chat_id=chat_id,
-                            message_thread_id=thread_id,
-                        )
-                    else:
-                        cparts = arg.split()
-                        target_ca = cparts[0].strip()
-                        rest = [x.strip().lower() for x in cparts[1:]]
-                        is_deep = "deep" in rest
-                        chain_candidates = [x for x in rest if x != "deep"]
-                        target_chain = chain_candidates[0] if chain_candidates else ""
-                        if not target_chain and not target_ca.startswith("0x"):
-                            target_chain = "solana"
-                        msg_id = int(msg.get("message_id") or 0) or None
-                        wait_hint = "глубокий скан (~30–90с)" if is_deep else "~4 сек"
-                        await send_telegram_message(
-                            client,
-                            cfg,
-                            f"{_ui_emoji('time')} Проверяю <code>{html.escape(target_ca)}</code> ({wait_hint})...",
-                            chat_id=chat_id,
-                            reply_to_message_id=msg_id,
-                            message_thread_id=thread_id,
-                        )
+                        thread_id_raw = msg.get("message_thread_id")
+                        thread_id = int(thread_id_raw) if thread_id_raw else None
                         _spawn_bg(
                             run_and_reply_launch_check(
                                 client=client,
                                 cfg=cfg,
-                                chain_id=target_chain,
+                                chain_id="",
                                 token_address=target_ca,
                                 reply_to_message_id=msg_id,
                                 chat_id=chat_id,
                                 message_thread_id=thread_id,
                                 manual=True,
-                                deep=is_deep,
+                                deep=False,
                             )
                         )
-
-                elif cmd == "/chains":
-                    if arg:
-                        new_chains = {c.strip().lower() for c in arg.replace(" ", ",").split(",") if c.strip()}
-                        if new_chains:
-                            cfg.chains = new_chains
-                            await send_telegram_message(
-                                client,
-                                cfg,
-                                f"✅ Активные сети обновлены: <code>{', '.join(sorted(cfg.chains))}</code>",
-                                chat_id=chat_id,
-                                message_thread_id=thread_id,
-                            )
-                    else:
-                        await send_telegram_message(
-                            client,
-                            cfg,
-                            f"🌐 Сейчас отслеживается: <code>{', '.join(sorted(cfg.chains))}</code>\n"
-                            f"Переключить: <code>/chains elysium</code>",
-                            chat_id=chat_id,
-                            message_thread_id=thread_id,
-                        )
-
-                elif cmd == "/ai":
-                    if arg.lower() in ("on", "1", "true", "вкл"):
-                        cfg.enable_ai_audit = True
-                        await send_telegram_message(client, cfg, "🤖 AI-аудит <b>ВКЛЮЧЁН</b>.", chat_id=chat_id, message_thread_id=thread_id)
-                    elif arg.lower() in ("off", "0", "false", "выкл"):
-                        cfg.enable_ai_audit = False
-                        await send_telegram_message(client, cfg, "🤖 AI-аудит <b>ВЫКЛЮЧЕН</b>.", chat_id=chat_id, message_thread_id=thread_id)
-                    else:
-                        cfg.enable_ai_audit = not cfg.enable_ai_audit
-                        st = "ВКЛЮЧЁН" if cfg.enable_ai_audit else "ВЫКЛЮЧЕН"
-                        await send_telegram_message(client, cfg, f"🤖 AI-аудит переключён: <b>{st}</b>.", chat_id=chat_id, message_thread_id=thread_id)
-
-                elif cmd == "/pause":
-                    stats.paused = True
-                    await send_telegram_message(client, cfg, "⏸ Сканирование поставлено на паузу. Для запуска жми /resume", chat_id=chat_id, message_thread_id=thread_id)
-
-                elif cmd == "/resume":
-                    stats.paused = False
-                    await send_telegram_message(client, cfg, "▶️ Сканирование снова активно!", chat_id=chat_id, message_thread_id=thread_id)
-
-                elif cmd == "/help":
-                    if is_owner:
-                        help_text = (
-                            "📱 <b>Управление HEX // ORACLE (Админ):</b>\n\n"
-                            "/status — статус радара, WS, AlphaHunter и квот\n"
-                            "/digest [post] — превью или публикация PNG-дайджеста за 24ч\n"
-                            "/top — топ-10 FOMO-трейдеров по реальному винрейту\n"
-                            "/stats &lt;ник&gt; — подробная статистика трейдера\n"
-                            "/check &lt;CA&gt; [deep] — ончейн-снимок + FOMO-холдеры\n"
-                            "/setup_group — подключить закрытую группу с 3 ветками (Topics)\n"
-                            "/bind combo|vip|feed — привязать существующую ветку группы\n"
-                            "/setref &lt;код&gt; — привязать свою рефку FOMO ко всем ссылкам\n"
-                            "/setemoji — настроить кастомные премиум-эмодзи бота\n"
-                            "/dm on|off — дублировать алерты в личку или слать только в группу\n"
-                            "/addfomo &lt;ник/URL&gt; — добавить трейдера с FOMO под прицел\n"
-                            "/fomo on|off — вкл/выкл живой FOMO-радар\n"
-                            "/ai — переключить AI-сводку\n"
-                            "/pause / /resume — пауза / запуск"
-                        )
-                    else:
-                        help_text = (
-                            "🕵️‍♂️ <b>Доступные команды в группе:</b>\n\n"
-                            "/check &lt;CA&gt; — пробить любой токен через ончейн <b>launch-check</b>\n"
-                            "/top — топ-10 FOMO-трейдеров по реальному винрейту (2x+)\n"
-                            "/stats &lt;ник&gt; — статистика конкретного FOMO-трейдера"
-                        )
-                    await send_telegram_message(client, cfg, help_text, chat_id=chat_id, message_thread_id=thread_id)
 
         except asyncio.CancelledError:
             break
         except Exception as exc:
-            logger.debug("Ошибка в цикле Telegram getUpdates: %s", _redact_secrets(exc))
+            logger.debug("Ошибка в цикле Telegram updates: %s", _redact_secrets(exc))
             await asyncio.sleep(5.0)
-
 
 async def start_health_server(port: int, stats: BotRuntimeStats) -> asyncio.AbstractServer | None:
     """Лёгкий встроенный HTTP health-check сервер для бесплатных облаков (Koyeb / Render + UptimeRobot)."""

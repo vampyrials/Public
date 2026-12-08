@@ -73,8 +73,14 @@ PEAK_MIN_LIQ_USD = 2000.0             # Минимум ликвидности д
 AUTO_VIP_MIN_CALLS = 8
 AUTO_VIP_MIN_WR2 = 0.30
 AUTO_VIP_MAX_RUG_RATE = 0.25
-AUTO_MUTE_MIN_CALLS = 12
-AUTO_MUTE_MAX_WR2 = 0.18
+AUTO_VIP_FAST_MIN_CALLS = 5
+AUTO_VIP_FAST_MIN_WR2 = 0.40
+AUTO_VIP_FAST_MAX_RUG_RATE = 0.20
+AUTO_VIP_MULT_MIN_CALLS = 6
+AUTO_VIP_MULT_MIN_AVG = 2.8
+AUTO_MUTE_ZERO_WINS_CALLS = 7
+AUTO_MUTE_MIN_CALLS = 10
+AUTO_MUTE_MAX_WR2 = 0.15
 
 
 def _safe_positive_float(val: Any) -> float:
@@ -588,20 +594,28 @@ class TraderStatsEngine:
 
     def get_tier(self, handle: str, static_vips: set[str], static_muted: set[str]) -> str:
         """
-        Динамически определяет тир трейдера:
-        - 'vip': WR 2x+ >= 30% и доля рагов <= 25% при >= 8 сделках (или в базовом VIP-списке без провала)
-        - 'muted': WR 2x+ <= 18% при >= 12 сделках (или в базовом mute-списке без высокого WR)
-        - 'normal': обычный топ из базы
+        Динамически определяет статус трейдера:
+        - 'vip': WR 2x+ >= 30% (8+ сделок, раги <= 25%), ИЛИ ранний снайпер WR >= 40% (5+ сделок, раги <= 20%),
+                 ИЛИ высокий средний пик avg >= 2.8x (6+ сделок, 0 рагов);
+        - 'muted': 0 побед 2x+ на 7+ сделках ИЛИ WR 2x+ <= 15% на 10+ сделках (exit-liquidity авто-мут);
+        - 'normal': обычный кит из базы.
         """
         h = handle.strip().lower().lstrip("@")
         rec = self.traders.get(h)
         if rec and int(rec.get("total_calls", 0)) >= 5:
             n = int(rec["total_calls"])
-            wr2 = int(rec.get("wins_2x", 0)) / n
-            rug_rate = int(rec.get("rugs", 0)) / n
+            w2 = int(rec.get("wins_2x", 0))
+            rugs = int(rec.get("rugs", 0))
+            wr2 = w2 / n
+            rug_rate = rugs / n
+            avg_mult = float(rec.get("sum_peak_mult") or 0.0) / n
             if n >= AUTO_VIP_MIN_CALLS and wr2 >= AUTO_VIP_MIN_WR2 and rug_rate <= AUTO_VIP_MAX_RUG_RATE:
                 return "vip"
-            if n >= AUTO_MUTE_MIN_CALLS and wr2 <= AUTO_MUTE_MAX_WR2:
+            if n >= AUTO_VIP_FAST_MIN_CALLS and wr2 >= AUTO_VIP_FAST_MIN_WR2 and rug_rate <= AUTO_VIP_FAST_MAX_RUG_RATE:
+                return "vip"
+            if n >= AUTO_VIP_MULT_MIN_CALLS and avg_mult >= AUTO_VIP_MULT_MIN_AVG and rugs == 0:
+                return "vip"
+            if (n >= AUTO_MUTE_ZERO_WINS_CALLS and w2 == 0) or (n >= AUTO_MUTE_MIN_CALLS and wr2 <= AUTO_MUTE_MAX_WR2):
                 return "muted"
             if h in static_vips and n < 10 and wr2 >= 0.25 and rug_rate <= AUTO_VIP_MAX_RUG_RATE:
                 return "vip"
@@ -661,9 +675,14 @@ class TraderStatsEngine:
             )
         top_snipers = sorted(eligible, key=lambda x: (x["wr2"], x["wr3"], x["n"]), reverse=True)[:10]
         auto_muted = sorted(
-            [x for x in eligible if x["n"] >= AUTO_MUTE_MIN_CALLS and x["wr2"] <= AUTO_MUTE_MAX_WR2],
+            [
+                x
+                for x in eligible
+                if (x["n"] >= AUTO_MUTE_ZERO_WINS_CALLS and x["w2"] == 0)
+                or (x["n"] >= AUTO_MUTE_MIN_CALLS and x["wr2"] <= AUTO_MUTE_MAX_WR2)
+            ],
             key=lambda x: (x["wr2"], -x["n"]),
-        )[:5]
+        )[:8]
         return top_snipers, auto_muted
 
     def should_send_daily_digest(self, target_utc_hour: int = 6) -> bool:

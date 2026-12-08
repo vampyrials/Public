@@ -2,7 +2,7 @@
  * HEX // ORACLE Edge — Cloudflare Worker + D1
  * Невидимый 24/7 ускоритель Telegram-кнопок + облачная БД D1:
  * 1) Instant Telegram Edge Webhook (/telegram/webhook): <150ms вкладки (Холдеры/Поток/Обзор),
- *    живой MC (ref:), мут токена/кита (mute:/mt:), вкладки дайджеста (dig:), /ping и очередь команд для Python.
+ *    живой MC (ref:), мут токена/кита (mute:/mt:), вкладки дайджеста (dig:) и очередь обновлений для Python.
  * 2) Cloud SQL State & Sync API (/api/sync, /api/state, /api/commands, /api/commands/ack).
  */
 
@@ -351,21 +351,12 @@ async function handleTelegramWebhook(request, env, ctx) {
     const msg = update.message;
     const chatId = String(msg.chat?.id || "");
     const fromId = String(msg.from?.id || "");
-    if ((chatId !== ownerId && chatId !== groupId) || fromId !== ownerId) return jsonResp({ ok: true });
+    // Все slash-команды удалены: в личке владельца пропускаем только голый адрес 0x... для авто-чека
+    if (chatId !== ownerId || fromId !== ownerId) return jsonResp({ ok: true });
     const txt = String(msg.text || "").trim();
-    if (txt === "/ping" || txt.startsWith("/ping@")) {
-      const hb = await getKvJson(env, "bot_heartbeat", {});
-      const ageS = hb?.ts ? Math.max(0, Math.floor(Date.now() / 1000) - Number(hb.ts)) : null;
-      const statusTxt = ageS === null ? "⚠️ Воркер ещё не отчитался" : ageS <= 90 ? `🟢 Онлайн (${ageS}с · блок ${hb.last_block || "?"})` : `🟡 Пересменка (${Math.floor(ageS / 60)}м назад)`;
-      await tgCall(env, "sendMessage", {
-        chat_id: chatId,
-        message_thread_id: msg.message_thread_id,
-        parse_mode: "HTML",
-        text: `⚡ <b>HEX // ORACLE Edge</b>\n<blockquote><b>Cloudflare D1</b> <code>OK</code>\n<b>Worker</b> ${statusTxt}</blockquote>`,
-      });
-      return jsonResp({ ok: true });
+    if (txt && !txt.startsWith("/") && /\b0x[0-9a-fA-F]{40}\b/.test(txt)) {
+      await enqueueCommand(env, "message", update);
     }
-    if (txt) await enqueueCommand(env, "message", update);
     return jsonResp({ ok: true });
   }
   return jsonResp({ ok: true });
