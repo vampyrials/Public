@@ -6,13 +6,12 @@
  * 2) Cloud SQL State & Sync API (/api/sync, /api/state, /api/commands, /api/commands/ack).
  */
 
-const BTN_ICON_REFRESH = "5258420634785947640";
-const BTN_ICON_CHART = "5258391025281408576";
-const BTN_ICON_HOLDERS = "5258513401784573443";
-const BTN_ICON_FLOW = "5258152182150077732";
-const BTN_ICON_BACK = "5258236805890710909";
-const BTN_ICON_MUTE = "5258267368877989660";
-const BTN_ICON_CROSS = "5258226313285607065";
+const BTN_ICON_REFRESH = "5845943483382110702";
+const BTN_ICON_CHART = "5994378914636500516";
+const BTN_ICON_HOLDERS = "5942877472163892475";
+const BTN_ICON_BACK = "5875082500023258804";
+const BTN_ICON_MUTE = "5890838600433536921";
+const BTN_ICON_CROSS = "5778527486270770928";
 
 async function timingSafeEqualStr(a, b) {
   if (typeof a !== "string" || typeof b !== "string" || !a || !b) return false;
@@ -96,8 +95,7 @@ function patchActionRow(markup, ca, { newMcBtn = null, tab = null } = {}) {
       const isTabBtn = cb === `hld:${caLow}` || cb === `flw:${caLow}` || (cb === `ref:${caLow}` && copy.text === "Обзор");
       if (isTabBtn && tab) {
         if (tab === "overview") return { text: "Холдеры", callback_data: `hld:${caLow}`, icon_custom_emoji_id: BTN_ICON_HOLDERS };
-        if (tab === "holders") return { text: "Поток", callback_data: `flw:${caLow}`, icon_custom_emoji_id: BTN_ICON_FLOW };
-        if (tab === "flow") return { text: "Обзор", callback_data: `ref:${caLow}`, icon_custom_emoji_id: BTN_ICON_BACK };
+        return { text: "Обзор", callback_data: `ref:${caLow}`, icon_custom_emoji_id: BTN_ICON_BACK };
       } else if (newMcBtn && cb === `ref:${caLow}` && copy.text !== "Обзор") {
         return { ...newMcBtn };
       }
@@ -245,20 +243,24 @@ async function handleTelegramWebhook(request, env, ctx) {
       return jsonResp({ ok: true });
     }
 
-    // 3. Digest Tabs: dig:<coins|traders|alpha>
+    // 3. Digest Tabs: dig:<coins|traders>
     if (data.startsWith("dig:")) {
       const tab = data.slice(4).trim();
+      if (tab !== "coins" && tab !== "traders") {
+        await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: "Вкладка удалена" });
+        return jsonResp({ ok: true });
+      }
       const digestState = await getKvJson(env, "digest_latest", null);
       const tabHtml = digestState?.tabs?.[tab];
       if (tabHtml && msgId) {
-        const specs = [["coins", "Монеты", BTN_ICON_CHART], ["traders", "Трейдеры", BTN_ICON_HOLDERS], ["alpha", "Shadow", BTN_ICON_FLOW]];
+        const specs = [["coins", "Монеты", BTN_ICON_CHART], ["traders", "Трейдеры", BTN_ICON_HOLDERS]];
         const kb = { inline_keyboard: [specs.map(([k, lbl, ico]) => { const b = { text: lbl, callback_data: `dig:${k}`, icon_custom_emoji_id: ico }; if (k === tab) b.style = "primary"; return b; })] };
         const method = isPhoto ? "editMessageCaption" : "editMessageText";
         const body = isPhoto
           ? { chat_id: chatId, message_id: msgId, caption: tabHtml, parse_mode: "HTML", reply_markup: kb }
           : { chat_id: chatId, message_id: msgId, text: tabHtml, parse_mode: "HTML", disable_web_page_preview: true, reply_markup: kb };
         await tgCall(env, method, body);
-        await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: `Вкладка: ${tab}` });
+        await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: tab === "coins" ? "Монеты 24ч" : "Топ трейдеров" });
         return jsonResp({ ok: true });
       }
       await enqueueCommand(env, "callback_query", update);
@@ -266,33 +268,36 @@ async function handleTelegramWebhook(request, env, ctx) {
       return jsonResp({ ok: true });
     }
 
-    // 4. Instant Card Tabs: hld:<ca> / flw:<ca>
-    if (data.startsWith("hld:") || data.startsWith("flw:")) {
-      const isHld = data.startsWith("hld:");
+    // 4. Legacy flw: -> graceful toast; Instant Card Tab hld:<ca> -> Холдеры ↔ Обзор
+    if (data.startsWith("flw:")) {
+      await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: "Вкладка «Поток» убрана — смотри Обзор / Холдеры" });
+      return jsonResp({ ok: true });
+    }
+    if (data.startsWith("hld:")) {
       const ca = data.slice(4).trim().toLowerCase();
       const [card, snap] = await Promise.all([
         env.DB.prepare("SELECT * FROM alert_cards WHERE card_key = ?").bind(cardKey).first(),
         env.DB.prepare("SELECT * FROM token_snapshots WHERE ca = ?").bind(ca).first(),
       ]);
-      const targetBq = isHld ? snap?.holders_html : snap?.flow_html;
+      const targetBq = snap?.holders_html;
       if (card?.overview_html && targetBq && msgId) {
         const updatedHtml = replaceMainBlockquote(card.overview_html, targetBq);
         const curMk = msg.reply_markup || (card.markup_json ? JSON.parse(card.markup_json) : null);
-        const newMk = patchActionRow(curMk, ca, { tab: isHld ? "holders" : "flow" }) || curMk;
+        const newMk = patchActionRow(curMk, ca, { tab: "holders" }) || curMk;
         const method = isPhoto ? "editMessageCaption" : "editMessageText";
         const body = isPhoto
           ? { chat_id: chatId, message_id: msgId, caption: updatedHtml, parse_mode: "HTML", reply_markup: newMk }
           : { chat_id: chatId, message_id: msgId, text: updatedHtml, parse_mode: "HTML", disable_web_page_preview: true, reply_markup: newMk };
         await tgCall(env, method, body);
         ctx.waitUntil(
-          env.DB.prepare("UPDATE alert_cards SET active_tab = ?, markup_json = ?, updated_at = ? WHERE card_key = ?")
-            .bind(isHld ? "holders" : "flow", JSON.stringify(newMk), nowSec, cardKey).run()
+          env.DB.prepare("UPDATE alert_cards SET active_tab = 'holders', markup_json = ?, updated_at = ? WHERE card_key = ?")
+            .bind(JSON.stringify(newMk), nowSec, cardKey).run()
         );
-        await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: isHld ? "Холдеры · Сапплай ⚡" : "Поток китов ⚡" });
+        await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: "Холдеры ⚡" });
         return jsonResp({ ok: true });
       }
       await enqueueCommand(env, "callback_query", update);
-      await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: isHld ? "⏳ Сканирую холдеров…" : "⏳ Загружаю поток…" });
+      await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: "⏳ Сканирую холдеров…" });
       return jsonResp({ ok: true });
     }
 

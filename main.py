@@ -78,14 +78,13 @@ _TRADER_STATS: TraderStatsEngine | None = None
 _GROUP_UI: GroupUIConfig | None = None
 _CLOUD_BRIDGE: CloudBridge | None = None
 
-# Адаптивные tgmacicons IDs для нативных кнопок Telegram Bot API 9.4
-BTN_ICON_REFRESH = "5258420634785947640"
-BTN_ICON_CHART = "5258391025281408576"
-BTN_ICON_HOLDERS = "5258513401784573443"
-BTN_ICON_FLOW = "5258152182150077732"
-BTN_ICON_BACK = "5258236805890710909"
-BTN_ICON_MUTE = "5258267368877989660"
-BTN_ICON_CROSS = "5258226313285607065"
+# Адаптивные Telegram Android Icons (t.me/addemoji/TgAndroidIcons) для кнопок Telegram Bot API 9.4
+BTN_ICON_REFRESH = "5845943483382110702"
+BTN_ICON_CHART = "5994378914636500516"
+BTN_ICON_HOLDERS = "5942877472163892475"
+BTN_ICON_BACK = "5875082500023258804"
+BTN_ICON_MUTE = "5890838600433536921"
+BTN_ICON_CROSS = "5778527486270770928"
 
 # Фирменный премиум-пак HEX // 00 (hex00_ui_by_testingtest_3212bot): полоска Buy/Sell и бейджи [S]/[A]/[B]
 BAR_G_L = "5239977946432710901"
@@ -233,27 +232,23 @@ def _get_active_tab(
     markup: dict[str, Any] | None = None,
     html_text: str | None = None,
 ) -> str:
-    """Определяет текущую открытую вкладку карточки: 'overview' | 'holders' | 'flow'."""
+    """Определяет текущую открытую вкладку карточки: 'overview' | 'holders'."""
     key = (str(chat_id), int(message_id))
     cached_tab = _ALERT_TAB_CACHE.get(key)
-    if cached_tab in ("overview", "holders", "flow"):
+    if cached_tab in ("overview", "holders"):
         return cached_tab
     mk = markup if isinstance(markup, dict) else _get_cached_alert_markup(chat_id, message_id)
     if isinstance(mk, dict):
         kb = mk.get("inline_keyboard") or []
         if len(kb) >= 2 and len(kb[1]) >= 2:
             cb1 = str((kb[1][1] or {}).get("callback_data") or "")
-            if cb1.startswith("flw:"):
+            if cb1.startswith("ref:") or cb1.startswith("flw:"):
                 return "holders"
-            if cb1.startswith("ref:"):
-                return "flow"
             if cb1.startswith("hld:"):
                 return "overview"
     h = html_text if html_text is not None else (_get_cached_alert_html(chat_id, message_id) or "")
-    if "ХОЛДЕРЫ ·" in h:
+    if "<b>ХОЛДЕРЫ" in h:
         return "holders"
-    if "ПОТОК FOMO" in h:
-        return "flow"
     return "overview"
 
 
@@ -1583,20 +1578,7 @@ def build_pro_keyboard(
     row2: list[dict[str, Any]] = [
         build_live_mc_button(ca, cur_mcap, entry_mcap),
         {"text": "Холдеры", "callback_data": f"hld:{ca}", "icon_custom_emoji_id": BTN_ICON_HOLDERS},
-        {
-            "text": "В муте" if token_muted else "Мут",
-            "callback_data": f"mute:{ca}",
-            "icon_custom_emoji_id": BTN_ICON_CROSS if token_muted else BTN_ICON_MUTE,
-        },
     ]
-    if topic_slot == "feed" and handle:
-        row2.append(
-            {
-                "text": "В муте" if trader_muted else "Кит",
-                "callback_data": f"mt:{handle.lower()[:40]}",
-                "icon_custom_emoji_id": BTN_ICON_CROSS if trader_muted else BTN_ICON_MUTE,
-            }
-        )
     return {"inline_keyboard": [row1, row2]}
 
 
@@ -1761,78 +1743,16 @@ def _pack_lines_38(items: list[str]) -> list[str]:
     return out
 
 
-def build_flow_blockquote(ca: str, rec: dict[str, Any] | None) -> str:
-    """Третья вкладка [Поток]: живой баланс входов/выходов FOMO+Shadow и чистый приток в $ (<= 38 симв./строку)."""
-    ca_l = ca.lower()
-    buyers_map = (_FOMO_RADAR.token_buyers.get(ca_l) or {}) if _FOMO_RADAR is not None else {}
-    exited_set = (rec or {}).get("exited_handles") or set()
-    exited_usd_map = (rec or {}).get("exited_usd") or {}
-
-    inflow = sum(float(v) for v in buyers_map.values())
-    outflow = sum(float(v) for v in exited_usd_map.values())
-    net_flow = inflow - outflow
-    total_whales = max(len(buyers_map), len((rec or {}).get("buyers_wallets") or {}))
-    exited_cnt = len(exited_set)
-    holding_cnt = max(0, total_whales - exited_cnt)
-
-    net_sign = "+" if net_flow >= 0 else "-"
-    lines = [
-        "<b>ПОТОК FOMO · БАЛАНС</b>",
-        f"<b>Приток</b> <code>+{format_usd(inflow)}</code> · <b>Выход</b> <code>-{format_usd(outflow)}</code>",
-        f"<b>Чистый</b> <code>{net_sign}{format_usd(abs(net_flow))}</code> · <b>Внутри</b> <code>{holding_cnt}/{total_whales}</code>",
-    ]
-
-    holding_list = [
-        (h, u) for h, u in buyers_map.items() if h.lower() not in exited_set
-    ]
-    if holding_list:
-        h_items = [
-            (
-                f"<b>{html.escape(h)}</b> <code>{format_usd(u)}</code>"
-                if h.lower().startswith("shadow ")
-                else f'<a href="{html.escape(_fomo_profile_url(h), quote=True)}">@{html.escape(h)}</a> <code>{format_usd(u)}</code>'
-            )
-            for h, u in sorted(holding_list, key=lambda x: x[1], reverse=True)[:4]
-        ]
-        lines.append("<b>Держат:</b>")
-        lines.extend(_pack_lines_38(h_items))
-
-    if exited_usd_map:
-        e_items = [
-            (
-                f"{html.escape('Shadow ' + h[7:] if h.lower().startswith('shadow ') else h)} <code>-{format_usd(u)}</code>"
-                if h.lower().startswith("shadow ")
-                else f"@{html.escape(h)} <code>-{format_usd(u)}</code>"
-            )
-            for h, u in list(exited_usd_map.items())[:4]
-        ]
-        lines.append("<b>Вышли:</b>")
-        lines.extend(_pack_lines_38(e_items))
-    elif exited_set:
-        e_items = [
-            html.escape("Shadow " + h[7:]) if h.lower().startswith("shadow ") else f"@{html.escape(h)}"
-            for h in list(exited_set)[:4]
-        ]
-        lines.append("<b>Вышли:</b>")
-        lines.extend(_pack_lines_38(e_items))
-
-    return "<blockquote>" + "\n".join(lines) + "</blockquote>"
-
-
 def build_holders_blockquote(
     snap: dict[str, Any],
     token_address: str,
     fomo_holders_data: dict[str, Any] | None = None,
 ) -> str:
-    """Вкладка [Холдеры · Сапплай] внутри <blockquote>: единая шкала circ supply, статус дева, риски, бандл и FOMO сумки."""
-    if snap.get("is_launchpad"):
-        hdr_tag = " <i>· Лаунчпад</i>"
-    elif snap.get("is_custom_contract"):
-        hdr_tag = " <i>· Кастом</i>"
-    else:
-        hdr_tag = ""
-    lines = [f"<b>ХОЛДЕРЫ · САППЛАЙ</b>{hdr_tag}"]
+    """Компактная вкладка [Холдеры] (3–4 строки чистого сигнала: риски, Дев + Топ-1/Топ-10, инсайдеры, Топ-3 FOMO)."""
+    hdr_tag = " <i>· Кастом</i>" if snap.get("is_custom_contract") else ""
+    lines = [f"<b>ХОЛДЕРЫ</b>{hdr_tag}"]
 
+    pool_p = float(snap.get("pool_pct") or 0.0)
     risk_flags: list[str] = []
     if snap.get("has_v4_lp_trap"):
         risk_flags.append("⚠️ <b>РИСК LP</b>")
@@ -1843,75 +1763,37 @@ def build_holders_blockquote(
         risk_flags.append("⚠️ <b>Owner</b>")
     if snap.get("has_upgradable_proxy"):
         risk_flags.append("⚠️ <b>Proxy</b>")
+    if 0.0 < pool_p < 3.0:
+        risk_flags.append(f"⚠️ <b>Сухой LP</b> <code>{pool_p:.1f}%</code>")
+    elif pool_p >= 90.0:
+        risk_flags.append(f"⚠️ <b>Пул</b> <code>{pool_p:.0f}%</code>")
     if risk_flags:
         lines.append(" · ".join(risk_flags))
 
+    # Дев + концентрация Топ-1 / Топ-10 (без воды «Лаунчпад», «2 деплоя», «Пул», «Топ-5»)
     creator = str(snap.get("creator") or "")
     if creator:
         short_dev = f"{creator[:6]}..{creator[-4:]}"
         dev_url = html.escape(explorer_address_url("elysium", creator), quote=True)
         dev_pct = float(snap.get("creator_pct") or 0.0)
         dev_st = str(snap.get("dev_status") or "")
-        deploys = int(snap.get("creator_deploys") or 0)
-        txs = int(snap.get("creator_txs") or 0)
         st_part = f" <i>({html.escape(dev_st)})</i>" if (dev_st and dev_st != "держит") else ""
-        if deploys >= 2:
-            extra_lbl = _ru_plural(deploys, "деплой", "деплоя", "деплоев")
-            extra_inline = f" <i>· {extra_lbl}</i>"
-            extra_next = f"<i>{extra_lbl}</i>"
-        elif not st_part and txs > 0:
-            tx_lbl = f"{txs}+ tx" if txs >= 50 else f"{txs} tx"
-            extra_inline = f" <i>({tx_lbl})</i>"
-            extra_next = f"<i>({tx_lbl})</i>"
-        else:
-            extra_inline = ""
-            extra_next = ""
-        dev_line = f'<b>Дев</b> <a href="{dev_url}">{short_dev}</a> · <code>{dev_pct:.1f}%</code>{st_part}'
-        if extra_inline:
-            plain_len = len(html.unescape(re.sub(r"<[^>]+>", "", dev_line + extra_inline)))
-            if plain_len <= 38:
-                dev_line += extra_inline
-            else:
-                lines.append(dev_line)
-                lines.append(extra_next)
-                dev_line = ""
-        if dev_line:
-            lines.append(dev_line)
+        lines.append(f'<b>Дев</b> <a href="{dev_url}">{short_dev}</a> <code>{dev_pct:.1f}%</code>{st_part}')
 
-    pool_p = float(snap.get("pool_pct") or 0.0)
     top1_p = float(snap.get("top1_pct") or 0.0)
     top10_p = float(snap.get("people_top10_pct") or 0.0)
     burn_p = float(snap.get("burn_pct") or 0.0)
-    c_tot = float(snap.get("contracts_total_pct") or 0.0)
-
-    row_a: list[str] = []
-    if pool_p >= 0.05:
-        p_w = "⚠️ " if (pool_p < 3.0 or pool_p >= 90.0) else ""
-        row_a.append(f"{p_w}<b>Пул</b> <code>{pool_p:.1f}%</code>")
+    stat_parts: list[str] = []
     if top1_p >= 0.05:
         t1_w = "⚠️ " if top1_p >= 6.0 else ""
-        row_a.append(f"{t1_w}<b>Топ-1</b> <code>{top1_p:.1f}%</code>")
+        stat_parts.append(f"{t1_w}<b>Топ-1</b> <code>{top1_p:.1f}%</code>")
     if top10_p >= 0.05:
-        row_a.append(f"<b>Топ-10</b> <code>{top10_p:.1f}%</code>")
-    if row_a:
-        joined_a = " · ".join(row_a)
-        if len(html.unescape(re.sub(r"<[^>]+>", "", joined_a))) <= 38:
-            lines.append(joined_a)
-        else:
-            lines.extend(_pack_lines_38(row_a))
-
-    row_b: list[str] = []
-    if burn_p >= 1.0:
-        row_b.append(f"<b>Burn</b> <code>{burn_p:.1f}%</code>")
-    if c_tot >= 3.0:
-        row_b.append(f"<b>Контр.</b> <code>{c_tot:.1f}%</code>")
-    if row_b:
-        lines.append(" · ".join(row_b))
-
-    p_top = [(a, p) for a, p in (snap.get("people_top") or [])[:5] if p >= 0.05]
-    if p_top:
-        top_str = " · ".join(f"{p:.1f}" for _, p in p_top) + "%"
-        lines.append(f"<b>Топ-5</b> <code>{top_str}</code>")
+        t10_w = "⚠️ " if top10_p >= 50.0 else ""
+        stat_parts.append(f"{t10_w}<b>Топ-10</b> <code>{top10_p:.1f}%</code>")
+    if burn_p >= 20.0:
+        stat_parts.append(f"<b>Burn</b> <code>{burn_p:.0f}%</code>")
+    if stat_parts:
+        lines.append(" · ".join(stat_parts))
 
     bundle = snap.get("bundle") if isinstance(snap.get("bundle"), dict) else None
     b_pct = float((bundle or {}).get("pct") or 0.0)
@@ -1930,31 +1812,31 @@ def build_holders_blockquote(
 
     fresh_pct = float((bundle or {}).get("fresh_pct") or 0.0)
     fresh_cnt = int((bundle or {}).get("fresh_wallets") or 0)
-    if fresh_cnt >= 2 and fresh_pct >= 6.0:
-        f_ico = "⚠️ " if fresh_pct >= 15.0 else ""
-        lines.append(f"{f_ico}<b>Свежие</b> <code>{fresh_pct:.0f}% · {fresh_cnt} кош.</code>")
+    if fresh_cnt >= 2 and fresh_pct >= 10.0:
+        lines.append(f"⚠️ <b>Свежие</b> <code>{fresh_pct:.0f}% · {fresh_cnt} кош.</code>")
 
     early_pct = float((bundle or {}).get("early_insiders_pct") or 0.0)
     early_cnt = int((bundle or {}).get("early_insiders_cnt") or 0)
-    if early_cnt >= 2 and early_pct >= 8.0:
-        e_ico = "⚠️ " if early_pct >= 20.0 else ""
-        lines.append(f"{e_ico}<b>Старт (2м)</b> <code>{early_pct:.0f}% · {early_cnt} кош.</code>")
+    if early_cnt >= 3 and early_pct >= 15.0:
+        lines.append(f"⚠️ <b>Старт (2м)</b> <code>{early_pct:.0f}% · {early_cnt} кош.</code>")
 
-    big_c = [(a, p) for a, p in (snap.get("contracts_top") or []) if p >= 3.0][:2]
+    big_c = [(a, p) for a, p in (snap.get("contracts_top") or []) if p >= 5.0][:2]
     if len(big_c) == 1:
         a0, p0 = big_c[0]
         c_u = html.escape(explorer_address_url("elysium", a0), quote=True)
         lines.append(f'<b>Контракт</b> <a href="{c_u}">{a0[:6]}..{a0[-4:]}</a> <code>{p0:.1f}%</code>')
     elif len(big_c) > 1:
-        lines.append("<b>Контракты:</b>")
-        for a_c, p_c in big_c:
-            c_u = html.escape(explorer_address_url("elysium", a_c), quote=True)
-            lines.append(f'• <a href="{c_u}">{a_c[:6]}..{a_c[-4:]}</a> <code>{p_c:.1f}%</code>')
+        c_items = [
+            f'<a href="{html.escape(explorer_address_url("elysium", a_c), quote=True)}">{a_c[:6]}..{a_c[-4:]}</a> <code>{p_c:.1f}%</code>'
+            for a_c, p_c in big_c
+        ]
+        lines.append("<b>Контракты:</b> " + " · ".join(c_items))
 
+    # Коротко Топ-3 FOMO-холдера (из API в $ + PnL, либо с блокчейна в %)
     fh_rows = (fomo_holders_data or {}).get("holders") or []
     if fh_rows:
         tot_fh = int((fomo_holders_data or {}).get("total_holders") or len(fh_rows))
-        lines.append(f"<b>FOMO сумки</b> <code>{tot_fh} чел.</code>")
+        lines.append(f"<b>FOMO</b> <code>{tot_fh} чел.</code>")
         thesis_note = ""
         for h_row in fh_rows[:3]:
             h_name = str(h_row.get("handle") or "")
@@ -1974,7 +1856,7 @@ def build_holders_blockquote(
         if thesis_note:
             lines.append(f"💬 <i>«{html.escape(thesis_note)}»</i>")
     else:
-        fomo_h = (snap.get("fomo_holders") or [])[:6]
+        fomo_h = (snap.get("fomo_holders") or [])[:3]
         if fomo_h:
             f_items = [
                 f'<a href="{html.escape(_fomo_profile_url(h), quote=True)}">@{html.escape(h)}</a> <code>{p:.1f}%</code>'
@@ -2046,7 +1928,7 @@ def _patch_overview_html_with_enrichment(
 
     if sec_compact:
         cur_bq = _extract_metrics_blockquote(out)
-        if cur_bq and "ХОЛДЕРЫ ·" not in cur_bq and "ПОТОК FOMO" not in cur_bq:
+        if cur_bq and "<b>ХОЛДЕРЫ" not in cur_bq and "ХОЛДЕРЫ ·" not in cur_bq and "ПОТОК FOMO" not in cur_bq:
             inner = cur_bq[len("<blockquote>") : -len("</blockquote>")]
             bq_lines = inner.splitlines()
             new_bq_lines: list[str] = []
@@ -2092,9 +1974,9 @@ def _patch_keyboard_action_row(
     markup: dict[str, Any] | None,
     ca: str,
     new_mc_btn: dict[str, Any] | None = None,
-    tab: str | None = None,  # "overview" | "holders" | "flow"
+    tab: str | None = None,  # "overview" | "holders"
 ) -> dict[str, Any] | None:
-    """Обновляет кнопку MC и/или циклический переключатель Обзор → Холдеры → Поток → Обзор."""
+    """Обновляет кнопку MC и/или прямой переключатель Обзор ↔ Холдеры."""
     if not isinstance(markup, dict):
         return markup
     kb = markup.get("inline_keyboard") or []
@@ -2109,9 +1991,7 @@ def _patch_keyboard_action_row(
             elif tab is not None and idx == 1 and cb in (f"hld:{ca}", f"flw:{ca}", f"ref:{ca}"):
                 if tab == "overview":
                     b_copy = {"text": "Холдеры", "callback_data": f"hld:{ca}", "icon_custom_emoji_id": BTN_ICON_HOLDERS}
-                elif tab == "holders":
-                    b_copy = {"text": "Поток", "callback_data": f"flw:{ca}", "icon_custom_emoji_id": BTN_ICON_FLOW}
-                elif tab == "flow":
+                else:
                     b_copy = {"text": "Обзор", "callback_data": f"ref:{ca}", "icon_custom_emoji_id": BTN_ICON_BACK}
             new_row.append(b_copy)
         new_kb.append(new_row)
@@ -2606,13 +2486,12 @@ async def handle_callback_query(
     async with lock:
         if data.startswith("dig:"):
             tab = data[4:].strip().lower()
-            if tab not in ("coins", "traders", "alpha"):
-                await answer_callback_query(client, cfg, cb_id)
+            if tab not in ("coins", "traders"):
+                await answer_callback_query(client, cfg, cb_id, "Вкладка удалена")
                 return
             tab_toast = {
                 "coins": "Монеты дня (пик от сигнала)",
                 "traders": "Топ трейдеров по винрейту",
-                "alpha": "Shadow Smart & Winner Devs",
             }.get(tab, "Дайджест обновлён")
             # Проверяем, не нажата ли уже активная вкладка (убирает лишние 400 message is not modified)
             cur_mk = msg.get("reply_markup") if isinstance(msg.get("reply_markup"), dict) else None
@@ -2824,46 +2703,7 @@ async def handle_callback_query(
             return
 
         if data.startswith("flw:"):
-            ca = data[4:].strip().lower()
-            if not ca or not msg_id:
-                await answer_callback_query(client, cfg, cb_id)
-                return
-            cached_html = _get_cached_alert_html(chat_id, msg_id)
-            if not cached_html or "<blockquote>" not in cached_html:
-                await answer_callback_query(client, cfg, cb_id, "Карточка устарела (>60 алертов)")
-                return
-            rec = _FOMO_RADAR.tracked_alerts.get(ca) if _FOMO_RADAR is not None else None
-            buyers_map = (_FOMO_RADAR.token_buyers.get(ca) or {}) if _FOMO_RADAR is not None else {}
-            exited_set = (rec or {}).get("exited_handles") or set()
-            exited_usd_map = (rec or {}).get("exited_usd") or {}
-            inflow = sum(float(v) for v in buyers_map.values())
-            outflow = sum(float(v) for v in exited_usd_map.values())
-            total_w = max(len(buyers_map), len((rec or {}).get("buyers_wallets") or {}))
-            holding_w = max(0, total_w - len(exited_set))
-            await answer_callback_query(
-                client,
-                cfg,
-                cb_id,
-                f"Приток +{format_usd(inflow)} · Выход -{format_usd(outflow)} · Внутри {holding_w}/{total_w}",
-            )
-
-            flw_bq = build_flow_blockquote(ca, rec)
-            if _CLOUD_BRIDGE is not None and _CLOUD_BRIDGE.is_enabled:
-                _spawn_bg(_CLOUD_BRIDGE.push_sync(client, snapshots=[{"ca": ca, "flow_html": flw_bq}]))
-            updated_html = _replace_metrics_blockquote(cached_html, flw_bq)
-            cur_mk = msg.get("reply_markup") or _get_cached_alert_markup(chat_id, msg_id)
-            new_mk = _patch_keyboard_action_row(cur_mk, ca, tab="flow")
-            await edit_alert_smart(
-                client,
-                cfg,
-                chat_id,
-                msg_id,
-                updated_html,
-                reply_markup=new_mk,
-                force_is_photo=msg_is_photo,
-                update_canonical=False,
-                active_tab="flow",
-            )
+            await answer_callback_query(client, cfg, cb_id, "Вкладка «Поток» убрана — смотри Обзор / Холдеры")
             return
 
         if data.startswith("ref:"):
@@ -3083,11 +2923,10 @@ async def broadcast_alert(
 
 
 def build_digest_keyboard(active_tab: str = "coins") -> dict[str, Any]:
-    """Интерактивные вкладки под закреплённым утренним дайджестом (Bot API 9.4 primary-подсветка)."""
+    """Чистые 2 вкладки утреннего дайджеста: Монеты и Трейдеры (без воды Shadow & Devs)."""
     specs = [
         ("coins", "Монеты", BTN_ICON_CHART),
         ("traders", "Трейдеры", BTN_ICON_HOLDERS),
-        ("alpha", "Shadow", BTN_ICON_FLOW),
     ]
     row: list[dict[str, Any]] = []
     for key, label, icon_id in specs:
@@ -3107,14 +2946,12 @@ def format_digest_tab_caption(
     digest: dict[str, Any],
     alpha_hunter: AlphaHunter | None = None,
 ) -> str:
-    """Компактная HTML-подпись под инфографикой дайджеста (строго <= 1000 UTF-16 и <= 38 симв./строку в <blockquote>)."""
+    """Компактная HTML-подпись под инфографикой дайджеста (только Монеты и Трейдеры, без Приток FOMO и Shadow)."""
     date_str = str(digest.get("date_str") or datetime.now(timezone.utc).strftime("%d.%m.%Y"))
     total = int(digest.get("total_tokens") or 0)
     green = int(digest.get("green_count") or 0)
     rugs = int(digest.get("rugs") or 0)
     avg_peak = float(digest.get("avg_peak_mult") or 0.0)
-    flow_24h = float(digest.get("fomo_flow_24h") or 0.0)
-    whales_24h = int(digest.get("active_whales_24h") or 0)
 
     if tab == "traders":
         lines = [
@@ -3145,57 +2982,10 @@ def format_digest_tab_caption(
             lines.append(f"{_ui_emoji('mute')} <b>Авто-мут:</b> {m_str}")
         return _trim_caption_html("\n".join(lines), limit=1000)
 
-    if tab == "alpha":
-        s_map = (alpha_hunter.shadow_wallets if alpha_hunter else {}) or {}
-        d_map = (alpha_hunter.winner_devs if alpha_hunter else {}) or {}
-        fomo_cnt = len(_FOMO_DIR.by_handle) if _FOMO_DIR else 0
-        lines = [
-            f"{_ui_emoji('gem')} <b>DAILY REPORT · SHADOW &amp; DEVS ({date_str})</b>",
-            "",
-            "<blockquote>"
-            f"<b>Shadow</b> <code>{len(s_map)}</code> · <b>Devs</b> <code>{len(d_map)}</code> · "
-            f"<b>FOMO</b> <code>{fomo_cnt}</code>"
-            "</blockquote>",
-        ]
-        if s_map:
-            lines.append("<b>Топ Shadow-кошельков:</b>")
-            ranked_s = sorted(
-                s_map.items(),
-                key=lambda kv: len((kv[1] or {}).get("wins") or []),
-                reverse=True,
-            )[:5]
-            for addr, meta in ranked_s:
-                wins = (meta or {}).get("wins") or []
-                syms = ", ".join(f"${html.escape(str(w.get('symbol') or ''))}" for w in wins[-3:] if w.get("symbol"))
-                w_url = html.escape(explorer_address_url("elysium", addr), quote=True)
-                hits_lbl = _ru_plural(len(wins), "хит", "хита", "хитов")
-                lines.append(
-                    f'• <a href="{w_url}"><code>{addr[:6]}..{addr[-4:]}</code></a> · '
-                    f"<b>{hits_lbl}</b> ({syms})"
-                )
-        if d_map:
-            lines.append("")
-            lines.append("<b>Топ Winner-девов (под прицелом):</b>")
-            ranked_d = sorted(
-                d_map.items(),
-                key=lambda kv: float((kv[1] or {}).get("peak_mcap") or 0.0),
-                reverse=True,
-            )[:3]
-            for d_addr, d_meta in ranked_d:
-                d_url = html.escape(explorer_address_url("elysium", d_addr), quote=True)
-                d_sym = html.escape(str((d_meta or {}).get("symbol") or "TOKEN"))
-                d_mc = float((d_meta or {}).get("peak_mcap") or 0.0)
-                lines.append(
-                    f'• <a href="{d_url}"><code>{d_addr[:6]}..{d_addr[-4:]}</code></a> · '
-                    f"<b>${d_sym}</b> ({format_usd(d_mc)})"
-                )
-        return _trim_caption_html("\n".join(lines), limit=1000)
-
     # tab == "coins" (дефолт)
     bq_lines = [
         f"<b>24h</b> <code>{total} сигн.</code> · <b>Плюс/Раг</b> <code>{green}/{rugs}</code>",
-        f"<b>Ср. пик</b> <code>×{avg_peak:.1f}</code> · <b>Китов</b> <code>{whales_24h}</code>",
-        f"<b>Приток FOMO</b> <code>{format_usd(flow_24h)}</code>",
+        f"<b>Средний пик</b> <code>×{avg_peak:.1f}</code>",
     ]
     lines = [
         f"{_ui_emoji('combo')} <b>HEX // 00 DAILY REPORT · {date_str}</b>",
@@ -3271,7 +3061,6 @@ async def post_and_pin_digest(
         digest_tabs = {
             "coins": format_digest_tab_caption("coins", snap, _ALPHA_HUNTER),
             "traders": format_digest_tab_caption("traders", snap, _ALPHA_HUNTER),
-            "alpha": format_digest_tab_caption("alpha", snap, _ALPHA_HUNTER),
         }
         _spawn_bg(_CLOUD_BRIDGE.push_sync(client, kv={"digest_latest": {"date_str": date_str, "tabs": digest_tabs}}))
     if sent and _GROUP_UI is not None and _GROUP_UI.group_chat_id:
@@ -4146,11 +3935,10 @@ async def process_fomo_radar_buys(
                                 _FOMO_RADAR.set_token_sec_text(_addr, sec_compact)
                             if _CLOUD_BRIDGE is not None and _CLOUD_BRIDGE.is_enabled:
                                 hld_html = build_holders_blockquote(snap, _addr, fomo_holders_data=_fh_res)
-                                flw_html = build_flow_blockquote(_addr, _FOMO_RADAR.tracked_alerts.get(_addr.lower()) if _FOMO_RADAR else None)
                                 _spawn_bg(
                                     _CLOUD_BRIDGE.push_sync(
                                         client,
-                                        snapshots=[{"ca": _addr.lower(), "holders_html": hld_html, "flow_html": flw_html}],
+                                        snapshots=[{"ca": _addr.lower(), "holders_html": hld_html}],
                                     )
                                 )
 
@@ -4230,11 +4018,10 @@ async def _bg_attach_dev_and_bundle(
         sec_compact = format_sec_compact(snap)
         if _CLOUD_BRIDGE is not None and _CLOUD_BRIDGE.is_enabled:
             hld_html = build_holders_blockquote(snap, ca)
-            flw_html = build_flow_blockquote(ca, _FOMO_RADAR.tracked_alerts.get(ca) if _FOMO_RADAR else None)
             _spawn_bg(
                 _CLOUD_BRIDGE.push_sync(
                     client,
-                    snapshots=[{"ca": ca, "holders_html": hld_html, "flow_html": flw_html}],
+                    snapshots=[{"ca": ca, "holders_html": hld_html}],
                 )
             )
         if not sec_compact and not heavy_bundle:

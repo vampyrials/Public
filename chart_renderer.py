@@ -494,10 +494,16 @@ def render_digest_card_png(
     brand_w = int(draw.textlength(brand_txt, font=f_title))
     draw.text((32 + brand_w + 18, 32), f"DAILY REPORT  ·  {date_str}", font=f_sub, fill=TEXT_MID)
 
-    # Температура рынка Elysium по объёму притока FOMO за 24ч
-    if fomo_flow_24h >= 40_000:
+    # 3 крупные чистые KPI-карточки (без воды про Приток FOMO)
+    total = int(digest.get("total_tokens") or 0)
+    green = int(digest.get("green_count") or 0)
+    rugs = int(digest.get("rugs") or 0)
+    avg_peak = float(digest.get("avg_peak_mult") or 0.0)
+
+    # Температура рынка по активности и качеству сигналов за 24ч
+    if total >= 8 and avg_peak >= 2.0:
         temp_txt, temp_col, temp_bg = "HOT MARKET", EMERALD, (10, 44, 32)
-    elif fomo_flow_24h >= 12_000:
+    elif total >= 3:
         temp_txt, temp_col, temp_bg = "ACTIVE", GOLD, (46, 34, 12)
     else:
         temp_txt, temp_col, temp_bg = "QUIET", CYAN, (14, 34, 48)
@@ -505,23 +511,17 @@ def render_digest_card_png(
     draw.rounded_rectangle([W - tw - 56, 26, W - 30, 54], radius=8, fill=temp_bg, outline=temp_col, width=1)
     draw.text((W - tw - 43, 32), temp_txt, font=f_bar_meta, fill=temp_col)
 
-    # 4 KPI-карточки
-    total = int(digest.get("total_tokens") or 0)
-    green = int(digest.get("green_count") or 0)
-    rugs = int(digest.get("rugs") or 0)
-    avg_peak = float(digest.get("avg_peak_mult") or 0.0)
     kpis = [
         ("СИГНАЛОВ 24Ч", str(total), TEXT_HI),
         ("В ПЛЮСЕ / РАГИ", f"{green} / {rugs}", EMERALD if green >= rugs else CRIMSON),
         ("СРЕДНИЙ ПИК", f"×{avg_peak:.1f}" if total else "-", GOLD if avg_peak >= 1.5 else TEXT_HI),
-        ("FOMO ПРИТОК", _fmt_compact_usd(fomo_flow_24h) if fomo_flow_24h > 0 else f"{active_whales_24h} китов", CYAN),
     ]
-    tile_w = (W - 64 - 36) // 4
+    tile_w = (W - 64 - 28) // 3
     for idx, (lbl, val, col) in enumerate(kpis):
-        x0 = 32 + idx * (tile_w + 12)
+        x0 = 32 + idx * (tile_w + 14)
         draw.rounded_rectangle([x0, 74, x0 + tile_w, 150], radius=12, fill=PANEL, outline=BORDER, width=1)
-        draw.text((x0 + 16, 86), _fit_text_width(draw, lbl, f_kpi_lbl, tile_w - 28), font=f_kpi_lbl, fill=TEXT_DIM)
-        draw.text((x0 + 16, 109), _fit_text_width(draw, val, f_kpi_val, tile_w - 28), font=f_kpi_val, fill=col)
+        draw.text((x0 + 18, 86), _fit_text_width(draw, lbl, f_kpi_lbl, tile_w - 32), font=f_kpi_lbl, fill=TEXT_DIM)
+        draw.text((x0 + 18, 109), _fit_text_width(draw, val, f_kpi_val, tile_w - 32), font=f_kpi_val, fill=col)
 
     # Горизонтальный бар-чарт Топ-6 монет дня (sqrt-масштабирование защищает от одного выброса ×40+)
     draw.text((32, 170), "ТОП МОНЕТ ДНЯ (ПИК ОТ СИГНАЛА)", font=f_kpi_lbl, fill=TEXT_DIM)
@@ -576,17 +576,12 @@ def render_digest_card_png(
         ew = int(draw.textlength(empty_txt, font=f_sub))
         draw.text((int((W - ew) / 2), 305), empty_txt, font=f_sub, fill=TEXT_MID)
 
-    # Нижняя строка статуса AlphaHunter
+    # Чистый нижний колонтитул без мусорных счётчиков Shadow/Devs
     draw.line([(32, H - 48), (W - 32, H - 48)], fill=BORDER, width=1)
     foot_r = "HEX // ORACLE"
     foot_rw = int(draw.textlength(foot_r, font=f_bar_meta))
-    foot_l = f"SHADOW SMART: {shadow_count}  ·  WINNER DEVS: {devs_count}  ·  АКТИВНЫХ КИТОВ 24Ч: {active_whales_24h}"
-    draw.text(
-        (32, H - 35),
-        _fit_text_width(draw, foot_l, f_bar_meta, W - 32 - foot_rw - 56),
-        font=f_bar_meta,
-        fill=TEXT_DIM,
-    )
+    foot_l = "ELYSIUM · 24H REPORT"
+    draw.text((32, H - 35), foot_l, font=f_bar_meta, fill=TEXT_DIM)
     draw.text((W - 32 - foot_rw, H - 35), foot_r, font=f_bar_meta, fill=TEXT_DIM)
 
     buf = io.BytesIO()
