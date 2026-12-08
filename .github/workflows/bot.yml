@@ -51,6 +51,8 @@ jobs:
           PUBLICNODE_TOKEN: ${{ secrets.PUBLICNODE_TOKEN }}
           GH_PAT: ${{ secrets.GH_PAT }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CLOUD_BRIDGE_URL: ${{ secrets.CLOUD_BRIDGE_URL }}
+          CLOUD_BRIDGE_SECRET: ${{ secrets.CLOUD_BRIDGE_SECRET }}
           CHAINS: ${{ vars.CHAINS || 'elysium' }}
           POLL_INTERVAL_SECONDS: "5"
           MAX_RUNTIME_MINUTES: "325"

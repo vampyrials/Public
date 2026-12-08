@@ -19,6 +19,15 @@ ELYSIUM_V4_POOL_MANAGER_HEX = "e2e105d3f7209a9da11f83ccf3e7398a753823f1"
 V4_POOL_MANAGER_ADDR = "0x" + ELYSIUM_V4_POOL_MANAGER_HEX
 ERC20_TRANSFER_TOPIC = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"
 ERC1967_IMPL_SLOT = "0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc"
+V4_INITIALIZE_TOPIC = "0xdd466e674ea557f56295e2d0218a125ea4b4f0f6f3307b95f85e6110838d6438"
+V4_MODIFY_LIQUIDITY_TOPIC = "0xf208f4912782fd25c7f114ca3723a2d5dd6f3bcc3ac8db5af63baa85f711d5ec"
+
+# Канонические безопасные Uniswap v4 хуки Elysium (проверено ончейн через PoolManager Initialize):
+SAFE_V4_HOOKS = {
+    "0x0000000000000000000000000000000000000000",  # Hookless vanilla Uniswap v4
+    "0x6b1216a40b65c83e9c9e18a562c446697b8cf8ec",  # Main Elysium Launchpad Hook (0x38d3..cd15)
+    "0xe0def4221b9840a610d4e7d55812a79a6431a8ec",  # Elysium Launchpad Hook (0xcde2..438f)
+}
 
 BURN_AND_ZERO_ADDRS = {
     "0x0000000000000000000000000000000000000000",
@@ -844,6 +853,7 @@ class ElysiumFomoRadar:
         self.state_path = state_path
         self.last_block: int | None = None
         self.last_exit_block: int | None = None
+        self.last_lp_block: int | None = None
         # (handle_lower, token_lower) -> monotonic timestamp (анти-спам на докупки одного и того же чела)
         self._recent_alerts: dict[tuple[str, str], float] = {}
         # token_lower -> dict[handle, usd_bought] (история входов FOMO-челов в токен для КОМБО, сохраняется между сменами)
@@ -1004,6 +1014,7 @@ class ElysiumFomoRadar:
                         "exit_events_ts": list(rec.get("exit_events_ts") or [])[-20:],
                         "mass_exit_alerted_at": float(rec.get("mass_exit_alerted_at") or 0.0),
                         "dev_dump_alerted_txs": list(rec.get("dev_dump_alerted_txs") or [])[-40:],
+                        "lp_alerted_txs": list(rec.get("lp_alerted_txs") or [])[-40:],
                         "auto_refreshed_marks": {int(m) for m in (rec.get("auto_refreshed_marks") or [])},
                     }
                 self.tracked_alerts = loaded_tracked
@@ -1017,6 +1028,11 @@ class ElysiumFomoRadar:
                         self.last_exit_block = int(raw["last_exit_block"])
                     except Exception:
                         self.last_exit_block = None
+                if raw.get("last_lp_block"):
+                    try:
+                        self.last_lp_block = int(raw["last_lp_block"])
+                    except Exception:
+                        self.last_lp_block = None
 
                 # Загружаем единый alert_cache (с обратной совместимостью со старыми 3 словарями)
                 self.alert_cache = {}
@@ -1105,6 +1121,7 @@ class ElysiumFomoRadar:
                     "exit_events_ts": list(rec.get("exit_events_ts") or [])[-20:],
                     "mass_exit_alerted_at": float(rec.get("mass_exit_alerted_at") or 0.0),
                     "dev_dump_alerted_txs": list(rec.get("dev_dump_alerted_txs") or [])[-40:],
+                    "lp_alerted_txs": list(rec.get("lp_alerted_txs") or [])[-40:],
                     "auto_refreshed_marks": sorted(rec.get("auto_refreshed_marks") or set()),
                 }
             payload = {
@@ -1120,6 +1137,7 @@ class ElysiumFomoRadar:
                 "tracked_alerts": serialized_tracked,
                 "last_block": self.last_block,
                 "last_exit_block": self.last_exit_block,
+                "last_lp_block": self.last_lp_block,
                 "alert_cache": dict(list(self.alert_cache.items())[-80:]),
                 "last_fomo_refresh_ts": self.last_fomo_refresh_ts,
                 "last_digest_snapshot": self.last_digest_snapshot,
@@ -1375,6 +1393,20 @@ class ElysiumFomoRadar:
         if changed:
             self.save_state()
 
+    def commit_lp_removal(self, token_address: str, tx_hash: str) -> None:
+        """Фиксирует отправленный LP REMOVED алерт по tx_hash."""
+        ca = token_address.lower()
+        tx_l = str(tx_hash or "").strip().lower()
+        rec = self.tracked_alerts.get(ca)
+        if rec is None or not tx_l:
+            return
+        txs = rec.setdefault("lp_alerted_txs", [])
+        if tx_l not in txs:
+            txs.append(tx_l)
+            if len(txs) > 40:
+                del txs[:-40]
+            self.save_state()
+
     def is_token_muted(self, token_address: str) -> bool:
         ts = self.muted_tokens.get(token_address.lower())
         return bool(ts and (time.time() - ts <= 24 * 3600.0))
@@ -1442,6 +1474,7 @@ class ElysiumFomoRadar:
                 "exit_events_ts": [],
                 "mass_exit_alerted_at": 0.0,
                 "dev_dump_alerted_txs": [],
+                "lp_alerted_txs": [],
                 "auto_refreshed_marks": set(),
             }
             self.tracked_alerts[t_key] = rec
@@ -2059,3 +2092,157 @@ class ElysiumFomoRadar:
                 )
 
         return confirmed_exits
+
+    async def poll_new_lp_removals(self, client: httpx.AsyncClient) -> list[dict[str, Any]]:
+        """
+        5-секундный радар реального вывода ликвидности Uniswap v4 (PoolManager ModifyLiquidity с liquidityDelta < 0).
+        Строго игнорирует liquidityDelta == 0 (сбор комиссий poke) и liquidityDelta > 0 (добавление LP).
+        """
+        if self.last_block is None:
+            return []
+
+        now_ts = time.time()
+        pool_to_ca: dict[str, tuple[str, dict[str, Any]]] = {}
+        for ca, rec in self.tracked_alerts.items():
+            if self.is_token_muted(ca) or is_ignored_token(ca, str(rec.get("symbol") or "")):
+                continue
+            if (now_ts - float(rec.get("alerted_at_ts") or 0.0)) > 6 * 3600.0:
+                continue
+            pid = str(rec.get("pool_address") or "").strip().lower()
+            if pid.startswith("0x") and len(pid) == 66:
+                pool_to_ca[pid] = (ca, rec)
+
+        target_head = self.last_block
+        if not pool_to_ca:
+            self.last_lp_block = target_head
+            return []
+
+        if self.last_lp_block is None or self.last_lp_block > target_head:
+            self.last_lp_block = max(0, target_head - 60)
+
+        if target_head <= self.last_lp_block:
+            return []
+
+        pool_ids = list(pool_to_ca.keys())
+        scan_start = max(self.last_lp_block + 1, target_head - 1600)
+        all_logs: list[dict[str, Any]] = []
+        seen_keys: set[tuple[str, str]] = set()
+        cur_from = scan_start
+
+        while cur_from <= target_head:
+            cur_to = min(target_head, cur_from + 399)
+            try:
+                res = await self._rpc_call(
+                    client,
+                    "eth_getLogs",
+                    [
+                        {
+                            "fromBlock": hex(cur_from),
+                            "toBlock": hex(cur_to),
+                            "address": V4_POOL_MANAGER_ADDR,
+                            "topics": [V4_MODIFY_LIQUIDITY_TOPIC, pool_ids],
+                        }
+                    ],
+                )
+            except Exception as exc:
+                logger.debug("poll_new_lp_removals eth_getLogs error (%d-%d): %s", cur_from, cur_to, exc)
+                break
+
+            self.last_lp_block = cur_to
+            if isinstance(res, list):
+                for lg in res:
+                    if not isinstance(lg, dict):
+                        continue
+                    lk = (str(lg.get("transactionHash") or "").lower(), str(lg.get("logIndex") or ""))
+                    if lk not in seen_keys:
+                        seen_keys.add(lk)
+                        all_logs.append(lg)
+            cur_from = cur_to + 1
+
+        if not all_logs:
+            return []
+
+        # Отбираем строго события с liquidityDelta < 0 (реальный вывод ликвидности)
+        neg_by_tx: dict[tuple[str, str], tuple[str, int]] = {}
+        for lg in all_logs:
+            topics = lg.get("topics") or []
+            if len(topics) < 3:
+                continue
+            pid = str(topics[1] or "").lower()
+            if pid not in pool_to_ca:
+                continue
+            data_hex = str(lg.get("data") or "").removeprefix("0x")
+            if len(data_hex) < 192:
+                continue
+            try:
+                liq_raw = int(data_hex[128:192], 16)
+                liq_delta = liq_raw - (1 << 256) if liq_raw >= (1 << 255) else liq_raw
+            except ValueError:
+                continue
+            if liq_delta >= 0:
+                continue
+            tx_hash = str(lg.get("transactionHash") or "").lower()
+            if not tx_hash:
+                continue
+            sender = "0x" + str(topics[2])[-40:].lower()
+            ca, rec = pool_to_ca[pid]
+            if tx_hash in (rec.get("lp_alerted_txs") or []):
+                continue
+            prev = neg_by_tx.get((tx_hash, pid))
+            neg_by_tx[(tx_hash, pid)] = (sender, (prev[1] if prev else 0) + abs(liq_delta))
+
+        if not neg_by_tx:
+            return []
+
+        events: list[dict[str, Any]] = []
+        receipt_cache: dict[str, dict[str, Any] | None] = {}
+        for (tx_hash, pid), (sender, abs_delta) in neg_by_tx.items():
+            ca, rec = pool_to_ca[pid]
+            if tx_hash not in receipt_cache:
+                try:
+                    receipt_cache[tx_hash] = await self._rpc_call(client, "eth_getTransactionReceipt", [tx_hash])
+                except Exception:
+                    receipt_cache[tx_hash] = None
+            rcpt = receipt_cache.get(tx_hash)
+            tx_from = str((rcpt or {}).get("from") or "").lower()
+            actor = tx_from if (tx_from.startswith("0x") and len(tx_from) == 42) else sender
+
+            # Суммируем реальный вывод целевого токена из PoolManager в этой транзакции
+            pulled_raw = 0
+            if isinstance(rcpt, dict):
+                for rl in rcpt.get("logs") or []:
+                    if not isinstance(rl, dict):
+                        continue
+                    if str(rl.get("address") or "").lower() != ca:
+                        continue
+                    rt = rl.get("topics") or []
+                    if len(rt) != 3 or str(rt[0]).lower() != ERC20_TRANSFER_TOPIC:
+                        continue
+                    fr_a = "0x" + str(rt[1])[-40:].lower()
+                    to_a = "0x" + str(rt[2])[-40:].lower()
+                    if fr_a == V4_POOL_MANAGER_ADDR and to_a not in BURN_AND_ZERO_ADDRS:
+                        amt = _parse_hex_uint(rl.get("data"))
+                        if amt and amt > 0:
+                            pulled_raw += amt
+
+            decimals = await self._get_decimals(client, ca)
+            token_amount = pulled_raw / (10 ** decimals) if pulled_raw > 0 else 0.0
+            supply_raw = int(rec.get("total_supply_raw") or 0)
+            has_supply = supply_raw > 0
+            removed_pct = (pulled_raw / supply_raw * 100.0) if (has_supply and pulled_raw > 0) else 0.0
+
+            events.append(
+                {
+                    "token_address": ca,
+                    "pool_id": pid,
+                    "tx_hash": tx_hash,
+                    "actor": actor,
+                    "sender": sender,
+                    "abs_liq_delta": abs_delta,
+                    "token_amount": token_amount,
+                    "removed_pct": round(removed_pct, 2),
+                    "has_supply": has_supply,
+                    "alert_meta": rec,
+                }
+            )
+        return events

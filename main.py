@@ -25,6 +25,7 @@ from chart_renderer import (
     render_digest_card_png,
     render_token_chart_png,
 )
+from cloud_bridge import CloudBridge, build_full_sync_payload
 from config import Config
 from elysium_explorer import detect_elysium_bundles, fetch_elysium_deep_snapshot
 from fomo_tracker import (
@@ -75,6 +76,7 @@ _FOMO_RADAR: ElysiumFomoRadar | None = None
 _ALPHA_HUNTER: AlphaHunter | None = None
 _TRADER_STATS: TraderStatsEngine | None = None
 _GROUP_UI: GroupUIConfig | None = None
+_CLOUD_BRIDGE: CloudBridge | None = None
 
 # Адаптивные tgmacicons IDs для нативных кнопок Telegram Bot API 9.4
 BTN_ICON_REFRESH = "5258420634785947640"
@@ -248,7 +250,7 @@ def _get_active_tab(
             if cb1.startswith("hld:"):
                 return "overview"
     h = html_text if html_text is not None else (_get_cached_alert_html(chat_id, message_id) or "")
-    if "ХОЛДЕРЫ · ОНЧЕЙН" in h:
+    if "ХОЛДЕРЫ ·" in h:
         return "holders"
     if "ПОТОК FOMO" in h:
         return "flow"
@@ -984,6 +986,8 @@ def format_elysium_snapshot_telegram(
         sec_row1 = [f"<b>Тип</b> <code>{ver_lbl}</code>"]
     if snap.get("has_v4_lp_trap"):
         sec_row1.append("<b>LP</b> <code>⚠️ РИСК</code>")
+    if snap.get("has_custom_v4_hook"):
+        sec_row1.append("<code>⚠️ Кастом-хук</code>")
     if snap.get("has_upgradable_proxy"):
         sec_row1.append("<code>⚠️ Proxy</code>")
     if snap.get("has_active_owner"):
@@ -1467,6 +1471,8 @@ def format_sec_compact(snap: dict[str, Any] | None) -> str:
     parts: list[str] = []
     if snap.get("has_v4_lp_trap"):
         parts.append("⚠️ РИСК LP")
+    if snap.get("has_custom_v4_hook"):
+        parts.append("⚠️ Кастом-хук")
     if snap.get("has_upgradable_proxy"):
         parts.append("⚠️ Proxy")
     if snap.get("has_active_owner"):
@@ -1680,36 +1686,16 @@ def render_buys_emoji_bar(buys_pct: int, width: int = 6) -> str:
 
 
 def _tier_badge_html(tier: str) -> str:
-    """Возвращает фирменный премиум-эмодзи бейдж [S] / [A] / [B]."""
-    t = tier.upper()
-    entry = TIER_EMOJI_MAP.get(t)
-    if entry:
-        cid, fb = entry
-        return f'<tg-emoji emoji-id="{cid}">{fb}</tg-emoji>'
-    return f"<code>[{html.escape(t)}]</code>"
+    """Тиры [S]/[A]/[B] отключены по требованию владельца."""
+    return ""
 
 
 def _extract_tier_from_html(html_text: str) -> str:
-    """Определяет тир S/A/B из кэшированной HTML-карточки (по премиум-эмодзи ID или legacy [S])."""
-    for t_key, (cid, _) in TIER_EMOJI_MAP.items():
-        if cid in html_text:
-            return t_key
-    m = re.search(r"\[(S|A|B)\]", html_text)
-    return m.group(1) if m else "A"
+    return ""
 
 
 def _downgrade_tier_badge_html(html_text: str, new_tier: str = "B") -> str:
-    """Понижает премиум-бейдж [S]/[A] в шапке до [B], если анти-бандл нашёл тяжёлый кластер >= 20%."""
-    new_badge = _tier_badge_html(new_tier)
-    out = html_text
-    for old_t in ("S", "A"):
-        if old_t == new_tier:
-            continue
-        old_badge = _tier_badge_html(old_t)
-        if old_badge in out:
-            out = out.replace(old_badge, new_badge, 1)
-            return out
-    return re.sub(r"<code>\[(S|A)\]</code>", new_badge, out, count=1)
+    return html_text
 
 
 def _format_age_and_sec_rows(age_lbl: str, sec_text: str = "") -> list[str]:
@@ -1857,6 +1843,9 @@ def build_holders_blockquote(
     risk_flags: list[str] = []
     if snap.get("has_v4_lp_trap"):
         risk_flags.append("⚠️ <b>РИСК LP</b>")
+    if snap.get("has_custom_v4_hook"):
+        h_risks = ", ".join(str(x) for x in (snap.get("v4_hook_risks") or [])[:2])
+        risk_flags.append(f"⚠️ <b>Хук</b> <i>({html.escape(h_risks)})</i>" if h_risks else "⚠️ <b>Кастом-хук</b>")
     if snap.get("has_active_owner"):
         risk_flags.append("⚠️ <b>Owner</b>")
     if snap.get("has_upgradable_proxy"):
@@ -2052,7 +2041,7 @@ def _patch_overview_html_with_enrichment(
 
     if sec_compact:
         cur_bq = _extract_metrics_blockquote(out)
-        if cur_bq and "ХОЛДЕРЫ · ОНЧЕЙН" not in cur_bq and "ПОТОК FOMO" not in cur_bq:
+        if cur_bq and "ХОЛДЕРЫ ·" not in cur_bq and "ПОТОК FOMO" not in cur_bq:
             inner = cur_bq[len("<blockquote>") : -len("</blockquote>")]
             bq_lines = inner.splitlines()
             new_bq_lines: list[str] = []
@@ -2454,23 +2443,25 @@ async def edit_alert_smart(
         return False
 
     is_ph = force_is_photo if force_is_photo is not None else _is_cached_alert_photo(chat_id, message_id)
+    if photo_bytes and (is_ph or force_is_photo is None):
+        # Bot API 7.11+ поддерживает editMessageMedia и на текстовых сообщениях —
+        # если на старте свечей ещё не было, при появлении PNG тихо превращаем текст в фото-график!
+        status = await _edit_telegram_media_photo_ex(
+            client,
+            cfg,
+            chat_id,
+            message_id,
+            photo_bytes,
+            text,
+            eff_markup,
+            update_canonical=update_canonical,
+            active_tab=active_tab,
+        )
+        if status in ("ok", "not_modified"):
+            return True
+        if status == "abort" and is_ph:
+            return False
     if is_ph:
-        if photo_bytes:
-            status = await _edit_telegram_media_photo_ex(
-                client,
-                cfg,
-                chat_id,
-                message_id,
-                photo_bytes,
-                text,
-                eff_markup,
-                update_canonical=update_canonical,
-                active_tab=active_tab,
-            )
-            if status in ("ok", "not_modified"):
-                return True
-            if status == "abort":
-                return False
         return await edit_telegram_caption(
             client,
             cfg,
@@ -2809,6 +2800,8 @@ async def handle_callback_query(
                 )
 
             hld_bq = build_holders_blockquote(snap, ca, fomo_holders_data=fomo_h_data)
+            if _CLOUD_BRIDGE is not None and _CLOUD_BRIDGE.is_enabled:
+                _spawn_bg(_CLOUD_BRIDGE.push_sync(client, snapshots=[{"ca": ca, "holders_html": hld_bq}]))
             updated_html = _replace_metrics_blockquote(cached_html, hld_bq)
             cur_mk = msg.get("reply_markup") or _get_cached_alert_markup(chat_id, msg_id)
             new_mk = _patch_keyboard_action_row(cur_mk, ca, tab="holders")
@@ -2850,6 +2843,8 @@ async def handle_callback_query(
             )
 
             flw_bq = build_flow_blockquote(ca, rec)
+            if _CLOUD_BRIDGE is not None and _CLOUD_BRIDGE.is_enabled:
+                _spawn_bg(_CLOUD_BRIDGE.push_sync(client, snapshots=[{"ca": ca, "flow_html": flw_bq}]))
             updated_html = _replace_metrics_blockquote(cached_html, flw_bq)
             cur_mk = msg.get("reply_markup") or _get_cached_alert_markup(chat_id, msg_id)
             new_mk = _patch_keyboard_action_row(cur_mk, ca, tab="flow")
@@ -3058,6 +3053,27 @@ async def broadcast_alert(
             )
             targets.append((_GROUP_UI.group_chat_id, grp_id, thread_id))
 
+    # Мгновенно пушим свежую карточку в Cloudflare D1, чтобы Edge-кнопки работали <150мс с первой секунды
+    if targets and _CLOUD_BRIDGE is not None and _CLOUD_BRIDGE.is_enabled and isinstance(meta, dict) and meta.get("ca"):
+        ca_m = str(meta["ca"]).lower()
+        em_m = float(meta.get("entry_mcap") or 0.0)
+        card_rows = [
+            {
+                "card_key": f"{tc}:{int(tm)}",
+                "ca": ca_m,
+                "chat_id": str(tc),
+                "msg_id": int(tm),
+                "thread_id": th,
+                "is_photo": _is_cached_alert_photo(tc, tm),
+                "entry_mcap": em_m,
+                "overview_html": _get_cached_alert_html(tc, tm) or text,
+                "markup": reply_markup,
+                "active_tab": "overview",
+            }
+            for tc, tm, th in targets
+        ]
+        _spawn_bg(_CLOUD_BRIDGE.push_sync(client, cards=card_rows))
+
     return targets
 
 
@@ -3246,6 +3262,13 @@ async def post_and_pin_digest(
             if hasattr(_FOMO_RADAR, "set_digest_snapshot"):
                 _FOMO_RADAR.set_digest_snapshot(t_msg_id, snap)
         _FOMO_RADAR.save_state()
+    if sent and _CLOUD_BRIDGE is not None and _CLOUD_BRIDGE.is_enabled:
+        digest_tabs = {
+            "coins": format_digest_tab_caption("coins", snap, _ALPHA_HUNTER),
+            "traders": format_digest_tab_caption("traders", snap, _ALPHA_HUNTER),
+            "alpha": format_digest_tab_caption("alpha", snap, _ALPHA_HUNTER),
+        }
+        _spawn_bg(_CLOUD_BRIDGE.push_sync(client, kv={"digest_latest": {"date_str": date_str, "tabs": digest_tabs}}))
     if sent and _GROUP_UI is not None and _GROUP_UI.group_chat_id:
         for t_chat, t_msg_id, _ in sent:
             if t_chat == _GROUP_UI.group_chat_id:
@@ -3441,7 +3464,7 @@ async def process_fomo_radar_buys(
             )
             existing_sec = str((fomo_radar.tracked_alerts.get(t_key) or {}).get("sec_text") or "")
             s_head = [
-                f"{_ui_emoji('vip')} <b>SHADOW SMART · ${symbol}</b> {_tier_badge_html(sig_tier)}",
+                f"{_ui_emoji('vip')} <b>SHADOW SMART · ${symbol}</b>",
                 f'{_ui_emoji("user")} <a href="{w_url}"><b>Shadow {html.escape(short_w)}</b></a> · <b>{format_usd(buy_usd)}</b> <i>(ранний в {html.escape(wins_str)})</i>',
             ]
             if has_lp_risk:
@@ -3660,14 +3683,14 @@ async def process_fomo_radar_buys(
             else:
                 speed_lbl = f"{elapsed_s / 3600.0:.1f}ч"
             combo_title = "FAST COMBO" if elapsed_s <= 300.0 else "COMBO"
-            header = f"{_ui_emoji('combo')} <b>{combo_title} · ${symbol}</b> {_tier_badge_html(sig_tier)}  <i>{_ru_whales(combo_count)} · {speed_lbl}</i>"
+            header = f"{_ui_emoji('combo')} <b>{combo_title} · ${symbol}</b>  <i>{_ru_whales(combo_count)} · {speed_lbl}</i>"
             topic_slot = "combo"
         elif is_vip or is_conviction:
             conv_hdr = f"  <i>Сайз ×{size_mult:.1f}</i>" if is_conviction else ""
-            header = f"{_ui_emoji('vip')} <b>VIP SMART · ${symbol}</b> {_tier_badge_html(sig_tier)}{conv_hdr}"
+            header = f"{_ui_emoji('vip')} <b>VIP SMART · ${symbol}</b>{conv_hdr}"
             topic_slot = "vip"
         else:
-            header = f"{_ui_emoji('whale')} <b>SMART BUY · ${symbol}</b> {_tier_badge_html(sig_tier)}"
+            header = f"{_ui_emoji('whale')} <b>SMART BUY · ${symbol}</b>"
             topic_slot = "feed"
 
         fomo_prof_url = html.escape(_fomo_profile_url(handle), quote=True)
@@ -3888,6 +3911,15 @@ async def process_fomo_radar_buys(
                             sec_compact = format_sec_compact(snap)
                             if sec_compact and _FOMO_RADAR is not None:
                                 _FOMO_RADAR.set_token_sec_text(_addr, sec_compact)
+                            if _CLOUD_BRIDGE is not None and _CLOUD_BRIDGE.is_enabled:
+                                hld_html = build_holders_blockquote(snap, _addr, fomo_holders_data=_fh_res)
+                                flw_html = build_flow_blockquote(_addr, _FOMO_RADAR.tracked_alerts.get(_addr.lower()) if _FOMO_RADAR else None)
+                                _spawn_bg(
+                                    _CLOUD_BRIDGE.push_sync(
+                                        client,
+                                        snapshots=[{"ca": _addr.lower(), "holders_html": hld_html, "flow_html": flw_html}],
+                                    )
+                                )
 
                         ai_text = None
                         if _do_ai:
@@ -3963,6 +3995,15 @@ async def _bg_attach_dev_and_bundle(
             heavy_bundle = float((snap.get("bundle") or {}).get("pct") or 0.0) >= 20.0
         _SNAP_CACHE[ca] = (time.monotonic(), snap)
         sec_compact = format_sec_compact(snap)
+        if _CLOUD_BRIDGE is not None and _CLOUD_BRIDGE.is_enabled:
+            hld_html = build_holders_blockquote(snap, ca)
+            flw_html = build_flow_blockquote(ca, _FOMO_RADAR.tracked_alerts.get(ca) if _FOMO_RADAR else None)
+            _spawn_bg(
+                _CLOUD_BRIDGE.push_sync(
+                    client,
+                    snapshots=[{"ca": ca, "holders_html": hld_html, "flow_html": flw_html}],
+                )
+            )
         if not sec_compact and not heavy_bundle:
             return
         if sec_compact and _FOMO_RADAR is not None:
@@ -4234,6 +4275,157 @@ async def process_fomo_radar_exits(
             logger.info("🔔 Отправлен SMART EXIT алерт: @%s продал $%s на $%.0f", handle, sym_raw, sell_usd)
 
 
+async def process_fomo_radar_lp_removals(
+    client: httpx.AsyncClient,
+    cfg: Config,
+    fomo_radar: ElysiumFomoRadar,
+    stats: BotRuntimeStats,
+) -> None:
+    """5-секундный громкий радар реального вывода LP Uniswap v4 (ModifyLiquidity с liquidityDelta < 0)."""
+    if stats.paused or not cfg.enable_fomo_radar or "elysium" not in cfg.chains:
+        return
+
+    lp_events = await fomo_radar.poll_new_lp_removals(client)
+    for ev in lp_events:
+        ca = str(ev["token_address"])
+        tx_hash = str(ev.get("tx_hash") or "")
+        alert_meta = ev["alert_meta"]
+        targets = _reply_targets_for(fomo_radar, ca, alert_meta.get("targets") or [])
+        if not targets:
+            continue
+
+        tdata = await request_json_safe(
+            client, "GET", DEX_TOKENS_URL.format(address=ca), timeout=8.0, max_retries=1
+        )
+        pairs = (tdata or {}).get("pairs") if isinstance(tdata, dict) else None
+        bp = select_best_pair(pairs, "elysium", ca) if isinstance(pairs, list) and pairs else None
+        price_usd = float((bp or {}).get("priceUsd") or 0.0)
+        cur_liq = float(((bp or {}).get("liquidity") or {}).get("usd") or 0.0)
+        cur_mc = float((bp or {}).get("marketCap") or (bp or {}).get("fdv") or 0.0)
+        token_amt = float(ev.get("token_amount") or 0.0)
+        removed_pct = float(ev.get("removed_pct") or 0.0)
+        tok_usd = token_amt * price_usd
+
+        # Отсекаем мелкие снятия частных LP (<$350 по токен-стороне и <1.5% сапплая при живой ликве)
+        if tok_usd < 350.0 and removed_pct < 1.5 and cur_liq >= 3000.0:
+            continue
+
+        sym_raw = str(alert_meta.get("symbol") or ((bp or {}).get("baseToken") or {}).get("symbol") or "TOKEN")
+        sym = html.escape(sym_raw)
+        actor = str(ev.get("actor") or "")
+        actor_url = html.escape(explorer_address_url("elysium", actor), quote=True)
+        tx_esc = html.escape(explorer_tx_url("elysium", tx_hash), quote=True)
+        entry_mcap = float(alert_meta.get("entry_mcap") or 0.0)
+        delta_s, _ = _format_mc_delta(cur_mc, entry_mcap)
+        mult_str = f" (<b>{delta_s}</b>)" if delta_s else ""
+
+        amt_bits: list[str] = []
+        if removed_pct >= 0.1:
+            amt_bits.append(f"-{removed_pct:.1f}%")
+        if tok_usd >= 10.0:
+            amt_bits.append(f"-{format_usd(tok_usd)}")
+        amt_tag = " · ".join(amt_bits) or "вывод LP"
+        liq_part = f"<b>LIQ</b> <code>{format_usd(cur_liq)}</code> · " if cur_liq > 0 else ""
+        mc_part = f"<b>MC</b> <code>{format_usd(cur_mc)}</code>{mult_str} · " if cur_mc > 0 else ""
+
+        text = (
+            f"{_ui_emoji('alert')} <b>LP REMOVED · ${sym}</b>  <code>{amt_tag}</code>\n"
+            f"<blockquote>"
+            f'<b>Кто</b> <a href="{actor_url}">{actor[:6]}..{actor[-4:]}</a>\n'
+            f'{liq_part}{mc_part}<a href="{tx_esc}">Tx</a>'
+            f"</blockquote>"
+        )
+        for t_chat, t_reply_id, t_thread_id in targets:
+            await send_telegram_message(
+                client,
+                cfg,
+                text,
+                chat_id=t_chat,
+                reply_to_message_id=t_reply_id,
+                message_thread_id=t_thread_id,
+                disable_notification=False,
+            )
+        fomo_radar.commit_lp_removal(ca, tx_hash)
+        logger.info("🚨 Громкий LP REMOVED: $%s (%s, liq=$%.0f)", sym_raw, amt_tag, cur_liq)
+
+
+async def _handle_edge_refresh_card(
+    client: httpx.AsyncClient,
+    cfg: Config,
+    payload: dict[str, Any],
+) -> None:
+    """Фоново обновляет PNG-график и <blockquote> карточки после мгновенного Edge-клика ref:."""
+    try:
+        ca = str(payload.get("ca") or "").strip().lower()
+        chat_id = str(payload.get("chat_id") or "")
+        msg_id = int(payload.get("msg_id") or 0)
+        if not ca or not chat_id or not msg_id:
+            return
+        tdata = await request_json_safe(client, "GET", DEX_TOKENS_URL.format(address=ca), timeout=8.0, max_retries=1)
+        pairs = (tdata or {}).get("pairs") if isinstance(tdata, dict) else None
+        bp = select_best_pair(pairs, "elysium", ca) if isinstance(pairs, list) and pairs else None
+        if not bp:
+            return
+        cur_mc = float(bp.get("marketCap") or bp.get("fdv") or 0.0)
+        liq_usd = float((bp.get("liquidity") or {}).get("usd") or 0.0)
+        vol_h1 = (bp.get("volume") or {}).get("h1")
+        pc_m5 = (bp.get("priceChange") or {}).get("m5")
+        pc_h1 = (bp.get("priceChange") or {}).get("h1")
+        created_ms = bp.get("pairCreatedAt")
+        age_min = max(0.0, (time.time() * 1000.0 - float(created_ms)) / 60_000.0) if created_ms else None
+        buys, sells, buys_pct = extract_buys_sells(bp, age_min)
+        rec = _FOMO_RADAR.tracked_alerts.get(ca) if _FOMO_RADAR is not None else None
+        entry_mc = float((rec or {}).get("entry_mcap") or 0.0)
+        sec_text = str((rec or {}).get("sec_text") or "")
+        saved_pool = str((rec or {}).get("pool_address") or "")
+        fresh_png = await _render_live_chart_for_pair(
+            client, bp, age_min, entry_mcap=entry_mc, buys_pct=buys_pct, fallback_pool=saved_pool
+        )
+        async with _get_msg_lock(chat_id, msg_id):
+            cached_h = _get_cached_alert_html(chat_id, msg_id)
+            cached_mk = _get_cached_alert_markup(chat_id, msg_id)
+            if not cached_h or "<blockquote>" not in cached_h:
+                return
+            fresh_bq = build_metrics_blockquote(
+                cur_mc, liq_usd, vol_h1, pc_m5, pc_h1, age_min, entry_mc, sec_text, buys=buys, sells=sells, buys_pct=buys_pct
+            )
+            upd_h = _replace_metrics_blockquote(cached_h, fresh_bq)
+            new_mc_btn = build_live_mc_button(ca, cur_mc, entry_mc)
+            upd_mk = _patch_keyboard_action_row(cached_mk, ca, new_mc_btn=new_mc_btn, tab="overview") if cached_mk else None
+            await edit_alert_smart(
+                client,
+                cfg,
+                chat_id,
+                msg_id,
+                upd_h,
+                upd_mk,
+                photo_bytes=fresh_png,
+                update_canonical=True,
+                active_tab="overview",
+            )
+            if _CLOUD_BRIDGE is not None and _CLOUD_BRIDGE.is_enabled:
+                _spawn_bg(
+                    _CLOUD_BRIDGE.push_sync(
+                        client,
+                        cards=[
+                            {
+                                "card_key": f"{chat_id}:{msg_id}",
+                                "ca": ca,
+                                "chat_id": chat_id,
+                                "msg_id": msg_id,
+                                "is_photo": _is_cached_alert_photo(chat_id, msg_id),
+                                "entry_mcap": entry_mc,
+                                "overview_html": upd_h,
+                                "markup": upd_mk or cached_mk,
+                                "active_tab": "overview",
+                            }
+                        ],
+                    )
+                )
+    except Exception as exc:
+        logger.debug("Ошибка фонового обновления карточки с Edge: %s", _redact_secrets(exc))
+
+
 async def process_fomo_radar_milestones(
     client: httpx.AsyncClient,
     cfg: Config,
@@ -4305,14 +4497,13 @@ async def process_fomo_radar_milestones(
                 sec_text = str(rec.get("sec_text") or "")
                 saved_pool = str(rec.get("pool_address") or "")
                 buys, sells, buys_pct = extract_buys_sells(best_pair, pair_age_min)
-                # Если хоть одна карточка — фото-график и открыта вкладка Обзор, рендерим свежий PNG один раз на токен
-                any_photo_overview = any(
-                    _is_cached_alert_photo(tc, tm)
-                    and _get_active_tab(tc, tm) == "overview"
+                # Если открыта вкладка Обзор, рендерим свежий PNG один раз на токен (даже для текстовых карточек -> Bot API 7.11+ апгрейд!)
+                any_overview = any(
+                    _get_active_tab(tc, tm) == "overview"
                     for tc, tm, _ in rec["targets"]
                 )
                 fresh_png: bytes | None = None
-                if any_photo_overview:
+                if any_overview:
                     sample_h = next(
                         (_get_cached_alert_html(tc, tm) or "" for tc, tm, _ in rec["targets"]),
                         "",
@@ -4497,7 +4688,7 @@ async def process_alpha_hunter(
         short_dev = f"{dev_addr[:6]}..{dev_addr[-4:]}"
         prev_info = f"${prev_sym} ({format_usd(prev_mc)})" if prev_mc > 0 else f"${prev_sym}"
         lines = [
-            f"{_ui_emoji('combo')} <b>WINNER DEV · ${sym_new}</b> {_tier_badge_html(sig_tier)}",
+            f"{_ui_emoji('combo')} <b>WINNER DEV · ${sym_new}</b>",
             f'{_ui_emoji("user")} Дев <a href="{dev_url}"><b>{short_dev}</b></a> · <i>от {prev_info}</i>',
         ]
         if has_lp_risk:
@@ -4721,7 +4912,7 @@ async def handle_fomo_ws_event(
             size_part = f" · <b>{format_usd(usd_val)}</b>" if usd_val >= 50.0 else ""
             sub_part = f" <i>({format_compact_num(followers_n)} sub)</i>" if followers_n > 0 else ""
             head_lines = [
-                f"{_ui_emoji('news')} <b>FOMO THESIS · ${symbol}</b> {_tier_badge_html(sig_tier)}",
+                f"{_ui_emoji('news')} <b>FOMO THESIS · ${symbol}</b>",
                 f'{_ui_emoji("user")} <a href="{prof_url}"><b>@{html.escape(handle)}</b></a>{vip_tag}{size_part}{sub_part}',
                 f"💬 <i>«{html.escape(thesis_text)}»</i>",
             ]
@@ -4903,7 +5094,7 @@ async def handle_fomo_ws_event(
                     speed_lbl = f"{elapsed_s / 3600.0:.1f}ч"
                 combo_title = "FAST COMBO" if elapsed_s <= 300.0 else "COMBO"
                 head_lines = [
-                    f"{_ui_emoji('combo')} <b>{combo_title} · ${symbol}</b> {_tier_badge_html(sig_tier)}  <i>{_ru_whales(combo_count)} · {speed_lbl}</i>",
+                    f"{_ui_emoji('combo')} <b>{combo_title} · ${symbol}</b>  <i>{_ru_whales(combo_count)} · {speed_lbl}</i>",
                     f'{_ui_emoji("user")} <a href="{prof_url}"><b>@{html.escape(handle)}</b></a> · <b>{format_usd(usd_val)}</b> <i>(FOMO WS)</i>',
                 ]
                 total_combo_u = sum(buyers_map.values())
@@ -4932,7 +5123,7 @@ async def handle_fomo_ws_event(
                 topic_slot = "combo"
             else:
                 head_lines = [
-                    f"{_ui_emoji('whale')} <b>SMART BUY · ${symbol}</b> {_tier_badge_html(sig_tier)}  <i>FOMO WS</i>",
+                    f"{_ui_emoji('whale')} <b>SMART BUY · ${symbol}</b>  <i>FOMO WS</i>",
                     f'{_ui_emoji("user")} <a href="{prof_url}"><b>@{html.escape(handle)}</b></a> · <b>{format_usd(usd_val)}</b> <i>(новый кит)</i>',
                 ]
                 topic_slot = "feed"
@@ -5028,6 +5219,7 @@ async def poll_once(
         try:
             await process_fomo_radar_buys(client, cfg, fomo_radar, stats)
             await process_fomo_radar_exits(client, cfg, fomo_radar, stats)
+            await process_fomo_radar_lp_removals(client, cfg, fomo_radar, stats)
             await process_fomo_radar_milestones(client, cfg, fomo_radar, stats)
             await process_alpha_hunter(client, cfg, stats)
             # Тихий Watchdog: 1 уведомление в личку ТОЛЬКО если Elysium RPC лежит 15+ мин подряд
@@ -5081,6 +5273,25 @@ async def poll_once(
         except Exception as exc:
             logger.debug("Ошибка авто-оценки статистики / дайджеста: %s", _redact_secrets(exc))
 
+    # Синхронизация с Cloudflare Edge + D1 (муты каждые 15с, полный снимок/heartbeat каждые 45с)
+    if _CLOUD_BRIDGE is not None and _CLOUD_BRIDGE.is_enabled:
+        now_m = time.monotonic()
+        if (now_m - _CLOUD_BRIDGE.last_state_pull_mono) >= 15.0:
+            _spawn_bg(_CLOUD_BRIDGE.sync_edge_mutes_into_local(client, fomo_radar, _GROUP_UI))
+        if (now_m - _CLOUD_BRIDGE.last_sync_mono) >= 45.0:
+            _CLOUD_BRIDGE.last_sync_mono = now_m
+            sync_payload = build_full_sync_payload(
+                fomo_radar=fomo_radar,
+                trader_stats=_TRADER_STATS,
+                alpha_hunter=_ALPHA_HUNTER,
+                fomo_dir=_FOMO_DIR,
+                group_ui=_GROUP_UI,
+                stats=stats,
+                vip_set=VIP_FOMO_TRADERS,
+                muted_set=MUTED_SOLO_TRADERS,
+            )
+            _spawn_bg(_CLOUD_BRIDGE.push_sync(client, **sync_payload))
+
 
 async def telegram_commands_loop(
     client: httpx.AsyncClient,
@@ -5127,24 +5338,47 @@ async def telegram_commands_loop(
 
     while not stop_event.is_set():
         try:
-            resp = await client.get(
-                f"{base_tg}/getUpdates",
-                params={
-                    "offset": offset,
-                    "timeout": 20,
-                    "allowed_updates": '["message","callback_query"]',
-                },
-                timeout=28.0,
-            )
-            if resp.status_code != 200:
-                if resp.status_code == 409:
-                    logger.warning("Telegram getUpdates 409 Conflict (идёт ротация воркера), пауза 5с")
-                await asyncio.sleep(5.0)
-                continue
+            updates_batch: list[dict[str, Any]] = []
+            if _CLOUD_BRIDGE is not None and _CLOUD_BRIDGE.is_enabled:
+                # Edge Webhook режим (Cloudflare Worker принимает обновления 24/7 без 409 Conflict с getUpdates!)
+                cmds = await _CLOUD_BRIDGE.poll_commands(client)
+                ack_ids: list[int] = []
+                for item in cmds:
+                    cid = int(item.get("id") or 0)
+                    kind = str(item.get("kind") or "")
+                    payload = item.get("payload") if isinstance(item.get("payload"), dict) else {}
+                    if cid:
+                        ack_ids.append(cid)
+                    if kind == "refresh_card":
+                        _spawn_bg(_handle_edge_refresh_card(client, cfg, payload))
+                    elif kind in ("message", "callback_query") and payload:
+                        updates_batch.append(payload)
+                if ack_ids:
+                    await _CLOUD_BRIDGE.ack_commands(client, ack_ids)
+                if not updates_batch:
+                    await asyncio.sleep(2.5)
+                    continue
+            else:
+                resp = await client.get(
+                    f"{base_tg}/getUpdates",
+                    params={
+                        "offset": offset,
+                        "timeout": 20,
+                        "allowed_updates": '["message","callback_query"]',
+                    },
+                    timeout=28.0,
+                )
+                if resp.status_code != 200:
+                    if resp.status_code == 409:
+                        logger.warning("Telegram getUpdates 409 Conflict (идёт ротация воркера), пауза 5с")
+                    await asyncio.sleep(5.0)
+                    continue
+                data = resp.json()
+                updates_batch = data.get("result") or []
 
-            data = resp.json()
-            for upd in data.get("result") or []:
-                offset = max(offset, int(upd["update_id"]) + 1)
+            for upd in updates_batch:
+                if "update_id" in upd:
+                    offset = max(offset, int(upd["update_id"]) + 1)
                 if upd.get("callback_query"):
                     _spawn_bg(handle_callback_query(client, cfg, upd["callback_query"]))
                     continue
@@ -5780,7 +6014,7 @@ async def start_health_server(port: int, stats: BotRuntimeStats) -> asyncio.Abst
 
 
 async def main() -> None:
-    global _FOMO_DIR, _FOMO_RADAR, _ALPHA_HUNTER, _TRADER_STATS, _GROUP_UI
+    global _FOMO_DIR, _FOMO_RADAR, _ALPHA_HUNTER, _TRADER_STATS, _GROUP_UI, _CLOUD_BRIDGE
     try:
         cfg = Config.from_env()
         cfg.validate()
@@ -5793,6 +6027,7 @@ async def main() -> None:
     _TRADER_STATS = TraderStatsEngine(cfg.trader_stats_file)
     _GROUP_UI = GroupUIConfig(cfg.group_config_file)
     _ALPHA_HUNTER = AlphaHunter(cfg.alpha_wallets_file)
+    _CLOUD_BRIDGE = CloudBridge(cfg.cloud_bridge_url, cfg.cloud_bridge_secret) if (cfg.cloud_bridge_url and cfg.cloud_bridge_secret) else None
     fomo_radar = ElysiumFomoRadar(
         _FOMO_DIR,
         min_buy_usd=cfg.min_fomo_buy_usd,
@@ -5827,6 +6062,23 @@ async def main() -> None:
         limits=limits,
         headers={"Accept": "application/json", "User-Agent": "DexScreenerElysiumBot/2.0"},
     ) as client:
+        if _CLOUD_BRIDGE is not None and _CLOUD_BRIDGE.is_enabled:
+            logger.info("☁️ Cloudflare Edge + D1 Bridge активен (%s) — Webhook-очередь включена", _CLOUD_BRIDGE.base_url)
+            _spawn_bg(
+                _CLOUD_BRIDGE.push_sync(
+                    client,
+                    **build_full_sync_payload(
+                        fomo_radar=fomo_radar,
+                        trader_stats=_TRADER_STATS,
+                        alpha_hunter=_ALPHA_HUNTER,
+                        fomo_dir=_FOMO_DIR,
+                        group_ui=_GROUP_UI,
+                        stats=stats,
+                        vip_set=VIP_FOMO_TRADERS,
+                        muted_set=MUTED_SOLO_TRADERS,
+                    ),
+                )
+            )
         tg_task = asyncio.create_task(
             telegram_commands_loop(client, cfg, stats, stop_event)
         )

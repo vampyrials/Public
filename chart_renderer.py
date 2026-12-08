@@ -310,24 +310,14 @@ def render_token_chart_png(
         draw.text((right_edge - pct_w, 32), pct_str, font=f_sub, fill=pct_col)
     draw.text((right_start, 26), mc_str, font=f_mono_lg, fill=TEXT_HI)
 
-    tier_clean = (str(tier or "A").strip().upper()[:1]) or "A"
-    tier_col = GOLD if tier_clean == "S" else (EMERALD if tier_clean == "A" else TEXT_MID)
-    tier_bg = (48, 36, 12) if tier_clean == "S" else ((12, 42, 32) if tier_clean == "A" else (26, 30, 42))
-
     raw_sym = f"${_clean_symbol_text(symbol.upper(), 12)}"
-    max_sym_w = max(120, right_start - 30 - 14 - 38 - 20)
+    max_sym_w = max(120, right_start - 30 - 20)
     sym_clean = _fit_text_width(draw, raw_sym, f_title, max_sym_w)
     draw.text((30, 24), sym_clean, font=f_title, fill=TEXT_HI)
     sym_w = int(draw.textlength(sym_clean, font=f_title))
 
-    # Тир-бейдж [S] / [A] / [B] с центровкой по реальной ширине глифа
-    bx0 = 30 + sym_w + 14
-    draw.rounded_rectangle([bx0, 27, bx0 + 38, 55], radius=7, fill=tier_bg, outline=tier_col, width=1)
-    tw_badge = draw.textlength(tier_clean, font=f_badge)
-    draw.text((bx0 + int((38 - tw_badge) / 2), 31), tier_clean, font=f_badge, fill=tier_col)
-
     # Подзаголовок слева — ужимаем пошагово, чтобы никогда не налезать на правую капу
-    sub_x = bx0 + 50
+    sub_x = 30 + sym_w + 18
     avail_sub_w = right_start - 16 - sub_x
     if avail_sub_w >= 40:
         sub_candidates = []

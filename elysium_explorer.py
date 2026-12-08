@@ -11,6 +11,8 @@ import httpx
 from fomo_tracker import (
     ELYSIUM_RPC_URL,
     SAFE_LAUNCHPAD_IMPLEMENTATIONS,
+    SAFE_V4_HOOKS,
+    V4_INITIALIZE_TOPIC,
     FomoDirectory,
     _eth_get_code,
     _resolve_proxy_impl,
@@ -191,6 +193,53 @@ async def _eth_call_total_supply(client: httpx.AsyncClient, token_address: str) 
     return 0
 
 
+async def _fetch_v4_pool_hook(
+    client: httpx.AsyncClient,
+    pool_id: str,
+) -> tuple[str, int, list[str]]:
+    """
+    Читает событие PoolManager Initialize(poolId) на Elysium и декодирует нижние 14 бит адреса IHooks
+    (по спецификации Uniswap v4 Hooks.sol). Канонические лаунчпад-хуки Elysium (SAFE_V4_HOOKS) считаются чистыми.
+    """
+    pid = (pool_id or "").strip().lower()
+    if not (pid.startswith("0x") and len(pid) == 66):
+        return "", 0, []
+    logs = await _explorer_get(
+        client,
+        {
+            "module": "logs",
+            "action": "getLogs",
+            "fromBlock": "0",
+            "toBlock": "latest",
+            "address": V4_POOL_MANAGER,
+            "topic0": V4_INITIALIZE_TOPIC,
+            "topic1": pid,
+            "topic0_1_opr": "and",
+        },
+    )
+    if not isinstance(logs, list) or not logs:
+        return "", 0, []
+    lg0 = logs[0] if isinstance(logs[0], dict) else {}
+    data_hex = str(lg0.get("data") or "").removeprefix("0x")
+    if len(data_hex) < 192:
+        return "", 0, []
+    hook_addr = "0x" + data_hex[128:192][-40:].lower()
+    if hook_addr in SAFE_V4_HOOKS:
+        return hook_addr, 0, []
+    flags = int(hook_addr, 16) & 0x3FFF
+    risks: list[str] = []
+    # Bits 2 & 3: AFTER_SWAP_RETURNS_DELTA (0x4) | BEFORE_SWAP_RETURNS_DELTA (0x8) -> скрытый налог / списание на свапе
+    if flags & 0x000C:
+        risks.append("налог/дельта свапа")
+    # Bit 7: BEFORE_SWAP_FLAG (0x80) -> перехват / возможный блок продаж
+    if flags & 0x0080:
+        risks.append("контроль свапов")
+    # Bits 0 & 9: AFTER_REMOVE_LIQUIDITY_RETURNS_DELTA (0x1) | BEFORE_REMOVE_LIQUIDITY (0x200) -> контроль LP
+    if flags & 0x0201:
+        risks.append("контроль LP")
+    return hook_addr, flags, risks
+
+
 async def fetch_elysium_deep_snapshot(
     client: httpx.AsyncClient,
     token_address: str,
@@ -207,16 +256,19 @@ async def fetch_elysium_deep_snapshot(
     ca = token_address.lower()
     pools_set = {p.lower() for p in (pair_addresses or set()) if p}
     pools_set.add(V4_POOL_MANAGER)
+    v4_pool_id = next((p for p in pools_set if p.startswith("0x") and len(p) == 66), "")
 
-    # Шаг 1: параллельно забираем создателя, сапплай, топ-50 холдеров, верификацию, owner и v4-ловушку
-    creation_res, supply_res, holders_res, source_res, owner_addr, has_v4_trap = await asyncio.gather(
+    # Шаг 1: параллельно забираем создателя, сапплай, топ-50 холдеров, верификацию, owner, v4-ловушку и v4-хук пула
+    creation_res, supply_res, holders_res, source_res, owner_addr, has_v4_trap, v4_hook_info = await asyncio.gather(
         _explorer_get(client, {"module": "contract", "action": "getcontractcreation", "contractaddresses": ca}),
         _explorer_get(client, {"module": "stats", "action": "tokensupply", "contractaddress": ca}),
         _explorer_get(client, {"module": "token", "action": "tokenholderlist", "contractaddress": ca, "page": 1, "offset": 50}),
         _explorer_get(client, {"module": "contract", "action": "getsourcecode", "address": ca}),
         _eth_call_owner(client, ca),
         check_elysium_v4_lp_trap(client, ca),
+        _fetch_v4_pool_hook(client, v4_pool_id),
     )
+    v4_hook_addr, v4_hook_flags, v4_hook_risks = v4_hook_info
 
     creator_addr = ""
     factory_addr = ""
@@ -459,6 +511,10 @@ async def fetch_elysium_deep_snapshot(
         "has_v4_lp_trap": has_v4_lp_trap,
         "has_active_owner": has_active_owner,
         "has_upgradable_proxy": has_upgradable_proxy,
+        "v4_hook_addr": v4_hook_addr,
+        "v4_hook_flags": v4_hook_flags,
+        "v4_hook_risks": v4_hook_risks,
+        "has_custom_v4_hook": bool(v4_hook_risks and not is_launchpad),
     }
 
 

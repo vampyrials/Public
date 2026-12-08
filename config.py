@@ -82,6 +82,10 @@ class Config:
     enable_fomo_radar: bool
     min_fomo_buy_usd: float
 
+    # Cloudflare Edge + D1 Cloud Bridge (optional 24/7 webhook & web terminal)
+    cloud_bridge_url: str = ""
+    cloud_bridge_secret: str = ""
+
     @classmethod
     def from_env(cls) -> Config:
         raw_chains = os.getenv("CHAINS", "elysium")
@@ -159,6 +163,8 @@ class Config:
             fomo_api_key=os.getenv("FOMO_API_KEY", "").strip(),
             enable_fomo_radar=_get_bool("ENABLE_FOMO_RADAR", True),
             min_fomo_buy_usd=max(0.0, _get_float("MIN_FOMO_BUY_USD", 500.0)),
+            cloud_bridge_url=os.getenv("CLOUD_BRIDGE_URL", "").strip().rstrip("/"),
+            cloud_bridge_secret=os.getenv("CLOUD_BRIDGE_SECRET", "").strip(),
         )
 
     def validate(self) -> None:
