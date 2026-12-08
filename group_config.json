@@ -7,6 +7,7 @@
   },
   "send_to_dm": false,
   "fomo_ref": "",
+  "use_preset_emojis": true,
   "custom_emojis": {
     "combo": {
       "id": "5258152182150077732",
@@ -94,5 +95,5 @@
     }
   },
   "muted_traders": [],
-  "last_digest_pin_msg_id": 525
+  "last_digest_pin_msg_id": 644
 }
