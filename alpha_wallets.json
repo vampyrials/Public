@@ -149,6 +149,18 @@
       ],
       "count": 1,
       "updated_at": 1796740422.597596
+    },
+    "0x301b1f82682e7d3b6ec62954688cb8beffd31dc1": {
+      "rugs": [
+        {
+          "ca": "0x6b15459893c8f75c840f24d17556a6126d2e6124",
+          "symbol": "PRIMO",
+          "reason": "closed_rug",
+          "ts": 1796785045
+        }
+      ],
+      "count": 1,
+      "updated_at": 1796785045.238932
     }
   },
   "known_factories": [
@@ -3431,9 +3443,15 @@
           "token_address": "0x5e044ff27b434df2f8c5cabd898321b255525b29",
           "peak_mult": 2.62,
           "peak_mcap": 36916.0
+        },
+        {
+          "symbol": "PAPR",
+          "token_address": "0xeb0065826addcd2911a6c41f0df0144abb293afc",
+          "peak_mult": 2.6,
+          "peak_mcap": 31546.0
         }
       ],
-      "updated_at": 1796630207
+      "updated_at": 1796773021
     },
     "0xfd2d6638bb3383049d5a0942c113743bdfd23b68": {
       "wins": [
@@ -3442,9 +3460,15 @@
           "token_address": "0x5e044ff27b434df2f8c5cabd898321b255525b29",
           "peak_mult": 2.62,
           "peak_mcap": 36916.0
+        },
+        {
+          "symbol": "PAPR",
+          "token_address": "0xeb0065826addcd2911a6c41f0df0144abb293afc",
+          "peak_mult": 2.6,
+          "peak_mcap": 31546.0
         }
       ],
-      "updated_at": 1796630207
+      "updated_at": 1796773021
     },
     "0x14b3d6ba5256df4a868da24598ed08f2a55fc697": {
       "wins": [
@@ -3453,9 +3477,15 @@
           "token_address": "0x5e044ff27b434df2f8c5cabd898321b255525b29",
           "peak_mult": 2.62,
           "peak_mcap": 36916.0
+        },
+        {
+          "symbol": "PAPR",
+          "token_address": "0xeb0065826addcd2911a6c41f0df0144abb293afc",
+          "peak_mult": 2.6,
+          "peak_mcap": 31546.0
         }
       ],
-      "updated_at": 1796630207
+      "updated_at": 1796773021
     },
     "0x46334041602f9876cdeccb810025b7e66d66953a": {
       "wins": [
@@ -4153,9 +4183,15 @@
           "token_address": "0x9ba7c38eb0db10ca9eace3a055118d946dfc9bd8",
           "peak_mult": 3.05,
           "peak_mcap": 25173.0
+        },
+        {
+          "symbol": "PAPR",
+          "token_address": "0xeb0065826addcd2911a6c41f0df0144abb293afc",
+          "peak_mult": 2.6,
+          "peak_mcap": 31546.0
         }
       ],
-      "updated_at": 1796663338
+      "updated_at": 1796773021
     },
     "0xefddcab4292ec57424da356f086d00dd850c2b1d": {
       "wins": [
@@ -4164,9 +4200,15 @@
           "token_address": "0x9ba7c38eb0db10ca9eace3a055118d946dfc9bd8",
           "peak_mult": 3.05,
           "peak_mcap": 25173.0
+        },
+        {
+          "symbol": "PAPR",
+          "token_address": "0xeb0065826addcd2911a6c41f0df0144abb293afc",
+          "peak_mult": 2.6,
+          "peak_mcap": 31546.0
         }
       ],
-      "updated_at": 1796663338
+      "updated_at": 1796773021
     },
     "0x898b8dfd049c7044d7634e572fa86aaa48acc2eb": {
       "wins": [
@@ -5949,9 +5991,15 @@
           "token_address": "0x4af512645a5468aa89652e993ee4c9ba62739012",
           "peak_mult": 4.14,
           "peak_mcap": 162351.0
+        },
+        {
+          "symbol": "PAPR",
+          "token_address": "0xeb0065826addcd2911a6c41f0df0144abb293afc",
+          "peak_mult": 2.6,
+          "peak_mcap": 31546.0
         }
       ],
-      "updated_at": 1796769105
+      "updated_at": 1796773021
     },
     "0xe14a634ea489135cb94fccf44ff715ef9187d010": {
       "wins": [
@@ -6062,6 +6110,149 @@
         }
       ],
       "updated_at": 1796769105
+    },
+    "0x03dfd99b0e378a034e1688ac3a61443d1cf8021a": {
+      "wins": [
+        {
+          "symbol": "PAPR",
+          "token_address": "0xeb0065826addcd2911a6c41f0df0144abb293afc",
+          "peak_mult": 2.6,
+          "peak_mcap": 31546.0
+        }
+      ],
+      "updated_at": 1796773021
+    },
+    "0x9d17e8e4b8b91b3998eaf201cdf2b51b8be08a4f": {
+      "wins": [
+        {
+          "symbol": "PAPR",
+          "token_address": "0xeb0065826addcd2911a6c41f0df0144abb293afc",
+          "peak_mult": 2.6,
+          "peak_mcap": 31546.0
+        }
+      ],
+      "updated_at": 1796773021
+    },
+    "0x3631a595bfd1386a9b39d18ce5127e974a59f251": {
+      "wins": [
+        {
+          "symbol": "PAPR",
+          "token_address": "0xeb0065826addcd2911a6c41f0df0144abb293afc",
+          "peak_mult": 2.6,
+          "peak_mcap": 31546.0
+        }
+      ],
+      "updated_at": 1796773021
+    },
+    "0x15ba1a8c854a72ce30b4e32e8aca1ecbc1a29ce4": {
+      "wins": [
+        {
+          "symbol": "PAPR",
+          "token_address": "0xeb0065826addcd2911a6c41f0df0144abb293afc",
+          "peak_mult": 2.6,
+          "peak_mcap": 31546.0
+        }
+      ],
+      "updated_at": 1796773021
+    },
+    "0xe82b5da0bf32e04b386af2531faae8d567b590b8": {
+      "wins": [
+        {
+          "symbol": "PAPR",
+          "token_address": "0xeb0065826addcd2911a6c41f0df0144abb293afc",
+          "peak_mult": 2.6,
+          "peak_mcap": 31546.0
+        }
+      ],
+      "updated_at": 1796773021
+    },
+    "0x15a3d0fb5d1780d47984df031fd4e21013c93964": {
+      "wins": [
+        {
+          "symbol": "PAPR",
+          "token_address": "0xeb0065826addcd2911a6c41f0df0144abb293afc",
+          "peak_mult": 2.6,
+          "peak_mcap": 31546.0
+        }
+      ],
+      "updated_at": 1796773021
+    },
+    "0x55bb4b3351e15190454b7837028c8fa1bc13884b": {
+      "wins": [
+        {
+          "symbol": "PAPR",
+          "token_address": "0xeb0065826addcd2911a6c41f0df0144abb293afc",
+          "peak_mult": 2.6,
+          "peak_mcap": 31546.0
+        }
+      ],
+      "updated_at": 1796773021
+    },
+    "0x22b9d7db76e1ed85865c26c529db7c1a74d27cd2": {
+      "wins": [
+        {
+          "symbol": "PAPR",
+          "token_address": "0xeb0065826addcd2911a6c41f0df0144abb293afc",
+          "peak_mult": 2.6,
+          "peak_mcap": 31546.0
+        }
+      ],
+      "updated_at": 1796773021
+    },
+    "0xfeee1750c03a99dc34387296d1afb47629456e2b": {
+      "wins": [
+        {
+          "symbol": "PAPR",
+          "token_address": "0xeb0065826addcd2911a6c41f0df0144abb293afc",
+          "peak_mult": 2.6,
+          "peak_mcap": 31546.0
+        }
+      ],
+      "updated_at": 1796773021
+    },
+    "0x922493665f19125b7ef7bbef98cc9bf22bf668c8": {
+      "wins": [
+        {
+          "symbol": "PAPR",
+          "token_address": "0xeb0065826addcd2911a6c41f0df0144abb293afc",
+          "peak_mult": 2.6,
+          "peak_mcap": 31546.0
+        }
+      ],
+      "updated_at": 1796773021
+    },
+    "0xcb15c92e6aa5d3d93ef6fdbf1875e03ea3f2b728": {
+      "wins": [
+        {
+          "symbol": "PAPR",
+          "token_address": "0xeb0065826addcd2911a6c41f0df0144abb293afc",
+          "peak_mult": 2.6,
+          "peak_mcap": 31546.0
+        }
+      ],
+      "updated_at": 1796773021
+    },
+    "0x24211a1cf790f106434d06d4afa2b7cbf5db32c3": {
+      "wins": [
+        {
+          "symbol": "PAPR",
+          "token_address": "0xeb0065826addcd2911a6c41f0df0144abb293afc",
+          "peak_mult": 2.6,
+          "peak_mcap": 31546.0
+        }
+      ],
+      "updated_at": 1796773021
+    },
+    "0x667a8bc144396652a3825219fbd2f6f2a2d74f4e": {
+      "wins": [
+        {
+          "symbol": "PAPR",
+          "token_address": "0xeb0065826addcd2911a6c41f0df0144abb293afc",
+          "peak_mult": 2.6,
+          "peak_mcap": 31546.0
+        }
+      ],
+      "updated_at": 1796773021
     }
   },
   "shadow_wallets": {
@@ -6198,8 +6389,9 @@
     "0x7ccd782231878d6c4b80f89d2a5e49324975387a": 1796750552.8494968,
     "0x6320f18e1ec6014238b603e3e2ea94bb393b9e75": 1796753393.8609033,
     "0xadc16e7276f7592f9d5d8c1f932727883ce42676": 1796764884.76843,
-    "0x4af512645a5468aa89652e993ee4c9ba62739012": 1796769105.0653548
+    "0x4af512645a5468aa89652e993ee4c9ba62739012": 1796769105.0653548,
+    "0xeb0065826addcd2911a6c41f0df0144abb293afc": 1796773021.222739
   },
   "alerted_dev_deploys": {},
-  "saved_at": 1796771108
+  "saved_at": 1796790627
 }
