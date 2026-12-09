@@ -135,6 +135,14 @@
       "peak_mult": 4.14,
       "factory": "0xcde2fffa95c9543dec0dceddfe8d1182ecee438f",
       "added_at": 1796769105
+    },
+    "0x766bd2f1de865c6909456d797589de93288dc926": {
+      "symbol": "KALOS",
+      "token_address": "0xe792555c82f3992d33311c6f81ac27d6f0b44384",
+      "peak_mcap": 756687.0,
+      "peak_mult": 2.1,
+      "factory": "0xaeb269ac366952bc2c68a803fe6a3e3cecc1a297",
+      "added_at": 1796845950
     }
   },
   "rugger_devs": {
@@ -168,6 +176,7 @@
     "0x38d3ef3a06d18fa3286fb5deafe611be725fcd15",
     "0x935569ac33b370c39a0100c9f9f60b19340cb27d",
     "0xa4a82341916085f61b4e7532afb2b5be3b6b921f",
+    "0xaeb269ac366952bc2c68a803fe6a3e3cecc1a297",
     "0xbbee3384e5ae9c76ef68a5b75ca9078184a3e354",
     "0xcde2fffa95c9543dec0dceddfe8d1182ecee438f",
     "0xe9e6c36cbd6b2d761e0ee291372c542e8271a87f"
@@ -334,9 +343,15 @@
           "token_address": "0x063f7cc5339f92a5fd7baf3d22233044fda1f327",
           "peak_mult": 1.01,
           "peak_mcap": 20480749.0
+        },
+        {
+          "symbol": "KALOS",
+          "token_address": "0xe792555c82f3992d33311c6f81ac27d6f0b44384",
+          "peak_mult": 2.1,
+          "peak_mcap": 756687.0
         }
       ],
-      "updated_at": 1796626631
+      "updated_at": 1796845950
     },
     "0x3a9732edd0624b39d006c89a0e327020dc06eb99": {
       "wins": [
@@ -378,9 +393,15 @@
           "token_address": "0x063f7cc5339f92a5fd7baf3d22233044fda1f327",
           "peak_mult": 1.01,
           "peak_mcap": 20480749.0
+        },
+        {
+          "symbol": "KALOS",
+          "token_address": "0xe792555c82f3992d33311c6f81ac27d6f0b44384",
+          "peak_mult": 2.1,
+          "peak_mcap": 756687.0
         }
       ],
-      "updated_at": 1796626631
+      "updated_at": 1796845950
     },
     "0x34c2278b4ef3ab168030d35737a6dec71fe69bb9": {
       "wins": [
@@ -6107,9 +6128,15 @@
           "token_address": "0x4af512645a5468aa89652e993ee4c9ba62739012",
           "peak_mult": 4.14,
           "peak_mcap": 162351.0
+        },
+        {
+          "symbol": "KALOS",
+          "token_address": "0xe792555c82f3992d33311c6f81ac27d6f0b44384",
+          "peak_mult": 2.1,
+          "peak_mcap": 756687.0
         }
       ],
-      "updated_at": 1796769105
+      "updated_at": 1796845950
     },
     "0x03dfd99b0e378a034e1688ac3a61443d1cf8021a": {
       "wins": [
@@ -6253,6 +6280,182 @@
         }
       ],
       "updated_at": 1796773021
+    },
+    "0x74d199a0ff1831d5a0fc1b474e6202a165cd6951": {
+      "wins": [
+        {
+          "symbol": "KALOS",
+          "token_address": "0xe792555c82f3992d33311c6f81ac27d6f0b44384",
+          "peak_mult": 2.1,
+          "peak_mcap": 756687.0
+        }
+      ],
+      "updated_at": 1796845950
+    },
+    "0xa16bbdb7498789fa6615c337da24055156fd6ca0": {
+      "wins": [
+        {
+          "symbol": "KALOS",
+          "token_address": "0xe792555c82f3992d33311c6f81ac27d6f0b44384",
+          "peak_mult": 2.1,
+          "peak_mcap": 756687.0
+        }
+      ],
+      "updated_at": 1796845950
+    },
+    "0xe28601398a5448d1147e6e8b0e0c6d686f0d216d": {
+      "wins": [
+        {
+          "symbol": "KALOS",
+          "token_address": "0xe792555c82f3992d33311c6f81ac27d6f0b44384",
+          "peak_mult": 2.1,
+          "peak_mcap": 756687.0
+        }
+      ],
+      "updated_at": 1796845950
+    },
+    "0xbdf739f94260ee660ba462dadbf53418867c56ca": {
+      "wins": [
+        {
+          "symbol": "KALOS",
+          "token_address": "0xe792555c82f3992d33311c6f81ac27d6f0b44384",
+          "peak_mult": 2.1,
+          "peak_mcap": 756687.0
+        }
+      ],
+      "updated_at": 1796845950
+    },
+    "0x0fdd887cb9bd0f5dfd00943d1f81856c98b1b78b": {
+      "wins": [
+        {
+          "symbol": "KALOS",
+          "token_address": "0xe792555c82f3992d33311c6f81ac27d6f0b44384",
+          "peak_mult": 2.1,
+          "peak_mcap": 756687.0
+        }
+      ],
+      "updated_at": 1796845950
+    },
+    "0x1e03fa0a2d55da323b2a84fa5e311e401065d2aa": {
+      "wins": [
+        {
+          "symbol": "KALOS",
+          "token_address": "0xe792555c82f3992d33311c6f81ac27d6f0b44384",
+          "peak_mult": 2.1,
+          "peak_mcap": 756687.0
+        }
+      ],
+      "updated_at": 1796845950
+    },
+    "0xbb556cb0bcaa1c914845e886204bd9641a75754c": {
+      "wins": [
+        {
+          "symbol": "KALOS",
+          "token_address": "0xe792555c82f3992d33311c6f81ac27d6f0b44384",
+          "peak_mult": 2.1,
+          "peak_mcap": 756687.0
+        }
+      ],
+      "updated_at": 1796845950
+    },
+    "0x6e9be8f4e843ff08c78f6e39144850adbfb247b8": {
+      "wins": [
+        {
+          "symbol": "KALOS",
+          "token_address": "0xe792555c82f3992d33311c6f81ac27d6f0b44384",
+          "peak_mult": 2.1,
+          "peak_mcap": 756687.0
+        }
+      ],
+      "updated_at": 1796845950
+    },
+    "0xb58734e6c1afa1b493d9b867daba8b02e0db4772": {
+      "wins": [
+        {
+          "symbol": "KALOS",
+          "token_address": "0xe792555c82f3992d33311c6f81ac27d6f0b44384",
+          "peak_mult": 2.1,
+          "peak_mcap": 756687.0
+        }
+      ],
+      "updated_at": 1796845950
+    },
+    "0xf15691eeff4019bfbf5977ebf13c177a2dec7b13": {
+      "wins": [
+        {
+          "symbol": "KALOS",
+          "token_address": "0xe792555c82f3992d33311c6f81ac27d6f0b44384",
+          "peak_mult": 2.1,
+          "peak_mcap": 756687.0
+        }
+      ],
+      "updated_at": 1796845950
+    },
+    "0xdad1c522a300c40f423af348972d9993bd3fcb86": {
+      "wins": [
+        {
+          "symbol": "KALOS",
+          "token_address": "0xe792555c82f3992d33311c6f81ac27d6f0b44384",
+          "peak_mult": 2.1,
+          "peak_mcap": 756687.0
+        }
+      ],
+      "updated_at": 1796845950
+    },
+    "0xa4ef5f50c4cf243db3c4e3ca5c32c2b0641dcfe8": {
+      "wins": [
+        {
+          "symbol": "KALOS",
+          "token_address": "0xe792555c82f3992d33311c6f81ac27d6f0b44384",
+          "peak_mult": 2.1,
+          "peak_mcap": 756687.0
+        }
+      ],
+      "updated_at": 1796845950
+    },
+    "0x183ec581f0126ad2bbbfbd9f26cebd12a87dc513": {
+      "wins": [
+        {
+          "symbol": "KALOS",
+          "token_address": "0xe792555c82f3992d33311c6f81ac27d6f0b44384",
+          "peak_mult": 2.1,
+          "peak_mcap": 756687.0
+        }
+      ],
+      "updated_at": 1796845950
+    },
+    "0x0a632a6115984735e8726bdb2e3b3b98a2d55aa4": {
+      "wins": [
+        {
+          "symbol": "KALOS",
+          "token_address": "0xe792555c82f3992d33311c6f81ac27d6f0b44384",
+          "peak_mult": 2.1,
+          "peak_mcap": 756687.0
+        }
+      ],
+      "updated_at": 1796845950
+    },
+    "0x8607473db14c1a45c6ba0d148e28920d81f82cea": {
+      "wins": [
+        {
+          "symbol": "KALOS",
+          "token_address": "0xe792555c82f3992d33311c6f81ac27d6f0b44384",
+          "peak_mult": 2.1,
+          "peak_mcap": 756687.0
+        }
+      ],
+      "updated_at": 1796845950
+    },
+    "0x90dc6d41fea1b4d5012e70ec1d440065b870bc42": {
+      "wins": [
+        {
+          "symbol": "KALOS",
+          "token_address": "0xe792555c82f3992d33311c6f81ac27d6f0b44384",
+          "peak_mult": 2.1,
+          "peak_mcap": 756687.0
+        }
+      ],
+      "updated_at": 1796845950
     }
   },
   "shadow_wallets": {
@@ -6390,8 +6593,9 @@
     "0x6320f18e1ec6014238b603e3e2ea94bb393b9e75": 1796753393.8609033,
     "0xadc16e7276f7592f9d5d8c1f932727883ce42676": 1796764884.76843,
     "0x4af512645a5468aa89652e993ee4c9ba62739012": 1796769105.0653548,
-    "0xeb0065826addcd2911a6c41f0df0144abb293afc": 1796773021.222739
+    "0xeb0065826addcd2911a6c41f0df0144abb293afc": 1796773021.222739,
+    "0xe792555c82f3992d33311c6f81ac27d6f0b44384": 1796845950.8878205
   },
   "alerted_dev_deploys": {},
-  "saved_at": 1796829677
+  "saved_at": 1796849206
 }

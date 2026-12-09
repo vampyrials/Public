@@ -86,7 +86,7 @@
     "userId": "d676a05f-0b3e-57d1-86dc-d6986927c6c8",
     "solana": "9BMzTpSo4URse1oN666pmexhdjpU1vA5p7LtroCFQdLU",
     "evm": "0x0c175c6a0065ee05f871a68783d2de432a1e6cbe",
-    "followers": 421466,
+    "followers": 421927,
     "pnl_24h": 157185.0,
     "pnl_7d": 111627.0,
     "pnl_30d": null,
@@ -149,7 +149,7 @@
     "userId": "2e955ffc-6fac-578a-93d8-3324605f6bed",
     "solana": "J9WiAZKf8JnCkHFL8fLCCXdEgdoLjLRqU2EGsDjdqYga",
     "evm": "0x92bff72e6c943a1348aedf15d68e758e811dec64",
-    "followers": 368633,
+    "followers": 368660,
     "pnl_24h": null,
     "pnl_7d": null,
     "pnl_30d": null,
@@ -229,7 +229,7 @@
     "userId": "e89522ff-73b5-52f3-b1e3-ef8f60e90775",
     "solana": "CzU8MaRcwvwUoNkwJFLbvtFWJugcEXAhDDQqNFE4ybb7",
     "evm": "0x03ba951f72e59899ac8dab30cb5624dbe5d52bb8",
-    "followers": 257647,
+    "followers": 257709,
     "pnl_24h": 175479,
     "pnl_7d": 364640,
     "pnl_30d": null,
@@ -521,7 +521,7 @@
     "userId": "0339343d-cb6c-5223-bfd7-721203a5f024",
     "solana": "CBKJmhjDp7mxBYGAFWxCaPjD2BSJWpb4nQqnLd7rhSaM",
     "evm": "0xefe9764acb00822338a80f907075c53f60a5781e",
-    "followers": 111344,
+    "followers": 111518,
     "pnl_24h": 69589.0,
     "pnl_7d": 718345,
     "pnl_30d": 62098.0,
@@ -1741,7 +1741,7 @@
     "userId": "824a1161-c212-507a-9881-0d9d5fe63c5e",
     "solana": "HspgvMUZf9AtZz6EiqL5wjFPaEDSDegGtqFqXE6MDNxm",
     "evm": "0x33e2230066c8665c525b1b5a25f857e243086ac2",
-    "followers": 26306,
+    "followers": 26317,
     "pnl_24h": 19198.0,
     "pnl_7d": 295256,
     "pnl_30d": null,
@@ -4754,6 +4754,21 @@
     ]
   },
   {
+    "handle": "trxnd",
+    "displayName": "trxnd",
+    "userId": "10a72681-976f-5da7-9ed8-a588732e202b",
+    "solana": "2JxW4iMzQGu3YgyFoCyujyWPw7BZBLgtqmtr5Hb7qtNc",
+    "evm": "0xd5830e19ed22d434ac6a9ed4135748f0030d94e8",
+    "followers": 3010,
+    "pnl_24h": 13026.0,
+    "pnl_7d": null,
+    "pnl_30d": null,
+    "pnl_all": null,
+    "windows": [
+      "elysium_holders"
+    ]
+  },
+  {
     "handle": "MichaelLerro",
     "displayName": "Michael Lerro",
     "userId": "6f8ea71a-029f-58a7-b2f5-c1fe1bf0903b",
@@ -4766,21 +4781,6 @@
     "pnl_all": null,
     "windows": [
       "30d"
-    ]
-  },
-  {
-    "handle": "trxnd",
-    "displayName": "trxnd",
-    "userId": "10a72681-976f-5da7-9ed8-a588732e202b",
-    "solana": "2JxW4iMzQGu3YgyFoCyujyWPw7BZBLgtqmtr5Hb7qtNc",
-    "evm": "0xd5830e19ed22d434ac6a9ed4135748f0030d94e8",
-    "followers": 2997,
-    "pnl_24h": 13026.0,
-    "pnl_7d": null,
-    "pnl_30d": null,
-    "pnl_all": null,
-    "windows": [
-      "elysium_holders"
     ]
   },
   {
@@ -4821,7 +4821,7 @@
     "userId": "c24792a7-c6dd-5a5c-8251-f6983705bc09",
     "solana": "3NVjcwonVe2jmXuQWS4BndFjE43vt4f2KapzRgxia8HX",
     "evm": "0x14fb876dbfcd0f719e00c14073382d9db7f0fa2c",
-    "followers": 2812,
+    "followers": 2817,
     "pnl_24h": 17235,
     "pnl_7d": null,
     "pnl_30d": null,
@@ -8410,6 +8410,23 @@
     ]
   },
   {
+    "handle": "Zcjq",
+    "displayName": "Zcjq",
+    "userId": "9c693429-e171-58ab-b259-bae05f210208",
+    "solana": "GGYfGyiRKg9fDS2JMtTTd9fgQiACn16ppfFxmu4uVGGg",
+    "evm": "0xb7b83c51856bb041845f5b84586bbf70037677ad",
+    "followers": 370,
+    "pnl_24h": 18990,
+    "pnl_7d": 43407,
+    "pnl_30d": 38092,
+    "pnl_all": null,
+    "windows": [
+      "24h",
+      "7d",
+      "30d"
+    ]
+  },
+  {
     "handle": "KathelTheJackel",
     "displayName": "KathelTheJackel",
     "userId": "42d1583a-0b43-5a06-910e-6165bd5d0aa1",
@@ -8437,23 +8454,6 @@
     "pnl_all": null,
     "windows": [
       "elysium_holders"
-    ]
-  },
-  {
-    "handle": "Zcjq",
-    "displayName": "Zcjq",
-    "userId": "9c693429-e171-58ab-b259-bae05f210208",
-    "solana": "GGYfGyiRKg9fDS2JMtTTd9fgQiACn16ppfFxmu4uVGGg",
-    "evm": "0xb7b83c51856bb041845f5b84586bbf70037677ad",
-    "followers": 356,
-    "pnl_24h": 18990,
-    "pnl_7d": 43407,
-    "pnl_30d": 38092,
-    "pnl_all": null,
-    "windows": [
-      "24h",
-      "7d",
-      "30d"
     ]
   },
   {
