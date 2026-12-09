@@ -659,12 +659,18 @@
     },
     "trenches_eth": {
       "handle": "trenches_eth",
-      "total_calls": 5,
+      "total_calls": 6,
       "wins_2x": 4,
       "wins_3x": 1,
       "rugs": 0,
-      "sum_peak_mult": 11.26,
-      "sum_buy_usd": 7534.8
+      "sum_peak_mult": 12.35,
+      "sum_buy_usd": 7895.0,
+      "recent": [
+        [
+          1.09,
+          0
+        ]
+      ]
     },
     "trustmebroski": {
       "handle": "trustmebroski",
@@ -695,16 +701,20 @@
     },
     "nichequantelsa": {
       "handle": "NicheQuantElsa",
-      "total_calls": 31,
+      "total_calls": 32,
       "wins_2x": 7,
       "wins_3x": 4,
-      "rugs": 2,
-      "sum_peak_mult": 61.03,
-      "sum_buy_usd": 6426.2,
+      "rugs": 3,
+      "sum_peak_mult": 62.33,
+      "sum_buy_usd": 6510.3,
       "recent": [
         [
           1.64,
           0
+        ],
+        [
+          1.3,
+          1
         ]
       ]
     },
@@ -734,15 +744,19 @@
     },
     "jebbas": {
       "handle": "Jebbas",
-      "total_calls": 33,
-      "wins_2x": 12,
+      "total_calls": 34,
+      "wins_2x": 13,
       "wins_3x": 9,
       "rugs": 3,
-      "sum_peak_mult": 109.65,
-      "sum_buy_usd": 6738.1,
+      "sum_peak_mult": 111.78,
+      "sum_buy_usd": 6860.9,
       "recent": [
         [
           3.51,
+          0
+        ],
+        [
+          2.13,
           0
         ]
       ]
@@ -1426,12 +1440,18 @@
     },
     "bullrun_gravano": {
       "handle": "Bullrun_Gravano",
-      "total_calls": 5,
-      "wins_2x": 1,
-      "wins_3x": 0,
+      "total_calls": 6,
+      "wins_2x": 2,
+      "wins_3x": 1,
       "rugs": 0,
-      "sum_peak_mult": 6.73,
-      "sum_buy_usd": 3129.0
+      "sum_peak_mult": 12.9,
+      "sum_buy_usd": 3224.3,
+      "recent": [
+        [
+          6.17,
+          0
+        ]
+      ]
     },
     "vascodicaprio": {
       "handle": "vascodicaprio",
@@ -1919,12 +1939,12 @@
     },
     "ocrxa": {
       "handle": "ocrxa",
-      "total_calls": 3,
+      "total_calls": 4,
       "wins_2x": 0,
       "wins_3x": 0,
       "rugs": 1,
-      "sum_peak_mult": 4.23,
-      "sum_buy_usd": 2784.7,
+      "sum_peak_mult": 5.42,
+      "sum_buy_usd": 3076.1,
       "recent": [
         [
           1.16,
@@ -1937,6 +1957,10 @@
         [
           1.44,
           1
+        ],
+        [
+          1.19,
+          0
         ]
       ]
     },
@@ -2366,243 +2390,77 @@
           0
         ]
       ]
+    },
+    "workethic": {
+      "handle": "workethic",
+      "total_calls": 1,
+      "wins_2x": 0,
+      "wins_3x": 0,
+      "rugs": 0,
+      "sum_peak_mult": 1.11,
+      "sum_buy_usd": 583.6,
+      "recent": [
+        [
+          1.11,
+          0
+        ]
+      ]
+    },
+    "kairos_": {
+      "handle": "kairos_",
+      "total_calls": 1,
+      "wins_2x": 0,
+      "wins_3x": 0,
+      "rugs": 0,
+      "sum_peak_mult": 1.01,
+      "sum_buy_usd": 3713.4,
+      "recent": [
+        [
+          1.01,
+          0
+        ]
+      ]
+    },
+    "xfilesboy": {
+      "handle": "xfilesboy",
+      "total_calls": 1,
+      "wins_2x": 1,
+      "wins_3x": 0,
+      "rugs": 0,
+      "sum_peak_mult": 2.09,
+      "sum_buy_usd": 607.5,
+      "recent": [
+        [
+          2.09,
+          0
+        ]
+      ]
+    },
+    "mmartin2001": {
+      "handle": "mmartin2001",
+      "total_calls": 1,
+      "wins_2x": 0,
+      "wins_3x": 0,
+      "rugs": 0,
+      "sum_peak_mult": 1.13,
+      "sum_buy_usd": 124.4,
+      "recent": [
+        [
+          1.13,
+          0
+        ]
+      ]
     }
   },
   "active_trades": {
-    "elysium:0xbb5629257e6a28fe3dbd8f9eb032129fe238d7b6": {
-      "chain_id": "elysium",
-      "token_address": "0xbb5629257e6a28fe3dbd8f9eb032129fe238d7b6",
-      "symbol": "LONGCAT",
-      "peak_mcap": 806968.0,
-      "last_mcap": 189897.0,
-      "last_liq": 41793.5,
-      "last_checked_ts": 1796790494.0891116,
-      "checked_once": true,
-      "miss_count": 0,
-      "alerted": true,
-      "alert_finalized": true,
-      "alert_mcap": 399577.0,
-      "alert_peak_mcap": 441737.0,
-      "alert_ts": 1796759182.7888324,
-      "entries": {
-        "ecomtrenchesx": {
-          "handle": "ecomtrenchesx",
-          "entry_mcap": 736712.0,
-          "peak_mcap": 806968.0,
-          "buy_usd": 4057.3827761806983,
-          "entry_ts": 1796720991.381817,
-          "finalized": true,
-          "flow_flushed": true
-        },
-        "rockycrypto": {
-          "handle": "rockycrypto",
-          "entry_mcap": 575934.0,
-          "peak_mcap": 693433.0,
-          "buy_usd": 481.69599001237026,
-          "entry_ts": 1796732397.601759,
-          "finalized": true,
-          "flow_flushed": true
-        },
-        "toshisandy": {
-          "handle": "toshisandy",
-          "entry_mcap": 646887.0,
-          "peak_mcap": 693433.0,
-          "buy_usd": 284.7857557926121,
-          "entry_ts": 1796736242.847503,
-          "finalized": true,
-          "flow_flushed": true
-        },
-        "furiogiuntareal": {
-          "handle": "FurioGiuntaReal",
-          "entry_mcap": 330644.0,
-          "peak_mcap": 450281.0,
-          "buy_usd": 955.1026457070026,
-          "entry_ts": 1796746461.672253,
-          "finalized": true,
-          "flow_flushed": true
-        },
-        "js2112": {
-          "handle": "Js2112",
-          "entry_mcap": 399577.0,
-          "peak_mcap": 441737.0,
-          "buy_usd": 494.4704126971834,
-          "entry_ts": 1796759181.6608663,
-          "finalized": true,
-          "flow_flushed": true
-        },
-        "russiankitty": {
-          "handle": "RussianKitty",
-          "entry_mcap": 389140.0,
-          "peak_mcap": 426083.0,
-          "buy_usd": 494.0724203976564,
-          "entry_ts": 1796764745.5862496,
-          "finalized": true,
-          "flow_flushed": true
-        },
-        "0xjme": {
-          "handle": "0xJme",
-          "entry_mcap": 364675.0,
-          "peak_mcap": 426083.0,
-          "buy_usd": 484.4445000925937,
-          "entry_ts": 1796765137.828237,
-          "finalized": true,
-          "flow_flushed": true
-        },
-        "ocrxa": {
-          "handle": "ocrxa",
-          "entry_mcap": 357865.0,
-          "peak_mcap": 426083.0,
-          "buy_usd": 291.4278376205725,
-          "entry_ts": 1796770944.8876216,
-          "finalized": false,
-          "flow_flushed": true
-        }
-      },
-      "pair_recorded": true
-    },
-    "elysium:0x49c08c6bb912f512a467a2973fb93cb2c91436de": {
-      "chain_id": "elysium",
-      "token_address": "0x49c08c6bb912f512a467a2973fb93cb2c91436de",
-      "symbol": "ICE",
-      "peak_mcap": 3658947.0,
-      "last_mcap": 2823252.0,
-      "last_liq": 197276.01,
-      "last_checked_ts": 1796790494.0891116,
-      "checked_once": true,
-      "miss_count": 0,
-      "alerted": true,
-      "alert_finalized": false,
-      "alert_mcap": 2976157.0,
-      "alert_peak_mcap": 3170702.0,
-      "alert_ts": 1796769090.4427414,
-      "entries": {
-        "_unknown_trader": {
-          "handle": "_unknown_trader",
-          "entry_mcap": 3274612.0,
-          "peak_mcap": 3658947.0,
-          "buy_usd": 116.31902582182305,
-          "entry_ts": 1796741907.7249193,
-          "finalized": true,
-          "flow_flushed": false
-        },
-        "monkeybrain": {
-          "handle": "monkeybrain",
-          "entry_mcap": 3432587.0,
-          "peak_mcap": 3537763.0,
-          "buy_usd": 1993.2327902721224,
-          "entry_ts": 1796744053.6599557,
-          "finalized": true,
-          "flow_flushed": false
-        },
-        "facap": {
-          "handle": "facap",
-          "entry_mcap": 3473122.0,
-          "peak_mcap": 3537763.0,
-          "buy_usd": 190.34290024668076,
-          "entry_ts": 1796745752.317604,
-          "finalized": true,
-          "flow_flushed": false
-        },
-        "willi263": {
-          "handle": "willi263",
-          "entry_mcap": 3529180.0,
-          "peak_mcap": 3537763.0,
-          "buy_usd": 34750.06,
-          "entry_ts": 1796747675.9652417,
-          "finalized": true,
-          "flow_flushed": false
-        },
-        "jizai": {
-          "handle": "JiZai",
-          "entry_mcap": 3446625.0,
-          "peak_mcap": 3446625.0,
-          "buy_usd": 8999.84,
-          "entry_ts": 1796749061.6500762,
-          "finalized": true,
-          "flow_flushed": false
-        },
-        "russiankitty": {
-          "handle": "RussianKitty",
-          "entry_mcap": 3188260.0,
-          "peak_mcap": 3252215.0,
-          "buy_usd": 98.69510313544508,
-          "entry_ts": 1796751525.4382436,
-          "finalized": true,
-          "flow_flushed": false
-        },
-        "flatparentalelk": {
-          "handle": "Flatparentalelk",
-          "entry_mcap": 3177165.0,
-          "peak_mcap": 3252215.0,
-          "buy_usd": 12469.36,
-          "entry_ts": 1796753146.2806382,
-          "finalized": true,
-          "flow_flushed": false
-        },
-        "js2112": {
-          "handle": "Js2112",
-          "entry_mcap": 3107132.0,
-          "peak_mcap": 3252215.0,
-          "buy_usd": 598.1821095546311,
-          "entry_ts": 1796755662.9660347,
-          "finalized": true,
-          "flow_flushed": false
-        },
-        "redemptionjizzy": {
-          "handle": "redemptionjizzy",
-          "entry_mcap": 3115473.0,
-          "peak_mcap": 3252215.0,
-          "buy_usd": 2412.247226050763,
-          "entry_ts": 1796759785.6362424,
-          "finalized": true,
-          "flow_flushed": false
-        },
-        "0xjme": {
-          "handle": "0xJme",
-          "entry_mcap": 2951388.0,
-          "peak_mcap": 3170702.0,
-          "buy_usd": 961.3089629679722,
-          "entry_ts": 1796764856.5390902,
-          "finalized": true,
-          "flow_flushed": false
-        },
-        "ascendlaunch": {
-          "handle": "AscendLaunch",
-          "entry_mcap": 2929260.0,
-          "peak_mcap": 3170702.0,
-          "buy_usd": 12897.5,
-          "entry_ts": 1796766257.9850008,
-          "finalized": true,
-          "flow_flushed": false
-        },
-        "workethic": {
-          "handle": "workethic",
-          "entry_mcap": 2857596.0,
-          "peak_mcap": 3170702.0,
-          "buy_usd": 583.5999729722957,
-          "entry_ts": 1796769913.720248,
-          "finalized": false,
-          "flow_flushed": false
-        },
-        "trenches_eth": {
-          "handle": "trenches_eth",
-          "entry_mcap": 2915441.0,
-          "peak_mcap": 3170702.0,
-          "buy_usd": 360.1719858959138,
-          "entry_ts": 1796772438.6749592,
-          "finalized": false,
-          "flow_flushed": false
-        }
-      }
-    },
     "elysium:0x5ebd8efb0ff0387702365ec0baccda20621f54eb": {
       "chain_id": "elysium",
       "token_address": "0x5ebd8efb0ff0387702365ec0baccda20621f54eb",
       "symbol": "YTR",
       "peak_mcap": 695930.0,
-      "last_mcap": 587850.0,
-      "last_liq": 74342.22,
-      "last_checked_ts": 1796790494.0891116,
+      "last_mcap": 510340.0,
+      "last_liq": 68995.74,
+      "last_checked_ts": 1796796005.3677375,
       "checked_once": true,
       "miss_count": 0,
       "alerted": true,
@@ -2664,15 +2522,15 @@
       "token_address": "0x649607c1d577d9c963e978cbcc7734c16b2320e7",
       "symbol": "SOLVE",
       "peak_mcap": 335302.0,
-      "last_mcap": 194069.0,
-      "last_liq": 41561.05,
-      "last_checked_ts": 1796790494.0891116,
+      "last_mcap": 222416.0,
+      "last_liq": 44623.42,
+      "last_checked_ts": 1796796005.3677375,
       "checked_once": true,
       "miss_count": 0,
       "alerted": true,
       "alert_finalized": false,
       "alert_mcap": 188037.0,
-      "alert_peak_mcap": 201758.0,
+      "alert_peak_mcap": 226263.0,
       "alert_ts": 1796786872.6709323,
       "entries": {
         "rockycrypto": {
@@ -2723,7 +2581,7 @@
         "cavalloboomer": {
           "handle": "cavalloboomer",
           "entry_mcap": 187919.0,
-          "peak_mcap": 201758.0,
+          "peak_mcap": 226263.0,
           "buy_usd": 378.45541953026884,
           "entry_ts": 1796779144.681734,
           "finalized": false,
@@ -2732,7 +2590,7 @@
         "ohmyjack": {
           "handle": "OhMyJack",
           "entry_mcap": 188037.0,
-          "peak_mcap": 201758.0,
+          "peak_mcap": 226263.0,
           "buy_usd": 98.21815542038757,
           "entry_ts": 1796786871.76992,
           "finalized": false,
@@ -2745,17 +2603,17 @@
       "chain_id": "elysium",
       "token_address": "0xeb0065826addcd2911a6c41f0df0144abb293afc",
       "symbol": "PAPR",
-      "peak_mcap": 126300.0,
-      "last_mcap": 80926.0,
-      "last_liq": 26156.48,
-      "last_checked_ts": 1796790494.0891116,
+      "peak_mcap": 128471.0,
+      "last_mcap": 87263.0,
+      "last_liq": 27257.46,
+      "last_checked_ts": 1796796005.3677375,
       "checked_once": true,
       "miss_count": 0,
-      "alerted": false,
+      "alerted": true,
       "alert_finalized": false,
-      "alert_mcap": 0.0,
-      "alert_peak_mcap": 0.0,
-      "alert_ts": 0.0,
+      "alert_mcap": 89767.0,
+      "alert_peak_mcap": 128471.0,
+      "alert_ts": 1796791842.2466886,
       "entries": {
         "lateniteonchain": {
           "handle": "lateniteonchain",
@@ -2769,18 +2627,36 @@
         "bullrun_gravano": {
           "handle": "Bullrun_Gravano",
           "entry_mcap": 20832.0,
-          "peak_mcap": 126300.0,
+          "peak_mcap": 128471.0,
           "buy_usd": 95.2747100664189,
           "entry_ts": 1796772349.545473,
-          "finalized": false,
+          "finalized": true,
           "flow_flushed": false
         },
         "js2112": {
           "handle": "Js2112",
           "entry_mcap": 70927.0,
-          "peak_mcap": 126300.0,
+          "peak_mcap": 128471.0,
           "buy_usd": 134.6597359880928,
           "entry_ts": 1796778098.7936854,
+          "finalized": false,
+          "flow_flushed": false
+        },
+        "bystevenr": {
+          "handle": "bystevenr",
+          "entry_mcap": 89767.0,
+          "peak_mcap": 128471.0,
+          "buy_usd": 2639.377371688989,
+          "entry_ts": 1796791838.9972446,
+          "finalized": false,
+          "flow_flushed": false
+        },
+        "ecomtrenchesx": {
+          "handle": "ecomtrenchesx",
+          "entry_mcap": 86650.0,
+          "peak_mcap": 97537.0,
+          "buy_usd": 95.72454280411573,
+          "entry_ts": 1796793771.806471,
           "finalized": false,
           "flow_flushed": false
         }
@@ -2791,9 +2667,9 @@
       "token_address": "0x594267928a0e4aa76e34ac441b116e01ff231df5",
       "symbol": "HYDE",
       "peak_mcap": 205362.0,
-      "last_mcap": 191723.0,
-      "last_liq": 41683.29,
-      "last_checked_ts": 1796790494.0891116,
+      "last_mcap": 191808.0,
+      "last_liq": 41620.4,
+      "last_checked_ts": 1796796005.3677375,
       "checked_once": true,
       "miss_count": 0,
       "alerted": false,
@@ -2822,113 +2698,14 @@
         }
       }
     },
-    "elysium:0x063f7cc5339f92a5fd7baf3d22233044fda1f327": {
-      "chain_id": "elysium",
-      "token_address": "0x063f7cc5339f92a5fd7baf3d22233044fda1f327",
-      "symbol": "MONTRA",
-      "peak_mcap": 17643352.0,
-      "last_mcap": 16648348.0,
-      "last_liq": 1096067.92,
-      "last_checked_ts": 1796790494.0891116,
-      "checked_once": true,
-      "miss_count": 0,
-      "alerted": true,
-      "alert_finalized": false,
-      "alert_mcap": 17539000.0,
-      "alert_peak_mcap": 17643352.0,
-      "alert_ts": 1796773219.9956496,
-      "entries": {
-        "kairos_": {
-          "handle": "kairos_",
-          "entry_mcap": 17539000.0,
-          "peak_mcap": 17643352.0,
-          "buy_usd": 3713.42,
-          "entry_ts": 1796773219.9905684,
-          "finalized": false,
-          "flow_flushed": false
-        }
-      }
-    },
-    "elysium:0xab6d399e758c612e2aaeb870b648d52d1b0fabe4": {
-      "chain_id": "elysium",
-      "token_address": "0xab6d399e758c612e2aaeb870b648d52d1b0fabe4",
-      "symbol": "ASCEND",
-      "peak_mcap": 32784.0,
-      "last_mcap": 3056.0,
-      "last_liq": 3028.92,
-      "last_checked_ts": 1796790494.0891116,
-      "checked_once": true,
-      "miss_count": 0,
-      "alerted": false,
-      "alert_finalized": false,
-      "alert_mcap": 0.0,
-      "alert_peak_mcap": 0.0,
-      "alert_ts": 0.0,
-      "entries": {
-        "xfilesboy": {
-          "handle": "xfilesboy",
-          "entry_mcap": 15653.0,
-          "peak_mcap": 32784.0,
-          "buy_usd": 607.471017439969,
-          "entry_ts": 1796773770.6171544,
-          "finalized": false,
-          "flow_flushed": false
-        },
-        "jebbas": {
-          "handle": "Jebbas",
-          "entry_mcap": 15361.0,
-          "peak_mcap": 32784.0,
-          "buy_usd": 122.78551592950505,
-          "entry_ts": 1796773780.4527986,
-          "finalized": false,
-          "flow_flushed": false
-        },
-        "nichequantelsa": {
-          "handle": "NicheQuantElsa",
-          "entry_mcap": 25209.0,
-          "peak_mcap": 32784.0,
-          "buy_usd": 84.12387948094079,
-          "entry_ts": 1796773961.7573075,
-          "finalized": false,
-          "flow_flushed": false
-        }
-      }
-    },
-    "elysium:0x9ba7c38eb0db10ca9eace3a055118d946dfc9bd8": {
-      "chain_id": "elysium",
-      "token_address": "0x9ba7c38eb0db10ca9eace3a055118d946dfc9bd8",
-      "symbol": "PALANTIS",
-      "peak_mcap": 15699.0,
-      "last_mcap": 12942.0,
-      "last_liq": 9028.12,
-      "last_checked_ts": 1796790494.0891116,
-      "checked_once": true,
-      "miss_count": 0,
-      "alerted": false,
-      "alert_finalized": false,
-      "alert_mcap": 0.0,
-      "alert_peak_mcap": 0.0,
-      "alert_ts": 0.0,
-      "entries": {
-        "mmartin2001": {
-          "handle": "mmartin2001",
-          "entry_mcap": 13876.0,
-          "peak_mcap": 15699.0,
-          "buy_usd": 124.39818517543804,
-          "entry_ts": 1796774335.2287369,
-          "finalized": false,
-          "flow_flushed": false
-        }
-      }
-    },
     "elysium:0x21436b58f67724025a53c396f796dcd50c6d4f44": {
       "chain_id": "elysium",
       "token_address": "0x21436b58f67724025a53c396f796dcd50c6d4f44",
       "symbol": "PORTED",
-      "peak_mcap": 202039.0,
-      "last_mcap": 182343.0,
-      "last_liq": 40227.24,
-      "last_checked_ts": 1796790494.0891116,
+      "peak_mcap": 209380.0,
+      "last_mcap": 207642.0,
+      "last_liq": 43115.6,
+      "last_checked_ts": 1796796005.3677375,
       "checked_once": true,
       "miss_count": 0,
       "alerted": false,
@@ -2940,7 +2717,7 @@
         "cavalloboomer": {
           "handle": "cavalloboomer",
           "entry_mcap": 189233.0,
-          "peak_mcap": 202039.0,
+          "peak_mcap": 209380.0,
           "buy_usd": 180.1148884696493,
           "entry_ts": 1796777912.708009,
           "finalized": false,
@@ -2949,7 +2726,7 @@
         "0xjme": {
           "handle": "0xJme",
           "entry_mcap": 175166.0,
-          "peak_mcap": 202039.0,
+          "peak_mcap": 209380.0,
           "buy_usd": 78.36709488619525,
           "entry_ts": 1796786321.8708892,
           "finalized": false,
@@ -2958,7 +2735,7 @@
         "ohmyjack": {
           "handle": "OhMyJack",
           "entry_mcap": 186536.0,
-          "peak_mcap": 202039.0,
+          "peak_mcap": 209380.0,
           "buy_usd": 99.01651717926632,
           "entry_ts": 1796786861.7779331,
           "finalized": false,
@@ -2971,9 +2748,9 @@
       "token_address": "0x8a953bc4e230cf8dd67d638b43c3712701a9936f",
       "symbol": "KICK",
       "peak_mcap": 12206.0,
-      "last_mcap": 7813.0,
-      "last_liq": 6419.1,
-      "last_checked_ts": 1796790494.0891116,
+      "last_mcap": 7516.0,
+      "last_liq": 6248.33,
+      "last_checked_ts": 1796796005.3677375,
       "checked_once": true,
       "miss_count": 0,
       "alerted": false,
@@ -2997,10 +2774,10 @@
       "chain_id": "elysium",
       "token_address": "0x0f79931689af199e7cf868ed1107bba2c83c68f7",
       "symbol": "VOLTA",
-      "peak_mcap": 216056.0,
-      "last_mcap": 216056.0,
-      "last_liq": 46592.56,
-      "last_checked_ts": 1796790494.0891116,
+      "peak_mcap": 216828.0,
+      "last_mcap": 216828.0,
+      "last_liq": 46702.77,
+      "last_checked_ts": 1796796005.3677375,
       "checked_once": true,
       "miss_count": 0,
       "alerted": false,
@@ -3012,7 +2789,7 @@
         "cavalloboomer": {
           "handle": "cavalloboomer",
           "entry_mcap": 212192.0,
-          "peak_mcap": 216056.0,
+          "peak_mcap": 216828.0,
           "buy_usd": 96.7686020693611,
           "entry_ts": 1796779583.397118,
           "finalized": false,
@@ -3025,9 +2802,9 @@
       "token_address": "0x1de6dc5e51967671bbc85244a5ce29aef141b7d9",
       "symbol": "HERMES",
       "peak_mcap": 187129.0,
-      "last_mcap": 145732.0,
-      "last_liq": 40085.49,
-      "last_checked_ts": 1796790494.0891116,
+      "last_mcap": 131020.0,
+      "last_liq": 37874.67,
+      "last_checked_ts": 1796796005.3677375,
       "checked_once": true,
       "miss_count": 0,
       "alerted": false,
@@ -3062,6 +2839,15 @@
           "entry_ts": 1796785535.0296493,
           "finalized": false,
           "flow_flushed": false
+        },
+        "0xjme": {
+          "handle": "0xJme",
+          "entry_mcap": 116720.0,
+          "peak_mcap": 131028.0,
+          "buy_usd": 103.30525124333606,
+          "entry_ts": 1796794136.3867214,
+          "finalized": false,
+          "flow_flushed": false
         }
       }
     },
@@ -3070,9 +2856,9 @@
       "token_address": "0x5bc7c1f1afc2d1c51a0bdfc241cb525bc4b02fc9",
       "symbol": "TANGENT",
       "peak_mcap": 112774.0,
-      "last_mcap": 104646.0,
-      "last_liq": 31054.61,
-      "last_checked_ts": 1796790494.0891116,
+      "last_mcap": 102131.0,
+      "last_liq": 30663.06,
+      "last_checked_ts": 1796796005.3677375,
       "checked_once": true,
       "miss_count": 0,
       "alerted": false,
@@ -3096,10 +2882,10 @@
       "chain_id": "elysium",
       "token_address": "0x6668aa70a1f1a9e6e096ae73efe21fe876855799",
       "symbol": "SYMB",
-      "peak_mcap": 50814.0,
-      "last_mcap": 50814.0,
-      "last_liq": 19412.19,
-      "last_checked_ts": 1796790494.0891116,
+      "peak_mcap": 53930.0,
+      "last_mcap": 53930.0,
+      "last_liq": 20100.76,
+      "last_checked_ts": 1796796005.3677375,
       "checked_once": true,
       "miss_count": 0,
       "alerted": false,
@@ -3111,7 +2897,7 @@
         "gkisokay": {
           "handle": "gkisokay",
           "entry_mcap": 42049.0,
-          "peak_mcap": 50814.0,
+          "peak_mcap": 53930.0,
           "buy_usd": 211.51759093395611,
           "entry_ts": 1796782540.21113,
           "finalized": false,
@@ -3124,9 +2910,9 @@
       "token_address": "0x783f477c4610385feef3c5345bcc070b934a7e2a",
       "symbol": "CHUTE",
       "peak_mcap": 4197.0,
-      "last_mcap": 3197.0,
-      "last_liq": 3154.92,
-      "last_checked_ts": 1796790494.0891116,
+      "last_mcap": 2931.0,
+      "last_liq": 2914.39,
+      "last_checked_ts": 1796796005.3677375,
       "checked_once": true,
       "miss_count": 0,
       "alerted": false,
@@ -3151,9 +2937,9 @@
       "token_address": "0xba4e64d0065d6e8803bdfc573c3602dd07ff66f7",
       "symbol": "INTALIO",
       "peak_mcap": 37020.0,
-      "last_mcap": 35907.0,
-      "last_liq": 16762.98,
-      "last_checked_ts": 1796790494.0891116,
+      "last_mcap": 29137.0,
+      "last_liq": 14864.77,
+      "last_checked_ts": 1796796005.3677375,
       "checked_once": true,
       "miss_count": 0,
       "alerted": false,
@@ -3178,9 +2964,9 @@
       "token_address": "0xdf0e34a17cdc564a129edbdf3a272a0492ef0d4b",
       "symbol": "ELYT",
       "peak_mcap": 52189.0,
-      "last_mcap": 51146.0,
-      "last_liq": 20129.11,
-      "last_checked_ts": 1796790494.0891116,
+      "last_mcap": 39789.0,
+      "last_liq": 17464.02,
+      "last_checked_ts": 1796796005.3677375,
       "checked_once": true,
       "miss_count": 0,
       "alerted": false,
@@ -3204,10 +2990,10 @@
       "chain_id": "elysium",
       "token_address": "0x6320f18e1ec6014238b603e3e2ea94bb393b9e75",
       "symbol": "DNR",
-      "peak_mcap": 21615.0,
-      "last_mcap": 21615.0,
-      "last_liq": 19316.31,
-      "last_checked_ts": 1796790494.0891116,
+      "peak_mcap": 27540.0,
+      "last_mcap": 27540.0,
+      "last_liq": 21792.52,
+      "last_checked_ts": 1796796005.3677375,
       "checked_once": true,
       "miss_count": 0,
       "alerted": false,
@@ -3219,9 +3005,63 @@
         "jebbas": {
           "handle": "Jebbas",
           "entry_mcap": 16513.0,
-          "peak_mcap": 21615.0,
+          "peak_mcap": 27540.0,
           "buy_usd": 165.58251332029562,
           "entry_ts": 1796790379.4449484,
+          "finalized": false,
+          "flow_flushed": false
+        }
+      }
+    },
+    "elysium:0x49c08c6bb912f512a467a2973fb93cb2c91436de": {
+      "chain_id": "elysium",
+      "token_address": "0x49c08c6bb912f512a467a2973fb93cb2c91436de",
+      "symbol": "ICE",
+      "peak_mcap": 2855961.0,
+      "last_mcap": 2759454.0,
+      "last_liq": 194972.58,
+      "last_checked_ts": 1796796005.3677375,
+      "checked_once": true,
+      "miss_count": 0,
+      "alerted": false,
+      "alert_finalized": false,
+      "alert_mcap": 0.0,
+      "alert_peak_mcap": 0.0,
+      "alert_ts": 0.0,
+      "entries": {
+        "jizai": {
+          "handle": "JiZai",
+          "entry_mcap": 2774554.0,
+          "peak_mcap": 2855961.0,
+          "buy_usd": 7032.63,
+          "entry_ts": 1796794219.467017,
+          "finalized": false,
+          "flow_flushed": false
+        }
+      }
+    },
+    "elysium:0xbb5629257e6a28fe3dbd8f9eb032129fe238d7b6": {
+      "chain_id": "elysium",
+      "token_address": "0xbb5629257e6a28fe3dbd8f9eb032129fe238d7b6",
+      "symbol": "LONGCAT",
+      "peak_mcap": 120057.0,
+      "last_mcap": 120057.0,
+      "last_liq": 32678.61,
+      "last_checked_ts": 1796796005.3677375,
+      "checked_once": true,
+      "miss_count": 0,
+      "alerted": false,
+      "alert_finalized": false,
+      "alert_mcap": 0.0,
+      "alert_peak_mcap": 0.0,
+      "alert_ts": 0.0,
+      "entries": {
+        "js2112": {
+          "handle": "Js2112",
+          "entry_mcap": 111445.0,
+          "peak_mcap": 120057.0,
+          "buy_usd": 184.8095768165808,
+          "entry_ts": 1796795423.7892294,
           "finalized": false,
           "flow_flushed": false
         }
@@ -5581,6 +5421,92 @@
       "alert_ts": 1796767687,
       "is_rug": false,
       "closed_at": 1796789888
+    },
+    {
+      "chain_id": "elysium",
+      "token_address": "0x49c08c6bb912f512a467a2973fb93cb2c91436de",
+      "symbol": "ICE",
+      "entry_mcap": 2976157.0,
+      "peak_mcap": 3170702.0,
+      "last_mcap": 2838118.0,
+      "last_liq": 197578.5,
+      "peak_mult": 1.07,
+      "buyers": [
+        "_unknown_trader",
+        "monkeybrain",
+        "facap",
+        "willi263",
+        "JiZai",
+        "RussianKitty",
+        "Flatparentalelk",
+        "Js2112",
+        "redemptionjizzy",
+        "0xJme",
+        "AscendLaunch",
+        "workethic",
+        "trenches_eth"
+      ],
+      "total_buy_usd": 76430.9,
+      "alerted": true,
+      "alert_ts": 1796769090,
+      "is_rug": false,
+      "closed_at": 1796790836
+    },
+    {
+      "chain_id": "elysium",
+      "token_address": "0x063f7cc5339f92a5fd7baf3d22233044fda1f327",
+      "symbol": "MONTRA",
+      "entry_mcap": 17539000.0,
+      "peak_mcap": 17643352.0,
+      "last_mcap": 16705587.0,
+      "last_liq": 1099465.9,
+      "peak_mult": 1.01,
+      "buyers": [
+        "kairos_"
+      ],
+      "total_buy_usd": 3713.4,
+      "alerted": true,
+      "alert_ts": 1796773219,
+      "is_rug": false,
+      "closed_at": 1796795093
+    },
+    {
+      "chain_id": "elysium",
+      "token_address": "0xab6d399e758c612e2aaeb870b648d52d1b0fabe4",
+      "symbol": "ASCEND",
+      "entry_mcap": 15653.0,
+      "peak_mcap": 32784.0,
+      "last_mcap": 3004.0,
+      "last_liq": 2981.3,
+      "peak_mult": 2.09,
+      "buyers": [
+        "xfilesboy",
+        "Jebbas",
+        "NicheQuantElsa"
+      ],
+      "total_buy_usd": 814.4,
+      "alerted": false,
+      "alert_ts": 1796773770,
+      "is_rug": false,
+      "closed_at": 1796795701
+    },
+    {
+      "chain_id": "elysium",
+      "token_address": "0x9ba7c38eb0db10ca9eace3a055118d946dfc9bd8",
+      "symbol": "PALANTIS",
+      "entry_mcap": 13876.0,
+      "peak_mcap": 15699.0,
+      "last_mcap": 9580.0,
+      "last_liq": 7407.9,
+      "peak_mult": 1.13,
+      "buyers": [
+        "mmartin2001"
+      ],
+      "total_buy_usd": 124.4,
+      "alerted": false,
+      "alert_ts": 1796774335,
+      "is_rug": false,
+      "closed_at": 1796796005
     }
   ],
   "pair_stats": {
@@ -5705,8 +5631,8 @@
       "rugs": 1
     },
     "jebbas|nichequantelsa": {
-      "n": 4,
-      "w2": 1,
+      "n": 5,
+      "w2": 2,
       "rugs": 0
     },
     "0xsneakky|airtightfish": {
@@ -6230,7 +6156,7 @@
       "rugs": 0
     },
     "0xjme|_unknown_trader": {
-      "n": 1,
+      "n": 2,
       "w2": 0,
       "rugs": 0
     },
@@ -6463,8 +6389,153 @@
       "n": 1,
       "w2": 0,
       "rugs": 0
+    },
+    "0xjme|ascendlaunch": {
+      "n": 1,
+      "w2": 0,
+      "rugs": 0
+    },
+    "0xjme|facap": {
+      "n": 1,
+      "w2": 0,
+      "rugs": 0
+    },
+    "0xjme|flatparentalelk": {
+      "n": 1,
+      "w2": 0,
+      "rugs": 0
+    },
+    "0xjme|jizai": {
+      "n": 1,
+      "w2": 0,
+      "rugs": 0
+    },
+    "0xjme|js2112": {
+      "n": 1,
+      "w2": 0,
+      "rugs": 0
+    },
+    "0xjme|monkeybrain": {
+      "n": 1,
+      "w2": 0,
+      "rugs": 0
+    },
+    "_unknown_trader|ascendlaunch": {
+      "n": 1,
+      "w2": 0,
+      "rugs": 0
+    },
+    "_unknown_trader|facap": {
+      "n": 1,
+      "w2": 0,
+      "rugs": 0
+    },
+    "_unknown_trader|flatparentalelk": {
+      "n": 1,
+      "w2": 0,
+      "rugs": 0
+    },
+    "_unknown_trader|jizai": {
+      "n": 1,
+      "w2": 0,
+      "rugs": 0
+    },
+    "_unknown_trader|js2112": {
+      "n": 1,
+      "w2": 0,
+      "rugs": 0
+    },
+    "_unknown_trader|monkeybrain": {
+      "n": 1,
+      "w2": 0,
+      "rugs": 0
+    },
+    "ascendlaunch|facap": {
+      "n": 1,
+      "w2": 0,
+      "rugs": 0
+    },
+    "ascendlaunch|flatparentalelk": {
+      "n": 1,
+      "w2": 0,
+      "rugs": 0
+    },
+    "ascendlaunch|jizai": {
+      "n": 1,
+      "w2": 0,
+      "rugs": 0
+    },
+    "ascendlaunch|js2112": {
+      "n": 1,
+      "w2": 0,
+      "rugs": 0
+    },
+    "ascendlaunch|monkeybrain": {
+      "n": 1,
+      "w2": 0,
+      "rugs": 0
+    },
+    "facap|flatparentalelk": {
+      "n": 1,
+      "w2": 0,
+      "rugs": 0
+    },
+    "facap|jizai": {
+      "n": 1,
+      "w2": 0,
+      "rugs": 0
+    },
+    "facap|js2112": {
+      "n": 1,
+      "w2": 0,
+      "rugs": 0
+    },
+    "facap|monkeybrain": {
+      "n": 1,
+      "w2": 0,
+      "rugs": 0
+    },
+    "flatparentalelk|jizai": {
+      "n": 1,
+      "w2": 0,
+      "rugs": 0
+    },
+    "flatparentalelk|js2112": {
+      "n": 1,
+      "w2": 0,
+      "rugs": 0
+    },
+    "flatparentalelk|monkeybrain": {
+      "n": 1,
+      "w2": 0,
+      "rugs": 0
+    },
+    "jizai|js2112": {
+      "n": 1,
+      "w2": 0,
+      "rugs": 0
+    },
+    "jizai|monkeybrain": {
+      "n": 1,
+      "w2": 0,
+      "rugs": 0
+    },
+    "js2112|monkeybrain": {
+      "n": 1,
+      "w2": 0,
+      "rugs": 0
+    },
+    "jebbas|xfilesboy": {
+      "n": 1,
+      "w2": 1,
+      "rugs": 0
+    },
+    "nichequantelsa|xfilesboy": {
+      "n": 1,
+      "w2": 1,
+      "rugs": 0
     }
   },
-  "last_digest_day": "2026-12-08",
-  "updated_at": 1796790494
+  "last_digest_day": "2026-12-09",
+  "updated_at": 1796796007
 }
