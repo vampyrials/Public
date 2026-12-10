@@ -169,6 +169,18 @@
       ],
       "count": 1,
       "updated_at": 1796785045.238932
+    },
+    "0x766bd2f1de865c6909456d797589de93288dc926": {
+      "rugs": [
+        {
+          "ca": "0xe792555c82f3992d33311c6f81ac27d6f0b44384",
+          "symbol": "KALOS",
+          "reason": "DEV DUMP -0%",
+          "ts": 1796855556
+        }
+      ],
+      "count": 1,
+      "updated_at": 1796855556.115304
     }
   },
   "known_factories": [
@@ -6597,5 +6609,5 @@
     "0xe792555c82f3992d33311c6f81ac27d6f0b44384": 1796845950.8878205
   },
   "alerted_dev_deploys": {},
-  "saved_at": 1796849206
+  "saved_at": 1796868723
 }
