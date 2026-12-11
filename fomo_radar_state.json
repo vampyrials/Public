@@ -1,15 +1,17 @@
 {
   "token_buyers": {
     "0x49c08c6bb912f512a467a2973fb93cb2c91436de": {
-      "Survivor0_0": 1348.567755643652,
+      "Survivor0_0": 2708.487211686341,
       "willi263": 26022.01,
-      "_unknown_trader": 873.8356029234455,
-      "redemptionjizzy": 530.9071595389235,
+      "_unknown_trader": 1713.8585081271806,
+      "redemptionjizzy": 1443.0018668149253,
       "AlphaDad_AI": 8256.46,
-      "trenches_eth": 356.7740839063282,
+      "trenches_eth": 448.19599040462856,
       "Trader_DavidAO": 1623.14,
       "g0at55": 1480.0971723058865,
-      "rockycrypto": 2026.1228039241037
+      "rockycrypto": 2848.6790977656333,
+      "workethic": 7120.42485381371,
+      "facap": 932.9828626632728
     },
     "0xd12609ddb1cd18280c7c14fb2cb5091cfea37f2d": {
       "ashitaka": 2487.5,
@@ -17,10 +19,12 @@
       "ulTRA_folle": 938.2659866571108
     },
     "0x547a2a9c5af6e4372ead794e80eaf3f42dbbaaac": {
-      "voidborn": 358.3276640675733,
+      "voidborn": 1862.1690944080092,
       "scarfxbt": 1874.64,
       "ecomtrenchesx": 584.9406205505798,
-      "SaddamHodlssein": 11107.497785785157
+      "SaddamHodlssein": 11107.497785785157,
+      "_unknown_trader": 635.9024492044066,
+      "ronburgundy": 1868.5250047784793
     },
     "0x8df4f39d592de2aaee15838b265c2392d19a4128": {
       "wariaal": 1741.25
@@ -40,11 +44,13 @@
       3
     ],
     "0x547a2a9c5af6e4372ead794e80eaf3f42dbbaaac": [
-      3
+      3,
+      5
     ],
     "0x49c08c6bb912f512a467a2973fb93cb2c91436de": [
       3,
-      5
+      5,
+      10
     ],
     "0x8df4f39d592de2aaee15838b265c2392d19a4128": [],
     "0x063f7cc5339f92a5fd7baf3d22233044fda1f327": [
@@ -55,9 +61,9 @@
     ]
   },
   "token_updated_at": {
-    "0x49c08c6bb912f512a467a2973fb93cb2c91436de": 1796963492.032081,
+    "0x49c08c6bb912f512a467a2973fb93cb2c91436de": 1797001883.3201807,
     "0xd12609ddb1cd18280c7c14fb2cb5091cfea37f2d": 1796981977.9738634,
-    "0x547a2a9c5af6e4372ead794e80eaf3f42dbbaaac": 1796968819.7472107,
+    "0x547a2a9c5af6e4372ead794e80eaf3f42dbbaaac": 1796992918.9977863,
     "0x8df4f39d592de2aaee15838b265c2392d19a4128": 1796943459.2755246,
     "0x063f7cc5339f92a5fd7baf3d22233044fda1f327": 1796987729.736578,
     "0x1de6dc5e51967671bbc85244a5ce29aef141b7d9": 1796974175.4202414
@@ -85,62 +91,12 @@
   "onchain_sent_at": {},
   "muted_tokens": {},
   "x_milestones_sent": {
-    "0x063f7cc5339f92a5fd7baf3d22233044fda1f327": [],
     "0x1de6dc5e51967671bbc85244a5ce29aef141b7d9": [],
-    "0xd12609ddb1cd18280c7c14fb2cb5091cfea37f2d": []
+    "0xd12609ddb1cd18280c7c14fb2cb5091cfea37f2d": [],
+    "0x547a2a9c5af6e4372ead794e80eaf3f42dbbaaac": [],
+    "0x49c08c6bb912f512a467a2973fb93cb2c91436de": []
   },
   "tracked_alerts": {
-    "0x063f7cc5339f92a5fd7baf3d22233044fda1f327": {
-      "symbol": "MONTRA",
-      "entry_mcap": 13249410.0,
-      "peak_mcap": 13249410.0,
-      "targets": [
-        [
-          "-1006018703691",
-          759,
-          5
-        ],
-        [
-          "-1006018703691",
-          777,
-          4
-        ]
-      ],
-      "buyers_wallets": {
-        "0xa562df7d4a58b34c226d4d45d58379d06d03cd3e": "zeri_term"
-      },
-      "initial_buyers": [
-        "kidtoshi"
-      ],
-      "exited_handles": [],
-      "exited_usd": {},
-      "alerted_at_ts": 1796957313.0843503,
-      "sec_text": "Дев 0% · Топ-10 13%",
-      "pool_address": "0x3e373dfe40db272433dca58527abac38dbd7acb0b6c92090c202a1eac7272a1d",
-      "creator_wallet": "0x2796005dc02e04d84cb6a91420259e921a0d5ae1",
-      "total_supply_raw": 868458454531525556314122484,
-      "exit_events_ts": [],
-      "mass_exit_alerted_at": 0.0,
-      "second_wave_buyers": [],
-      "second_wave_alerted_at": 0.0,
-      "dev_dump_alerted_txs": [],
-      "lp_alerted_txs": [
-        "0xfbc51908470fa1288d6be905f39f48d461113bba63d84dd3d9764f40048e9a66",
-        "0x3de843f882d4212d653980f5d1e5b3a18c2488aa01bff90531ed1d4b98253a1f",
-        "0x5eb2054380d82533b3db702d6d7db1260be4dbb85e0fd629de46580ee2a3a722",
-        "0xe1a1b16311629c308e76b66632993a3cb1f319cd9d748a567167e4155443387b",
-        "0xefe6aca34a53ddf21ff6102237a7449035c2181220a4a968316f390782bdc802",
-        "0x4b5b7aaba740c0301be99898d2d82d02fd3d6eaa9c75711f2b1e895c20de54ae",
-        "0x8495c236940c2ea23d922ef6efd4658f0d2f9a8612a248fce4ab35b8e174066a",
-        "0x8bd979d7e9765bbf201dd563dd179a978765e1f601a2163729bbee8f057b3dae",
-        "0x2e13932ec262f575b69b7de0b47d023181e91a4fa432f19aaa834d84cdf9aae8"
-      ],
-      "auto_refreshed_marks": [
-        5,
-        15,
-        60
-      ]
-    },
     "0x1de6dc5e51967671bbc85244a5ce29aef141b7d9": {
       "symbol": "HERMES",
       "entry_mcap": 178356.0,
@@ -180,7 +136,7 @@
     "0xd12609ddb1cd18280c7c14fb2cb5091cfea37f2d": {
       "symbol": "LiquidV",
       "entry_mcap": 663069.0,
-      "peak_mcap": 881008.0,
+      "peak_mcap": 941730.0,
       "targets": [
         [
           "-1006018703691",
@@ -219,104 +175,103 @@
         15,
         60
       ]
+    },
+    "0x547a2a9c5af6e4372ead794e80eaf3f42dbbaaac": {
+      "symbol": "BLOB",
+      "entry_mcap": 1005256.0,
+      "peak_mcap": 1011705.0,
+      "targets": [
+        [
+          "-1006018703691",
+          778,
+          4
+        ]
+      ],
+      "buyers_wallets": {
+        "0x1172e61ae40ed5e8c1cf74f2d201c3444f7d1574": "_unknown_trader",
+        "0xec56672bdd31ad76183a8b1e74d19620e35421d9": "voidborn",
+        "0x0c5197a90e6615f354eda25e863455d820cdfdaa": "ronburgundy"
+      },
+      "initial_buyers": [
+        "_unknown_trader",
+        "ecomtrenchesx",
+        "saddamhodlssein",
+        "scarfxbt",
+        "voidborn"
+      ],
+      "exited_handles": [],
+      "exited_usd": {},
+      "alerted_at_ts": 1796992919.0084956,
+      "sec_text": "Дев 0% · Топ-10 25%",
+      "pool_address": "0xc638eead649de5e701e1534549206483207aac6fc849e8c2203122ee349070de",
+      "creator_wallet": "0x0520f1010000ee21781ce7014296574e8f978bf9",
+      "total_supply_raw": 996060855453224138884110102,
+      "exit_events_ts": [],
+      "mass_exit_alerted_at": 0.0,
+      "second_wave_buyers": [],
+      "second_wave_alerted_at": 0.0,
+      "dev_dump_alerted_txs": [],
+      "lp_alerted_txs": [],
+      "auto_refreshed_marks": [
+        5,
+        15,
+        60
+      ]
+    },
+    "0x49c08c6bb912f512a467a2973fb93cb2c91436de": {
+      "symbol": "ICE",
+      "entry_mcap": 1424594.0,
+      "peak_mcap": 1504283.0,
+      "targets": [
+        [
+          "-1006018703691",
+          779,
+          4
+        ]
+      ],
+      "buyers_wallets": {
+        "0x7c4bfeaea6bb64772d57cf10110e696d00df8ec3": "workethic",
+        "0x1172e61ae40ed5e8c1cf74f2d201c3444f7d1574": "_unknown_trader",
+        "0x8807095aa1e29b31df7a0883474ed18d8b58add6": "Survivor0_0",
+        "0x696cba91fdc752171f7bb0a8e689c13212c77e03": "facap",
+        "0xd16eea85921f10b6bfb7b1e6550503310d420b55": "trenches_eth"
+      },
+      "initial_buyers": [
+        "_unknown_trader",
+        "alphadad_ai",
+        "g0at55",
+        "redemptionjizzy",
+        "rockycrypto",
+        "survivor0_0",
+        "trader_davidao",
+        "trenches_eth",
+        "willi263",
+        "workethic"
+      ],
+      "exited_handles": [],
+      "exited_usd": {},
+      "alerted_at_ts": 1797001883.3305898,
+      "sec_text": "Дев 0% · Топ-10 27% · ⚠️ Топ-1 13%",
+      "pool_address": "0x0bca58fdaab2b74491fd4b634a7a56a67a1d67f402a149d49a8438bce423d72e",
+      "creator_wallet": "0xb662c4f3711864630acdec5e571abab45e5454ba",
+      "total_supply_raw": 1000000000000000000000000000,
+      "exit_events_ts": [],
+      "mass_exit_alerted_at": 0.0,
+      "second_wave_buyers": [],
+      "second_wave_alerted_at": 0.0,
+      "dev_dump_alerted_txs": [],
+      "lp_alerted_txs": [],
+      "auto_refreshed_marks": [
+        5,
+        15,
+        60
+      ]
     }
   },
-  "last_block": 22408951,
-  "last_exit_block": 22408951,
-  "last_lp_block": 22408951,
+  "last_block": 22583781,
+  "last_exit_block": 22583781,
+  "last_lp_block": 22583781,
   "alert_cache": {
-    "-1006018703691:597": {
-      "html": "<tg-emoji emoji-id=\"5258152182150077732\">⚡️</tg-emoji> <b>COMBO · $AEGIS</b> <tg-emoji emoji-id=\"5237896510791789835\">🥇</tg-emoji>  <i>2 кита · 8.7ч</i>\n<tg-emoji emoji-id=\"5258362837411045098\">👤</tg-emoji> <a href=\"https://fomo.family/profile/Jebbas\"><b>@Jebbas</b></a> <tg-emoji emoji-id=\"5258185631355378853\">⭐️</tg-emoji> · <b>$288</b> <i>(6.1K sub · avg ×3.6)</i>\n<tg-emoji emoji-id=\"5280962371207077415\">💎</tg-emoji> <b>Внутри ($1.6K):</b> <a href=\"https://fomo.family/profile/pangboy\">@pangboy</a> $1.4K · <a href=\"https://fomo.family/profile/Jebbas\">@Jebbas</a>⭐️ $288\n\n<blockquote><b>MC</b> <code>$72.6K</code> · <b>LIQ</b> <code>$30.3K</code>\n<b>1H</b> <code>$9.1K</code> · <b>5m/1h</b> <code>-1.9% / -4.2%</code>\n<tg-emoji emoji-id=\"5239977946432710901\">🟩</tg-emoji><tg-emoji emoji-id=\"5237990832568578422\">🟩</tg-emoji><tg-emoji emoji-id=\"5237990832568578422\">🟩</tg-emoji><tg-emoji emoji-id=\"5240406609938655442\">🟥</tg-emoji><tg-emoji emoji-id=\"5240406609938655442\">🟥</tg-emoji><tg-emoji emoji-id=\"5240128665425064630\">🟥</tg-emoji> <code>45% · 59/73</code>\n<b>AGE</b> <code>43.1ч</code> · <code>Дев 0% · Топ-10 25%</code></blockquote>\n<a href=\"https://x.com/aegisfnd\">X @aegisfnd</a> · <a href=\"https://aegis.report\">aegis.report</a>\n<code>0x0b2b4f680f75a9893a0b0796fe43073b5a1ea377</code>",
-      "markup": {
-        "inline_keyboard": [
-          [
-            {
-              "text": "GMGN",
-              "url": "https://gmgn.ai/elysium/token/0x0b2b4f680f75a9893a0b0796fe43073b5a1ea377"
-            },
-            {
-              "text": "FOMO",
-              "url": "https://fomo.family/tokens/elysium/0x0b2b4f680f75a9893a0b0796fe43073b5a1ea377"
-            },
-            {
-              "text": "Dex",
-              "url": "https://dexscreener.com/elysium/0x4529bc24e0797265418e0635a031296c22a7e1f38d43409c1b63d15ef04a0411"
-            },
-            {
-              "text": "Tx",
-              "url": "https://elysium.kinetiq.xyz/explorer/tx/0x5d82be76e272fb088afcfd1678e2d7ec7939b392eaf3d31dbef1cfe5615ffabb"
-            }
-          ],
-          [
-            {
-              "text": "$72.6K",
-              "callback_data": "ref:0x0b2b4f680f75a9893a0b0796fe43073b5a1ea377",
-              "icon_custom_emoji_id": "5258420634785947640"
-            },
-            {
-              "text": "Холдеры",
-              "callback_data": "hld:0x0b2b4f680f75a9893a0b0796fe43073b5a1ea377",
-              "icon_custom_emoji_id": "5258513401784573443"
-            },
-            {
-              "text": "Мут",
-              "callback_data": "mute:0x0b2b4f680f75a9893a0b0796fe43073b5a1ea377",
-              "icon_custom_emoji_id": "5258267368877989660"
-            }
-          ]
-        ]
-      },
-      "is_photo": true
-    },
-    "-1006018703691:592": {
-      "html": "<tg-emoji emoji-id=\"5258368777350816286\">🪙</tg-emoji> <b>SMART BUY · $SOLVE</b> <tg-emoji emoji-id=\"5238118620730534863\">⚪</tg-emoji>\n<tg-emoji emoji-id=\"5258362837411045098\">👤</tg-emoji> <a href=\"https://fomo.family/profile/Js2112\"><b>@Js2112</b></a> · <b>$923</b> <i>(201 sub · avg ×1.7)</i>\n<tg-emoji emoji-id=\"5258474669769497337\">❗️</tg-emoji> <b>РИСК вывода LP</b>\n\n<blockquote><b>MC</b> <code>$276.7K</code> (<b>-27%</b>) · <b>LIQ</b> <code>$49.7K</code>\n<b>1H</b> <code>$51.1K</code> · <b>5m/1h</b> <code>-2.0% / -28.4%</code>\n<tg-emoji emoji-id=\"5239977946432710901\">🟩</tg-emoji><tg-emoji emoji-id=\"5237990832568578422\">🟩</tg-emoji><tg-emoji emoji-id=\"5237990832568578422\">🟩</tg-emoji><tg-emoji emoji-id=\"5240406609938655442\">🟥</tg-emoji><tg-emoji emoji-id=\"5240406609938655442\">🟥</tg-emoji><tg-emoji emoji-id=\"5240128665425064630\">🟥</tg-emoji> <code>53% · 353/318</code>\n<b>AGE</b> <code>2.2ч</code>\n<code>⚠️ РИСК LP · Дев 0% · Топ-10 13%</code>\n<code>не вериф.</code></blockquote>\n<a href=\"https://x.com/ResolveCash\">X @ResolveCash</a> · <a href=\"https://www.resolve.cash/\">resolve.cash</a>\n<code>0x649607c1d577d9c963e978cbcc7734c16b2320e7</code>",
-      "markup": {
-        "inline_keyboard": [
-          [
-            {
-              "text": "GMGN",
-              "url": "https://gmgn.ai/elysium/token/0x649607c1d577d9c963e978cbcc7734c16b2320e7"
-            },
-            {
-              "text": "FOMO",
-              "url": "https://fomo.family/tokens/elysium/0x649607c1d577d9c963e978cbcc7734c16b2320e7"
-            },
-            {
-              "text": "Dex",
-              "url": "https://dexscreener.com/elysium/0x67afe24200f22fcfcf72542d96f254f5baabe47093db3423e5629db3e332d178"
-            },
-            {
-              "text": "Tx",
-              "url": "https://elysium.kinetiq.xyz/explorer/tx/0xb26e48d55f08afdec8ff2112e893fa1e494a29073c49b8284180417601b0832c"
-            }
-          ],
-          [
-            {
-              "text": "$277K -27%",
-              "callback_data": "ref:0x649607c1d577d9c963e978cbcc7734c16b2320e7",
-              "icon_custom_emoji_id": "5258391025281408576",
-              "style": "danger"
-            },
-            {
-              "text": "Холдеры",
-              "callback_data": "hld:0x649607c1d577d9c963e978cbcc7734c16b2320e7",
-              "icon_custom_emoji_id": "5258513401784573443"
-            },
-            {
-              "text": "Мут",
-              "callback_data": "mute:0x649607c1d577d9c963e978cbcc7734c16b2320e7",
-              "icon_custom_emoji_id": "5258267368877989660"
-            },
-            {
-              "text": "Кит",
-              "callback_data": "mt:js2112",
-              "icon_custom_emoji_id": "5258267368877989660"
-            }
-          ]
-        ]
-      },
-      "is_photo": true
-    },
     "-1006018703691:593": {
       "html": "<tg-emoji emoji-id=\"5258152182150077732\">⚡️</tg-emoji> <b>COMBO · $SOLVE</b> <tg-emoji emoji-id=\"5240147528921425814\">🟢</tg-emoji>  <i>2 кита · 5м</i>\n<tg-emoji emoji-id=\"5258362837411045098\">👤</tg-emoji> <a href=\"https://fomo.family/profile/remusofmars\"><b>@remusofmars</b></a> <tg-emoji emoji-id=\"5258185631355378853\">⭐️</tg-emoji> · <b>$987</b> <i>(151.3K sub · avg ×1.8)</i>\n<tg-emoji emoji-id=\"5280962371207077415\">💎</tg-emoji> <b>Внутри ($1.9K):</b> <a href=\"https://fomo.family/profile/remusofmars\">@remusofmars</a>⭐️ $987 · <a href=\"https://fomo.family/profile/Js2112\">@Js2112</a> $923\n<tg-emoji emoji-id=\"5258474669769497337\">❗️</tg-emoji> <b>РИСК вывода LP</b>\n\n<blockquote><b>MC</b> <code>$276.7K</code> (<b>-23%</b>) · <b>LIQ</b> <code>$49.7K</code>\n<b>1H</b> <code>$51.1K</code> · <b>5m/1h</b> <code>-2.0% / -28.4%</code>\n<tg-emoji emoji-id=\"5239977946432710901\">🟩</tg-emoji><tg-emoji emoji-id=\"5237990832568578422\">🟩</tg-emoji><tg-emoji emoji-id=\"5237990832568578422\">🟩</tg-emoji><tg-emoji emoji-id=\"5240406609938655442\">🟥</tg-emoji><tg-emoji emoji-id=\"5240406609938655442\">🟥</tg-emoji><tg-emoji emoji-id=\"5240128665425064630\">🟥</tg-emoji> <code>53% · 353/318</code>\n<b>AGE</b> <code>2.2ч</code>\n<code>⚠️ РИСК LP · Дев 0% · Топ-10 13%</code>\n<code>не вериф.</code></blockquote>\nX <a href=\"https://x.com/ResolveCash\">@ResolveCash</a> (96 sub · 3 поста) · <a href=\"https://www.resolve.cash/\">resolve.cash</a>\n<code>0x649607c1d577d9c963e978cbcc7734c16b2320e7</code>",
       "markup": {
@@ -3455,6 +3410,83 @@
         ]
       },
       "is_photo": true
+    },
+    "-1006018703691:778": {
+      "html": "<tg-emoji emoji-id=\"5935795874251674052\">⚡️</tg-emoji> <b>COMBO · $BLOB</b>  <i>5 китов · 14.7ч</i>\n<tg-emoji emoji-id=\"5879770735999717115\">👤</tg-emoji> <a href=\"https://x.com/_unknown_trader\"><b>@_unknown_trader</b></a> · <b>$73</b> <i>(1.4K sub · avg ×1.2)</i>\n<blockquote expandable><b>Внутри ($14.3K):</b>\n<a href=\"https://fomo.family/profile/SaddamHodlssein\">@SaddamHodlssein</a> $11.1K · <a href=\"https://fomo.family/profile/scarfxbt\">@scarfxbt</a> $1.9K\n<a href=\"https://x.com/voidborn\">@voidborn</a> $682 · <a href=\"https://x.com/ecomtrenchesx\">@ecomtrenchesx</a> $585\n<a href=\"https://x.com/_unknown_trader\">@_unknown_trader</a> $73</blockquote>\n<blockquote><b>MC</b> <code>$888.5K</code> (<b>-12%</b>) · <b>LIQ</b> <code>$72.5K</code>\n<b>1H</b> <code>$21.1K</code> · <b>5m/1h</b> <code>-5.5% / -11.8%</code>\n<tg-emoji emoji-id=\"5239977946432710901\">🟩</tg-emoji><tg-emoji emoji-id=\"5237990832568578422\">🟩</tg-emoji><tg-emoji emoji-id=\"5237990832568578422\">🟩</tg-emoji><tg-emoji emoji-id=\"5237990832568578422\">🟩</tg-emoji><tg-emoji emoji-id=\"5240406609938655442\">🟥</tg-emoji><tg-emoji emoji-id=\"5240128665425064630\">🟥</tg-emoji> <code>71% · 63/26</code>\n<b>AGE</b> <code>32д</code> · <code>Дев 0% · Топ-10 25%</code></blockquote>\n<a href=\"https://x.com/blobthemascot?s=11\">X @blobthemascot</a> · <a href=\"https://kntqblob.xyz/\">kntqblob.xyz</a>\n<code>0x547a2a9c5af6e4372ead794e80eaf3f42dbbaaac</code>",
+      "markup": {
+        "inline_keyboard": [
+          [
+            {
+              "text": "GMGN",
+              "url": "https://gmgn.ai/elysium/token/0x547a2a9c5af6e4372ead794e80eaf3f42dbbaaac"
+            },
+            {
+              "text": "FOMO",
+              "url": "https://fomo.family/tokens/elysium/0x547a2a9c5af6e4372ead794e80eaf3f42dbbaaac"
+            },
+            {
+              "text": "Dex",
+              "url": "https://dexscreener.com/elysium/0xc638eead649de5e701e1534549206483207aac6fc849e8c2203122ee349070de"
+            },
+            {
+              "text": "Tx",
+              "url": "https://elysium.kinetiq.xyz/explorer/tx/0x3981ada81903abd917597da634d8084d14ce6c566f500bc516507491efab4790"
+            }
+          ],
+          [
+            {
+              "text": "$888K -12%",
+              "callback_data": "ref:0x547a2a9c5af6e4372ead794e80eaf3f42dbbaaac",
+              "icon_custom_emoji_id": "5994378914636500516",
+              "style": "danger"
+            },
+            {
+              "text": "Холдеры",
+              "callback_data": "hld:0x547a2a9c5af6e4372ead794e80eaf3f42dbbaaac",
+              "icon_custom_emoji_id": "5942877472163892475"
+            }
+          ]
+        ]
+      },
+      "is_photo": true
+    },
+    "-1006018703691:779": {
+      "html": "<tg-emoji emoji-id=\"5935795874251674052\">⚡️</tg-emoji> <b>COMBO · $ICE</b>  <i>10 китов · 19.9ч</i>\n<tg-emoji emoji-id=\"5879770735999717115\">👤</tg-emoji> <a href=\"https://fomo.family/profile/workethic\"><b>@workethic</b></a> · <b>$4.8K</b> <i>(13.8K sub)</i>\n<blockquote expandable><b>Внутри ($49.4K):</b>\n<a href=\"https://fomo.family/profile/willi263\">@willi263</a> $26.0K · <a href=\"https://fomo.family/profile/AlphaDad_AI\">@AlphaDad_AI</a> $8.3K\n<a href=\"https://fomo.family/profile/workethic\">@workethic</a> $4.8K · <a href=\"https://fomo.family/profile/rockycrypto\">@rockycrypto</a> $2.8K\n<a href=\"https://fomo.family/profile/Trader_DavidAO\">@Trader_DavidAO</a> $1.6K · <a href=\"https://fomo.family/profile/g0at55\">@g0at55</a> $1.5K\n<a href=\"https://fomo.family/profile/redemptionjizzy\">@redemptionjizzy</a> $1.4K · <a href=\"https://fomo.family/profile/Survivor0_0\">@Survivor0_0</a> $1.3K\n<i>+ ещё 2</i></blockquote>\n<blockquote><b>MC</b> <code>$1.46M</code> · <b>LIQ</b> <code>$134.6K</code>\n<b>1H</b> <code>$11.6K</code> · <b>5m/1h</b> <code>+0.9% / -1.9%</code>\n<tg-emoji emoji-id=\"5239977946432710901\">🟩</tg-emoji><tg-emoji emoji-id=\"5237990832568578422\">🟩</tg-emoji><tg-emoji emoji-id=\"5237990832568578422\">🟩</tg-emoji><tg-emoji emoji-id=\"5240406609938655442\">🟥</tg-emoji><tg-emoji emoji-id=\"5240406609938655442\">🟥</tg-emoji><tg-emoji emoji-id=\"5240128665425064630\">🟥</tg-emoji> <code>46% · 17/20</code>\n<b>AGE</b> <code>13д</code>\n<code>Дев 0% · Топ-10 27% · ⚠️ Топ-1 13%</code></blockquote>\n<a href=\"https://x.com/Icebergdotcash\">X @Icebergdotcash</a> · <a href=\"https://www.iceberg.cash/\">iceberg.cash</a>\n<code>0x49c08c6bb912f512a467a2973fb93cb2c91436de</code>",
+      "markup": {
+        "inline_keyboard": [
+          [
+            {
+              "text": "GMGN",
+              "url": "https://gmgn.ai/elysium/token/0x49c08c6bb912f512a467a2973fb93cb2c91436de"
+            },
+            {
+              "text": "FOMO",
+              "url": "https://fomo.family/tokens/elysium/0x49c08c6bb912f512a467a2973fb93cb2c91436de"
+            },
+            {
+              "text": "Dex",
+              "url": "https://dexscreener.com/elysium/0x0bca58fdaab2b74491fd4b634a7a56a67a1d67f402a149d49a8438bce423d72e"
+            },
+            {
+              "text": "Tx",
+              "url": "https://elysium.kinetiq.xyz/explorer/tx/0x2d1d68cefe7d8a63d8f70ef0a7d7338a5afdb9c1f2c913d1b0c1ef20b3ae4011"
+            }
+          ],
+          [
+            {
+              "text": "$1.5M",
+              "callback_data": "ref:0x49c08c6bb912f512a467a2973fb93cb2c91436de",
+              "icon_custom_emoji_id": "5845943483382110702"
+            },
+            {
+              "text": "Холдеры",
+              "callback_data": "hld:0x49c08c6bb912f512a467a2973fb93cb2c91436de",
+              "icon_custom_emoji_id": "5942877472163892475"
+            }
+          ]
+        ]
+      },
+      "is_photo": true
     }
   },
   "last_fomo_refresh_ts": 1796979648.3813572,
@@ -4627,10 +4659,10 @@
     }
   },
   "fomo_holders_day": "2026-12-11",
-  "fomo_holders_auto_calls": 4,
+  "fomo_holders_auto_calls": 5,
   "fomo_holders_manual_calls": 0,
   "fomo_credits_month": "2026-12",
-  "fomo_credits_month_used": 13000,
+  "fomo_credits_month_used": 13250,
   "fomo_credits_exhausted_until": 0.0,
   "seen_ws_events": {
     "ef4f68cd-2362-4edd-bc03-60db7f37ef7a": 1796929907.0241888,
@@ -4659,5 +4691,5 @@
     "0x547a2a9c5af6e4372ead794e80eaf3f42dbbaaac": 1796935696.0686536
   },
   "dex_paid_seen": {},
-  "saved_at": 1796991347
+  "saved_at": 1797010874
 }
