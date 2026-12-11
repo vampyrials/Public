@@ -149,7 +149,7 @@
     "userId": "2e955ffc-6fac-578a-93d8-3324605f6bed",
     "solana": "J9WiAZKf8JnCkHFL8fLCCXdEgdoLjLRqU2EGsDjdqYga",
     "evm": "0x92bff72e6c943a1348aedf15d68e758e811dec64",
-    "followers": 368908,
+    "followers": 368938,
     "pnl_24h": null,
     "pnl_7d": null,
     "pnl_30d": null,
@@ -346,7 +346,7 @@
     "userId": "97a2d1ab-5183-5915-b26f-f37996d7a73f",
     "solana": "BCrTEXmWutwPz8qv6w1S5gDbaLnSLpXKM5kSGVWyyfxu",
     "evm": "0x8ab8c0843d9738885d6273dfe3de86c56eea364c",
-    "followers": 151326,
+    "followers": 151472,
     "pnl_24h": 20408,
     "pnl_7d": 18876.0,
     "pnl_30d": null,
@@ -379,7 +379,7 @@
     "userId": "7eb1f336-15ab-5b3e-b4ad-e826d226c9c6",
     "solana": "4hwPamSooBr5JhxHdcEC21HoxN5HUwYR2hGucLPyZAi8",
     "evm": "0xc1d4b5e64473fd90bf0390a1e0b61876064fd503",
-    "followers": 138450,
+    "followers": 138858,
     "pnl_24h": 24964,
     "pnl_7d": 98072,
     "pnl_30d": null,
@@ -1094,7 +1094,7 @@
     "userId": "ddd41488-0731-5186-8041-5091860c592a",
     "solana": "F1a7cR49s7VsKz8XGanFBfsbNE2M91hgKkkDhDjv44w6",
     "evm": "0x7e852343bfb6fae0fde911db16c8fcdca3b43bfd",
-    "followers": 53937,
+    "followers": 53965,
     "pnl_24h": 11578.0,
     "pnl_7d": 86289.0,
     "pnl_30d": null,
@@ -1316,7 +1316,7 @@
     "userId": "d47559fc-02c3-5165-b94f-1316fdd19560",
     "solana": "2L17Sw85Lh2Ca7ejEzWqyJsZ3yS4DxQhYr52X5H5xRns",
     "evm": "0xdce001e4ec11ab58650c51ae9658accbe0f49c48",
-    "followers": 47971,
+    "followers": 48135,
     "pnl_24h": 97222,
     "pnl_7d": 260846,
     "pnl_30d": 39351.0,
@@ -2102,7 +2102,7 @@
     "userId": "672ff962-23db-5cc4-acbd-4326eb7bbf3b",
     "solana": "3kfRbS3HhkLyirFth2EfokCwQLvQA1LwWxrxca7U2C5T",
     "evm": "0x50c0b87bdf73888cc5972a40f060ee8d08e836b2",
-    "followers": 20871,
+    "followers": 21137,
     "pnl_24h": 14827.0,
     "pnl_7d": 124918,
     "pnl_30d": null,
@@ -2815,7 +2815,7 @@
     "userId": "18f5adee-0d82-5558-b4e1-526e36637034",
     "solana": "7ypsqMyhGPZNXyQKnf4UtUKeymKWofg6kTGs2uVziC6y",
     "evm": "0x7d33ff5cc473d0cec8c9a37dcfb448828a89e82c",
-    "followers": 12310,
+    "followers": 12321,
     "pnl_24h": 15500.0,
     "pnl_7d": 102130,
     "pnl_30d": 31073.0,
@@ -8704,6 +8704,21 @@
     ]
   },
   {
+    "handle": "gaylord",
+    "displayName": "gaylord",
+    "userId": null,
+    "solana": "BGqVs2L3Ri3H7K9Yck4yEoCW7LuoMmFME76tgQs3xFjk",
+    "evm": "0xc7c690aba5780373b135e5b7f15a3bc279b0e0c9",
+    "followers": 458,
+    "pnl_24h": null,
+    "pnl_7d": null,
+    "pnl_30d": null,
+    "pnl_all": null,
+    "windows": [
+      "elysium_holders"
+    ]
+  },
+  {
     "handle": "infinitejester",
     "displayName": "Infinite Jester",
     "userId": "c9b07153-465c-5e9b-92bf-4280513ac9da",
@@ -9621,7 +9636,7 @@
     "userId": "6b6e6974-87da-5a21-bba2-8aea2b6e537c",
     "solana": "97JV39crTPBb7MeFpxR3rrbUVXVJ7RNqN2YagJU1zZnh",
     "evm": "0x7da0590767a8e76da8d572592dcb177b47897cc9",
-    "followers": 255,
+    "followers": 260,
     "pnl_24h": 27493,
     "pnl_7d": 32136,
     "pnl_30d": null,
@@ -9843,6 +9858,21 @@
     "pnl_all": null,
     "windows": [
       "7d"
+    ]
+  },
+  {
+    "handle": "MaximinRune",
+    "displayName": "Maximin",
+    "userId": null,
+    "solana": "5SDZFcpudxvjpYVxeaBbG8VbsPh8V7714Du46Ut12hFa",
+    "evm": "0x046ec1a48b124ef076502bc5eb81a1d155631f1f",
+    "followers": 205,
+    "pnl_24h": null,
+    "pnl_7d": null,
+    "pnl_30d": null,
+    "pnl_all": null,
+    "windows": [
+      "elysium_holders"
     ]
   },
   {
@@ -10086,6 +10116,21 @@
     ]
   },
   {
+    "handle": "niulaiwa",
+    "displayName": "牛来蛙",
+    "userId": null,
+    "solana": "7pPqdA3rDURngt38t3fyXD7jUDvPxjWQapggf3ezpKkR",
+    "evm": "0x8c53a573ac9a4edb8858d33757e782607d6781b7",
+    "followers": 133,
+    "pnl_24h": null,
+    "pnl_7d": null,
+    "pnl_30d": null,
+    "pnl_all": null,
+    "windows": [
+      "elysium_holders"
+    ]
+  },
+  {
     "handle": "parsifalprovi",
     "displayName": "Parsifal",
     "userId": "cf729033-9d6d-5561-8f49-d2873413139b",
@@ -10302,6 +10347,21 @@
     "solana": "F9wWnzUf6pMV89wGpoELYzxcUg3sbf5jb5MKStvFWoJd",
     "evm": "0x129c33411371830e03f523f61cf75b13df260f0d",
     "followers": 59,
+    "pnl_24h": null,
+    "pnl_7d": null,
+    "pnl_30d": null,
+    "pnl_all": null,
+    "windows": [
+      "elysium_holders"
+    ]
+  },
+  {
+    "handle": "mmmotion",
+    "displayName": "mmmotion",
+    "userId": null,
+    "solana": "3vbX4VruNcQxvXyWbg9JZCDhGgg9sJvTxyyxauTnxYGR",
+    "evm": "0xdc5ad4793aa45ee6f2d387450751b4136c743813",
+    "followers": 52,
     "pnl_24h": null,
     "pnl_7d": null,
     "pnl_30d": null,
