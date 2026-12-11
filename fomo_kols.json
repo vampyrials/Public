@@ -86,7 +86,7 @@
     "userId": "d676a05f-0b3e-57d1-86dc-d6986927c6c8",
     "solana": "9BMzTpSo4URse1oN666pmexhdjpU1vA5p7LtroCFQdLU",
     "evm": "0x0c175c6a0065ee05f871a68783d2de432a1e6cbe",
-    "followers": 421927,
+    "followers": 423499,
     "pnl_24h": 157185.0,
     "pnl_7d": 111627.0,
     "pnl_30d": null,
@@ -149,7 +149,7 @@
     "userId": "2e955ffc-6fac-578a-93d8-3324605f6bed",
     "solana": "J9WiAZKf8JnCkHFL8fLCCXdEgdoLjLRqU2EGsDjdqYga",
     "evm": "0x92bff72e6c943a1348aedf15d68e758e811dec64",
-    "followers": 368660,
+    "followers": 368852,
     "pnl_24h": null,
     "pnl_7d": null,
     "pnl_30d": null,
@@ -229,7 +229,7 @@
     "userId": "e89522ff-73b5-52f3-b1e3-ef8f60e90775",
     "solana": "CzU8MaRcwvwUoNkwJFLbvtFWJugcEXAhDDQqNFE4ybb7",
     "evm": "0x03ba951f72e59899ac8dab30cb5624dbe5d52bb8",
-    "followers": 257709,
+    "followers": 257825,
     "pnl_24h": 175479,
     "pnl_7d": 364640,
     "pnl_30d": null,
@@ -521,7 +521,7 @@
     "userId": "0339343d-cb6c-5223-bfd7-721203a5f024",
     "solana": "CBKJmhjDp7mxBYGAFWxCaPjD2BSJWpb4nQqnLd7rhSaM",
     "evm": "0xefe9764acb00822338a80f907075c53f60a5781e",
-    "followers": 111518,
+    "followers": 111924,
     "pnl_24h": 69589.0,
     "pnl_7d": 718345,
     "pnl_30d": 62098.0,
@@ -1571,7 +1571,7 @@
     "userId": "8929f835-e3e7-5256-9a48-6bfca97cf997",
     "solana": "4JafciCHuforHqeWqBhK36DMCGbjbMMZRkvZKis74c4s",
     "evm": "0xa98fdae24104a6fbf0799a15069caf749112790c",
-    "followers": 33270,
+    "followers": 33910,
     "pnl_24h": null,
     "pnl_7d": 25692.0,
     "pnl_30d": null,
@@ -4821,7 +4821,7 @@
     "userId": "c24792a7-c6dd-5a5c-8251-f6983705bc09",
     "solana": "3NVjcwonVe2jmXuQWS4BndFjE43vt4f2KapzRgxia8HX",
     "evm": "0x14fb876dbfcd0f719e00c14073382d9db7f0fa2c",
-    "followers": 2817,
+    "followers": 2836,
     "pnl_24h": 17235,
     "pnl_7d": null,
     "pnl_30d": null,
@@ -6218,7 +6218,7 @@
     "userId": null,
     "solana": "7iEZe18xKy8Ei1wvsTcgohrG5MTaGNUBnmpTtze53zQH",
     "evm": "0x1172e61ae40ed5e8c1cf74f2d201c3444f7d1574",
-    "followers": 1415,
+    "followers": 1423,
     "pnl_24h": null,
     "pnl_7d": null,
     "pnl_30d": null,
@@ -6815,6 +6815,21 @@
     ]
   },
   {
+    "handle": "voidborn",
+    "displayName": "void",
+    "userId": null,
+    "solana": "H2zUTjXc81pdY5j1YY49QvCi4w6H5Bn16pVFpnK1MFEp",
+    "evm": "0xec56672bdd31ad76183a8b1e74d19620e35421d9",
+    "followers": 1051,
+    "pnl_24h": null,
+    "pnl_7d": null,
+    "pnl_30d": null,
+    "pnl_all": null,
+    "windows": [
+      "elysium_holders"
+    ]
+  },
+  {
     "handle": "vladsbutler",
     "displayName": "zillions",
     "userId": "c9f3447c-a14d-59aa-8b70-41a5e667c060",
@@ -6827,21 +6842,6 @@
     "pnl_all": 294861.0,
     "windows": [
       "all"
-    ]
-  },
-  {
-    "handle": "voidborn",
-    "displayName": "void",
-    "userId": null,
-    "solana": "H2zUTjXc81pdY5j1YY49QvCi4w6H5Bn16pVFpnK1MFEp",
-    "evm": "0xec56672bdd31ad76183a8b1e74d19620e35421d9",
-    "followers": 1049,
-    "pnl_24h": null,
-    "pnl_7d": null,
-    "pnl_30d": null,
-    "pnl_all": null,
-    "windows": [
-      "elysium_holders"
     ]
   },
   {
@@ -7409,6 +7409,23 @@
     ]
   },
   {
+    "handle": "SaulBadman",
+    "displayName": "saul",
+    "userId": "26cec14c-3398-50ba-8b87-022d489e9604",
+    "solana": "Di1qh14j2uZzNY6HcPCGd1tLLbBZmfimvMUUBMQ4sbTj",
+    "evm": "0x6f7c8cd01a4d49c63e57649b6732162c429f56cc",
+    "followers": 763,
+    "pnl_24h": 17676,
+    "pnl_7d": 51752,
+    "pnl_30d": 33503.0,
+    "pnl_all": null,
+    "windows": [
+      "24h",
+      "7d",
+      "30d"
+    ]
+  },
+  {
     "handle": "BuyBotTech",
     "displayName": "buytech 🤖",
     "userId": "b2db1e8e-9beb-5ae3-9f1b-fddab50bb152",
@@ -7421,23 +7438,6 @@
     "pnl_all": null,
     "windows": [
       "7d"
-    ]
-  },
-  {
-    "handle": "SaulBadman",
-    "displayName": "saul",
-    "userId": "26cec14c-3398-50ba-8b87-022d489e9604",
-    "solana": "Di1qh14j2uZzNY6HcPCGd1tLLbBZmfimvMUUBMQ4sbTj",
-    "evm": "0x6f7c8cd01a4d49c63e57649b6732162c429f56cc",
-    "followers": 759,
-    "pnl_24h": 17676,
-    "pnl_7d": 51752,
-    "pnl_30d": 33503.0,
-    "pnl_all": null,
-    "windows": [
-      "24h",
-      "7d",
-      "30d"
     ]
   },
   {
