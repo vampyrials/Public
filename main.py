@@ -2563,7 +2563,7 @@ async def handle_callback_query(
                         b_copy = dict(btn)
                         if b_copy.get("callback_data") == data:
                             b_copy["text"] = "В муте" if now_muted else "Кит"
-                            b_copy["icon_custom_emoji_id"] = BTN_ICON_CROSS if now_muted else BTN_ICON_MUTE
+                            b_copy.pop("icon_custom_emoji_id", None)
                         new_row.append(b_copy)
                     new_kb.append(new_row)
                 await edit_telegram_reply_markup(
@@ -2604,7 +2604,7 @@ async def handle_callback_query(
                         b_copy = dict(btn)
                         if b_copy.get("callback_data") == data:
                             b_copy["text"] = "В муте" if now_muted else "Мут"
-                            b_copy["icon_custom_emoji_id"] = BTN_ICON_CROSS if now_muted else BTN_ICON_MUTE
+                            b_copy.pop("icon_custom_emoji_id", None)
                         new_row.append(b_copy)
                     new_kb.append(new_row)
                 await edit_telegram_reply_markup(
@@ -2928,15 +2928,14 @@ async def broadcast_alert(
 def build_digest_keyboard(active_tab: str = "coins") -> dict[str, Any]:
     """Чистые 2 вкладки утреннего дайджеста: Монеты и Трейдеры (без воды Shadow & Devs)."""
     specs = [
-        ("coins", "Монеты", BTN_ICON_CHART),
-        ("traders", "Трейдеры", BTN_ICON_HOLDERS),
+        ("coins", "Монеты"),
+        ("traders", "Трейдеры"),
     ]
     row: list[dict[str, Any]] = []
-    for key, label, icon_id in specs:
+    for key, label in specs:
         btn: dict[str, Any] = {
             "text": label,
             "callback_data": f"dig:{key}",
-            "icon_custom_emoji_id": icon_id,
         }
         if key == active_tab:
             btn["style"] = "primary"
