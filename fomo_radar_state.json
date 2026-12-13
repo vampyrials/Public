@@ -6,7 +6,7 @@
       "_unknown_trader": 3076.970594783327,
       "redemptionjizzy": 5428.257418847346,
       "AlphaDad_AI": 8256.46,
-      "trenches_eth": 727.8169026463454,
+      "trenches_eth": 958.4239684341233,
       "Trader_DavidAO": 1623.14,
       "g0at55": 2054.6912825191143,
       "rockycrypto": 3339.1561749856096,
@@ -18,19 +18,22 @@
       "pimop": 1999.69,
       "dango_sol": 1131.4692479041958,
       "not_eric": 3571.09,
-      "monkeybrain": 2850.649074497899,
+      "monkeybrain": 6551.883138997265,
       "flekz": 5131.83,
       "0xJme": 1312.629062497927,
       "Jols": 2049.583215488148,
       "getrichordietryinnnn": 3645.18,
       "xyz9": 2105.02,
-      "Shadow 0xdaaa..234b": 117.57981885096251
+      "Shadow 0xdaaa..234b": 117.57981885096251,
+      "Js2112": 609.946518714063,
+      "OmakaseOnly": 3755.3319034867072,
+      "jaqs": 2711.8847930544734
     },
     "0x063f7cc5339f92a5fd7baf3d22233044fda1f327": {
       "KIDTOSHI": 0.0,
       "zeri_term": 5225.523864523092,
       "Starting": 1995.0,
-      "dango_sol": 890.9029339250447,
+      "dango_sol": 1856.101856801668,
       "trxnd": 0.0,
       "Zcjq": 1266.5155087982068,
       "UnemployedPromax": 1991.98,
@@ -60,8 +63,10 @@
     },
     "0x547a2a9c5af6e4372ead794e80eaf3f42dbbaaac": {
       "everett_dca": 0.0,
-      "ronburgundy": 191.96875760985372,
-      "_unknown_trader": 366.53562954522863
+      "ronburgundy": 328.1977802293776,
+      "_unknown_trader": 826.5851731910209,
+      "LiquidityHeist": 1872.185424199589,
+      "LiquidityHeistx": 1991.0
     }
   },
   "alerted_milestones": {
@@ -85,7 +90,10 @@
     "0xd12609ddb1cd18280c7c14fb2cb5091cfea37f2d": [
       3
     ],
-    "0x547a2a9c5af6e4372ead794e80eaf3f42dbbaaac": []
+    "0x547a2a9c5af6e4372ead794e80eaf3f42dbbaaac": [
+      3,
+      5
+    ]
   },
   "token_updated_at": {
     "0x49c08c6bb912f512a467a2973fb93cb2c91436de": 1797109831.5313425,
@@ -93,7 +101,7 @@
     "0x5ebd8efb0ff0387702365ec0baccda20621f54eb": 1797089452.3476467,
     "0xf0394d1e25be152c9746791f5da3b287743f0e52": 1797103438.3162608,
     "0xd12609ddb1cd18280c7c14fb2cb5091cfea37f2d": 1797101152.3413677,
-    "0x547a2a9c5af6e4372ead794e80eaf3f42dbbaaac": 1797108482.1255555
+    "0x547a2a9c5af6e4372ead794e80eaf3f42dbbaaac": 1797134162.093626
   },
   "token_first_buy_ts": {
     "0x49c08c6bb912f512a467a2973fb93cb2c91436de": 1796930205.858235,
@@ -115,169 +123,36 @@
   "onchain_sent_at": {},
   "muted_tokens": {},
   "x_milestones_sent": {
-    "0x5ebd8efb0ff0387702365ec0baccda20621f54eb": [],
-    "0xd12609ddb1cd18280c7c14fb2cb5091cfea37f2d": [],
-    "0xf0394d1e25be152c9746791f5da3b287743f0e52": [],
     "0x547a2a9c5af6e4372ead794e80eaf3f42dbbaaac": [],
     "0x063f7cc5339f92a5fd7baf3d22233044fda1f327": []
   },
   "tracked_alerts": {
-    "0x5ebd8efb0ff0387702365ec0baccda20621f54eb": {
-      "symbol": "YTR",
-      "entry_mcap": 364202.0,
-      "peak_mcap": 403239.0,
-      "targets": [
-        [
-          "-1006018703691",
-          799,
-          4
-        ]
-      ],
-      "buyers_wallets": {
-        "0x129c33411371830e03f523f61cf75b13df260f0d": "ecomtrenchesx"
-      },
-      "initial_buyers": [
-        "bitmantw",
-        "cxcinvest",
-        "ecomtrenchesx"
-      ],
-      "exited_handles": [
-        "ecomtrenchesx"
-      ],
-      "exited_usd": {
-        "ecomtrenchesx": 3962.9
-      },
-      "alerted_at_ts": 1797089452.3590991,
-      "sec_text": "Дев 0% · Топ-10 23%",
-      "pool_address": "0xee608adaff92fff7334dcdabbcfbd0218f617b6a84046f7f48ca6ce2fce385d5",
-      "creator_wallet": "0x05f13441f87aad4e386f0c9aa08ae8067122fc0a",
-      "total_supply_raw": 994868030690287172770570286,
-      "exit_events_ts": [
-        [
-          1797099579.0288565,
-          "ecomtrenchesx",
-          2460.7
-        ]
-      ],
-      "mass_exit_alerted_at": 0.0,
-      "second_wave_buyers": [],
-      "second_wave_alerted_at": 0.0,
-      "dev_dump_alerted_txs": [],
-      "lp_alerted_txs": [],
-      "auto_refreshed_marks": [
-        5,
-        15,
-        60
-      ]
-    },
-    "0xd12609ddb1cd18280c7c14fb2cb5091cfea37f2d": {
-      "symbol": "LiquidV",
-      "entry_mcap": 1129560.0,
-      "peak_mcap": 1213876.0,
-      "targets": [
-        [
-          "-1006018703691",
-          802,
-          4
-        ]
-      ],
-      "buyers_wallets": {
-        "0x1fce5a5d5b00c8a8cd80e8bdc608ebf8eb17cd7e": "LP1111"
-      },
-      "initial_buyers": [
-        "ashitaka",
-        "lp1111",
-        "waluwoxywery"
-      ],
-      "exited_handles": [],
-      "exited_usd": {},
-      "alerted_at_ts": 1797101152.3520555,
-      "sec_text": "Дев 2% · Топ-10 22%",
-      "pool_address": "0xf8fd4b7062bba1c01d8d981e982cc80a8598a787280ce0c4ef08fee659a5217a",
-      "creator_wallet": "0xdde7f58e17e0b3b55a7493d9eb89d608fcef134d",
-      "total_supply_raw": 994524211209687481513203655,
-      "exit_events_ts": [],
-      "mass_exit_alerted_at": 0.0,
-      "second_wave_buyers": [],
-      "second_wave_alerted_at": 0.0,
-      "dev_dump_alerted_txs": [],
-      "lp_alerted_txs": [],
-      "auto_refreshed_marks": [
-        5,
-        15,
-        60
-      ]
-    },
-    "0xf0394d1e25be152c9746791f5da3b287743f0e52": {
-      "symbol": "POCKET",
-      "entry_mcap": 855815.0,
-      "peak_mcap": 1102813.0,
-      "targets": [
-        [
-          "-1006018703691",
-          803,
-          4
-        ]
-      ],
-      "buyers_wallets": {
-        "0x654291a9ac373119272f9c6e1b4e9615ecd2ec63": "0xForte124",
-        "0x696cba91fdc752171f7bb0a8e689c13212c77e03": "facap",
-        "0x6f7c8cd01a4d49c63e57649b6732162c429f56cc": "SaulBadman",
-        "0x1172e61ae40ed5e8c1cf74f2d201c3444f7d1574": "_unknown_trader"
-      },
-      "initial_buyers": [
-        "0xforte124",
-        "kisscam",
-        "sockzt",
-        "supremenl",
-        "zygoticskilleddormouse"
-      ],
-      "exited_handles": [
-        "0xforte124",
-        "saulbadman"
-      ],
-      "exited_usd": {
-        "0xForte124": 997.5,
-        "SaulBadman": 842.1
-      },
-      "alerted_at_ts": 1797101352.1546247,
-      "sec_text": "Дев 0% · ⚠️ Топ-10 57% · ⚠️ Топ-1 44%",
-      "pool_address": "0x37a99c5c3fb3f8431e718494fed8746c856de1c6a61f8cd96aa145cf3f1bc9a5",
-      "creator_wallet": "0x7eaece7dd166147831b123b2aaeae6b224d9691a",
-      "total_supply_raw": 1000000000000000000000000000,
-      "exit_events_ts": [
-        [
-          1797112196.643695,
-          "SaulBadman",
-          842.1
-        ]
-      ],
-      "mass_exit_alerted_at": 0.0,
-      "second_wave_buyers": [],
-      "second_wave_alerted_at": 0.0,
-      "dev_dump_alerted_txs": [],
-      "lp_alerted_txs": [],
-      "auto_refreshed_marks": [
-        5,
-        15,
-        60
-      ]
-    },
     "0x547a2a9c5af6e4372ead794e80eaf3f42dbbaaac": {
       "symbol": "BLOB",
       "entry_mcap": 1064301.0,
-      "peak_mcap": 1064301.0,
+      "peak_mcap": 1075103.0,
       "targets": [
         [
           "-1006018703691",
           805,
           5
+        ],
+        [
+          "-1006018703691",
+          812,
+          4
+        ],
+        [
+          "-1006018703691",
+          813,
+          4
         ]
       ],
       "buyers_wallets": {
         "0x33bb9a0cced0f20a4d9b6ad433cf82accf5efb29": "everett_dca",
         "0x0c5197a90e6615f354eda25e863455d820cdfdaa": "ronburgundy",
-        "0x1172e61ae40ed5e8c1cf74f2d201c3444f7d1574": "_unknown_trader"
+        "0x1172e61ae40ed5e8c1cf74f2d201c3444f7d1574": "_unknown_trader",
+        "0xf3327a6469d2d61f8f579deff5158c2bed8f5761": "LiquidityHeist"
       },
       "initial_buyers": [
         "everett_dca"
@@ -288,7 +163,7 @@
       "sec_text": "Дев 0% · Топ-10 25%",
       "pool_address": "0xc638eead649de5e701e1534549206483207aac6fc849e8c2203122ee349070de",
       "creator_wallet": "0x0520f1010000ee21781ce7014296574e8f978bf9",
-      "total_supply_raw": 995990152410046235275888449,
+      "total_supply_raw": 995971251013227605915798077,
       "exit_events_ts": [],
       "mass_exit_alerted_at": 0.0,
       "second_wave_buyers": [],
@@ -304,7 +179,7 @@
     "0x063f7cc5339f92a5fd7baf3d22233044fda1f327": {
       "symbol": "MONTRA",
       "entry_mcap": 12584902.0,
-      "peak_mcap": 12865378.0,
+      "peak_mcap": 12979123.0,
       "targets": [
         [
           "-1006018703691",
@@ -313,7 +188,8 @@
         ]
       ],
       "buyers_wallets": {
-        "0xd5830e19ed22d434ac6a9ed4135748f0030d94e8": "trxnd"
+        "0xd5830e19ed22d434ac6a9ed4135748f0030d94e8": "trxnd",
+        "0xcebf540bd15744d6398eb93763ddf2b487dd807b": "dango_sol"
       },
       "initial_buyers": [
         "cryptonewshntrs",
@@ -346,152 +222,10 @@
       ]
     }
   },
-  "last_block": 23616656,
-  "last_exit_block": 23616656,
-  "last_lp_block": 23616656,
+  "last_block": 23780052,
+  "last_exit_block": 23780052,
+  "last_lp_block": 23780052,
   "alert_cache": {
-    "-1006018703691:612": {
-      "html": "<tg-emoji emoji-id=\"5258185631355378853\">⭐️</tg-emoji> <b>VIP SMART · $BALLAST</b> <tg-emoji emoji-id=\"5238118620730534863\">⚪</tg-emoji>\n<tg-emoji emoji-id=\"5258362837411045098\">👤</tg-emoji> <a href=\"https://fomo.family/profile/iruletrenches\"><b>@iruletrenches</b></a> <tg-emoji emoji-id=\"5258185631355378853\">⭐️</tg-emoji> · <b>$559</b> <i>(61.0K sub · avg ×1.7)</i>\n<tg-emoji emoji-id=\"5258474669769497337\">❗️</tg-emoji> <b>РИСК вывода LP</b>\n\n<blockquote><b>MC</b> <code>$62.6K</code> (<b>+8%</b>) · <b>LIQ</b> <code>$22.3K</code>\n<b>1H</b> <code>$3.0K</code> · <b>5m/1h</b> <code>+0.6% / -11.7%</code>\n<tg-emoji emoji-id=\"5239977946432710901\">🟩</tg-emoji><tg-emoji emoji-id=\"5237990832568578422\">🟩</tg-emoji><tg-emoji emoji-id=\"5237990832568578422\">🟩</tg-emoji><tg-emoji emoji-id=\"5237990832568578422\">🟩</tg-emoji><tg-emoji emoji-id=\"5240406609938655442\">🟥</tg-emoji><tg-emoji emoji-id=\"5240128665425064630\">🟥</tg-emoji> <code>62% · 20/12</code>\n<b>AGE</b> <code>11д</code>\n<code>⚠️ РИСК LP · Дев 1% · Топ-10 29%</code>\n<code>не вериф.</code></blockquote>\n<a href=\"https://x.com/ballastperps\">X @ballastperps</a> · <a href=\"https://ballast.finance/\">ballast.finance</a>\n<code>0xb56c064e833f3b24a85a3e7322b6096d19510a41</code>\n\n<tg-emoji emoji-id=\"5258093637450866522\">🤖</tg-emoji> <i>Децентрализованный терминал управления маржой и плечом для позиций на Hyperliquid с фиксацией данных в сети Elysium. Домен создан 11 дней назад.</i>",
-      "markup": {
-        "inline_keyboard": [
-          [
-            {
-              "text": "GMGN",
-              "url": "https://gmgn.ai/elysium/token/0xb56c064e833f3b24a85a3e7322b6096d19510a41"
-            },
-            {
-              "text": "FOMO",
-              "url": "https://fomo.family/tokens/elysium/0xb56c064e833f3b24a85a3e7322b6096d19510a41"
-            },
-            {
-              "text": "Dex",
-              "url": "https://dexscreener.com/elysium/0xec645f6c3e4977b394e44a0196c6c38b3219d8a6dd90a9796dae6e0e8b96831f"
-            },
-            {
-              "text": "Tx",
-              "url": "https://elysium.kinetiq.xyz/explorer/tx/0x81f13138cfa4d72ca2852355c8acff51d806809227b00800ebfe5d55a198a246"
-            }
-          ],
-          [
-            {
-              "text": "$62.6K +8%",
-              "callback_data": "ref:0xb56c064e833f3b24a85a3e7322b6096d19510a41",
-              "icon_custom_emoji_id": "5258391025281408576",
-              "style": "success"
-            },
-            {
-              "text": "Холдеры",
-              "callback_data": "hld:0xb56c064e833f3b24a85a3e7322b6096d19510a41",
-              "icon_custom_emoji_id": "5258513401784573443"
-            },
-            {
-              "text": "Мут",
-              "callback_data": "mute:0xb56c064e833f3b24a85a3e7322b6096d19510a41",
-              "icon_custom_emoji_id": "5258267368877989660"
-            }
-          ]
-        ]
-      },
-      "is_photo": true
-    },
-    "-1006018703691:614": {
-      "html": "<tg-emoji emoji-id=\"5258368777350816286\">🪙</tg-emoji> <b>SMART BUY · $ABLION</b> <tg-emoji emoji-id=\"5238118620730534863\">⚪</tg-emoji>\n<tg-emoji emoji-id=\"5258362837411045098\">👤</tg-emoji> <a href=\"https://fomo.family/profile/Saint_Seiya777\"><b>@Saint_Seiya777</b></a> · <b>$862</b> <i>(4.3K sub · PnL $22.0K)</i>\n<tg-emoji emoji-id=\"5258474669769497337\">❗️</tg-emoji> <b>РИСК вывода LP</b>\n\n<blockquote><b>MC</b> <code>$44.2K</code> (<b>×1.8</b>) · <b>LIQ</b> <code>$20.7K</code>\n<b>1H</b> <code>$4.6K</code> · <b>5m/1h</b> <code>0.0% / +37.9%</code>\n<tg-emoji emoji-id=\"5239977946432710901\">🟩</tg-emoji><tg-emoji emoji-id=\"5237990832568578422\">🟩</tg-emoji><tg-emoji emoji-id=\"5237990832568578422\">🟩</tg-emoji><tg-emoji emoji-id=\"5237990832568578422\">🟩</tg-emoji><tg-emoji emoji-id=\"5237990832568578422\">🟩</tg-emoji><tg-emoji emoji-id=\"5240128665425064630\">🟥</tg-emoji> <code>77% · 91/27</code>\n<b>AGE</b> <code>23.2ч</code>\n<code>⚠️ РИСК LP · Дев 0% · Топ-10 28%</code>\n<code>не вериф.</code></blockquote>\n<a href=\"https://x.com/abliondotai\">X @abliondotai</a> · <a href=\"https://ablion.ai/\">ablion.ai</a>\n<code>0x0755e4de42c3302d29b92929439017972f41a4f5</code>",
-      "markup": {
-        "inline_keyboard": [
-          [
-            {
-              "text": "GMGN",
-              "url": "https://gmgn.ai/elysium/token/0x0755e4de42c3302d29b92929439017972f41a4f5"
-            },
-            {
-              "text": "FOMO",
-              "url": "https://fomo.family/tokens/elysium/0x0755e4de42c3302d29b92929439017972f41a4f5"
-            },
-            {
-              "text": "Dex",
-              "url": "https://dexscreener.com/elysium/0xf51acea9676da34e7544db54fe42ba1f86c18a0da0284b63def41dc689eed3f7"
-            },
-            {
-              "text": "Tx",
-              "url": "https://elysium.kinetiq.xyz/explorer/tx/0x1b9a01e29a78ba46fde603e4414cf01e5ea19fe723e035e034adef088337db63"
-            }
-          ],
-          [
-            {
-              "text": "$44.2K ×1.8",
-              "callback_data": "ref:0x0755e4de42c3302d29b92929439017972f41a4f5",
-              "icon_custom_emoji_id": "5258391025281408576",
-              "style": "success"
-            },
-            {
-              "text": "Холдеры",
-              "callback_data": "hld:0x0755e4de42c3302d29b92929439017972f41a4f5",
-              "icon_custom_emoji_id": "5258513401784573443"
-            },
-            {
-              "text": "Мут",
-              "callback_data": "mute:0x0755e4de42c3302d29b92929439017972f41a4f5",
-              "icon_custom_emoji_id": "5258267368877989660"
-            },
-            {
-              "text": "Кит",
-              "callback_data": "mt:saint_seiya777",
-              "icon_custom_emoji_id": "5258267368877989660"
-            }
-          ]
-        ]
-      },
-      "is_photo": true
-    },
-    "-1006018703691:625": {
-      "html": "<tg-emoji emoji-id=\"5258368777350816286\">🪙</tg-emoji> <b>SMART BUY · $HYDE</b> <tg-emoji emoji-id=\"5238118620730534863\">⚪</tg-emoji>\n<tg-emoji emoji-id=\"5258362837411045098\">👤</tg-emoji> <a href=\"https://fomo.family/profile/0xAMIIGO\"><b>@0xAMIIGO</b></a> · <b>$1.4K</b> <i>(1.0K sub · PnL $48.8K)</i>\n<tg-emoji emoji-id=\"5258474669769497337\">❗️</tg-emoji> <b>РИСК вывода LP</b>\n\n<blockquote><b>MC</b> <code>$270.4K</code> (<b>+12%</b>) · <b>LIQ</b> <code>$49.6K</code>\n<b>1H</b> <code>$2.5K</code> · <b>5m/1h</b> <code>0.0% / -9.6%</code>\n<tg-emoji emoji-id=\"5239977946432710901\">🟩</tg-emoji><tg-emoji emoji-id=\"5237990832568578422\">🟩</tg-emoji><tg-emoji emoji-id=\"5237990832568578422\">🟩</tg-emoji><tg-emoji emoji-id=\"5237990832568578422\">🟩</tg-emoji><tg-emoji emoji-id=\"5237990832568578422\">🟩</tg-emoji><tg-emoji emoji-id=\"5240128665425064630\">🟥</tg-emoji> <code>80% · 12/3</code>\n<b>AGE</b> <code>7.3д</code>\n<code>⚠️ РИСК LP · Дев 0% · Топ-10 24%</code>\n<code>не вериф.</code></blockquote>\n<a href=\"https://x.com/hydelayer\">X @hydelayer</a> · <a href=\"https://hydelayer.xyz/\">hydelayer.xyz</a>\n<code>0x594267928a0e4aa76e34ac441b116e01ff231df5</code>\n\n<tg-emoji emoji-id=\"5258093637450866522\">🤖</tg-emoji> <i>Сервис анонимных транзакций и свопов в сети Elysium с механизмом сжигания токенов за комиссии. Домен сайта зарегистрирован 8 дней назад.</i>",
-      "markup": {
-        "inline_keyboard": [
-          [
-            {
-              "text": "GMGN",
-              "url": "https://gmgn.ai/elysium/token/0x594267928a0e4aa76e34ac441b116e01ff231df5"
-            },
-            {
-              "text": "FOMO",
-              "url": "https://fomo.family/tokens/elysium/0x594267928a0e4aa76e34ac441b116e01ff231df5"
-            },
-            {
-              "text": "Dex",
-              "url": "https://dexscreener.com/elysium/0x9b7147f967376a9a09edb289d2c4a85d841515761e54ff8a5501135088bde612"
-            },
-            {
-              "text": "Tx",
-              "url": "https://elysium.kinetiq.xyz/explorer/tx/0xb090198ef9527a0bab95bf438f0454e4f97eafd100dcc6807b49ac5bb1c19293"
-            }
-          ],
-          [
-            {
-              "text": "$270K +12%",
-              "callback_data": "ref:0x594267928a0e4aa76e34ac441b116e01ff231df5",
-              "icon_custom_emoji_id": "5258391025281408576",
-              "style": "success"
-            },
-            {
-              "text": "Холдеры",
-              "callback_data": "hld:0x594267928a0e4aa76e34ac441b116e01ff231df5",
-              "icon_custom_emoji_id": "5258513401784573443"
-            },
-            {
-              "text": "Мут",
-              "callback_data": "mute:0x594267928a0e4aa76e34ac441b116e01ff231df5",
-              "icon_custom_emoji_id": "5258267368877989660"
-            },
-            {
-              "text": "Кит",
-              "callback_data": "mt:0xamiigo",
-              "icon_custom_emoji_id": "5258267368877989660"
-            }
-          ]
-        ]
-      },
-      "is_photo": true
-    },
     "-1006018703691:626": {
       "html": "<tg-emoji emoji-id=\"5258368777350816286\">🪙</tg-emoji> <b>SMART BUY · $MOTION</b> <tg-emoji emoji-id=\"5240147528921425814\">🟢</tg-emoji>\n<tg-emoji emoji-id=\"5258362837411045098\">👤</tg-emoji> <a href=\"https://fomo.family/profile/kioto\"><b>@kioto</b></a> · <b>$989</b> <i>(12.0K sub · PnL $39.7K)</i>\n\n<blockquote><b>MC</b> <code>$120.4K</code> · <b>LIQ</b> <code>$39.5K</code>\n<b>1H</b> <code>$40.6K</code> · <b>5m/1h</b> <code>+10.0% / -28.8%</code>\n<tg-emoji emoji-id=\"5239977946432710901\">🟩</tg-emoji><tg-emoji emoji-id=\"5237990832568578422\">🟩</tg-emoji><tg-emoji emoji-id=\"5237990832568578422\">🟩</tg-emoji><tg-emoji emoji-id=\"5237990832568578422\">🟩</tg-emoji><tg-emoji emoji-id=\"5240406609938655442\">🟥</tg-emoji><tg-emoji emoji-id=\"5240128665425064630\">🟥</tg-emoji> <code>60% · 277/181</code>\n<b>AGE</b> <code>5.7ч</code> · <code>Дев 0% · ⚠️ Бандл 13%</code></blockquote>\nX <a href=\"https://x.com/motiondotxyz\">@motiondotxyz</a> (65 sub · 26 постов) · <a href=\"https://www.motionvaults.xyz/\">motionvaults.xyz</a>\n<code>0xde38f0e5f6597075ba94401137d279a1037898a7</code>\n\n<tg-emoji emoji-id=\"5258093637450866522\">🤖</tg-emoji> <i>Инфраструктура самофинансируемой ликвидности для Elysium с распределением торговых комиссий между казначейством и холдерами. Возраст домена составляет 6 дней.</i>",
       "markup": {
@@ -3477,183 +3211,232 @@
         ]
       },
       "is_photo": true
+    },
+    "-1006018703691:812": {
+      "html": "<tg-emoji emoji-id=\"5935795874251674052\">⚡️</tg-emoji> <b>COMBO · $BLOB</b>  <i>4 кита · 7.1ч</i>\n<tg-emoji emoji-id=\"5879770735999717115\">👤</tg-emoji> <a href=\"https://fomo.family/profile/LiquidityHeist\"><b>@LiquidityHeist</b></a> · <b>$1.9K</b> <i>(281 sub)</i>\n<blockquote expandable><b>Внутри ($3.0K):</b>\n<a href=\"https://fomo.family/profile/LiquidityHeist\">@LiquidityHeist</a> $1.9K · <a href=\"https://x.com/_unknown_trader\">@_unknown_trader</a> $827\n<a href=\"https://fomo.family/profile/ronburgundy\">@ronburgundy</a> $328 · <a href=\"https://fomo.family/profile/everett_dca\">@everett_dca</a> $0</blockquote>\n<blockquote><b>MC</b> <code>$855.0K</code> · <b>LIQ</b> <code>$72.4K</code>\n<b>1H</b> <code>$18.2K</code> · <b>5m/1h</b> <code>+0.4% / -17.5%</code>\n<tg-emoji emoji-id=\"5239977946432710901\">🟩</tg-emoji><tg-emoji emoji-id=\"5237990832568578422\">🟩</tg-emoji><tg-emoji emoji-id=\"5237990832568578422\">🟩</tg-emoji><tg-emoji emoji-id=\"5237990832568578422\">🟩</tg-emoji><tg-emoji emoji-id=\"5237990832568578422\">🟩</tg-emoji><tg-emoji emoji-id=\"5240128665425064630\">🟥</tg-emoji> <code>78% · 80/22</code>\n<b>AGE</b> <code>34д</code> · <code>Дев 0% · Топ-10 25%</code></blockquote>\nX <a href=\"https://x.com/blobthemascot?s=11\">@BlobTheMascot</a> (255 sub · 86 постов) · <a href=\"https://kntqblob.xyz/\">kntqblob.xyz</a>\n<code>0x547a2a9c5af6e4372ead794e80eaf3f42dbbaaac</code>",
+      "markup": {
+        "inline_keyboard": [
+          [
+            {
+              "text": "GMGN",
+              "url": "https://gmgn.ai/elysium/token/0x547a2a9c5af6e4372ead794e80eaf3f42dbbaaac"
+            },
+            {
+              "text": "FOMO",
+              "url": "https://fomo.family/tokens/elysium/0x547a2a9c5af6e4372ead794e80eaf3f42dbbaaac"
+            },
+            {
+              "text": "Dex",
+              "url": "https://dexscreener.com/elysium/0xc638eead649de5e701e1534549206483207aac6fc849e8c2203122ee349070de"
+            },
+            {
+              "text": "Tx",
+              "url": "https://elysium.kinetiq.xyz/explorer/tx/0x060f06f422be3c379e7199fae6923a7ad627699f05159e7d669392200447d369"
+            }
+          ],
+          [
+            {
+              "text": "$855K",
+              "callback_data": "ref:0x547a2a9c5af6e4372ead794e80eaf3f42dbbaaac",
+              "icon_custom_emoji_id": "5845943483382110702"
+            },
+            {
+              "text": "Холдеры",
+              "callback_data": "hld:0x547a2a9c5af6e4372ead794e80eaf3f42dbbaaac",
+              "icon_custom_emoji_id": "5942877472163892475"
+            }
+          ]
+        ]
+      },
+      "is_photo": true
+    },
+    "-1006018703691:813": {
+      "html": "<tg-emoji emoji-id=\"5935795874251674052\">⚡️</tg-emoji> <b>COMBO · $BLOB</b>  <i>5 китов · 7.1ч</i>\n<tg-emoji emoji-id=\"5879770735999717115\">👤</tg-emoji> <a href=\"https://fomo.family/profile/LiquidityHeistx\"><b>@LiquidityHeistx</b></a> · <b>$2.0K</b> <i>(FOMO WS)</i>\n<blockquote expandable><b>Внутри ($5.0K):</b>\n<a href=\"https://fomo.family/profile/LiquidityHeistx\">@LiquidityHeistx</a> $2.0K · <a href=\"https://fomo.family/profile/LiquidityHeist\">@LiquidityHeist</a> $1.9K\n<a href=\"https://x.com/_unknown_trader\">@_unknown_trader</a> $827 · <a href=\"https://fomo.family/profile/ronburgundy\">@ronburgundy</a> $328\n<a href=\"https://fomo.family/profile/everett_dca\">@everett_dca</a> $0</blockquote>\n<blockquote><b>MC</b> <code>$912.0K</code> · <b>LIQ</b> <code>$74.7K</code>\n<b>1H</b> <code>$20.9K</code> · <b>5m/1h</b> <code>+7.1% / -12.0%</code>\n<tg-emoji emoji-id=\"5239977946432710901\">🟩</tg-emoji><tg-emoji emoji-id=\"5237990832568578422\">🟩</tg-emoji><tg-emoji emoji-id=\"5237990832568578422\">🟩</tg-emoji><tg-emoji emoji-id=\"5237990832568578422\">🟩</tg-emoji><tg-emoji emoji-id=\"5240406609938655442\">🟥</tg-emoji><tg-emoji emoji-id=\"5240128665425064630\">🟥</tg-emoji> <code>75% · 82/28</code>\n<b>AGE</b> <code>34д</code> · <code>Дев 0% · Топ-10 25%</code></blockquote>\n<a href=\"https://x.com/blobthemascot?s=11\">X @blobthemascot</a> · <a href=\"https://kntqblob.xyz/\">kntqblob.xyz</a>\n<code>0x547a2a9c5af6e4372ead794e80eaf3f42dbbaaac</code>",
+      "markup": {
+        "inline_keyboard": [
+          [
+            {
+              "text": "GMGN",
+              "url": "https://gmgn.ai/elysium/token/0x547a2a9c5af6e4372ead794e80eaf3f42dbbaaac"
+            },
+            {
+              "text": "FOMO",
+              "url": "https://fomo.family/tokens/elysium/0x547a2a9c5af6e4372ead794e80eaf3f42dbbaaac"
+            },
+            {
+              "text": "Dex",
+              "url": "https://dexscreener.com/elysium/0xc638eead649de5e701e1534549206483207aac6fc849e8c2203122ee349070de"
+            },
+            {
+              "text": "Expl",
+              "url": "https://elysium.kinetiq.xyz/explorer/address/0x547a2a9c5af6e4372ead794e80eaf3f42dbbaaac"
+            }
+          ],
+          [
+            {
+              "text": "$912K",
+              "callback_data": "ref:0x547a2a9c5af6e4372ead794e80eaf3f42dbbaaac",
+              "icon_custom_emoji_id": "5845943483382110702"
+            },
+            {
+              "text": "Холдеры",
+              "callback_data": "hld:0x547a2a9c5af6e4372ead794e80eaf3f42dbbaaac",
+              "icon_custom_emoji_id": "5942877472163892475"
+            }
+          ]
+        ]
+      },
+      "is_photo": true
+    },
+    "-1006018703691:814": {
+      "html": "<tg-emoji emoji-id=\"5935795874251674052\">⚡️</tg-emoji> <b>HEX // 00 DAILY REPORT · 13.12.2026</b>\n\n<blockquote><b>24h</b> <code>5 сигн.</code> · <b>Плюс/Раг</b> <code>1/0</code>\n<b>Средний пик</b> <code>×1.1</code></blockquote>\n1. <a href=\"https://fomo.family/tokens/elysium/0xf0394d1e25be152c9746791f5da3b287743f0e52\"><b>$POCKET</b></a> <code>×1.3</code> ($831.4K→$1.10M) · <a href=\"https://dexscreener.com/elysium/0xf0394d1e25be152c9746791f5da3b287743f0e52\">Dex</a>\n2. <a href=\"https://fomo.family/tokens/elysium/0x547a2a9c5af6e4372ead794e80eaf3f42dbbaaac\"><b>$BLOB</b></a> <code>×1.2</code> ($855.0K→$1.05M) · <a href=\"https://dexscreener.com/elysium/0x547a2a9c5af6e4372ead794e80eaf3f42dbbaaac\">Dex</a>\n3. <a href=\"https://fomo.family/tokens/elysium/0x5ebd8efb0ff0387702365ec0baccda20621f54eb\"><b>$YTR</b></a> <code>×1.1</code> ($364.2K→$403.2K) · <a href=\"https://dexscreener.com/elysium/0x5ebd8efb0ff0387702365ec0baccda20621f54eb\">Dex</a>\n4. <a href=\"https://fomo.family/tokens/elysium/0xd12609ddb1cd18280c7c14fb2cb5091cfea37f2d\"><b>$LiquidV</b></a> <code>×1.1</code> ($1.13M→$1.20M) · <a href=\"https://dexscreener.com/elysium/0xd12609ddb1cd18280c7c14fb2cb5091cfea37f2d\">Dex</a>\n5. <a href=\"https://fomo.family/tokens/elysium/0x063f7cc5339f92a5fd7baf3d22233044fda1f327\"><b>$MONTRA</b></a> <code>×1.1</code> ($12.23M→$12.83M) · <a href=\"https://dexscreener.com/elysium/0x063f7cc5339f92a5fd7baf3d22233044fda1f327\">Dex</a>\n\n<tg-emoji emoji-id=\"5931415565955503486\">🤖</tg-emoji> <b>Самообучение 7д:</b> сделок <code>307</code> · топ-капа <code>&lt;$50K</code> (<b>19%</b> 2x+)",
+      "markup": {
+        "inline_keyboard": [
+          [
+            {
+              "text": "Монеты",
+              "callback_data": "dig:coins",
+              "icon_custom_emoji_id": "5994378914636500516",
+              "style": "primary"
+            },
+            {
+              "text": "Трейдеры",
+              "callback_data": "dig:traders",
+              "icon_custom_emoji_id": "5942877472163892475"
+            }
+          ]
+        ]
+      },
+      "is_photo": true
     }
   },
   "last_fomo_refresh_ts": 1796979648.3813572,
   "last_digest_snapshot": {
-    "total_tokens": 6,
-    "green_count": 3,
+    "total_tokens": 5,
+    "green_count": 1,
     "rugs": 0,
-    "avg_peak_mult": 1.24,
+    "avg_peak_mult": 1.15,
     "best_runner": {
       "chain_id": "elysium",
-      "token_address": "0x1de6dc5e51967671bbc85244a5ce29aef141b7d9",
-      "symbol": "HERMES",
-      "entry_mcap": 318628.0,
-      "peak_mcap": 540302.0,
-      "last_mcap": 389608.0,
-      "last_liq": 69668.9,
-      "peak_mult": 1.7,
+      "token_address": "0xf0394d1e25be152c9746791f5da3b287743f0e52",
+      "symbol": "POCKET",
+      "entry_mcap": 831416.0,
+      "peak_mcap": 1101213.0,
+      "last_mcap": 1035638.0,
+      "last_liq": 105998.6,
+      "peak_mult": 1.32,
       "buyers": [
         "sockzt",
-        "remusofmars",
-        "peezystartedwit10kwhynotu",
-        "gaylord",
-        "niulaiwa"
+        "SupremeNL"
       ],
-      "total_buy_usd": 5153.1,
+      "total_buy_usd": 4423.0,
       "alerted": true,
-      "alert_ts": 1797023616,
+      "alert_ts": 1797055427,
       "is_rug": false,
-      "closed_at": 1797045300
+      "closed_at": 1797077320
     },
     "top_runners": [
       {
         "chain_id": "elysium",
-        "token_address": "0x1de6dc5e51967671bbc85244a5ce29aef141b7d9",
-        "symbol": "HERMES",
-        "entry_mcap": 318628.0,
-        "peak_mcap": 540302.0,
-        "last_mcap": 389608.0,
-        "last_liq": 69668.9,
-        "peak_mult": 1.7,
+        "token_address": "0xf0394d1e25be152c9746791f5da3b287743f0e52",
+        "symbol": "POCKET",
+        "entry_mcap": 831416.0,
+        "peak_mcap": 1101213.0,
+        "last_mcap": 1035638.0,
+        "last_liq": 105998.6,
+        "peak_mult": 1.32,
         "buyers": [
           "sockzt",
-          "remusofmars",
-          "peezystartedwit10kwhynotu",
-          "gaylord",
-          "niulaiwa"
+          "SupremeNL"
         ],
-        "total_buy_usd": 5153.1,
+        "total_buy_usd": 4423.0,
         "alerted": true,
-        "alert_ts": 1797023616,
+        "alert_ts": 1797055427,
         "is_rug": false,
-        "closed_at": 1797045300
-      },
-      {
-        "chain_id": "elysium",
-        "token_address": "0xd12609ddb1cd18280c7c14fb2cb5091cfea37f2d",
-        "symbol": "LiquidV",
-        "entry_mcap": 663069.0,
-        "peak_mcap": 886716.0,
-        "last_mcap": 885061.0,
-        "last_liq": 115233.3,
-        "peak_mult": 1.34,
-        "buyers": [
-          "0xdetweiler",
-          "ulTRA_folle"
-        ],
-        "total_buy_usd": 3243.1,
-        "alerted": true,
-        "alert_ts": 1796979515,
-        "is_rug": false,
-        "closed_at": 1797001360
+        "closed_at": 1797077320
       },
       {
         "chain_id": "elysium",
         "token_address": "0x547a2a9c5af6e4372ead794e80eaf3f42dbbaaac",
         "symbol": "BLOB",
-        "entry_mcap": 1035563.0,
-        "peak_mcap": 1346452.0,
-        "last_mcap": 1066647.0,
-        "last_liq": 79813.1,
-        "peak_mult": 1.3,
+        "entry_mcap": 854977.0,
+        "peak_mcap": 1052430.0,
+        "last_mcap": 1007562.0,
+        "last_liq": 79301.0,
+        "peak_mult": 1.23,
         "buyers": [
-          "_unknown_trader",
           "voidborn",
-          "0x6dwb",
-          "scarfxbt",
-          "ecomtrenchesx",
-          "SaddamHodlssein"
-        ],
-        "total_buy_usd": 3854.5,
-        "alerted": true,
-        "alert_ts": 1796968819,
-        "is_rug": false,
-        "closed_at": 1796990534
-      },
-      {
-        "chain_id": "elysium",
-        "token_address": "0x49c08c6bb912f512a467a2973fb93cb2c91436de",
-        "symbol": "ICE",
-        "entry_mcap": 1424594.0,
-        "peak_mcap": 1504283.0,
-        "last_mcap": 1283369.0,
-        "last_liq": 126377.6,
-        "peak_mult": 1.06,
-        "buyers": [
-          "Survivor0_0",
-          "redemptionjizzy",
-          "RussianKitty",
-          "trenches_eth",
+          "ronburgundy",
           "_unknown_trader",
-          "0xLingard",
-          "willi263",
-          "AlphaDad_AI",
-          "Trader_DavidAO",
-          "g0at55",
-          "rockycrypto",
-          "workethic",
-          "facap",
-          "change",
-          "BlueBerries240"
+          "LiquidityHeist",
+          "LiquidityHeistx"
         ],
-        "total_buy_usd": 10855.9,
         "alerted": true,
-        "alert_ts": 1797001883,
+        "alert_ts": 1797134142,
         "is_rug": false,
-        "closed_at": 1797023716
+        "closed_at": 1797141600
       },
       {
         "chain_id": "elysium",
         "token_address": "0x5ebd8efb0ff0387702365ec0baccda20621f54eb",
         "symbol": "YTR",
-        "entry_mcap": 391052.0,
-        "peak_mcap": 402327.0,
-        "last_mcap": 377386.0,
-        "last_liq": 59441.4,
-        "peak_mult": 1.03,
+        "entry_mcap": 364202.0,
+        "peak_mcap": 403239.0,
+        "last_mcap": 331578.0,
+        "last_liq": 55783.6,
+        "peak_mult": 1.11,
         "buyers": [
-          "BitmanTW",
-          "ecomtrenchesx",
-          "CXCinvest"
+          "ecomtrenchesx"
         ],
-        "total_buy_usd": 3475.4,
+        "total_buy_usd": 1981.8,
         "alerted": true,
-        "alert_ts": 1797014225,
+        "alert_ts": 1797089452,
         "is_rug": false,
-        "closed_at": 1797035861
+        "closed_at": 1797111201
+      },
+      {
+        "chain_id": "elysium",
+        "token_address": "0xd12609ddb1cd18280c7c14fb2cb5091cfea37f2d",
+        "symbol": "LiquidV",
+        "entry_mcap": 1129560.0,
+        "peak_mcap": 1200601.0,
+        "last_mcap": 957933.0,
+        "last_liq": 122529.5,
+        "peak_mult": 1.06,
+        "buyers": [
+          "WaluWoxyWery",
+          "ashitaka",
+          "LP1111"
+        ],
+        "total_buy_usd": 2849.1,
+        "alerted": true,
+        "alert_ts": 1797101152,
+        "is_rug": false,
+        "closed_at": 1797122755
       },
       {
         "chain_id": "elysium",
         "token_address": "0x063f7cc5339f92a5fd7baf3d22233044fda1f327",
         "symbol": "MONTRA",
-        "entry_mcap": 11997071.0,
-        "peak_mcap": 12284393.0,
-        "last_mcap": 12256518.0,
-        "last_liq": 896824.4,
-        "peak_mult": 1.02,
+        "entry_mcap": 12229923.0,
+        "peak_mcap": 12830280.0,
+        "last_mcap": 12679509.0,
+        "last_liq": 918761.5,
+        "peak_mult": 1.05,
         "buyers": [
-          "dango_sol"
+          "Zcjq",
+          "UnemployedPromax",
+          "CryptoNewsHntrs",
+          "WaluWoxyWery"
         ],
+        "total_buy_usd": 20422.1,
         "alerted": true,
-        "alert_ts": 1797043921,
+        "alert_ts": 1797073437,
         "is_rug": false,
-        "closed_at": 1797055201
+        "closed_at": 1797095107
       }
     ],
     "top_snipers": [
-      {
-        "handle": "trenches_eth",
-        "n": 8,
-        "w2": 4,
-        "w3": 1,
-        "rugs": 0,
-        "wr2": 0.5,
-        "wr3": 0.125,
-        "avg_mult": 1.79875,
-        "avg_usd": 1023.725
-      },
       {
         "handle": "realred",
         "n": 11,
@@ -3666,15 +3449,15 @@
         "avg_usd": 476.4636363636364
       },
       {
-        "handle": "Zcjq",
-        "n": 5,
-        "w2": 2,
-        "w3": 2,
-        "rugs": 1,
-        "wr2": 0.4,
-        "wr3": 0.4,
-        "avg_mult": 2.618,
-        "avg_usd": 1714.64
+        "handle": "trenches_eth",
+        "n": 9,
+        "w2": 4,
+        "w3": 1,
+        "rugs": 0,
+        "wr2": 0.4444444444444444,
+        "wr3": 0.1111111111111111,
+        "avg_mult": 1.72,
+        "avg_usd": 924.4777777777776
       },
       {
         "handle": "gkisokay",
@@ -3688,323 +3471,98 @@
         "avg_usd": 414.96000000000004
       },
       {
-        "handle": "bigwarzeth",
+        "handle": "toshisandy",
         "n": 5,
         "w2": 2,
         "w3": 0,
         "rugs": 0,
         "wr2": 0.4,
         "wr3": 0.0,
-        "avg_mult": 1.722,
-        "avg_usd": 633.8399999999999
+        "avg_mult": 1.6280000000000001,
+        "avg_usd": 338.36
+      },
+      {
+        "handle": "0xsneakky",
+        "n": 16,
+        "w2": 6,
+        "w3": 2,
+        "rugs": 1,
+        "wr2": 0.375,
+        "wr3": 0.125,
+        "avg_mult": 3.00875,
+        "avg_usd": 1460.0125
       }
     ],
     "auto_muted": [
       {
         "handle": "0xJme",
-        "n": 19,
+        "n": 20,
         "w2": 0,
         "w3": 0,
         "rugs": 0,
         "wr2": 0.0,
         "wr3": 0.0,
-        "avg_mult": 1.2157894736842105,
-        "avg_usd": 350.92105263157896
+        "avg_mult": 1.2195,
+        "avg_usd": 381.04499999999996
       },
       {
-        "handle": "OhMyJack",
-        "n": 12,
+        "handle": "ecomtrenchesx",
+        "n": 14,
         "w2": 0,
         "w3": 0,
         "rugs": 0,
         "wr2": 0.0,
         "wr3": 0.0,
-        "avg_mult": 1.2083333333333333,
-        "avg_usd": 293.84166666666664
+        "avg_mult": 1.23,
+        "avg_usd": 1431.0285714285715
       },
       {
-        "handle": "SaulBadman",
-        "n": 10,
+        "handle": "_unknown_trader",
+        "n": 13,
         "w2": 0,
         "w3": 0,
-        "rugs": 1,
+        "rugs": 0,
         "wr2": 0.0,
         "wr3": 0.0,
-        "avg_mult": 1.261,
-        "avg_usd": 2050.7799999999997
+        "avg_mult": 1.156923076923077,
+        "avg_usd": 189.92307692307693
       }
     ],
-    "fomo_flow_24h": 68397.1,
-    "active_whales_24h": 58,
+    "fomo_flow_24h": 67878.7,
+    "active_whales_24h": 42,
     "active_tracking": 1,
-    "date_str": "12.12.2026"
+    "date_str": "13.12.2026",
+    "learning_7d": {
+      "ok": true,
+      "days": 7,
+      "total_closed": 307,
+      "alerted_total": 83,
+      "alerted_2x": 7,
+      "rugs_total": 10,
+      "best_bucket": "<$50K",
+      "best_bucket_wr": 19,
+      "best_bucket_n": 118,
+      "buckets": {
+        "<$50K": {
+          "n": 118,
+          "w2": 22,
+          "rugs": 6
+        },
+        "$50K–$300K": {
+          "n": 112,
+          "w2": 3,
+          "rugs": 3
+        },
+        "$300K+": {
+          "n": 77,
+          "w2": 0,
+          "rugs": 1
+        }
+      },
+      "rugger_devs_count": 0
+    }
   },
   "digest_snapshots": {
-    "644": {
-      "total_tokens": 24,
-      "green_count": 9,
-      "rugs": 1,
-      "avg_peak_mult": 1.32,
-      "best_runner": {
-        "chain_id": "elysium",
-        "token_address": "0x0755e4de42c3302d29b92929439017972f41a4f5",
-        "symbol": "ABLION",
-        "entry_mcap": 25088.0,
-        "peak_mcap": 81244.0,
-        "last_mcap": 81244.0,
-        "last_liq": 29145.7,
-        "peak_mult": 3.24,
-        "buyers": [
-          "Saint_Seiya777"
-        ],
-        "total_buy_usd": 861.7,
-        "alerted": true,
-        "alert_ts": 1796677340,
-        "is_rug": false,
-        "closed_at": 1796702320
-      },
-      "top_runners": [
-        {
-          "chain_id": "elysium",
-          "token_address": "0x0755e4de42c3302d29b92929439017972f41a4f5",
-          "symbol": "ABLION",
-          "entry_mcap": 25088.0,
-          "peak_mcap": 81244.0,
-          "last_mcap": 81244.0,
-          "last_liq": 29145.7,
-          "peak_mult": 3.24,
-          "buyers": [
-            "Saint_Seiya777"
-          ],
-          "total_buy_usd": 861.7,
-          "alerted": true,
-          "alert_ts": 1796677340,
-          "is_rug": false,
-          "closed_at": 1796702320
-        },
-        {
-          "chain_id": "elysium",
-          "token_address": "0xc61563d8b959c12541b75e6aa9ceed0411c8e302",
-          "symbol": "SOUL",
-          "entry_mcap": 16489.0,
-          "peak_mcap": 37142.0,
-          "last_mcap": 17132.0,
-          "last_liq": 10504.5,
-          "peak_mult": 2.25,
-          "buyers": [
-            "realred"
-          ],
-          "total_buy_usd": 448.2,
-          "alerted": true,
-          "alert_ts": 1796673354,
-          "is_rug": false,
-          "closed_at": 1796702320
-        },
-        {
-          "chain_id": "elysium",
-          "token_address": "0x0af06312b76c5fe78a48c612734a76586665436d",
-          "symbol": "PERPLAY",
-          "entry_mcap": 8903.0,
-          "peak_mcap": 14444.0,
-          "last_mcap": 2457.0,
-          "last_liq": 2456.9,
-          "peak_mult": 1.62,
-          "buyers": [
-            "1928",
-            "Jebbas",
-            "NicheQuantElsa"
-          ],
-          "total_buy_usd": 419.8,
-          "alerted": true,
-          "alert_ts": 1796671407,
-          "is_rug": false,
-          "closed_at": 1796702320
-        },
-        {
-          "chain_id": "elysium",
-          "token_address": "0x1de6dc5e51967671bbc85244a5ce29aef141b7d9",
-          "symbol": "HERMES",
-          "entry_mcap": 106920.0,
-          "peak_mcap": 160571.0,
-          "last_mcap": 133501.0,
-          "last_liq": 35279.9,
-          "peak_mult": 1.5,
-          "buyers": [
-            "Survivor0_0",
-            "kch3n",
-            "redemptionjizzy",
-            "remusofmars",
-            "Js2112",
-            "sockzt"
-          ],
-          "total_buy_usd": 4437.0,
-          "alerted": true,
-          "alert_ts": 1796673329,
-          "is_rug": false,
-          "closed_at": 1796702320
-        },
-        {
-          "chain_id": "elysium",
-          "token_address": "0xde38f0e5f6597075ba94401137d279a1037898a7",
-          "symbol": "MOTION",
-          "entry_mcap": 115359.0,
-          "peak_mcap": 165794.0,
-          "last_mcap": 104478.0,
-          "last_liq": 36531.5,
-          "peak_mult": 1.44,
-          "buyers": [
-            "kioto",
-            "Jebbas",
-            "YetzerHaraTrap",
-            "NicheQuantElsa",
-            "BasedShillBH"
-          ],
-          "total_buy_usd": 2384.8,
-          "alerted": true,
-          "alert_ts": 1796681894,
-          "is_rug": false,
-          "closed_at": 1796703501
-        },
-        {
-          "chain_id": "elysium",
-          "token_address": "0xb56c064e833f3b24a85a3e7322b6096d19510a41",
-          "symbol": "BALLAST",
-          "entry_mcap": 57742.0,
-          "peak_mcap": 81943.0,
-          "last_mcap": 81943.0,
-          "last_liq": 26007.2,
-          "peak_mult": 1.42,
-          "buyers": [
-            "iruletrenches"
-          ],
-          "total_buy_usd": 559.4,
-          "alerted": true,
-          "alert_ts": 1796676688,
-          "is_rug": false,
-          "closed_at": 1796702320
-        },
-        {
-          "chain_id": "elysium",
-          "token_address": "0x49c08c6bb912f512a467a2973fb93cb2c91436de",
-          "symbol": "ICE",
-          "entry_mcap": 3239866.0,
-          "peak_mcap": 4324234.0,
-          "last_mcap": 4268582.0,
-          "last_liq": 244918.0,
-          "peak_mult": 1.33,
-          "buyers": [
-            "Js2112",
-            "peezystartedwit10kwhynotu",
-            "RussianKitty",
-            "SaulBadman",
-            "lateniteonchain",
-            "Survivor0_0",
-            "redemptionjizzy"
-          ],
-          "total_buy_usd": 11731.8,
-          "alerted": true,
-          "alert_ts": 1796667404,
-          "is_rug": false,
-          "closed_at": 1796702320
-        }
-      ],
-      "top_snipers": [
-        {
-          "handle": "trenches_eth",
-          "n": 5,
-          "w2": 4,
-          "w3": 1,
-          "rugs": 0,
-          "wr2": 0.8,
-          "wr3": 0.2,
-          "avg_mult": 2.252,
-          "avg_usd": 1506.96
-        },
-        {
-          "handle": "prevaile",
-          "n": 8,
-          "w2": 4,
-          "w3": 1,
-          "rugs": 0,
-          "wr2": 0.5,
-          "wr3": 0.125,
-          "avg_mult": 2.36875,
-          "avg_usd": 727.4375
-        },
-        {
-          "handle": "realred",
-          "n": 9,
-          "w2": 4,
-          "w3": 2,
-          "rugs": 2,
-          "wr2": 0.4444444444444444,
-          "wr3": 0.2222222222222222,
-          "avg_mult": 2.43,
-          "avg_usd": 261.5777777777778
-        },
-        {
-          "handle": "0xsneakky",
-          "n": 12,
-          "w2": 5,
-          "w3": 2,
-          "rugs": 0,
-          "wr2": 0.4166666666666667,
-          "wr3": 0.16666666666666666,
-          "avg_mult": 3.4908333333333332,
-          "avg_usd": 1349.3583333333333
-        },
-        {
-          "handle": "Zcjq",
-          "n": 5,
-          "w2": 2,
-          "w3": 2,
-          "rugs": 1,
-          "wr2": 0.4,
-          "wr3": 0.4,
-          "avg_mult": 2.618,
-          "avg_usd": 1714.64
-        }
-      ],
-      "auto_muted": [
-        {
-          "handle": "nothingcapital_",
-          "n": 14,
-          "w2": 1,
-          "w3": 1,
-          "rugs": 0,
-          "wr2": 0.07142857142857142,
-          "wr3": 0.07142857142857142,
-          "avg_mult": 1.4014285714285715,
-          "avg_usd": 147.47857142857143
-        },
-        {
-          "handle": "hihi33",
-          "n": 25,
-          "w2": 2,
-          "w3": 1,
-          "rugs": 0,
-          "wr2": 0.08,
-          "wr3": 0.04,
-          "avg_mult": 1.3572,
-          "avg_usd": 727.192
-        },
-        {
-          "handle": "redemptionjizzy",
-          "n": 18,
-          "w2": 2,
-          "w3": 2,
-          "rugs": 2,
-          "wr2": 0.1111111111111111,
-          "wr3": 0.1111111111111111,
-          "avg_mult": 1.5405555555555557,
-          "avg_usd": 637.3111111111111
-        }
-      ],
-      "fomo_flow_24h": 74535.2,
-      "active_whales_24h": 53,
-      "active_tracking": 4,
-      "date_str": "08.12.2026"
-    },
     "712": {
       "total_tokens": 17,
       "green_count": 6,
@@ -4976,17 +4534,266 @@
       "active_whales_24h": 58,
       "active_tracking": 1,
       "date_str": "12.12.2026"
+    },
+    "814": {
+      "total_tokens": 5,
+      "green_count": 1,
+      "rugs": 0,
+      "avg_peak_mult": 1.15,
+      "best_runner": {
+        "chain_id": "elysium",
+        "token_address": "0xf0394d1e25be152c9746791f5da3b287743f0e52",
+        "symbol": "POCKET",
+        "entry_mcap": 831416.0,
+        "peak_mcap": 1101213.0,
+        "last_mcap": 1035638.0,
+        "last_liq": 105998.6,
+        "peak_mult": 1.32,
+        "buyers": [
+          "sockzt",
+          "SupremeNL"
+        ],
+        "total_buy_usd": 4423.0,
+        "alerted": true,
+        "alert_ts": 1797055427,
+        "is_rug": false,
+        "closed_at": 1797077320
+      },
+      "top_runners": [
+        {
+          "chain_id": "elysium",
+          "token_address": "0xf0394d1e25be152c9746791f5da3b287743f0e52",
+          "symbol": "POCKET",
+          "entry_mcap": 831416.0,
+          "peak_mcap": 1101213.0,
+          "last_mcap": 1035638.0,
+          "last_liq": 105998.6,
+          "peak_mult": 1.32,
+          "buyers": [
+            "sockzt",
+            "SupremeNL"
+          ],
+          "total_buy_usd": 4423.0,
+          "alerted": true,
+          "alert_ts": 1797055427,
+          "is_rug": false,
+          "closed_at": 1797077320
+        },
+        {
+          "chain_id": "elysium",
+          "token_address": "0x547a2a9c5af6e4372ead794e80eaf3f42dbbaaac",
+          "symbol": "BLOB",
+          "entry_mcap": 854977.0,
+          "peak_mcap": 1052430.0,
+          "last_mcap": 1007562.0,
+          "last_liq": 79301.0,
+          "peak_mult": 1.23,
+          "buyers": [
+            "voidborn",
+            "ronburgundy",
+            "_unknown_trader",
+            "LiquidityHeist",
+            "LiquidityHeistx"
+          ],
+          "alerted": true,
+          "alert_ts": 1797134142,
+          "is_rug": false,
+          "closed_at": 1797141600
+        },
+        {
+          "chain_id": "elysium",
+          "token_address": "0x5ebd8efb0ff0387702365ec0baccda20621f54eb",
+          "symbol": "YTR",
+          "entry_mcap": 364202.0,
+          "peak_mcap": 403239.0,
+          "last_mcap": 331578.0,
+          "last_liq": 55783.6,
+          "peak_mult": 1.11,
+          "buyers": [
+            "ecomtrenchesx"
+          ],
+          "total_buy_usd": 1981.8,
+          "alerted": true,
+          "alert_ts": 1797089452,
+          "is_rug": false,
+          "closed_at": 1797111201
+        },
+        {
+          "chain_id": "elysium",
+          "token_address": "0xd12609ddb1cd18280c7c14fb2cb5091cfea37f2d",
+          "symbol": "LiquidV",
+          "entry_mcap": 1129560.0,
+          "peak_mcap": 1200601.0,
+          "last_mcap": 957933.0,
+          "last_liq": 122529.5,
+          "peak_mult": 1.06,
+          "buyers": [
+            "WaluWoxyWery",
+            "ashitaka",
+            "LP1111"
+          ],
+          "total_buy_usd": 2849.1,
+          "alerted": true,
+          "alert_ts": 1797101152,
+          "is_rug": false,
+          "closed_at": 1797122755
+        },
+        {
+          "chain_id": "elysium",
+          "token_address": "0x063f7cc5339f92a5fd7baf3d22233044fda1f327",
+          "symbol": "MONTRA",
+          "entry_mcap": 12229923.0,
+          "peak_mcap": 12830280.0,
+          "last_mcap": 12679509.0,
+          "last_liq": 918761.5,
+          "peak_mult": 1.05,
+          "buyers": [
+            "Zcjq",
+            "UnemployedPromax",
+            "CryptoNewsHntrs",
+            "WaluWoxyWery"
+          ],
+          "total_buy_usd": 20422.1,
+          "alerted": true,
+          "alert_ts": 1797073437,
+          "is_rug": false,
+          "closed_at": 1797095107
+        }
+      ],
+      "top_snipers": [
+        {
+          "handle": "realred",
+          "n": 11,
+          "w2": 5,
+          "w3": 3,
+          "rugs": 2,
+          "wr2": 0.45454545454545453,
+          "wr3": 0.2727272727272727,
+          "avg_mult": 2.444545454545455,
+          "avg_usd": 476.4636363636364
+        },
+        {
+          "handle": "trenches_eth",
+          "n": 9,
+          "w2": 4,
+          "w3": 1,
+          "rugs": 0,
+          "wr2": 0.4444444444444444,
+          "wr3": 0.1111111111111111,
+          "avg_mult": 1.72,
+          "avg_usd": 924.4777777777776
+        },
+        {
+          "handle": "gkisokay",
+          "n": 5,
+          "w2": 2,
+          "w3": 0,
+          "rugs": 0,
+          "wr2": 0.4,
+          "wr3": 0.0,
+          "avg_mult": 1.7440000000000002,
+          "avg_usd": 414.96000000000004
+        },
+        {
+          "handle": "toshisandy",
+          "n": 5,
+          "w2": 2,
+          "w3": 0,
+          "rugs": 0,
+          "wr2": 0.4,
+          "wr3": 0.0,
+          "avg_mult": 1.6280000000000001,
+          "avg_usd": 338.36
+        },
+        {
+          "handle": "0xsneakky",
+          "n": 16,
+          "w2": 6,
+          "w3": 2,
+          "rugs": 1,
+          "wr2": 0.375,
+          "wr3": 0.125,
+          "avg_mult": 3.00875,
+          "avg_usd": 1460.0125
+        }
+      ],
+      "auto_muted": [
+        {
+          "handle": "0xJme",
+          "n": 20,
+          "w2": 0,
+          "w3": 0,
+          "rugs": 0,
+          "wr2": 0.0,
+          "wr3": 0.0,
+          "avg_mult": 1.2195,
+          "avg_usd": 381.04499999999996
+        },
+        {
+          "handle": "ecomtrenchesx",
+          "n": 14,
+          "w2": 0,
+          "w3": 0,
+          "rugs": 0,
+          "wr2": 0.0,
+          "wr3": 0.0,
+          "avg_mult": 1.23,
+          "avg_usd": 1431.0285714285715
+        },
+        {
+          "handle": "_unknown_trader",
+          "n": 13,
+          "w2": 0,
+          "w3": 0,
+          "rugs": 0,
+          "wr2": 0.0,
+          "wr3": 0.0,
+          "avg_mult": 1.156923076923077,
+          "avg_usd": 189.92307692307693
+        }
+      ],
+      "fomo_flow_24h": 67878.7,
+      "active_whales_24h": 42,
+      "active_tracking": 1,
+      "date_str": "13.12.2026",
+      "learning_7d": {
+        "ok": true,
+        "days": 7,
+        "total_closed": 307,
+        "alerted_total": 83,
+        "alerted_2x": 7,
+        "rugs_total": 10,
+        "best_bucket": "<$50K",
+        "best_bucket_wr": 19,
+        "best_bucket_n": 118,
+        "buckets": {
+          "<$50K": {
+            "n": 118,
+            "w2": 22,
+            "rugs": 6
+          },
+          "$50K–$300K": {
+            "n": 112,
+            "w2": 3,
+            "rugs": 3
+          },
+          "$300K+": {
+            "n": 77,
+            "w2": 0,
+            "rugs": 1
+          }
+        },
+        "rugger_devs_count": 0
+      }
     }
   },
-  "fomo_holders_day": "2026-12-12",
-  "fomo_holders_auto_calls": 16,
+  "fomo_holders_day": "2026-12-13",
+  "fomo_holders_auto_calls": 1,
   "fomo_holders_manual_calls": 0,
   "fomo_credits_month": "2026-12",
-  "fomo_credits_month_used": 18750,
+  "fomo_credits_month_used": 19000,
   "fomo_credits_exhausted_until": 0.0,
   "seen_ws_events": {
-    "43eeeecb-1a4a-45d9-988b-65f9592cda46": 1797043920.0467598,
-    "29701c6e-3ac5-535f-b05f-30063c0cbb84": 1797051781.5959232,
     "0efeaabd-5775-5200-81a9-ca64806c512a": 1797066254.1127732,
     "34895f5c-bbb0-5b74-952f-66af2b6e3371": 1797066259.1035624,
     "b70afa31-de05-5286-b4f7-8561b2df0b9b": 1797066261.6035056,
@@ -5006,9 +4813,15 @@
     "6c05c862-54c1-45a4-b92c-8edd69f4a0b8": 1797108480.7835317,
     "50af2ce6-153d-578c-942b-4fec0de11d67": 1797109831.5170906,
     "cc73c3ac-df8c-4ee6-905d-4d9c46981d97": 1797110741.9570541,
-    "ca4f84ca-29a8-486c-82e8-381f20cfd9e3": 1797119058.8157916
+    "ca4f84ca-29a8-486c-82e8-381f20cfd9e3": 1797119058.8157916,
+    "ee9548d5-7ca3-4757-8520-ac7003947369": 1797129644.1298504,
+    "7b99da3f-27d9-4552-a528-af1dccaa7931": 1797132567.9510446,
+    "1b26e9b0-897f-4e6f-b582-27ddc28db878": 1797133718.5797093,
+    "afef9765-8451-59db-9564-3519cc589771": 1797134161.34587,
+    "50196463-ada8-5c69-9c87-ea217d827089": 1797144368.9717474,
+    "8e94ff22-248e-5c93-9792-715de91d9cc2": 1797144421.4951787
   },
   "last_ws_buy_alert_ts": {},
   "dex_paid_seen": {},
-  "saved_at": 1797128018
+  "saved_at": 1797147533
 }
