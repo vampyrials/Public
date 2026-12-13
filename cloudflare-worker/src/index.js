@@ -91,16 +91,18 @@ function normCa(caRaw) {
 
 function patchActionRow(markup, ca, { newMcBtn = null, tab = null } = {}) {
   if (!markup || !Array.isArray(markup.inline_keyboard)) return null;
-  const caKey = normCa(ca);
+  const caRaw = normCa(ca);
+  const caLow = caRaw.toLowerCase();
   const nextKb = markup.inline_keyboard.map((row) =>
     row.map((btn) => {
       const copy = { ...btn };
       const cb = String(copy.callback_data || "");
-      const isTabBtn = cb === `hld:${caKey}` || cb === `flw:${caKey}` || (cb === `ref:${caKey}` && copy.text === "Обзор");
+      const cbLow = cb.toLowerCase();
+      const isTabBtn = cbLow === `hld:${caLow}` || cbLow === `flw:${caLow}` || (cbLow === `ref:${caLow}` && copy.text === "Обзор");
       if (isTabBtn && tab) {
-        if (tab === "overview") return { text: "Холдеры", callback_data: `hld:${caKey}` };
-        return { text: "Обзор", callback_data: `ref:${caKey}` };
-      } else if (newMcBtn && cb === `ref:${caKey}` && copy.text !== "Обзор") {
+        if (tab === "overview") return { text: "Холдеры", callback_data: `hld:${caRaw}` };
+        return { text: "Обзор", callback_data: `ref:${caRaw}` };
+      } else if (newMcBtn && cbLow === `ref:${caLow}` && copy.text !== "Обзор") {
         return { ...newMcBtn };
       }
       return copy;
@@ -278,16 +280,17 @@ async function handleTelegramWebhook(request, env, ctx) {
       return jsonResp({ ok: true });
     }
     if (data.startsWith("hld:")) {
-      const ca = data.slice(4).trim().toLowerCase();
+      const caRaw = normCa(data.slice(4));
+      const caDb = caRaw.toLowerCase();
       const [card, snap] = await Promise.all([
         env.DB.prepare("SELECT * FROM alert_cards WHERE card_key = ?").bind(cardKey).first(),
-        env.DB.prepare("SELECT * FROM token_snapshots WHERE ca = ?").bind(ca).first(),
+        env.DB.prepare("SELECT * FROM token_snapshots WHERE ca = ?").bind(caDb).first(),
       ]);
       const targetBq = snap?.holders_html;
       if (card?.overview_html && targetBq && msgId) {
         const updatedHtml = replaceMainBlockquote(card.overview_html, targetBq);
         const curMk = msg.reply_markup || (card.markup_json ? JSON.parse(card.markup_json) : null);
-        const newMk = patchActionRow(curMk, ca, { tab: "holders" }) || curMk;
+        const newMk = patchActionRow(curMk, caRaw, { tab: "holders" }) || curMk;
         const method = isPhoto ? "editMessageCaption" : "editMessageText";
         const body = isPhoto
           ? { chat_id: chatId, message_id: msgId, caption: updatedHtml, parse_mode: "HTML", reply_markup: newMk }
@@ -307,20 +310,20 @@ async function handleTelegramWebhook(request, env, ctx) {
 
     // 5. Instant Live MC Refresh / Return to Overview: ref:<ca>
     if (data.startsWith("ref:")) {
-      const caRaw = data.slice(4).trim();
-      const ca = normCa(caRaw);
-      const isSol = !ca.startsWith("0x");
+      const caRaw = normCa(data.slice(4));
+      const caDb = caRaw.toLowerCase();
+      const isSol = !caDb.startsWith("0x");
       const targetChain = isSol ? "solana" : "elysium";
       const [card, sig] = await Promise.all([
         env.DB.prepare("SELECT * FROM alert_cards WHERE card_key = ?").bind(cardKey).first(),
-        env.DB.prepare("SELECT entry_mcap FROM signals WHERE ca = ?").bind(ca.toLowerCase()).first(),
+        env.DB.prepare("SELECT entry_mcap FROM signals WHERE ca = ?").bind(caDb).first(),
       ]);
       let curMc = 0, liqUsd = 0, pairFound = false;
       try {
-        const dsRes = await fetch(`https://api.dexscreener.com/latest/dex/tokens/${ca}`, { headers: { "User-Agent": "hex-oracle-edge/2.0" } });
+        const dsRes = await fetch(`https://api.dexscreener.com/latest/dex/tokens/${caRaw}`, { headers: { "User-Agent": "hex-oracle-edge/2.0" } });
         if (dsRes.ok) {
           const dsJson = await dsRes.json();
-          const pairs = (dsJson?.pairs || []).filter((p) => String(p.chainId || "").toLowerCase() === targetChain && String(p.baseToken?.address || "").toLowerCase() === ca.toLowerCase());
+          const pairs = (dsJson?.pairs || []).filter((p) => String(p.chainId || "").toLowerCase() === targetChain && String(p.baseToken?.address || "").toLowerCase() === caDb);
           pairs.sort((a, b) => Number(b.liquidity?.usd || 0) - Number(a.liquidity?.usd || 0));
           if (pairs[0]) { curMc = Number(pairs[0].marketCap || pairs[0].fdv || 0); liqUsd = Number(pairs[0].liquidity?.usd || 0); pairFound = curMc > 0; }
         }
@@ -328,9 +331,9 @@ async function handleTelegramWebhook(request, env, ctx) {
 
       if (pairFound && card?.overview_html && msgId) {
         const entryMc = Number(card.entry_mcap || sig?.entry_mcap || 0);
-        const newMcBtn = buildLiveMcBtn(ca, curMc, entryMc);
+        const newMcBtn = buildLiveMcBtn(caRaw, curMc, entryMc);
         const curMk = msg.reply_markup || (card.markup_json ? JSON.parse(card.markup_json) : null);
-        const newMk = patchActionRow(curMk, ca, { newMcBtn, tab: "overview" }) || curMk;
+        const newMk = patchActionRow(curMk, caRaw, { newMcBtn, tab: "overview" }) || curMk;
         const [deltaS] = fmtMcDelta(curMc, entryMc);
         const toast = `⚡ MC ${fmtUsd(curMc)}${deltaS ? ` (${deltaS})` : ""} · Liq ${fmtUsd(liqUsd)}`;
         if (card.active_tab && card.active_tab !== "overview") {
@@ -345,8 +348,8 @@ async function handleTelegramWebhook(request, env, ctx) {
         await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: toast });
         ctx.waitUntil(Promise.all([
           env.DB.prepare("UPDATE alert_cards SET active_tab = 'overview', markup_json = ?, updated_at = ? WHERE card_key = ?").bind(JSON.stringify(newMk), nowSec, cardKey).run(),
-          env.DB.prepare("UPDATE signals SET cur_mcap = ?, peak_mcap = MAX(peak_mcap, ?), liq_usd = ?, updated_at = ? WHERE ca = ?").bind(curMc, curMc, liqUsd, nowSec, ca).run(),
-          enqueueCommand(env, "refresh_card", { ca, chat_id: chatId, msg_id: msgId, is_photo: isPhoto }),
+          env.DB.prepare("UPDATE signals SET cur_mcap = ?, peak_mcap = MAX(peak_mcap, ?), liq_usd = ?, updated_at = ? WHERE ca = ?").bind(curMc, curMc, liqUsd, nowSec, caDb).run(),
+          enqueueCommand(env, "refresh_card", { ca: caRaw, chat_id: chatId, msg_id: msgId, is_photo: isPhoto }),
         ]));
         return jsonResp({ ok: true });
       }

@@ -151,14 +151,25 @@ async def check_elysium_v4_lp_trap(client: httpx.AsyncClient, token_addr: str) -
             return True
     return False
 
+_SOLANA_BURN_AND_AMM_ADDRS: set[str] = {
+    "1nc1nerator11111111111111111111111111111111",
+    "1111111111111111111111111111111111111111111",
+    "5Q544fKrFoe6tsEbD7S8EmxGTJYAKtTVhAW5Q5pge4j1",
+    "GpMZbSM2GgvTKHJirzeGfMFoaZ8UR2X7F4v8vHTvxFbL",
+    "39azUYFWPz3VHgKCf3VChUwbpURdCHRxjWVowf5jUJjg",
+}
+
+
 async def check_solana_rugcheck(
     client: httpx.AsyncClient,
     mint: str,
     timeout: float = 4.5,
+    pair_addresses: set[str] | None = None,
 ) -> dict[str, Any]:
     """
     Бесплатная ($0) проверка безопасности Solana-токена через RugCheck API:
     авто-блок при активном Mint/Freeze authority, незалоченной LP (<80%) или Top-10 > 35%.
+    Учитывает и address (ATA), и owner (кошелёк/пул) для точного отсева LP-пулов.
     Fail-open при таймауте/недоступности RugCheck, чтобы не подвешивать поток.
     """
     res: dict[str, Any] = {
@@ -169,6 +180,12 @@ async def check_solana_rugcheck(
         "freeze_active": False,
         "lp_locked_pct": None,
         "top10_pct": None,
+        "top1_pct": None,
+        "creator": "",
+        "insider_holders": set(),
+        "insider_networks_pct": 0.0,
+        "non_pool_holders": [],
+        "pool_pct": 0.0,
         "sec_text": "",
     }
     clean_mint = str(mint or "").strip()
@@ -186,6 +203,7 @@ async def check_solana_rugcheck(
         if not isinstance(data, dict):
             return res
         res["ok"] = True
+        res["creator"] = str(data.get("creator") or "").strip()
 
         tok = data.get("token") if isinstance(data.get("token"), dict) else {}
         mint_auth = tok.get("mintAuthority") if "mintAuthority" in tok else data.get("mintAuthority")
@@ -195,8 +213,12 @@ async def check_solana_rugcheck(
         res["mint_active"] = mint_active
         res["freeze_active"] = freeze_active
 
-        # Собираем известные пулы/маркеты, чтобы не учитывать LP-пул в Top-10 холдеров
-        pool_addrs: set[str] = set()
+        # Собираем известные пулы/маркеты/сжигания (в т.ч. переданные pair_addresses с DexScreener)
+        pool_addrs: set[str] = set(_SOLANA_BURN_AND_AMM_ADDRS)
+        for pa in (pair_addresses or set()):
+            ps = str(pa or "").strip()
+            if ps:
+                pool_addrs.add(ps)
         lp_locked_vals: list[float] = []
         markets = data.get("markets") if isinstance(data.get("markets"), list) else []
         for m in markets:
@@ -210,11 +232,11 @@ async def check_solana_rugcheck(
             for lk in ("lpLockedPct", "lockedPct"):
                 if lk in lp_obj and lp_obj.get(lk) is not None:
                     lp_locked_vals.append(_safe_float(lp_obj.get(lk), 0.0))
-            for lk_addr in ("quoteMint", "baseMint", "lpMint", "lpLocker"):
+            for lk_addr in ("quoteMint", "baseMint", "lpMint", "lpLocker", "baseVault", "quoteVault"):
                 la = str(lp_obj.get(lk_addr) or "").strip()
                 if la:
                     pool_addrs.add(la)
-            for lk_h in (m.get("lp", {}).get("holders") if isinstance(m.get("lp"), dict) else []) or []:
+            for lk_h in (lp_obj.get("holders") if isinstance(lp_obj, dict) else []) or []:
                 if isinstance(lk_h, dict) and lk_h.get("address"):
                     pool_addrs.add(str(lk_h["address"]).strip())
 
@@ -223,28 +245,72 @@ async def check_solana_rugcheck(
 
         known_accounts = data.get("knownAccounts") if isinstance(data.get("knownAccounts"), dict) else {}
         top_holders = data.get("topHolders") if isinstance(data.get("topHolders"), list) else []
-        non_pool_pcts: list[float] = []
+
+        def _is_pool_account(addr_s: str) -> bool:
+            if not addr_s:
+                return False
+            if addr_s in pool_addrs:
+                return True
+            ka = known_accounts.get(addr_s) if isinstance(known_accounts.get(addr_s), dict) else {}
+            ka_type = str(ka.get("type") or "").upper()
+            ka_name = str(ka.get("name") or "").lower()
+            if ka_type in ("AMM", "DEX", "LP", "POOL", "LOCKER", "BURN", "VAULT", "PROGRAM"):
+                return True
+            return any(
+                w in ka_name
+                for w in ("raydium", "orca", "meteora", "pump", "pumpswap", "liquidity", "pool", "burn", "vault", "streamflow")
+            )
+
+        owner_pcts: dict[str, dict[str, Any]] = {}
+        insider_holders: set[str] = set()
+        pool_pct_sum = 0.0
         for h in top_holders:
             if not isinstance(h, dict):
                 continue
-            addr = str(h.get("address") or h.get("owner") or "").strip()
-            if addr in pool_addrs:
-                continue
-            ka = known_accounts.get(addr) if isinstance(known_accounts.get(addr), dict) else {}
-            ka_type = str(ka.get("type") or "").upper()
-            ka_name = str(ka.get("name") or "").lower()
-            if ka_type in ("AMM", "DEX", "LP", "POOL", "LOCKER", "BURN") or any(
-                w in ka_name for w in ("raydium", "orca", "meteora", "pump.fun", "pumpswap", "liquidity", "pool", "burn")
-            ):
-                continue
+            ata_addr = str(h.get("address") or "").strip()
+            owner_addr = str(h.get("owner") or "").strip()
             pct = _safe_float(h.get("pct"), 0.0)
-            if pct > 0.0:
-                non_pool_pcts.append(pct)
-            if len(non_pool_pcts) >= 10:
-                break
+            if pct <= 0.0:
+                continue
+            if _is_pool_account(ata_addr) or _is_pool_account(owner_addr):
+                pool_pct_sum += pct
+                continue
+            key_owner = owner_addr or ata_addr
+            if not key_owner:
+                continue
+            is_ins = bool(h.get("insider"))
+            if is_ins and owner_addr:
+                insider_holders.add(owner_addr)
+            cur_o = owner_pcts.get(key_owner)
+            if cur_o is None:
+                owner_pcts[key_owner] = {
+                    "owner": owner_addr or ata_addr,
+                    "ata": ata_addr,
+                    "pct": pct,
+                    "insider": is_ins,
+                }
+            else:
+                cur_o["pct"] += pct
+                cur_o["insider"] = bool(cur_o["insider"] or is_ins)
 
-        top10_pct = round(sum(non_pool_pcts[:10]), 1) if non_pool_pcts else None
+        sorted_people = sorted(owner_pcts.values(), key=lambda x: float(x["pct"]), reverse=True)
+        non_pool_pcts = [float(x["pct"]) for x in sorted_people[:10]]
+        top10_pct = round(sum(non_pool_pcts), 1) if non_pool_pcts else None
+        top1_pct = round(non_pool_pcts[0], 1) if non_pool_pcts else None
+
+        insider_net_pct = 0.0
+        ins_nets = data.get("insiderNetworks")
+        if isinstance(ins_nets, list):
+            for net in ins_nets:
+                if isinstance(net, dict):
+                    insider_net_pct += _safe_float(net.get("tokenPercentage") or net.get("pct"), 0.0)
+
         res["top10_pct"] = top10_pct
+        res["top1_pct"] = top1_pct
+        res["insider_holders"] = insider_holders
+        res["insider_networks_pct"] = round(insider_net_pct, 1)
+        res["non_pool_holders"] = sorted_people[:20]
+        res["pool_pct"] = round(pool_pct_sum, 1)
 
         reasons: list[str] = []
         if mint_active:
@@ -1006,6 +1072,8 @@ class ElysiumFomoRadar:
         self.thesis_seen: dict[str, float] = {}
         self.last_combo_ts: dict[str, float] = {}
         self.dex_paid_seen: dict[str, float] = {}
+        self.recent_sol_migrations: dict[str, dict[str, Any]] = {}
+        self.sol_dex_paid_cache: dict[str, float] = {}
         self._recent_dca: dict[tuple[str, str], float] = {}
         self._recent_exits: dict[tuple[str, str], float] = {}
         self._last_block_range: tuple[int, int] | None = None
@@ -1067,6 +1135,14 @@ class ElysiumFomoRadar:
             self.last_combo_ts.pop(ca, None)
         for dp_k in [k for k, ts in self.dex_paid_seen.items() if now_ts - ts > 24 * 3600.0]:
             self.dex_paid_seen.pop(dp_k, None)
+        for sm_k in [
+            k
+            for k, v in self.recent_sol_migrations.items()
+            if now_ts - float((v or {}).get("ts") or 0.0) > 6 * 3600.0
+        ]:
+            self.recent_sol_migrations.pop(sm_k, None)
+        for sp_k in [k for k, ts in self.sol_dex_paid_cache.items() if now_ts - ts > 24 * 3600.0]:
+            self.sol_dex_paid_cache.pop(sp_k, None)
         if len(self.seen_ws_events) > 500:
             for old_k in list(self.seen_ws_events.keys())[:-500]:
                 self.seen_ws_events.pop(old_k, None)
@@ -1141,6 +1217,9 @@ class ElysiumFomoRadar:
                         "sec_text": str(rec.get("sec_text") or ""),
                         "pool_address": str(rec.get("pool_address") or ""),
                         "creator_wallet": str(rec.get("creator_wallet") or "").lower(),
+                        "raw_creator_wallet": str(rec.get("raw_creator_wallet") or rec.get("creator_wallet") or ""),
+                        "initial_creator_pct": float(rec.get("initial_creator_pct") or 0.0),
+                        "sol_dev_dumped": bool(rec.get("sol_dev_dumped", False)),
                         "total_supply_raw": int(rec.get("total_supply_raw") or 0),
                         "exit_events_ts": list(rec.get("exit_events_ts") or [])[-20:],
                         "mass_exit_alerted_at": float(rec.get("mass_exit_alerted_at") or 0.0),
@@ -1232,6 +1311,18 @@ class ElysiumFomoRadar:
                 loaded_dp = raw.get("dex_paid_seen")
                 if isinstance(loaded_dp, dict):
                     self.dex_paid_seen = {str(k).lower(): float(v) for k, v in loaded_dp.items()}
+                loaded_rsm = raw.get("recent_sol_migrations")
+                if isinstance(loaded_rsm, dict):
+                    self.recent_sol_migrations = {
+                        str(k).lower(): dict(v)
+                        for k, v in loaded_rsm.items()
+                        if isinstance(v, dict)
+                    }
+                loaded_sdp = raw.get("sol_dex_paid_cache")
+                if isinstance(loaded_sdp, dict):
+                    self.sol_dex_paid_cache = {
+                        str(k).lower(): float(v) for k, v in loaded_sdp.items()
+                    }
                 self._prune_state()
                 logger.info(
                     "Загружен кэш FOMO-радара: %d активных токенов, %d трекинг-алертов, %d в муте, last_block=%s",
@@ -1264,6 +1355,9 @@ class ElysiumFomoRadar:
                     "sec_text": str(rec.get("sec_text") or ""),
                     "pool_address": str(rec.get("pool_address") or ""),
                     "creator_wallet": str(rec.get("creator_wallet") or "").lower(),
+                    "raw_creator_wallet": str(rec.get("raw_creator_wallet") or rec.get("creator_wallet") or ""),
+                    "initial_creator_pct": float(rec.get("initial_creator_pct") or 0.0),
+                    "sol_dev_dumped": bool(rec.get("sol_dev_dumped", False)),
                     "total_supply_raw": int(rec.get("total_supply_raw") or 0),
                     "exit_events_ts": list(rec.get("exit_events_ts") or [])[-20:],
                     "mass_exit_alerted_at": float(rec.get("mass_exit_alerted_at") or 0.0),
@@ -1305,6 +1399,8 @@ class ElysiumFomoRadar:
                 "thesis_seen": self.thesis_seen,
                 "last_combo_ts": self.last_combo_ts,
                 "dex_paid_seen": self.dex_paid_seen,
+                "recent_sol_migrations": self.recent_sol_migrations,
+                "sol_dex_paid_cache": self.sol_dex_paid_cache,
                 "saved_at": int(time.time()),
             }
             tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -1484,18 +1580,32 @@ class ElysiumFomoRadar:
             rec["sec_text"] = sec_text
             self.save_state()
 
-    def set_token_dev_meta(self, token_address: str, creator_wallet: str, total_supply_raw: int = 0) -> None:
-        """Запоминает адрес дева и totalSupply токена для 5-сек живого DEV DUMP радара ($0)."""
+    def set_token_dev_meta(
+        self,
+        token_address: str,
+        creator_wallet: str,
+        total_supply_raw: int = 0,
+        initial_creator_pct: float | None = None,
+    ) -> None:
+        """Запоминает адрес дева и totalSupply токена для живого DEV DUMP радара (Elysium & Solana)."""
         rec = self.tracked_alerts.get(token_address.lower())
         if rec is None:
             return
-        cw = (creator_wallet or "").strip().lower()
+        cw_raw = (creator_wallet or "").strip()
+        cw = cw_raw.lower()
         changed = False
-        if cw.startswith("0x") and len(cw) == 42 and rec.get("creator_wallet") != cw:
+        is_valid_cw = (cw.startswith("0x") and len(cw) == 42) or (
+            not cw.startswith("0x") and 32 <= len(cw_raw) <= 44
+        )
+        if is_valid_cw and (rec.get("creator_wallet") != cw or rec.get("raw_creator_wallet") != cw_raw):
             rec["creator_wallet"] = cw
+            rec["raw_creator_wallet"] = cw_raw
             changed = True
         if total_supply_raw > 0 and int(rec.get("total_supply_raw") or 0) != int(total_supply_raw):
             rec["total_supply_raw"] = int(total_supply_raw)
+            changed = True
+        if initial_creator_pct is not None and float(rec.get("initial_creator_pct") or 0.0) <= 0.0:
+            rec["initial_creator_pct"] = float(initial_creator_pct)
             changed = True
         if changed:
             self.save_state()
@@ -1636,10 +1746,15 @@ class ElysiumFomoRadar:
         handle: str,
         pool_address: str = "",
         chain: str = "elysium",
+        creator_wallet: str = "",
+        initial_creator_pct: float = 0.0,
+        total_supply_raw: int = 0,
     ) -> None:
         """Запоминает алертованный токен и кошельки вошедших китов для Smart Exit, DCA, Потока и 2x/3x/5x/10x."""
         t_key = token_address.lower()
         w_key = buyer_wallet.lower()
+        cw_raw = str(creator_wallet or "").strip()
+        cw_low = cw_raw.lower()
         rec = self.tracked_alerts.get(t_key)
         if rec is None:
             existing_b = {h.lower() for h in (self.token_buyers.get(t_key) or {}).keys() if h}
@@ -1659,8 +1774,11 @@ class ElysiumFomoRadar:
                 "alerted_at_ts": time.time(),
                 "sec_text": "",
                 "pool_address": pool_address if chain == "solana" else pool_address.lower(),
-                "creator_wallet": "",
-                "total_supply_raw": 0,
+                "creator_wallet": cw_low,
+                "raw_creator_wallet": cw_raw,
+                "initial_creator_pct": float(initial_creator_pct or 0.0),
+                "sol_dev_dumped": False,
+                "total_supply_raw": int(total_supply_raw or 0),
                 "exit_events_ts": [],
                 "mass_exit_alerted_at": 0.0,
                 "second_wave_buyers": [],
@@ -1688,7 +1806,14 @@ class ElysiumFomoRadar:
             if handle and (time.time() - float(rec.get("alerted_at_ts") or 0.0)) <= 900.0:
                 rec.setdefault("initial_buyers", set()).add(handle.lower())
             if pool_address and not rec.get("pool_address"):
-                rec["pool_address"] = pool_address.lower()
+                rec["pool_address"] = pool_address if chain == "solana" else pool_address.lower()
+            if cw_raw and not rec.get("creator_wallet"):
+                rec["creator_wallet"] = cw_low
+                rec["raw_creator_wallet"] = cw_raw
+            if initial_creator_pct > 0 and float(rec.get("initial_creator_pct") or 0.0) <= 0.0:
+                rec["initial_creator_pct"] = float(initial_creator_pct)
+            if total_supply_raw > 0 and int(rec.get("total_supply_raw") or 0) <= 0:
+                rec["total_supply_raw"] = int(total_supply_raw)
         if w_key.startswith("0x") and len(w_key) == 42:
             rec["buyers_wallets"][w_key] = handle
         self.save_state()

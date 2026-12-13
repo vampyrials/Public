@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import time
 from pathlib import Path
 from typing import Any
@@ -43,6 +44,24 @@ BURN_AND_SYSTEM_ADDRS = {
     "0x0000000000000000000000000000000000000002",
     "0x4200000000000000000000000000000000000006",  # WETH
     V4_POOL_MANAGER,
+}
+
+_SOL_B58_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
+_SOL_IGNORED_DEV_ADDRS = {
+    "11111111111111111111111111111111",
+    "1nc1nerator11111111111111111111111111111111",
+    "1111111111111111111111111111111111111111111",
+    "6ef8rrecthr5dkzon8nwu78hrvfckubj14m5ubewf6p",
+    "39azuyfwpz3vhgkcf3vchuwbpurdchrxjwvowf5jujjg",
+    "ce6tqqehc9p8ketsn6jsjhk7utzk7nasjjnr7xxxp9f1",
+    "pammbay6oceh9fjkbrhgp5d4bd4swpmswmn52fmfxea",
+    "5q544fkrfoe6tsebd7s8emxgtjyaktvhaw5q5pge4j1",
+    "675kpx9mhtjs2zt1qfr1nyhuzelxfqm9h24wfsut1mp8",
+    "cpmmoo8l3f4nbtegbeckvnunggl7h1zpdthkxqb5qkp1c",
+    "gpmzbsm2ggvtkhjirzegfmfoaz8ur2x7f4v8vhtvxfbl",
+    "lbuzkhrxpf3xupbcjp4yztkglccjhztsdm9yuvapwxo",
+    "eo7wjkq67rjjqszxs6z3ykapzy3emj6xy8x5eqvn5uab",
+    "whirlbmiicvdio4qvufm5kag6ct8vwpyzgff3uctycc",
 }
 
 
@@ -833,23 +852,41 @@ class AlphaHunter:
         reason: str = "rug",
     ) -> int:
         """
-        Запоминает дева-рагера в локальный ЧС (дедупликация по CA токена).
-        Игнорирует фабрики, мосты и системные адреса. Возвращает число рагов этого дева.
+        Запоминает дева-рагера в локальный ЧС (дедупликация по CA токена, EVM и Solana).
+        Игнорирует фабрики, мосты, AMM и системные адреса. Возвращает число рагов этого дева.
         """
-        cw = str(creator_wallet or "").strip().lower()
-        ca = str(token_address or "").strip().lower()
-        if (
-            not cw.startswith("0x")
-            or len(cw) != 42
-            or not ca.startswith("0x")
-            or cw in BURN_AND_SYSTEM_ADDRS
+        cw_raw = str(creator_wallet or "").strip()
+        ca_raw = str(token_address or "").strip()
+        cw = cw_raw.lower()
+        ca = ca_raw.lower()
+        is_evm = cw.startswith("0x") and len(cw) == 42 and ca.startswith("0x")
+        is_sol = bool(_SOL_B58_RE.match(cw_raw) and _SOL_B58_RE.match(ca_raw))
+        if not (is_evm or is_sol):
+            return 0
+        if is_evm and (
+            cw in BURN_AND_SYSTEM_ADDRS
             or cw in IGNORED_PROTOCOL_DEPLOYERS
             or cw in IGNORED_FACTORIES
             or cw in self.known_factories
         ):
             return 0
+        if is_sol and cw in _SOL_IGNORED_DEV_ADDRS:
+            return 0
         now_ts = time.time()
-        rec = self.rugger_devs.setdefault(cw, {"rugs": [], "count": 0, "updated_at": now_ts})
+        rec = self.rugger_devs.setdefault(
+            cw,
+            {
+                "rugs": [],
+                "count": 0,
+                "updated_at": now_ts,
+                "raw_wallet": cw_raw,
+                "chain": "solana" if is_sol else "elysium",
+            },
+        )
+        if not rec.get("raw_wallet"):
+            rec["raw_wallet"] = cw_raw
+        if not rec.get("chain"):
+            rec["chain"] = "solana" if is_sol else "elysium"
         rugs = [x for x in (rec.get("rugs") or []) if isinstance(x, dict)]
         if any(str(x.get("ca") or "").lower() == ca for x in rugs):
             return int(rec.get("count") or len(rugs))
@@ -859,7 +896,7 @@ class AlphaHunter:
         rec["updated_at"] = now_ts
         self.save()
         if rec["count"] >= 2:
-            logger.info("🚨 Серийный рагер-дев в ЧС: %s (%d рагов, последний $%s · %s)", cw[:10], rec["count"], symbol, reason)
+            logger.info("🚨 Серийный рагер-дев в ЧС: %s (%d рагов, последний $%s · %s)", cw_raw[:10], rec["count"], symbol, reason)
         return int(rec["count"])
 
     def get_rugger_dev(self, creator_wallet: str, min_rugs: int = 2) -> dict[str, Any] | None:

@@ -1,0 +1,812 @@
+from __future__ import annotations
+
+import asyncio
+from datetime import datetime, timezone
+import json
+import logging
+import random
+import re
+import time
+from typing import Any, Awaitable, Callable
+
+import httpx
+import websockets
+
+from fomo_tracker import check_solana_rugcheck
+
+logger = logging.getLogger("dexscreener-bot")
+
+HELIUS_RPC_BASE = "https://mainnet.helius-rpc.com/"
+HELIUS_V0_TX_URL = "https://api.helius.xyz/v0/transactions"
+PUMPPORTAL_WS_URL = "wss://pumpportal.fun/api/data"
+DEX_ORDERS_SOLANA_URL = "https://api.dexscreener.com/orders/v1/solana/{mint}"
+
+SYSTEM_PROGRAM = "11111111111111111111111111111111"
+_SOLANA_MINT_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
+
+SOLANA_IGNORED_MINTS: set[str] = {
+    "So11111111111111111111111111111111111111112",   # WSOL
+    "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",  # USDC
+    "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB",  # USDT
+    "mSoLzYCxHdYgdzU16g5QSh3i5K3z3KZK7ytfqcJm7So",   # mSOL
+    "J1toso1uCk3RLmjorhTtrVwY9HJ7X8V9yYac6Y7kGCPn",  # jitoSOL
+    "bSo13r4TkiE4KumL71LsHTPpL2euBYLFx6h9HP3piy1",   # bSOL
+    "7dHbWXmci3dT8UFYWYZweBLXgycu7Y3iL6trKn1Y7ARj",  # stSOL
+}
+
+BURN_ADDRESSES: set[str] = {
+    "1nc1nerator11111111111111111111111111111111",
+    "1111111111111111111111111111111111111111111",
+}
+
+KNOWN_AMM_AND_PROGRAMS: set[str] = {
+    # Pump.fun & PumpSwap
+    "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P",
+    "39azUYFWPz3VHgKCf3VChUwbpURdCHRxjWVowf5jUJjg",
+    "Ce6TQqeHC9p8KetsN6JsjHK7UTZk7nasjjnr7XxXp9F1",
+    "pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA",
+    # Raydium
+    "5Q544fKrFoe6tsEbD7S8EmxGTJYAKtTVhAW5Q5pge4j1",
+    "675kPX9MHTjS2zt1qfr1NYHuzeLXfQM9H24wFSUt1Mp8",
+    "CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C",
+    "GpMZbSM2GgvTKHJirzeGfMFoaZ8UR2X7F4v8vHTvxFbL",
+    "CAMMCzo5YL8w4VFF8KVHrK22GGUsp5VTaW7grrKgrWqK",
+    # Meteora
+    "LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo",
+    "Eo7WjKq67rjJQSZxS6z3YkapzY3eMj6Xy8X5EQVn5UaB",
+    "cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG",
+    # Orca / Jupiter
+    "whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc",
+    "JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4",
+}
+
+KNOWN_CEX_AND_ROUTERS: set[str] = {
+    "5tzFkiKscXHK5ZXCGbXZxdw7gTjjD1mBwuoFbhUvuAi9",  # Binance 2
+    "2ojv9BAiHUrvsm9gxDe7fJSzbNZSJcxZvf8dqmWGHG8S",  # Binance 3
+    "9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM",  # Binance
+    "H8sMJSCQxfKiFTCfDR3DUMLPwcRbM61LGFJ8N4dK3WjS",  # Coinbase 1
+    "2AQdpHJ2JpcEgPiATUXjQxA8QmafFegfQwSLWSprPicm",  # Coinbase 2
+    "GJRs4FwHtemZ5ZE9x3FNvJ8TMwitKTh21yxdRPqn7npE",  # Coinbase Hot
+    "5VCwKtCXgCJ6kit5FybXjvriW3xELsFDhYrPSqtJNmcD",  # OKX
+    "AC5RDfQFmDS1deWZos921JfqscXdByf8BKHs5ACWjtW2",  # Bybit
+    "FWznbcNXWQuHTawe9RxvQ2LdCENssh12dsznf4RiouN5",  # Kraken
+    "BmFdpraQhkiDQE6SnfG5omcA1VwzqfXrwtNYBwWTymy6",  # KuCoin
+    "u6PJ8DtQuPFnfmwHbGFULQ4u4EgjDiyYKjVEsynXq2w",   # Gate.io
+    "ASTyfSima4LLAdDgoFGkgqoKowG1LZFDr9fAQrg7iaJZ",  # MEXC
+    "JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4",  # Jupiter
+}
+
+# Предохранитель Helius Free Tier (1M/мес => ~33K/день; держим жёсткий дневной потолок 15K)
+MAX_HELIUS_DAILY_CREDITS = 15_000
+_HELIUS_DAY: str = ""
+_HELIUS_CREDITS_TODAY: int = 0
+_DEX_PAID_LOCAL_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+
+
+def can_spend_helius(cost: int = 1) -> bool:
+    """Проверяет и резервирует дневной лимит кредитов Helius (не более 15K/сутки UTC)."""
+    global _HELIUS_DAY, _HELIUS_CREDITS_TODAY
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    if _HELIUS_DAY != today:
+        _HELIUS_DAY = today
+        _HELIUS_CREDITS_TODAY = 0
+    if (_HELIUS_CREDITS_TODAY + max(0, int(cost))) > MAX_HELIUS_DAILY_CREDITS:
+        return False
+    _HELIUS_CREDITS_TODAY += max(0, int(cost))
+    return True
+
+
+def _safe_float(val: Any, default: float = 0.0) -> float:
+    try:
+        if val is None or val == "":
+            return default
+        return float(val)
+    except (TypeError, ValueError):
+        return default
+
+
+def _safe_int(val: Any, default: int = 0) -> int:
+    try:
+        if val is None or val == "":
+            return default
+        return int(val)
+    except (TypeError, ValueError):
+        return default
+
+
+def _helius_rpc_url(api_key: str) -> str:
+    return f"{HELIUS_RPC_BASE}?api-key={api_key.strip()}"
+
+
+async def _helius_rpc_post(
+    client: httpx.AsyncClient,
+    api_key: str,
+    payload: dict[str, Any] | list[dict[str, Any]],
+    timeout: float = 6.0,
+) -> Any | None:
+    if not api_key:
+        return None
+    try:
+        r = await client.post(
+            _helius_rpc_url(api_key),
+            json=payload,
+            timeout=timeout,
+        )
+        if r.status_code != 200:
+            return None
+        return r.json()
+    except Exception as exc:
+        logger.debug("Helius RPC ошибка: %s", type(exc).__name__)
+        return None
+
+
+async def check_solana_dex_paid(
+    client: httpx.AsyncClient,
+    mint: str,
+    radar_paid_cache: dict[str, float] | None = None,
+) -> dict[str, Any]:
+    """
+    Бесплатная ($0) проверка статуса DexScreener Paid / CTO / Boosts на Solana.
+    Использует общий 24ч кэш радара и локальный 5-минутный кэш против лишних HTTP-запросов.
+    """
+    clean_mint = str(mint or "").strip()
+    m_low = clean_mint.lower()
+    now_ts = time.time()
+    now_m = time.monotonic()
+
+    if radar_paid_cache is not None:
+        cached_ts = float(radar_paid_cache.get(m_low) or 0.0)
+        if cached_ts > 0.0 and (now_ts - cached_ts) <= 86_400.0:
+            return {"is_paid": True, "is_cto": False, "boost_amount": 0}
+
+    local_hit = _DEX_PAID_LOCAL_CACHE.get(m_low)
+    if local_hit and (now_m - local_hit[0]) <= 300.0:
+        return dict(local_hit[1])
+
+    res: dict[str, Any] = {"is_paid": False, "is_cto": False, "boost_amount": 0}
+    if not clean_mint or clean_mint.startswith("0x"):
+        return res
+
+    try:
+        r = await client.get(
+            DEX_ORDERS_SOLANA_URL.format(mint=clean_mint),
+            headers={"User-Agent": "hex-oracle/1.0", "Accept": "application/json"},
+            timeout=4.0,
+        )
+        if r.status_code != 200:
+            return res
+        data = r.json()
+        orders = data.get("orders") if isinstance(data, dict) else (data if isinstance(data, list) else [])
+        boosts = data.get("boosts") if isinstance(data, dict) else []
+        if isinstance(orders, list):
+            for ord_item in orders:
+                if not isinstance(ord_item, dict):
+                    continue
+                st = str(ord_item.get("status") or "").lower()
+                tp = str(ord_item.get("type") or "")
+                if st == "approved":
+                    if tp == "tokenProfile":
+                        res["is_paid"] = True
+                    elif tp == "communityTakeover":
+                        res["is_cto"] = True
+        if isinstance(boosts, list):
+            boost_sum = 0
+            for b_item in boosts:
+                if isinstance(b_item, dict):
+                    boost_sum += _safe_int(b_item.get("amount") or b_item.get("totalAmount"), 0)
+            res["boost_amount"] = boost_sum
+
+        if res["is_paid"] and radar_paid_cache is not None:
+            radar_paid_cache[m_low] = now_ts
+        if len(_DEX_PAID_LOCAL_CACHE) > 400:
+            for old_k in list(_DEX_PAID_LOCAL_CACHE.keys())[:150]:
+                _DEX_PAID_LOCAL_CACHE.pop(old_k, None)
+        _DEX_PAID_LOCAL_CACHE[m_low] = (now_m, dict(res))
+    except Exception as exc:
+        logger.debug("DexScreener orders/v1/solana ошибка для %s: %s", clean_mint[:8], type(exc).__name__)
+    return res
+
+
+async def fetch_solana_deep_snapshot(
+    client: httpx.AsyncClient,
+    mint: str,
+    pair_addresses: set[str] | None,
+    helius_api_key: str,
+    fomo_dir: Any = None,
+) -> dict[str, Any]:
+    """
+    2-ступенчатый ончейн-снимок Solana-токена (RugCheck + Helius RPC):
+    - детерминированно отделяет AMM-пулы/программы от живых кошельков (по owner_program_id);
+    - проверяет Token-2022 токсичные расширения (PermanentDelegate, NonTransferable, высокий TransferFee);
+    - определяет реального creator и точный процент у дева;
+    - скрещивает с FOMO Solana кошельками.
+    """
+    clean_mint = str(mint or "").strip()
+    pool_set: set[str] = set(KNOWN_AMM_AND_PROGRAMS)
+    for pa in (pair_addresses or set()):
+        ps = str(pa or "").strip()
+        if ps:
+            pool_set.add(ps)
+
+    snap: dict[str, Any] = {
+        "ok": False,
+        "chain": "solana",
+        "creator": "",
+        "creator_pct": 0.0,
+        "dev_status": "",
+        "total_supply_raw": 0,
+        "decimals": 6,
+        "pool_pct": 0.0,
+        "burn_pct": 0.0,
+        "top1_pct": 0.0,
+        "people_top10_pct": 0.0,
+        "contracts_top": [],
+        "fomo_holders": [],
+        "mint_active": False,
+        "freeze_active": False,
+        "lp_locked_pct": None,
+        "has_toxic_ext": False,
+        "toxic_reason": "",
+        "top_people_holders": [],
+        "insider_holders": set(),
+        "insider_networks_pct": 0.0,
+        "sec_text": "",
+    }
+    if not clean_mint or clean_mint.startswith("0x"):
+        return snap
+
+    rc_task = check_solana_rugcheck(client, clean_mint, timeout=4.5, pair_addresses=pool_set)
+
+    use_helius = bool(helius_api_key and can_spend_helius(6))
+    helius_mint_largest_task = (
+        _helius_rpc_post(
+            client,
+            helius_api_key,
+            [
+                {"jsonrpc": "2.0", "id": 1, "method": "getAccountInfo", "params": [clean_mint, {"encoding": "jsonParsed"}]},
+                {"jsonrpc": "2.0", "id": 2, "method": "getTokenLargestAccounts", "params": [clean_mint]},
+            ],
+            timeout=5.5,
+        )
+        if use_helius
+        else asyncio.sleep(0, result=None)
+    )
+
+    rc, hl_batch1 = await asyncio.gather(rc_task, helius_mint_largest_task)
+
+    if isinstance(rc, dict) and rc.get("ok"):
+        snap["ok"] = True
+        snap["creator"] = str(rc.get("creator") or "").strip()
+        snap["mint_active"] = bool(rc.get("mint_active"))
+        snap["freeze_active"] = bool(rc.get("freeze_active"))
+        snap["lp_locked_pct"] = rc.get("lp_locked_pct")
+        snap["insider_holders"] = set(rc.get("insider_holders") or set())
+        snap["insider_networks_pct"] = float(rc.get("insider_networks_pct") or 0.0)
+        snap["pool_pct"] = float(rc.get("pool_pct") or 0.0)
+        if rc.get("top10_pct") is not None:
+            snap["people_top10_pct"] = float(rc.get("top10_pct") or 0.0)
+        if rc.get("top1_pct") is not None:
+            snap["top1_pct"] = float(rc.get("top1_pct") or 0.0)
+        snap["top_people_holders"] = list(rc.get("non_pool_holders") or [])
+
+    mint_info: dict[str, Any] = {}
+    largest_list: list[dict[str, Any]] = []
+    if isinstance(hl_batch1, list):
+        for item in hl_batch1:
+            if not isinstance(item, dict):
+                continue
+            if item.get("id") == 1:
+                val = (item.get("result") or {}).get("value") or {}
+                mint_info = (((val.get("data") or {}).get("parsed") or {}).get("info") or {})
+            elif item.get("id") == 2:
+                largest_list = (item.get("result") or {}).get("value") or []
+
+    total_supply_raw = _safe_int(mint_info.get("supply"), 0)
+    decimals = _safe_int(mint_info.get("decimals"), 6)
+    if total_supply_raw > 0:
+        snap["ok"] = True
+        snap["total_supply_raw"] = total_supply_raw
+        snap["decimals"] = decimals
+        mint_auth = mint_info.get("mintAuthority")
+        freeze_auth = mint_info.get("freezeAuthority")
+        if mint_auth and str(mint_auth).strip() not in ("", "null", "None"):
+            snap["mint_active"] = True
+        if freeze_auth and str(freeze_auth).strip() not in ("", "null", "None"):
+            snap["freeze_active"] = True
+
+        # Проверяем опасные расширения Token-2022
+        for ext in (mint_info.get("extensions") or []):
+            if not isinstance(ext, dict):
+                continue
+            ext_name = str(ext.get("extension") or "")
+            st = ext.get("state") if isinstance(ext.get("state"), dict) else {}
+            if ext_name == "permanentDelegate" and st.get("delegate"):
+                snap["has_toxic_ext"] = True
+                snap["toxic_reason"] = "PermanentDelegate"
+                break
+            if ext_name == "nonTransferable":
+                snap["has_toxic_ext"] = True
+                snap["toxic_reason"] = "NonTransferable"
+                break
+            if ext_name == "transferFeeConfig":
+                newer = st.get("newerTransferFee") if isinstance(st.get("newerTransferFee"), dict) else {}
+                older = st.get("olderTransferFee") if isinstance(st.get("olderTransferFee"), dict) else {}
+                bps = max(
+                    _safe_int(newer.get("transferFeeBasisPoints"), 0),
+                    _safe_int(older.get("transferFeeBasisPoints"), 0),
+                )
+                if bps >= 500:
+                    snap["has_toxic_ext"] = True
+                    snap["toxic_reason"] = f"Tax {bps / 100.0:.0f}%"
+                    break
+
+    # Резолвим ATA -> owner_pubkey -> owner_program_id через Helius batch
+    ata_rows: list[tuple[str, int]] = []
+    for row in largest_list[:20]:
+        if not isinstance(row, dict):
+            continue
+        ata = str(row.get("address") or "").strip()
+        amt = _safe_int(row.get("amount"), 0)
+        if ata and amt > 0:
+            ata_rows.append((ata, amt))
+
+    human_by_owner: dict[str, dict[str, Any]] = {}
+    contracts_map: dict[str, float] = {}
+    burn_pct = 0.0
+    pool_pct = 0.0
+
+    if ata_rows and total_supply_raw > 0 and helius_api_key and can_spend_helius(3):
+        ata_addrs = [a for a, _ in ata_rows]
+        ata_resp = await _helius_rpc_post(
+            client,
+            helius_api_key,
+            {"jsonrpc": "2.0", "id": 3, "method": "getMultipleAccounts", "params": [ata_addrs, {"encoding": "jsonParsed"}]},
+            timeout=5.5,
+        )
+        ata_vals = ((ata_resp or {}).get("result") or {}).get("value") if isinstance(ata_resp, dict) else None
+        ata_to_owner: dict[str, str] = {}
+        unique_owners: list[str] = []
+        seen_owners: set[str] = set()
+        if isinstance(ata_vals, list):
+            for idx, val in enumerate(ata_vals):
+                if idx >= len(ata_rows) or not isinstance(val, dict):
+                    continue
+                ata_a = ata_rows[idx][0]
+                owner_pk = str((((val.get("data") or {}).get("parsed") or {}).get("info") or {}).get("owner") or "").strip()
+                if owner_pk:
+                    ata_to_owner[ata_a] = owner_pk
+                    if owner_pk not in seen_owners:
+                        seen_owners.add(owner_pk)
+                        unique_owners.append(owner_pk)
+
+        owner_prog: dict[str, str] = {}
+        if unique_owners:
+            own_resp = await _helius_rpc_post(
+                client,
+                helius_api_key,
+                {
+                    "jsonrpc": "2.0",
+                    "id": 4,
+                    "method": "getMultipleAccounts",
+                    "params": [unique_owners, {"encoding": "base64", "dataSlice": {"offset": 0, "length": 0}}],
+                },
+                timeout=5.5,
+            )
+            own_vals = ((own_resp or {}).get("result") or {}).get("value") if isinstance(own_resp, dict) else None
+            if isinstance(own_vals, list):
+                for idx, ov in enumerate(own_vals):
+                    if idx >= len(unique_owners):
+                        continue
+                    opk = unique_owners[idx]
+                    owner_prog[opk] = str((ov or {}).get("owner") or SYSTEM_PROGRAM) if isinstance(ov, dict) else SYSTEM_PROGRAM
+
+        rc_insiders: set[str] = snap["insider_holders"]
+        for ata_a, amt_raw in ata_rows:
+            pct = (amt_raw / total_supply_raw) * 100.0
+            owner_pk = ata_to_owner.get(ata_a, "")
+            if not owner_pk:
+                continue
+            if owner_pk in BURN_ADDRESSES:
+                burn_pct += pct
+                continue
+            prog_id = owner_prog.get(owner_pk, SYSTEM_PROGRAM)
+            is_pool = (
+                ata_a in pool_set
+                or owner_pk in pool_set
+                or prog_id in KNOWN_AMM_AND_PROGRAMS
+            )
+            if is_pool:
+                pool_pct += pct
+                continue
+            if prog_id != SYSTEM_PROGRAM:
+                contracts_map[owner_pk] = contracts_map.get(owner_pk, 0.0) + pct
+                continue
+            cur = human_by_owner.get(owner_pk)
+            is_ins = owner_pk in rc_insiders
+            if cur is None:
+                human_by_owner[owner_pk] = {
+                    "owner": owner_pk,
+                    "ata": ata_a,
+                    "pct": pct,
+                    "insider": is_ins,
+                }
+            else:
+                cur["pct"] += pct
+                cur["insider"] = bool(cur["insider"] or is_ins)
+
+        sorted_people = sorted(human_by_owner.values(), key=lambda x: float(x["pct"]), reverse=True)
+        snap["burn_pct"] = round(burn_pct, 1)
+        if pool_pct > 0.0:
+            snap["pool_pct"] = round(pool_pct, 1)
+        snap["top_people_holders"] = sorted_people[:20]
+        snap["top1_pct"] = round(float(sorted_people[0]["pct"]), 1) if sorted_people else 0.0
+        snap["people_top10_pct"] = round(sum(float(x["pct"]) for x in sorted_people[:10]), 1)
+        snap["contracts_top"] = sorted(
+            ((k, round(v, 1)) for k, v in contracts_map.items()),
+            key=lambda kv: kv[1],
+            reverse=True,
+        )[:4]
+
+    # Если RugCheck не вернул creator (или вернул системный адрес) — пробуем Helius DAS getAsset
+    creator = str(snap.get("creator") or "").strip()
+    if creator in (SYSTEM_PROGRAM, "") or creator in BURN_ADDRESSES or creator in KNOWN_AMM_AND_PROGRAMS:
+        creator = ""
+        snap["creator"] = ""
+    if not creator and helius_api_key and can_spend_helius(1):
+        das = await _helius_rpc_post(
+            client,
+            helius_api_key,
+            {"jsonrpc": "2.0", "id": 5, "method": "getAsset", "params": {"id": clean_mint}},
+            timeout=4.5,
+        )
+        res_das = (das or {}).get("result") if isinstance(das, dict) else None
+        if isinstance(res_das, dict):
+            creators = res_das.get("creators") or []
+            auths = res_das.get("authorities") or []
+            cand_c = ""
+            if isinstance(creators, list) and creators and isinstance(creators[0], dict):
+                cand_c = str(creators[0].get("address") or "").strip()
+            elif isinstance(auths, list) and auths and isinstance(auths[0], dict):
+                cand_c = str(auths[0].get("address") or "").strip()
+            if cand_c and cand_c != SYSTEM_PROGRAM and cand_c not in BURN_ADDRESSES and cand_c not in KNOWN_AMM_AND_PROGRAMS:
+                creator = cand_c
+                snap["creator"] = creator
+
+    # Точный баланс дева (сначала из top_people_holders, иначе 1-кредитный getTokenAccountsByOwner)
+    if creator:
+        c_hit = next((h for h in snap["top_people_holders"] if h.get("owner") == creator), None)
+        if c_hit is not None:
+            snap["creator_pct"] = round(float(c_hit.get("pct") or 0.0), 1)
+        elif helius_api_key and total_supply_raw > 0:
+            c_pct = await check_solana_creator_balance_pct(client, clean_mint, creator, total_supply_raw, helius_api_key)
+            if c_pct is not None:
+                snap["creator_pct"] = round(c_pct, 1)
+        snap["dev_status"] = "держит" if float(snap["creator_pct"] or 0.0) >= 0.5 else "продал всё"
+
+    # Скрещиваем живых людей с FOMO Solana кошельками ($0)
+    fomo_list: list[tuple[str, float]] = []
+    fomo_owners: set[str] = set()
+    if fomo_dir is not None and getattr(fomo_dir, "by_solana", None):
+        by_sol = fomo_dir.by_solana
+        for h in snap["top_people_holders"]:
+            owner_s = str(h.get("owner") or "")
+            f_item = by_sol.get(owner_s)
+            if isinstance(f_item, dict) and f_item.get("handle"):
+                fomo_list.append((str(f_item["handle"]), round(float(h.get("pct") or 0.0), 1)))
+                fomo_owners.add(owner_s)
+    snap["fomo_holders"] = fomo_list[:6]
+    snap["fomo_holder_owners"] = fomo_owners
+    return snap
+
+
+async def detect_solana_bundles(
+    client: httpx.AsyncClient,
+    mint: str,
+    snap: dict[str, Any],
+    helius_api_key: str,
+    pair_created_ms: float | None = None,
+) -> dict[str, Any]:
+    """
+    Детектор бандлов, свежих кошельков и ранних инсайдеров на Solana (Helius batch RPC + v0/transactions):
+    1) Покупки топ-8 людей в одном слоте / +-2 слотах (Jito-бандлы);
+    2) Общий фандер (>=2 топ-холдеров получили SOL от одного кошелька, исключая известные CEX/роутеры);
+    3) Прямое финансирование от дева ('от дева');
+    4) Свежие одноразовые кошельки (1..6 транз, возраст <72ч) и ранние инсайдеры (<=120с от старта).
+    """
+    res: dict[str, Any] = {
+        "pct": 0.0,
+        "wallets": 0,
+        "reasons": [],
+        "fresh_pct": 0.0,
+        "fresh_wallets": 0,
+        "early_insiders_pct": 0.0,
+        "early_insiders_cnt": 0,
+    }
+    if not snap or not snap.get("ok"):
+        return res
+
+    people = [
+        h
+        for h in (snap.get("top_people_holders") or [])
+        if isinstance(h, dict) and float(h.get("pct") or 0.0) >= 0.5
+    ]
+    if not people:
+        return res
+
+    # Исключаем известных FOMO-китов из подозрения на бандл
+    fomo_owners_set = {str(o) for o in (snap.get("fomo_holder_owners") or set()) if o}
+    non_fomo_people = [h for h in people if str(h.get("owner") or "") not in fomo_owners_set]
+    top8 = non_fomo_people[:8]
+    creator = str(snap.get("creator") or "").strip()
+    bundled_owners: set[str] = {
+        str(h.get("owner") or "")
+        for h in people
+        if h.get("insider") and h.get("owner")
+    }
+    reasons: list[str] = []
+    if bundled_owners:
+        reasons.append("инсайдеры")
+
+    fresh_owners: set[str] = set()
+    early_owners: set[str] = set()
+
+    if helius_api_key and top8 and can_spend_helius(len(top8) * 2):
+        batch_reqs: list[dict[str, Any]] = []
+        req_meta: list[tuple[str, str]] = []  # (kind: "ata"|"wallet", owner)
+        idx_id = 1
+        for h in top8:
+            owner_pk = str(h.get("owner") or "").strip()
+            ata_pk = str(h.get("ata") or "").strip()
+            if ata_pk:
+                batch_reqs.append(
+                    {"jsonrpc": "2.0", "id": idx_id, "method": "getSignaturesForAddress", "params": [ata_pk, {"limit": 10}]}
+                )
+                req_meta.append(("ata", owner_pk))
+                idx_id += 1
+            if owner_pk:
+                batch_reqs.append(
+                    {"jsonrpc": "2.0", "id": idx_id, "method": "getSignaturesForAddress", "params": [owner_pk, {"limit": 10}]}
+                )
+                req_meta.append(("wallet", owner_pk))
+                idx_id += 1
+
+        batch_resp = await _helius_rpc_post(client, helius_api_key, batch_reqs, timeout=7.0)
+        buy_slots: dict[str, int] = {}
+        buy_times: dict[str, int] = {}
+        funding_sigs: list[tuple[str, str]] = []  # (sig, owner_pk)
+        now_ts = time.time()
+
+        if isinstance(batch_resp, list):
+            by_id = {int(it.get("id") or 0): (it.get("result") or []) for it in batch_resp if isinstance(it, dict)}
+            for pos, (kind, owner_pk) in enumerate(req_meta, 1):
+                sigs = by_id.get(pos)
+                if not isinstance(sigs, list) or not sigs:
+                    continue
+                oldest = sigs[-1]
+                if not isinstance(oldest, dict):
+                    continue
+                if kind == "ata":
+                    slot_v = _safe_int(oldest.get("slot"), 0)
+                    bt_v = _safe_int(oldest.get("blockTime"), 0)
+                    if slot_v > 0:
+                        buy_slots[owner_pk] = slot_v
+                    if bt_v > 0:
+                        buy_times[owner_pk] = bt_v
+                elif kind == "wallet":
+                    bt_old = _safe_int(oldest.get("blockTime"), 0)
+                    if 1 <= len(sigs) <= 6 and bt_old > 0 and (now_ts - bt_old) <= 72 * 3600.0:
+                        fresh_owners.add(owner_pk)
+                    if len(sigs) <= 10 and len(funding_sigs) < 6:
+                        sig_s = str(oldest.get("signature") or "").strip()
+                        if sig_s:
+                            funding_sigs.append((sig_s, owner_pk))
+
+        # 1. Same-slot / +-2 слота (Jito бандлы)
+        if len(buy_slots) >= 2:
+            min_slot = min(buy_slots.values())
+            slot_items = list(buy_slots.items())
+            same_slot_set: set[str] = set()
+            for o1, s1 in slot_items:
+                if (s1 - min_slot) <= 3:
+                    same_slot_set.add(o1)
+                    continue
+                if any(o1 != o2 and abs(s1 - s2) <= 2 for o2, s2 in slot_items):
+                    same_slot_set.add(o1)
+            if len(same_slot_set) >= 2:
+                bundled_owners.update(same_slot_set)
+                if "один слот" not in reasons:
+                    reasons.append("один слот")
+
+        # 2. Ранние инсайдеры (<=120с от старта пула/первой покупки)
+        if buy_times:
+            ref_t = min(buy_times.values())
+            if pair_created_ms and pair_created_ms > 0:
+                ref_t = min(ref_t, int(pair_created_ms / 1000.0))
+            for o_pk, bt_v in buy_times.items():
+                if (bt_v - ref_t) <= 120:
+                    early_owners.add(o_pk)
+
+        # 3. Общий фандер / прямое финансирование от дева через v0/transactions
+        if funding_sigs and can_spend_helius(100):
+            try:
+                rv = await client.post(
+                    f"{HELIUS_V0_TX_URL}?api-key={helius_api_key.strip()}",
+                    json={"transactions": [s for s, _ in funding_sigs]},
+                    timeout=7.0,
+                )
+                if rv.status_code == 200 and isinstance(rv.json(), list):
+                    txs_v0 = rv.json()
+                    sig_to_owner = {s: o for s, o in funding_sigs}
+                    funder_groups: dict[str, set[str]] = {}
+                    for tx in txs_v0:
+                        if not isinstance(tx, dict):
+                            continue
+                        sig_tx = str(tx.get("signature") or "").strip()
+                        target_owner = sig_to_owner.get(sig_tx, "")
+                        if not target_owner:
+                            continue
+                        funder_found = ""
+                        for nt in (tx.get("nativeTransfers") or []):
+                            if not isinstance(nt, dict):
+                                continue
+                            if (
+                                str(nt.get("toUserAccount") or "") == target_owner
+                                and _safe_int(nt.get("amount"), 0) >= 5_000_000
+                                and str(nt.get("fromUserAccount") or "") not in ("", target_owner)
+                            ):
+                                funder_found = str(nt.get("fromUserAccount") or "").strip()
+                                break
+                        if not funder_found:
+                            fp = str(tx.get("feePayer") or "").strip()
+                            if fp and fp != target_owner:
+                                funder_found = fp
+                        if not funder_found:
+                            continue
+                        if creator and funder_found == creator:
+                            bundled_owners.add(target_owner)
+                            if "от дева" not in reasons:
+                                reasons.append("от дева")
+                        elif funder_found not in KNOWN_CEX_AND_ROUTERS:
+                            funder_groups.setdefault(funder_found, set()).add(target_owner)
+
+                    for _, grp_owners in funder_groups.items():
+                        if len(grp_owners) >= 2:
+                            bundled_owners.update(grp_owners)
+                            if "общий фандер" not in reasons:
+                                reasons.append("общий фандер")
+            except Exception as exc:
+                logger.debug("Helius v0/transactions ошибка: %s", type(exc).__name__)
+
+    pct_by_owner = {str(h.get("owner") or ""): float(h.get("pct") or 0.0) for h in people}
+    bundled_pct = sum(pct_by_owner.get(o, 0.0) for o in bundled_owners)
+    fresh_pct = sum(pct_by_owner.get(o, 0.0) for o in fresh_owners)
+    early_pct = sum(pct_by_owner.get(o, 0.0) for o in early_owners)
+
+    res["pct"] = round(bundled_pct, 1)
+    res["wallets"] = len([o for o in bundled_owners if o in pct_by_owner])
+    res["reasons"] = reasons[:3]
+    res["fresh_pct"] = round(fresh_pct, 1)
+    res["fresh_wallets"] = len(fresh_owners)
+    res["early_insiders_pct"] = round(early_pct, 1)
+    res["early_insiders_cnt"] = len(early_owners)
+    return res
+
+
+async def check_solana_creator_balance_pct(
+    client: httpx.AsyncClient,
+    mint: str,
+    creator: str,
+    total_supply_raw: int,
+    helius_api_key: str,
+) -> float | None:
+    """1-кредитный Helius RPC запрос точного баланса дева в % от total_supply."""
+    clean_mint = str(mint or "").strip()
+    clean_creator = str(creator or "").strip()
+    if (
+        not helius_api_key
+        or not clean_mint
+        or not clean_creator
+        or total_supply_raw <= 0
+        or not can_spend_helius(1)
+    ):
+        return None
+    resp = await _helius_rpc_post(
+        client,
+        helius_api_key,
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "getTokenAccountsByOwner",
+            "params": [clean_creator, {"mint": clean_mint}, {"encoding": "jsonParsed"}],
+        },
+        timeout=4.5,
+    )
+    vals = ((resp or {}).get("result") or {}).get("value") if isinstance(resp, dict) else None
+    if not isinstance(vals, list):
+        return None
+    bal_raw = 0
+    for acc in vals:
+        if not isinstance(acc, dict):
+            continue
+        ta = (((acc.get("data") or {}).get("parsed") or {}).get("info") or {}).get("tokenAmount") or {}
+        bal_raw += _safe_int(ta.get("amount"), 0)
+    return (bal_raw / float(total_supply_raw)) * 100.0
+
+
+async def run_pumpportal_ws_loop(
+    stop_event: asyncio.Event,
+    on_migration: Callable[[dict[str, Any]], Awaitable[None]],
+) -> None:
+    """
+    0-кредитный ($0) живой WebSocket поток миграций Pump.fun -> PumpSwap/Raydium.
+    Слушает subscribeMigration и передаёт валидные события в фоновый фильтр-конвейер.
+    """
+    backoff = 3.0
+    consecutive_errors = 0
+    inflight: set[asyncio.Task[Any]] = set()
+    sem = asyncio.Semaphore(6)
+
+    async def _dispatch(ev: dict[str, Any]) -> None:
+        async with sem:
+            try:
+                await on_migration(ev)
+            except Exception as exc:
+                logger.debug("PumpPortal migration handler error: %s", type(exc).__name__)
+
+    try:
+        while not stop_event.is_set():
+            try:
+                async with websockets.connect(
+                    PUMPPORTAL_WS_URL,
+                    open_timeout=15,
+                    ping_interval=20,
+                    ping_timeout=20,
+                    close_timeout=5,
+                    max_size=1_048_576,
+                ) as ws:
+                    await ws.send(json.dumps({"method": "subscribeMigration"}))
+                    logger.info("⚡ Подключён живой PumpPortal WS (subscribeMigration)")
+                    backoff = 3.0
+                    consecutive_errors = 0
+                    while not stop_event.is_set():
+                        try:
+                            raw = await asyncio.wait_for(ws.recv(), timeout=5.0)
+                        except asyncio.TimeoutError:
+                            continue
+                        if not raw:
+                            continue
+                        try:
+                            payload = json.loads(raw)
+                        except Exception:
+                            continue
+                        if not isinstance(payload, dict):
+                            continue
+                        mint = str(payload.get("mint") or "").strip()
+                        if not mint or not _SOLANA_MINT_RE.match(mint) or mint in SOLANA_IGNORED_MINTS:
+                            continue
+                        task = asyncio.create_task(_dispatch(payload))
+                        inflight.add(task)
+                        task.add_done_callback(inflight.discard)
+            except asyncio.CancelledError:
+                break
+            except Exception as exc:
+                if stop_event.is_set():
+                    break
+                consecutive_errors += 1
+                wait_s = backoff * random.uniform(0.85, 1.15)
+                logger.warning(
+                    "PumpPortal WS отключён (#%d, повтор через %.0fс): %s",
+                    consecutive_errors,
+                    wait_s,
+                    type(exc).__name__,
+                )
+                try:
+                    await asyncio.wait_for(stop_event.wait(), timeout=wait_s)
+                except asyncio.TimeoutError:
+                    pass
+                backoff = min(30.0, backoff * 1.8)
+    finally:
+        for t in list(inflight):
+            t.cancel()
+        if inflight:
+            await asyncio.gather(*inflight, return_exceptions=True)

@@ -114,9 +114,11 @@ class TraderStatsEngine:
     def __init__(self, path: Path) -> None:
         self.path = path
         self.traders: dict[str, dict[str, Any]] = {}
+        self.sol_traders: dict[str, dict[str, Any]] = {}
         self.active_trades: dict[str, dict[str, Any]] = {}
         self.recent_closed: list[dict[str, Any]] = []
         self.pair_stats: dict[str, dict[str, int]] = {}
+        self.sol_pair_stats: dict[str, dict[str, int]] = {}
         self.last_digest_day: str = ""
         self._last_eval_monotonic: float = 0.0
         self._sync_lock: asyncio.Lock | None = None
@@ -129,9 +131,11 @@ class TraderStatsEngine:
             raw = json.loads(self.path.read_text(encoding="utf-8"))
             if isinstance(raw, dict):
                 self.traders = raw.get("traders") or {}
+                self.sol_traders = raw.get("sol_traders") or {}
                 self.active_trades = raw.get("active_trades") or {}
                 self.recent_closed = raw.get("recent_closed") or []
                 self.pair_stats = raw.get("pair_stats") or {}
+                self.sol_pair_stats = raw.get("sol_pair_stats") or {}
                 self.last_digest_day = str(raw.get("last_digest_day") or "")
                 # Одноразовый бутстрап связок китов из существующего recent_closed, если pair_stats пуст
                 if not self.pair_stats and self.recent_closed:
@@ -145,19 +149,25 @@ class TraderStatsEngine:
                         if len(bs) >= 2:
                             pm = float(c.get("peak_mult") or 0.0)
                             rug = bool(c.get("is_rug"))
-                            self._record_pair_outcome(bs, pm >= 2.0 and not rug, rug)
+                            self._record_pair_outcome(
+                                bs,
+                                pm >= 2.0 and not rug,
+                                rug,
+                                chain_id=str(c.get("chain_id") or "elysium").lower(),
+                            )
                 logger.info(
-                    "Загружена статистика винрейтов: %d трейдеров, %d активных токенов, %d связок",
+                    "Загружена статистика винрейтов: %d EVM / %d SOL трейдеров, %d активных токенов, %d связок",
                     len(self.traders),
+                    len(self.sol_traders),
                     len(self.active_trades),
-                    len(self.pair_stats),
+                    len(self.pair_stats) + len(self.sol_pair_stats),
                 )
         except Exception as exc:
             logger.warning("Не удалось прочитать %s: %s", self.path, exc)
 
     def save(self) -> None:
         try:
-            # Ограничиваем pair_stats топ-400 самых частых пар
+            # Ограничиваем pair_stats и sol_pair_stats топ-400 самых частых пар
             if len(self.pair_stats) > 400:
                 top_p = sorted(
                     self.pair_stats.items(),
@@ -165,12 +175,21 @@ class TraderStatsEngine:
                     reverse=True,
                 )[:400]
                 self.pair_stats = dict(top_p)
+            if len(self.sol_pair_stats) > 400:
+                top_sp = sorted(
+                    self.sol_pair_stats.items(),
+                    key=lambda kv: (int((kv[1] or {}).get("n") or 0), int((kv[1] or {}).get("w2") or 0)),
+                    reverse=True,
+                )[:400]
+                self.sol_pair_stats = dict(top_sp)
             tmp = self.path.with_suffix(".tmp")
             payload = {
                 "traders": self.traders,
+                "sol_traders": self.sol_traders,
                 "active_trades": self.active_trades,
                 "recent_closed": self.recent_closed[-600:],
                 "pair_stats": self.pair_stats,
+                "sol_pair_stats": self.sol_pair_stats,
                 "last_digest_day": self.last_digest_day,
                 "updated_at": int(time.time()),
             }
@@ -207,11 +226,13 @@ class TraderStatsEngine:
             return
         now_ts = time.time()
 
+        raw_addr = str(token_address).strip()
         trade = self.active_trades.setdefault(
             t_key,
             {
                 "chain_id": chain_id.lower(),
                 "token_address": token_address.lower(),
+                "raw_address": raw_addr,
                 "symbol": symbol,
                 "peak_mcap": safe_mc,
                 "last_mcap": safe_mc,
@@ -227,6 +248,8 @@ class TraderStatsEngine:
                 "entries": {},
             },
         )
+        if raw_addr and not trade.get("raw_address"):
+            trade["raw_address"] = raw_addr
         trade["peak_mcap"] = max(float(trade.get("peak_mcap") or 0.0), safe_mc)
         if trade.get("alerted") and not trade.get("alert_finalized"):
             cur_ap = float(trade.get("alert_peak_mcap") or trade.get("alert_mcap") or 0.0)
@@ -265,12 +288,14 @@ class TraderStatsEngine:
             return
 
         t_key = f"{chain_id.lower()}:{token_address.lower()}"
+        raw_addr = str(token_address).strip()
         now_ts = time.time()
         trade = self.active_trades.get(t_key)
         if trade is None:
             trade = {
                 "chain_id": chain_id.lower(),
                 "token_address": token_address.lower(),
+                "raw_address": raw_addr,
                 "symbol": symbol,
                 "peak_mcap": safe_mc,
                 "last_mcap": safe_mc,
@@ -287,6 +312,8 @@ class TraderStatsEngine:
             }
             self.active_trades[t_key] = trade
         else:
+            if raw_addr and not trade.get("raw_address"):
+                trade["raw_address"] = raw_addr
             # Начинаем чистое окно алерта (и не наследуем до-алертовый пик!),
             # если ранее алерта ещё не было ИЛИ предыдущее 6ч окно алерта уже закрылось.
             if (not trade.get("alerted")) or trade.get("alert_finalized") or not float(trade.get("alert_mcap") or 0.0):
@@ -331,6 +358,7 @@ class TraderStatsEngine:
         last_mcap: float,
         now_liq: float,
         checked: bool = True,
+        chain_id: str = "elysium",
     ) -> None:
         if entry.get("finalized"):
             return
@@ -344,7 +372,8 @@ class TraderStatsEngine:
 
         eff_peak = max(entry_mcap, _safe_positive_float(peak_mcap))
         mult = max(0.0, eff_peak / entry_mcap)
-        rec = self.traders.setdefault(
+        traders_map = self.sol_traders if str(chain_id or "").lower() == "solana" else self.traders
+        rec = traders_map.setdefault(
             h_key,
             {
                 "handle": handle,
@@ -374,22 +403,33 @@ class TraderStatsEngine:
         hist.append([round(min(mult, 25.0), 2), 1 if is_rug else 0])
         rec["recent"] = hist[-10:]
 
-    def _record_pair_outcome(self, buyers: list[str], is_win_2x: bool, is_rug: bool) -> None:
+    def _record_pair_outcome(
+        self,
+        buyers: list[str],
+        is_win_2x: bool,
+        is_rug: bool,
+        chain_id: str = "elysium",
+    ) -> None:
         """Записывает совместный результат всех пар китов (до 8 покупателей), вошедших в одну монету."""
         uniq = sorted({str(b).strip().lower().lstrip("@") for b in buyers if b and not str(b).lower().startswith("shadow ")})[:8]
         if len(uniq) < 2:
             return
+        pair_map = self.sol_pair_stats if str(chain_id or "").lower() == "solana" else self.pair_stats
         for i in range(len(uniq)):
             for j in range(i + 1, len(uniq)):
                 pk = f"{uniq[i]}|{uniq[j]}"
-                st = self.pair_stats.setdefault(pk, {"n": 0, "w2": 0, "rugs": 0})
+                st = pair_map.setdefault(pk, {"n": 0, "w2": 0, "rugs": 0})
                 st["n"] = int(st.get("n") or 0) + 1
                 if is_win_2x:
                     st["w2"] = int(st.get("w2") or 0) + 1
                 if is_rug:
                     st["rugs"] = int(st.get("rugs") or 0) + 1
 
-    def get_best_synergy(self, handles: list[str]) -> tuple[str, str, int, int] | None:
+    def get_best_synergy(
+        self,
+        handles: list[str],
+        chain_id: str = "elysium",
+    ) -> tuple[str, str, int, int] | None:
         """Возвращает лучшую проверенную связку среди покупателей монеты (n >= 3, WR 2x+ >= 60%, 0 рагов)."""
         clean: dict[str, str] = {}
         for h in handles:
@@ -399,10 +439,11 @@ class TraderStatsEngine:
         keys = sorted(clean.keys())
         if len(keys) < 2:
             return None
+        pair_map = self.sol_pair_stats if str(chain_id or "").lower() == "solana" else self.pair_stats
         best: tuple[float, int, str, str, int, int] | None = None
         for i in range(len(keys)):
             for j in range(i + 1, len(keys)):
-                st = self.pair_stats.get(f"{keys[i]}|{keys[j]}")
+                st = pair_map.get(f"{keys[i]}|{keys[j]}")
                 if not isinstance(st, dict):
                     continue
                 n = int(st.get("n") or 0)
@@ -472,24 +513,30 @@ class TraderStatsEngine:
             return 0
 
         addr_to_keys: dict[str, list[str]] = {}
+        addr_to_raw: dict[str, str] = {}
         for k in pending_keys:
-            addr = str(self.active_trades[k]["token_address"]).lower()
+            tr_k = self.active_trades[k]
+            addr = str(tr_k["token_address"]).lower()
+            raw_a = str(tr_k.get("raw_address") or tr_k["token_address"]).strip()
             addr_to_keys.setdefault(addr, []).append(k)
+            if raw_a:
+                addr_to_raw[addr] = raw_a
 
         live_best: dict[tuple[str, str], tuple[float, float]] = {}  # (chain_lower, addr_lower) -> (best_liq, mcap)
         fetched_addrs: set[str] = set()
         unique_addrs = list(addr_to_keys.keys())
 
         for i in range(0, len(unique_addrs), 5):
-            chunk = unique_addrs[i : i + 5]
+            chunk_low = unique_addrs[i : i + 5]
+            chunk_raw = [addr_to_raw.get(a, a) for a in chunk_low]
             try:
                 resp = await client.get(
-                    DEX_TOKENS_BATCH_URL.format(addresses=",".join(chunk)),
+                    DEX_TOKENS_BATCH_URL.format(addresses=",".join(chunk_raw)),
                     timeout=10.0,
                 )
                 if resp.status_code != 200:
                     continue
-                fetched_addrs.update(chunk)
+                fetched_addrs.update(chunk_low)
                 for p in (resp.json() or {}).get("pairs") or []:
                     base_addr = str((p.get("baseToken") or {}).get("address") or "").lower()
                     if base_addr not in addr_to_keys:
@@ -556,7 +603,7 @@ class TraderStatsEngine:
                         entry_peak = _safe_positive_float(entry.get("peak_mcap"))
                     else:
                         entry_peak = max(entry_mc, last_mcap)
-                    self._finalize_entry(entry, entry_peak, last_mcap, now_liq, checked=checked_once)
+                    self._finalize_entry(entry, entry_peak, last_mcap, now_liq, checked=checked_once, chain_id=ch_l)
                     finalized_count += 1
                 else:
                     all_entries_done = False
@@ -593,12 +640,13 @@ class TraderStatsEngine:
                             alert_mc, alert_peak, last_mcap, now_liq, checked=checked_once
                         )
                         if not trade.get("pair_recorded") and len(all_buyers) >= 2:
-                            self._record_pair_outcome(all_buyers, pmult >= 2.0 and not is_alert_rug, is_alert_rug)
+                            self._record_pair_outcome(all_buyers, pmult >= 2.0 and not is_alert_rug, is_alert_rug, chain_id=ch_l)
                             trade["pair_recorded"] = True
                         self.recent_closed.append(
                             {
                                 "chain_id": ch_l,
                                 "token_address": addr,
+                                "raw_address": str(trade.get("raw_address") or addr),
                                 "symbol": str(trade.get("symbol") or "TOKEN"),
                                 "entry_mcap": round(alert_mc, 1),
                                 "peak_mcap": round(alert_peak, 1),
@@ -632,12 +680,13 @@ class TraderStatsEngine:
                         base_mc, peak_mc, last_mcap, now_liq, checked=checked_once
                     )
                     if not trade.get("pair_recorded") and len(all_buyers) >= 2:
-                        self._record_pair_outcome(all_buyers, pmult >= 2.0 and not is_tail_rug, is_tail_rug)
+                        self._record_pair_outcome(all_buyers, pmult >= 2.0 and not is_tail_rug, is_tail_rug, chain_id=ch_l)
                         trade["pair_recorded"] = True
                     self.recent_closed.append(
                         {
                             "chain_id": ch_l,
                             "token_address": addr,
+                            "raw_address": str(trade.get("raw_address") or addr),
                             "symbol": str(trade.get("symbol") or "TOKEN"),
                             "entry_mcap": round(base_mc, 1),
                             "peak_mcap": round(peak_mc, 1),
@@ -671,10 +720,17 @@ class TraderStatsEngine:
 
         return finalized_count
 
-    def get_stats(self, handle: str) -> dict[str, Any] | None:
-        return self.traders.get(handle.strip().lower().lstrip("@"))
+    def get_stats(self, handle: str, chain_id: str = "elysium") -> dict[str, Any] | None:
+        traders_map = self.sol_traders if str(chain_id or "").lower() == "solana" else self.traders
+        return traders_map.get(handle.strip().lower().lstrip("@"))
 
-    def get_tier(self, handle: str, static_vips: set[str], static_muted: set[str]) -> str:
+    def get_tier(
+        self,
+        handle: str,
+        static_vips: set[str],
+        static_muted: set[str],
+        chain_id: str = "elysium",
+    ) -> str:
         """
         Динамически определяет статус трейдера с учётом свежей формы (последние 5–6 сделок):
         - 'vip': WR 2x+ >= 30% (8+ сд., раги <= 25%), ИЛИ ранний снайпер WR >= 40% (5+ сд., раги <= 20%),
@@ -683,8 +739,12 @@ class TraderStatsEngine:
         - 'muted': 0 побед 2x+ на 7+ сделках ИЛИ WR 2x+ <= 15% на 10+ сделках (exit-liquidity авто-мут);
         - 'normal': обычный кит из базы.
         """
+        is_sol = str(chain_id or "").lower() == "solana"
         h = handle.strip().lower().lstrip("@")
-        rec = self.traders.get(h)
+        traders_map = self.sol_traders if is_sol else self.traders
+        eff_vips = set() if is_sol else static_vips
+        eff_muted = set() if is_sol else static_muted
+        rec = traders_map.get(h)
         if rec and int(rec.get("total_calls", 0)) >= 5:
             n = int(rec["total_calls"])
             w2 = int(rec.get("wins_2x", 0))
@@ -720,21 +780,21 @@ class TraderStatsEngine:
                 return "vip"
             if (n >= AUTO_MUTE_ZERO_WINS_CALLS and w2 == 0) or (n >= AUTO_MUTE_MIN_CALLS and wr2 <= AUTO_MUTE_MAX_WR2):
                 return "muted"
-            if h in static_vips and not is_cold and n < 10 and wr2 >= 0.25 and rug_rate <= AUTO_VIP_MAX_RUG_RATE:
+            if h in eff_vips and not is_cold and n < 10 and wr2 >= 0.25 and rug_rate <= AUTO_VIP_MAX_RUG_RATE:
                 return "vip"
-            if h in static_muted and wr2 < 0.25:
+            if h in eff_muted and wr2 < 0.25:
                 return "muted"
             return "normal"
 
-        if h in static_vips:
+        if h in eff_vips:
             return "vip"
-        if h in static_muted:
+        if h in eff_muted:
             return "muted"
         return "normal"
 
-    def format_badge(self, handle: str) -> str:
+    def format_badge(self, handle: str, chain_id: str = "elysium") -> str:
         """Возвращает честную короткую плашку среднего пика (строго от 8+ сделок, без двойных скобок и WR 100%)."""
-        rec = self.get_stats(handle)
+        rec = self.get_stats(handle, chain_id=chain_id)
         if not rec:
             return ""
         n = int(rec.get("total_calls") or 0)
@@ -743,9 +803,9 @@ class TraderStatsEngine:
         avg_m = float(rec.get("sum_peak_mult") or 0.0) / n
         return f"avg ×{avg_m:.1f}"
 
-    def get_avg_buy_usd(self, handle: str) -> tuple[float, int]:
+    def get_avg_buy_usd(self, handle: str, chain_id: str = "elysium") -> tuple[float, int]:
         """Возвращает (средний чек USD, число сделок) для детектора повышенной убеждённости (Conviction Size)."""
-        rec = self.get_stats(handle)
+        rec = self.get_stats(handle, chain_id=chain_id)
         if not rec:
             return 0.0, 0
         n = int(rec.get("total_calls") or 0)
@@ -753,10 +813,15 @@ class TraderStatsEngine:
             return 0.0, 0
         return float(rec.get("sum_buy_usd") or 0.0) / n, n
 
-    def get_leaderboard(self, min_calls: int = 5) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-        """Возвращает (топ-10 снайперов, топ-5 авто-мута) для команды /top в Telegram."""
+    def get_leaderboard(
+        self,
+        min_calls: int = 5,
+        chain_id: str = "elysium",
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        """Возвращает (топ-10 снайперов, топ-5 авто-мута) для дайджеста и рейтинга."""
+        traders_map = self.sol_traders if str(chain_id or "").lower() == "solana" else self.traders
         eligible: list[dict[str, Any]] = []
-        for rec in self.traders.values():
+        for rec in traders_map.values():
             n = int(rec.get("total_calls") or 0)
             if n < min_calls:
                 continue
@@ -928,6 +993,7 @@ class TraderStatsEngine:
                 {
                     "chain_id": str(trade.get("chain_id") or "elysium"),
                     "token_address": addr,
+                    "raw_address": str(trade.get("raw_address") or addr),
                     "symbol": sym,
                     "entry_mcap": round(base_mc, 1),
                     "peak_mcap": round(peak_mc, 1),
@@ -942,7 +1008,10 @@ class TraderStatsEngine:
                 }
             )
 
-        all_items = list(items_by_key.values())
+        raw_all_items = list(items_by_key.values())
+        all_items = [x for x in raw_all_items if str(x.get("chain_id") or "elysium").lower() != "solana"]
+        sol_items = [x for x in raw_all_items if str(x.get("chain_id") or "").lower() == "solana"]
+
         top_runners = sorted(all_items, key=lambda x: float(x.get("peak_mult") or 0.0), reverse=True)[:7]
         rugs_cnt = sum(1 for x in all_items if x.get("is_rug"))
         green_cnt = sum(
@@ -954,10 +1023,24 @@ class TraderStatsEngine:
             else 0.0
         )
 
+        sol_top_runners = sorted(sol_items, key=lambda x: float(x.get("peak_mult") or 0.0), reverse=True)[:3]
+        sol_rugs_cnt = sum(1 for x in sol_items if x.get("is_rug"))
+        sol_green_cnt = sum(
+            1 for x in sol_items if (not x.get("is_rug")) and float(x.get("peak_mult") or 0.0) >= 1.30
+        )
+        sol_avg_peak = (
+            sum(float(x.get("peak_mult") or 0.0) for x in sol_items) / len(sol_items)
+            if sol_items
+            else 0.0
+        )
+        sol_top_snipers, sol_auto_muted = self.get_leaderboard(min_calls=5, chain_id="solana")
+
         # Пульс рынка Elysium за полные 24ч: учитываем И активные, И закрытые сделки без двойного счёта
         fomo_flow_24h = 0.0
         whales_24h: set[str] = set()
         for tr in self.active_trades.values():
+            if str(tr.get("chain_id") or "elysium").lower() == "solana":
+                continue
             tr_addr = str(tr.get("token_address") or "").lower()
             tr_sym = str(tr.get("symbol") or "")
             if _is_ignored_token(tr_addr, tr_sym):
@@ -970,6 +1053,8 @@ class TraderStatsEngine:
                     if h_n:
                         whales_24h.add(h_n)
         for item in self.recent_closed:
+            if str(item.get("chain_id") or "elysium").lower() == "solana":
+                continue
             item_ts = float(item.get("alert_ts") or item.get("closed_at") or 0.0)
             if item_ts < cutoff:
                 continue
@@ -983,7 +1068,7 @@ class TraderStatsEngine:
                 if b_n:
                     whales_24h.add(b_n)
 
-        top_snipers, auto_muted = self.get_leaderboard(min_calls=5)
+        top_snipers, auto_muted = self.get_leaderboard(min_calls=5, chain_id="elysium")
 
         return {
             "total_tokens": len(all_items),
@@ -997,4 +1082,13 @@ class TraderStatsEngine:
             "fomo_flow_24h": round(fomo_flow_24h, 1),
             "active_whales_24h": len(whales_24h),
             "active_tracking": active_tracking_cnt,
+            "solana": {
+                "total_tokens": len(sol_items),
+                "green_count": sol_green_cnt,
+                "rugs": sol_rugs_cnt,
+                "avg_peak_mult": round(sol_avg_peak, 2),
+                "top_runners": sol_top_runners,
+                "top_snipers": sol_top_snipers[:3],
+                "auto_muted": sol_auto_muted[:2],
+            },
         }

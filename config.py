@@ -85,6 +85,7 @@ class Config:
     # Cloudflare Edge + D1 Cloud Bridge (optional 24/7 webhook & web terminal)
     cloud_bridge_url: str = ""
     cloud_bridge_secret: str = ""
+    helius_api_key: str = ""
 
     @classmethod
     def from_env(cls) -> Config:
@@ -165,6 +166,7 @@ class Config:
             min_fomo_buy_usd=max(0.0, _get_float("MIN_FOMO_BUY_USD", 1000.0)),
             cloud_bridge_url=os.getenv("CLOUD_BRIDGE_URL", "").strip().rstrip("/"),
             cloud_bridge_secret=os.getenv("CLOUD_BRIDGE_SECRET", "").strip(),
+            helius_api_key=os.getenv("HELIUS_API_KEY", "").strip(),
         )
 
     def validate(self) -> None:
