@@ -24,6 +24,7 @@ from chart_renderer import (
     fetch_elysium_ohlcv,
     render_digest_card_png,
     render_token_chart_png,
+    render_token_splash_png,
 )
 from cloud_bridge import CloudBridge, build_full_sync_payload
 from config import Config
@@ -1525,6 +1526,9 @@ def format_sec_compact(snap: dict[str, Any] | None) -> str:
     if burn_pct >= 20.0:
         parts.append(f"Burn {burn_pct:.0f}%")
 
+    if not any(p.startswith("⚠️") for p in parts):
+        parts.insert(0, "🟢 Чисто")
+
     return " · ".join(parts)
 
 
@@ -1600,7 +1604,7 @@ def build_pro_keyboard(
     fomo_url = _fomo_token_url(fomo_chain, token_address)
 
     row1: list[dict[str, Any]] = [
-        {"text": "GMGN", "url": gmgn_url},
+        {"text": "GMGN", "url": gmgn_url, "style": "primary"},
         {"text": "FOMO", "url": fomo_url},
         {"text": "Dex", "url": dex_url},
         {"text": tx_label, "url": tx_url},
@@ -1770,9 +1774,6 @@ def build_holders_blockquote(
 ) -> str:
     """Компактная вкладка [Холдеры] (3–4 строки чистого сигнала: риски, Дев + Топ-1/Топ-10, инсайдеры, Топ-3 FOMO)."""
     eff_chain = str(snap.get("chain") or chain or "elysium").lower()
-    hdr_tag = " <i>· Кастом</i>" if snap.get("is_custom_contract") else ""
-    lines = [f"<b>ХОЛДЕРЫ</b>{hdr_tag}"]
-
     pool_p = float(snap.get("pool_pct") or 0.0)
     lp_locked = snap.get("lp_locked_pct")
     risk_flags: list[str] = []
@@ -1797,6 +1798,9 @@ def build_holders_blockquote(
         risk_flags.append(f"⚠️ <b>Сухой LP</b> <code>{pool_p:.1f}%</code>")
     elif pool_p >= 90.0:
         risk_flags.append(f"⚠️ <b>Пул</b> <code>{pool_p:.0f}%</code>")
+
+    hdr_tag = " · <i>Кастом</i>" if snap.get("is_custom_contract") else (" · 🟢 <i>Чисто</i>" if not risk_flags else "")
+    lines = [f"<b>ХОЛДЕРЫ</b>{hdr_tag}"]
     if risk_flags:
         lines.append(" · ".join(risk_flags))
 
@@ -1875,8 +1879,9 @@ def build_holders_blockquote(
             pnl_s = f"+{format_usd(pnl_u)}" if pnl_u >= 0 else f"-{format_usd(abs(pnl_u))}"
             h_url = html.escape(_fomo_profile_url(h_name), quote=True)
             dev_tag = " <i>(dev)</i>" if h_row.get("is_dev") else ""
+            u_pfx = "👑 " if (eff_chain == "solana" and _is_sol_ultra_handle(h_name)) else ""
             lines.append(
-                f'• <a href="{h_url}">@{html.escape(h_name)}</a>{dev_tag} <code>{format_usd(val_u)}</code> (<code>{pnl_s}</code>)'
+                f'• {u_pfx}<a href="{h_url}">@{html.escape(h_name)}</a>{dev_tag} <code>{format_usd(val_u)}</code> (<code>{pnl_s}</code>)'
             )
             if not thesis_note and h_row.get("thesis"):
                 t_no_url = re.sub(r"https?://\S+", "", str(h_row["thesis"]))
@@ -2105,9 +2110,9 @@ def _trim_caption_html(text: str, limit: int = 1000) -> str:
         if _visible_html_len(cur) <= limit:
             return _balance_html_tags(cur)
 
-    # 3. Подрезаем с конца, сохраняя строку CA (<code>0x...</code>), если она есть
+    # 3. Подрезаем с конца, сохраняя строку CA (<code>0x...</code> или Solana Base58), если она есть
     lines = cur.splitlines()
-    ca_pat = re.compile(r"^<code>0x[0-9a-fA-F]{40}</code>$")
+    ca_pat = re.compile(r"^<code>(?:0x[0-9a-fA-F]{40}|[1-9A-HJ-NP-Za-km-z]{32,44})</code>$")
     while len(lines) > 1 and _visible_html_len("\n".join(lines)) > limit:
         drop_idx = len(lines) - 1
         if ca_pat.match(lines[drop_idx].strip()) and len(lines) > 2:
@@ -2137,35 +2142,69 @@ async def _render_live_chart_for_pair(
     fallback_pool: str = "",
     network: str = "elysium",
 ) -> bytes | None:
-    """Быстро тянет свечи OHLCV с GeckoTerminal и рендерит тёмный Obsidian PNG-график."""
+    """Быстро тянет свечи OHLCV с GeckoTerminal и рендерит тёмный Obsidian PNG-график (или Splash Card, если свечей < 4)."""
+    eff_net = str(best_pair.get("chainId") or network or "elysium").strip().lower()
     pool_addr = str(best_pair.get("pairAddress") or fallback_pool or "").strip()
     cur_mcap = float(best_pair.get("marketCap") or best_pair.get("fdv") or 0.0)
     cur_price = float(best_pair.get("priceUsd") or 0.0)
-    if not pool_addr or cur_mcap <= 0 or cur_price <= 0:
+    if cur_mcap <= 0:
         return None
     sym = str((best_pair.get("baseToken") or {}).get("symbol") or "TOKEN")
+    liq_usd = float((best_pair.get("liquidity") or {}).get("usd") or 0.0)
+    vol_h1 = float((best_pair.get("volume") or {}).get("h1") or 0.0)
+    pc_m5_raw = (best_pair.get("priceChange") or {}).get("m5")
     pc_h1_raw = (best_pair.get("priceChange") or {}).get("h1")
+    try:
+        pc_m5_f = float(pc_m5_raw) if pc_m5_raw is not None else None
+    except Exception:
+        pc_m5_f = None
     try:
         pc_h1_f = float(pc_h1_raw) if pc_h1_raw is not None else None
     except Exception:
         pc_h1_f = None
-    candles, tf_lbl = await fetch_elysium_ohlcv(client, pool_addr, float(age_min or 0.0), network=network)
-    if not candles:
-        return None
+    buys_cnt, sells_cnt, calc_buys_pct = extract_buys_sells(best_pair, age_min)
+    eff_buys_pct = buys_pct if buys_pct is not None else calc_buys_pct
+
+    if pool_addr and cur_price > 0:
+        candles, tf_lbl = await fetch_elysium_ohlcv(client, pool_addr, float(age_min or 0.0), network=eff_net)
+        if candles:
+            try:
+                png_bytes = render_token_chart_png(
+                    symbol=sym,
+                    tf_label=tf_lbl,
+                    candles=candles,
+                    cur_mcap=cur_mcap,
+                    cur_price=cur_price,
+                    entry_mcap=entry_mcap,
+                    tier=tier,
+                    pc_h1=pc_h1_f,
+                    buys_pct=eff_buys_pct,
+                    network=eff_net,
+                    liq_usd=liq_usd,
+                    vol_h1=vol_h1,
+                )
+                if png_bytes:
+                    return png_bytes
+            except Exception as exc:
+                logger.debug("Ошибка рендера PNG-графика %s: %s", sym, exc)
+
     try:
-        return render_token_chart_png(
+        return render_token_splash_png(
             symbol=sym,
-            tf_label=tf_lbl,
-            candles=candles,
             cur_mcap=cur_mcap,
-            cur_price=cur_price,
+            liq_usd=liq_usd,
+            vol_h1=vol_h1,
             entry_mcap=entry_mcap,
-            tier=tier,
+            pc_m5=pc_m5_f,
             pc_h1=pc_h1_f,
-            buys_pct=buys_pct,
+            buys_pct=eff_buys_pct,
+            buys=buys_cnt,
+            sells=sells_cnt,
+            age_min=age_min,
+            network=eff_net,
         )
     except Exception as exc:
-        logger.debug("Ошибка рендера PNG-графика %s: %s", sym, exc)
+        logger.debug("Ошибка рендера Splash PNG %s: %s", sym, exc)
         return None
 
 
@@ -5390,7 +5429,16 @@ async def _handle_solana_ws_event(
 
         sym_esc = html.escape(str(rec.get("symbol") or sym_hint))
         prof_url = html.escape(_fomo_profile_url(handle), quote=True)
-        mc_str = f" · <b>MC</b> <code>{format_usd(cur_mc_val)}</code>" if cur_mc_val > 0 else ""
+        entry_mc_s = float(rec.get("entry_mcap") or 0.0)
+        delta_s, _ = _format_mc_delta(cur_mc_val, entry_mc_s)
+        mult_s = f" (<b>{delta_s}</b>)" if delta_s else ""
+        total_b_s = max(len(init_buyers), len(buyers_map), len(exited_set), 1)
+        sol_url = html.escape(f"https://solscan.io/token/{mint}", quote=True)
+        mc_row = (
+            f'<b>MC</b> <code>{format_usd(cur_mc_val)}</code>{mult_s} · <a href="{sol_url}">Solscan</a>'
+            if cur_mc_val > 0
+            else f'<a href="{sol_url}">Solscan</a>'
+        )
 
         is_mass = (
             len(ex_ts) >= 2
@@ -5400,17 +5448,23 @@ async def _handle_solana_ws_event(
             rec["mass_exit_alerted_at"] = now_ts
             ex_list = list(rec.get("exited_usd", {}).items())[-4:]
             ex_parts = [f"@{html.escape(h)} {format_usd(float(u))}" for h, u in ex_list]
+            sum_ex_u = sum(float(u) for _, u in ex_list)
             exit_txt = (
-                f"{_ui_emoji('alert')} <b>MASS EXIT · ${sym_esc}</b>  <code>{len(ex_ts)} кита выходят</code>\n"
+                f"{_ui_emoji('alert')} <b>MASS EXIT · ${sym_esc}</b>  "
+                f"<code>{_ru_whales(len(ex_ts))} · -{format_usd(sum_ex_u)}</code>\n"
                 f"<blockquote>"
-                f"<b>Вышли:</b> {' · '.join(ex_parts)}{mc_str}"
+                f"{' · '.join(ex_parts)} · <b>Вышли</b> <code>{len(exited_set)}/{total_b_s}</code>\n"
+                f"{mc_row}"
                 f"</blockquote>"
             )
             silent_flag = False
         else:
             exit_txt = (
                 f"{_ui_emoji('alert')} <b>WHALE EXIT · ${sym_esc}</b>  "
-                f'<a href="{prof_url}"><b>@{html.escape(handle)}</b></a> <code>-{format_usd(usd_val)}</code>{mc_str}'
+                f'<a href="{prof_url}"><b>@{html.escape(handle)}</b></a> <code>-{format_usd(usd_val)}</code>\n'
+                f"<blockquote>"
+                f"<b>Вышли</b> <code>{len(exited_set)}/{total_b_s}</code> · {mc_row}"
+                f"</blockquote>"
             )
             silent_flag = True
 
@@ -5577,11 +5631,14 @@ async def _handle_solana_ws_event(
         sent_milestones.add(100)
         fomo_radar.mark_token_activity(mint, is_mature=False)
         ranked_b = sorted(active_buyers.items(), key=lambda x: x[1], reverse=True)
-        b_parts = [f"@{html.escape(h)} {format_usd(u)}" for h, u in ranked_b[:4]]
+        b_parts = [
+            f"{'👑 ' if _is_sol_ultra_handle(h) else ''}@{html.escape(h)} {format_usd(u)}"
+            for h, u in ranked_b[:4]
+        ]
         god_reply = (
-            f"🔥 <b>GOD CONFLUENCE · ${html.escape(sym_raw)}</b>\n"
+            f"🔥 <b>GOD CONFLUENCE · ${html.escape(sym_raw)}</b>  <code>💎 DEX PAID</code>\n"
             f"<blockquote>"
-            f"<b>Миграция + DEX PAID + киты:</b> {' · '.join(b_parts)}\n"
+            f"<b>Киты</b> {' · '.join(b_parts)}\n"
             f"<b>MC</b> <code>{format_usd(mcap_val)}</code> · <b>LIQ</b> <code>{format_usd(liq_usd)}</code>"
             f"</blockquote>"
         )
@@ -5945,11 +6002,13 @@ async def process_solana_dev_dumps(
             if _ALPHA_HUNTER is not None:
                 _ALPHA_HUNTER.record_rugger_dev(raw_cw, raw_mint, sym_raw, reason=f"DEV DUMP -{dropped_pct:.0f}%")
             dev_url = html.escape(explorer_address_url("solana", raw_cw), quote=True)
+            sol_tok_url = html.escape(f"https://solscan.io/token/{raw_mint}", quote=True)
             msg_txt = (
-                f"{_ui_emoji('alert')} <b>DEV DUMP · ${html.escape(sym_raw)}</b>\n"
+                f"{_ui_emoji('alert')} <b>DEV DUMP · ${html.escape(sym_raw)}</b>  "
+                f"<code>-{dropped_pct:.1f}% · ~{format_usd(dumped_usd)}</code>\n"
                 f"<blockquote>"
-                f'<a href="{dev_url}">{raw_cw[:5]}..{raw_cw[-4:]}</a> слил <code>-{dropped_pct:.1f}%</code> '
-                f"(~<code>{format_usd(dumped_usd)}</code>) · осталось <code>{cur_pct:.1f}%</code>"
+                f'<b>Дев</b> <a href="{dev_url}">{raw_cw[:5]}..{raw_cw[-4:]}</a> · <b>Ост.</b> <code>{cur_pct:.1f}%</code>\n'
+                f'<b>MC</b> <code>~{format_usd(ref_mc)}</code> · <a href="{sol_tok_url}">Solscan</a>'
                 f"</blockquote>"
             )
             for t_chat, t_reply_id, t_thread_id in _reply_targets_for(fomo_radar, raw_mint, rec.get("targets")):
