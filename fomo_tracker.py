@@ -151,6 +151,126 @@ async def check_elysium_v4_lp_trap(client: httpx.AsyncClient, token_addr: str) -
             return True
     return False
 
+async def check_solana_rugcheck(
+    client: httpx.AsyncClient,
+    mint: str,
+    timeout: float = 4.5,
+) -> dict[str, Any]:
+    """
+    Бесплатная ($0) проверка безопасности Solana-токена через RugCheck API:
+    авто-блок при активном Mint/Freeze authority, незалоченной LP (<80%) или Top-10 > 35%.
+    Fail-open при таймауте/недоступности RugCheck, чтобы не подвешивать поток.
+    """
+    res: dict[str, Any] = {
+        "ok": False,
+        "blocked": False,
+        "reason": "",
+        "mint_active": False,
+        "freeze_active": False,
+        "lp_locked_pct": None,
+        "top10_pct": None,
+        "sec_text": "",
+    }
+    clean_mint = str(mint or "").strip()
+    if not clean_mint or clean_mint.startswith("0x"):
+        return res
+    try:
+        r = await client.get(
+            f"https://api.rugcheck.xyz/v1/tokens/{clean_mint}/report",
+            headers={"User-Agent": "hex-oracle/1.0", "Accept": "application/json"},
+            timeout=timeout,
+        )
+        if r.status_code != 200:
+            return res
+        data = r.json()
+        if not isinstance(data, dict):
+            return res
+        res["ok"] = True
+
+        tok = data.get("token") if isinstance(data.get("token"), dict) else {}
+        mint_auth = tok.get("mintAuthority") if "mintAuthority" in tok else data.get("mintAuthority")
+        freeze_auth = tok.get("freezeAuthority") if "freezeAuthority" in tok else data.get("freezeAuthority")
+        mint_active = bool(mint_auth and str(mint_auth).strip() not in ("", "null", "None"))
+        freeze_active = bool(freeze_auth and str(freeze_auth).strip() not in ("", "null", "None"))
+        res["mint_active"] = mint_active
+        res["freeze_active"] = freeze_active
+
+        # Собираем известные пулы/маркеты, чтобы не учитывать LP-пул в Top-10 холдеров
+        pool_addrs: set[str] = set()
+        lp_locked_vals: list[float] = []
+        markets = data.get("markets") if isinstance(data.get("markets"), list) else []
+        for m in markets:
+            if not isinstance(m, dict):
+                continue
+            for pk_key in ("pubkey", "marketAuthority", "mintLP"):
+                pk = str(m.get(pk_key) or "").strip()
+                if pk:
+                    pool_addrs.add(pk)
+            lp_obj = m.get("lp") if isinstance(m.get("lp"), dict) else {}
+            for lk in ("lpLockedPct", "lockedPct"):
+                if lk in lp_obj and lp_obj.get(lk) is not None:
+                    lp_locked_vals.append(_safe_float(lp_obj.get(lk), 0.0))
+            for lk_addr in ("quoteMint", "baseMint", "lpMint", "lpLocker"):
+                la = str(lp_obj.get(lk_addr) or "").strip()
+                if la:
+                    pool_addrs.add(la)
+            for lk_h in (m.get("lp", {}).get("holders") if isinstance(m.get("lp"), dict) else []) or []:
+                if isinstance(lk_h, dict) and lk_h.get("address"):
+                    pool_addrs.add(str(lk_h["address"]).strip())
+
+        lp_locked_pct = max(lp_locked_vals) if lp_locked_vals else None
+        res["lp_locked_pct"] = lp_locked_pct
+
+        known_accounts = data.get("knownAccounts") if isinstance(data.get("knownAccounts"), dict) else {}
+        top_holders = data.get("topHolders") if isinstance(data.get("topHolders"), list) else []
+        non_pool_pcts: list[float] = []
+        for h in top_holders:
+            if not isinstance(h, dict):
+                continue
+            addr = str(h.get("address") or h.get("owner") or "").strip()
+            if addr in pool_addrs:
+                continue
+            ka = known_accounts.get(addr) if isinstance(known_accounts.get(addr), dict) else {}
+            ka_type = str(ka.get("type") or "").upper()
+            ka_name = str(ka.get("name") or "").lower()
+            if ka_type in ("AMM", "DEX", "LP", "POOL", "LOCKER", "BURN") or any(
+                w in ka_name for w in ("raydium", "orca", "meteora", "pump.fun", "pumpswap", "liquidity", "pool", "burn")
+            ):
+                continue
+            pct = _safe_float(h.get("pct"), 0.0)
+            if pct > 0.0:
+                non_pool_pcts.append(pct)
+            if len(non_pool_pcts) >= 10:
+                break
+
+        top10_pct = round(sum(non_pool_pcts[:10]), 1) if non_pool_pcts else None
+        res["top10_pct"] = top10_pct
+
+        reasons: list[str] = []
+        if mint_active:
+            reasons.append("Mint включён")
+        if freeze_active:
+            reasons.append("Freeze включён")
+        if lp_locked_pct is not None and lp_locked_pct < 80.0:
+            reasons.append(f"LP lock {lp_locked_pct:.0f}%")
+        if top10_pct is not None and top10_pct > 35.0:
+            reasons.append(f"Top-10 {top10_pct:.0f}%")
+
+        if reasons:
+            res["blocked"] = True
+            res["reason"] = " · ".join(reasons)
+        else:
+            sec_parts = ["Mint/Freeze OK"]
+            if lp_locked_pct is not None:
+                sec_parts.append(f"LP {lp_locked_pct:.0f}%")
+            if top10_pct is not None:
+                sec_parts.append(f"Top10 {top10_pct:.0f}%")
+            res["sec_text"] = " · ".join(sec_parts)
+    except Exception as exc:
+        logger.debug("RugCheck недоступен для %s: %s", clean_mint[:8], exc)
+    return res
+
+
 # Сигнатуры реальных DEX Swap событий (Uniswap v2, v3, v4, PancakeSwap v3),
 # чтобы на 100% отсекать скамерские рассылки фейк-аирдропов на кошельки топов
 DEX_SWAP_TOPICS = {
@@ -883,6 +1003,8 @@ class ElysiumFomoRadar:
         self.fomo_credits_exhausted_until: float = 0.0
         self.seen_ws_events: dict[str, float] = {}
         self.last_ws_buy_alert_ts: dict[str, float] = {}
+        self.thesis_seen: dict[str, float] = {}
+        self.last_combo_ts: dict[str, float] = {}
         self.dex_paid_seen: dict[str, float] = {}
         self._recent_dca: dict[tuple[str, str], float] = {}
         self._recent_exits: dict[tuple[str, str], float] = {}
@@ -912,7 +1034,7 @@ class ElysiumFomoRadar:
     def _prune_state(self) -> None:
         now_ts = time.time()
         for ca in list(self.token_buyers.keys()):
-            ttl = 24 * 3600.0 if ca in self.mature_tokens else 12 * 3600.0
+            ttl = 72 * 3600.0 if ca in self.mature_tokens else 24 * 3600.0
             if now_ts - float(self.token_updated_at.get(ca) or 0.0) > ttl:
                 self.token_buyers.pop(ca, None)
                 self.alerted_milestones.pop(ca, None)
@@ -939,6 +1061,10 @@ class ElysiumFomoRadar:
             self.seen_ws_events.pop(ev_id, None)
         for ca in [k for k, ts in self.last_ws_buy_alert_ts.items() if now_ts - ts > 24 * 3600.0]:
             self.last_ws_buy_alert_ts.pop(ca, None)
+        for tk in [k for k, ts in self.thesis_seen.items() if now_ts - ts > 24 * 3600.0]:
+            self.thesis_seen.pop(tk, None)
+        for ca in [k for k, ts in self.last_combo_ts.items() if now_ts - ts > 24 * 3600.0]:
+            self.last_combo_ts.pop(ca, None)
         for dp_k in [k for k, ts in self.dex_paid_seen.items() if now_ts - ts > 24 * 3600.0]:
             self.dex_paid_seen.pop(dp_k, None)
         if len(self.seen_ws_events) > 500:
@@ -1022,7 +1148,10 @@ class ElysiumFomoRadar:
                         "second_wave_alerted_at": float(rec.get("second_wave_alerted_at") or 0.0),
                         "dev_dump_alerted_txs": list(rec.get("dev_dump_alerted_txs") or [])[-40:],
                         "lp_alerted_txs": list(rec.get("lp_alerted_txs") or [])[-40:],
+                        "lp_last_alert_ts": float(rec.get("lp_last_alert_ts") or 0.0),
                         "auto_refreshed_marks": {int(m) for m in (rec.get("auto_refreshed_marks") or [])},
+                        "chain": str(rec.get("chain") or "elysium"),
+                        "raw_address": str(rec.get("raw_address") or k),
                     }
                 self.tracked_alerts = loaded_tracked
                 if raw.get("last_block"):
@@ -1094,6 +1223,12 @@ class ElysiumFomoRadar:
                     self.last_ws_buy_alert_ts = {
                         str(k).lower(): float(v) for k, v in loaded_ws_buy.items()
                     }
+                loaded_th = raw.get("thesis_seen")
+                if isinstance(loaded_th, dict):
+                    self.thesis_seen = {str(k).lower(): float(v) for k, v in loaded_th.items()}
+                loaded_lc = raw.get("last_combo_ts")
+                if isinstance(loaded_lc, dict):
+                    self.last_combo_ts = {str(k).lower(): float(v) for k, v in loaded_lc.items()}
                 loaded_dp = raw.get("dex_paid_seen")
                 if isinstance(loaded_dp, dict):
                     self.dex_paid_seen = {str(k).lower(): float(v) for k, v in loaded_dp.items()}
@@ -1136,7 +1271,10 @@ class ElysiumFomoRadar:
                     "second_wave_alerted_at": float(rec.get("second_wave_alerted_at") or 0.0),
                     "dev_dump_alerted_txs": list(rec.get("dev_dump_alerted_txs") or [])[-40:],
                     "lp_alerted_txs": list(rec.get("lp_alerted_txs") or [])[-40:],
+                    "lp_last_alert_ts": float(rec.get("lp_last_alert_ts") or 0.0),
                     "auto_refreshed_marks": sorted(rec.get("auto_refreshed_marks") or set()),
+                    "chain": str(rec.get("chain") or "elysium"),
+                    "raw_address": str(rec.get("raw_address") or k),
                 }
             payload = {
                 "token_buyers": self.token_buyers,
@@ -1164,6 +1302,8 @@ class ElysiumFomoRadar:
                 "fomo_credits_exhausted_until": self.fomo_credits_exhausted_until,
                 "seen_ws_events": dict(list(self.seen_ws_events.items())[-500:]),
                 "last_ws_buy_alert_ts": self.last_ws_buy_alert_ts,
+                "thesis_seen": self.thesis_seen,
+                "last_combo_ts": self.last_combo_ts,
                 "dex_paid_seen": self.dex_paid_seen,
                 "saved_at": int(time.time()),
             }
@@ -1417,7 +1557,7 @@ class ElysiumFomoRadar:
             self.save_state()
 
     def commit_lp_removal(self, token_address: str, tx_hash: str) -> None:
-        """Фиксирует отправленный LP REMOVED алерт по tx_hash."""
+        """Фиксирует отправленный LP REMOVED алерт по tx_hash и обновляет cooldown токена."""
         ca = token_address.lower()
         tx_l = str(tx_hash or "").strip().lower()
         rec = self.tracked_alerts.get(ca)
@@ -1428,7 +1568,26 @@ class ElysiumFomoRadar:
             txs.append(tx_l)
             if len(txs) > 40:
                 del txs[:-40]
-            self.save_state()
+        rec["lp_last_alert_ts"] = time.time()
+        self.save_state()
+
+    def can_alert_thesis(self, handle: str, token_address: str, ttl_sec: float = 24 * 3600.0) -> bool:
+        key = f"{handle.strip().lower()}:{token_address.strip().lower()}"
+        ts = self.thesis_seen.get(key)
+        return not (ts and (time.time() - ts) < ttl_sec)
+
+    def can_alert_thesis_card(self, token_address: str, ttl_sec: float = 24 * 3600.0) -> bool:
+        key = f"card:{token_address.strip().lower()}"
+        ts = self.thesis_seen.get(key)
+        return not (ts and (time.time() - ts) < ttl_sec)
+
+    def mark_thesis_alerted(self, handle: str, token_address: str, is_card: bool = False) -> None:
+        now_ts = time.time()
+        ca = token_address.strip().lower()
+        self.thesis_seen[f"{handle.strip().lower()}:{ca}"] = now_ts
+        if is_card:
+            self.thesis_seen[f"card:{ca}"] = now_ts
+        self.save_state()
 
     def is_token_muted(self, token_address: str) -> bool:
         ts = self.muted_tokens.get(token_address.lower())
@@ -1476,6 +1635,7 @@ class ElysiumFomoRadar:
         buyer_wallet: str,
         handle: str,
         pool_address: str = "",
+        chain: str = "elysium",
     ) -> None:
         """Запоминает алертованный токен и кошельки вошедших китов для Smart Exit, DCA, Потока и 2x/3x/5x/10x."""
         t_key = token_address.lower()
@@ -1486,6 +1646,8 @@ class ElysiumFomoRadar:
             if handle:
                 existing_b.add(handle.lower())
             rec = {
+                "chain": str(chain or "elysium"),
+                "raw_address": str(token_address),
                 "symbol": symbol,
                 "entry_mcap": entry_mcap,
                 "peak_mcap": entry_mcap,
@@ -1496,7 +1658,7 @@ class ElysiumFomoRadar:
                 "exited_usd": {},
                 "alerted_at_ts": time.time(),
                 "sec_text": "",
-                "pool_address": pool_address.lower(),
+                "pool_address": pool_address if chain == "solana" else pool_address.lower(),
                 "creator_wallet": "",
                 "total_supply_raw": 0,
                 "exit_events_ts": [],
@@ -1505,6 +1667,7 @@ class ElysiumFomoRadar:
                 "second_wave_alerted_at": 0.0,
                 "dev_dump_alerted_txs": [],
                 "lp_alerted_txs": [],
+                "lp_last_alert_ts": 0.0,
                 "auto_refreshed_marks": set(),
             }
             self.tracked_alerts[t_key] = rec
@@ -1868,7 +2031,9 @@ class ElysiumFomoRadar:
         active_exit_tokens = {
             k: v
             for k, v in self.tracked_alerts.items()
-            if not self.is_token_muted(k)
+            if k.startswith("0x")
+            and str(v.get("chain") or "elysium") == "elysium"
+            and not self.is_token_muted(k)
             and not is_ignored_token(k, str(v.get("symbol") or ""))
             and (now_ts - float(v.get("alerted_at_ts") or 0.0)) <= 6 * 3600.0
         }

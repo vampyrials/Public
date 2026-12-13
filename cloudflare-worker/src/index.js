@@ -70,11 +70,10 @@ function fmtMcDelta(curMc, entryMc) {
 }
 
 function buildLiveMcBtn(ca, curMc, entryMc) {
-  const btn = { text: fmtShortMc(curMc), callback_data: `ref:${ca}`, icon_custom_emoji_id: BTN_ICON_REFRESH };
+  const btn = { text: fmtShortMc(curMc), callback_data: `ref:${ca}` };
   const [delta, style] = fmtMcDelta(curMc, entryMc);
   if (delta && style) {
     btn.text = `${btn.text} ${delta}`;
-    btn.icon_custom_emoji_id = BTN_ICON_CHART;
     btn.style = style;
   }
   return btn;
@@ -85,18 +84,23 @@ function replaceMainBlockquote(htmlText, newBq) {
   return htmlText.replace(/<blockquote>[\s\S]*?<\/blockquote>/, newBq);
 }
 
+function normCa(caRaw) {
+  const s = String(caRaw || "").trim();
+  return s.startsWith("0x") || s.startsWith("0X") ? s.toLowerCase() : s;
+}
+
 function patchActionRow(markup, ca, { newMcBtn = null, tab = null } = {}) {
   if (!markup || !Array.isArray(markup.inline_keyboard)) return null;
-  const caLow = ca.toLowerCase();
+  const caKey = normCa(ca);
   const nextKb = markup.inline_keyboard.map((row) =>
     row.map((btn) => {
       const copy = { ...btn };
       const cb = String(copy.callback_data || "");
-      const isTabBtn = cb === `hld:${caLow}` || cb === `flw:${caLow}` || (cb === `ref:${caLow}` && copy.text === "Обзор");
+      const isTabBtn = cb === `hld:${caKey}` || cb === `flw:${caKey}` || (cb === `ref:${caKey}` && copy.text === "Обзор");
       if (isTabBtn && tab) {
-        if (tab === "overview") return { text: "Холдеры", callback_data: `hld:${caLow}`, icon_custom_emoji_id: BTN_ICON_HOLDERS };
-        return { text: "Обзор", callback_data: `ref:${caLow}`, icon_custom_emoji_id: BTN_ICON_BACK };
-      } else if (newMcBtn && cb === `ref:${caLow}` && copy.text !== "Обзор") {
+        if (tab === "overview") return { text: "Холдеры", callback_data: `hld:${caKey}` };
+        return { text: "Обзор", callback_data: `ref:${caKey}` };
+      } else if (newMcBtn && cb === `ref:${caKey}` && copy.text !== "Обзор") {
         return { ...newMcBtn };
       }
       return copy;
@@ -201,7 +205,7 @@ async function handleTelegramWebhook(request, env, ctx) {
         const newMk = {
           inline_keyboard: mk.inline_keyboard.map((row) => row.map((btn) =>
             btn.callback_data === data
-              ? { ...btn, text: nowMuted ? "В муте" : "Кит", icon_custom_emoji_id: nowMuted ? BTN_ICON_CROSS : BTN_ICON_MUTE }
+              ? { ...btn, text: nowMuted ? "В муте" : "Кит" }
               : btn
           )),
         };
@@ -227,7 +231,7 @@ async function handleTelegramWebhook(request, env, ctx) {
         const newMk = {
           inline_keyboard: mk.inline_keyboard.map((row) => row.map((btn) =>
             btn.callback_data === data
-              ? { ...btn, text: nowMuted ? "В муте" : "Мут", icon_custom_emoji_id: nowMuted ? BTN_ICON_CROSS : BTN_ICON_MUTE }
+              ? { ...btn, text: nowMuted ? "В муте" : "Мут" }
               : btn
           )),
         };
@@ -253,8 +257,8 @@ async function handleTelegramWebhook(request, env, ctx) {
       const digestState = await getKvJson(env, "digest_latest", null);
       const tabHtml = digestState?.tabs?.[tab];
       if (tabHtml && msgId) {
-        const specs = [["coins", "Монеты", BTN_ICON_CHART], ["traders", "Трейдеры", BTN_ICON_HOLDERS]];
-        const kb = { inline_keyboard: [specs.map(([k, lbl, ico]) => { const b = { text: lbl, callback_data: `dig:${k}`, icon_custom_emoji_id: ico }; if (k === tab) b.style = "primary"; return b; })] };
+        const specs = [["coins", "Монеты"], ["traders", "Трейдеры"]];
+        const kb = { inline_keyboard: [specs.map(([k, lbl]) => { const b = { text: lbl, callback_data: `dig:${k}` }; if (k === tab) b.style = "primary"; return b; })] };
         const method = isPhoto ? "editMessageCaption" : "editMessageText";
         const body = isPhoto
           ? { chat_id: chatId, message_id: msgId, caption: tabHtml, parse_mode: "HTML", reply_markup: kb }
@@ -303,17 +307,20 @@ async function handleTelegramWebhook(request, env, ctx) {
 
     // 5. Instant Live MC Refresh / Return to Overview: ref:<ca>
     if (data.startsWith("ref:")) {
-      const ca = data.slice(4).trim().toLowerCase();
+      const caRaw = data.slice(4).trim();
+      const ca = normCa(caRaw);
+      const isSol = !ca.startsWith("0x");
+      const targetChain = isSol ? "solana" : "elysium";
       const [card, sig] = await Promise.all([
         env.DB.prepare("SELECT * FROM alert_cards WHERE card_key = ?").bind(cardKey).first(),
-        env.DB.prepare("SELECT entry_mcap FROM signals WHERE ca = ?").bind(ca).first(),
+        env.DB.prepare("SELECT entry_mcap FROM signals WHERE ca = ?").bind(ca.toLowerCase()).first(),
       ]);
       let curMc = 0, liqUsd = 0, pairFound = false;
       try {
         const dsRes = await fetch(`https://api.dexscreener.com/latest/dex/tokens/${ca}`, { headers: { "User-Agent": "hex-oracle-edge/2.0" } });
         if (dsRes.ok) {
           const dsJson = await dsRes.json();
-          const pairs = (dsJson?.pairs || []).filter((p) => String(p.chainId || "").toLowerCase() === "elysium" && String(p.baseToken?.address || "").toLowerCase() === ca);
+          const pairs = (dsJson?.pairs || []).filter((p) => String(p.chainId || "").toLowerCase() === targetChain && String(p.baseToken?.address || "").toLowerCase() === ca.toLowerCase());
           pairs.sort((a, b) => Number(b.liquidity?.usd || 0) - Number(a.liquidity?.usd || 0));
           if (pairs[0]) { curMc = Number(pairs[0].marketCap || pairs[0].fdv || 0); liqUsd = Number(pairs[0].liquidity?.usd || 0); pairFound = curMc > 0; }
         }

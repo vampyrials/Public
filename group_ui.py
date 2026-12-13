@@ -91,8 +91,8 @@ class GroupUIConfig:
         self.topics: dict[str, int] = {}  # combo, vip, feed
         self.send_to_dm: bool = True
         self.fomo_ref: str = ""
-        self.use_preset_emojis: bool = True
-        self.custom_emojis: dict[str, dict[str, str]] = _copy_preset_emojis()
+        self.use_preset_emojis: bool = False
+        self.custom_emojis: dict[str, dict[str, str]] = {}
         self.muted_traders: set[str] = set()
         self.last_digest_pin_msg_id: int = 0
         self._sync_lock: asyncio.Lock | None = None

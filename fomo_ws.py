@@ -17,6 +17,23 @@ logger = logging.getLogger("dexscreener-bot")
 
 FOMO_WS_ALERTS_URL = "wss://api.fomoapi.io/ws/alerts"
 ELYSIUM_CHAIN_ID = 99901
+SOLANA_CHAIN_IDS = {101, 501, 900, 1399811149}
+
+_SOLANA_MINT_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
+
+SOLANA_IGNORED_MINTS = {
+    "So11111111111111111111111111111111111111112",   # WSOL
+    "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",  # USDC
+    "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB",  # USDT
+    "USD1ttGY1N17NEEHLmELoaybftRBUSErhqYiQzvEmuB",   # USD1
+    "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN",   # JUP
+    "mSoLzYCxHdYgdzU16g5QSh3i5K3z3KZK7ytfqcJm7So",   # mSOL
+    "J1toso1uCk3RLmjorhTtrVwY9HJ7X8V9yYac6Y7kGCPn",  # JitoSOL
+    "bSo13r4TkiE4KumL71LsHTPpL2euBYLFx6h9HP3piy1",   # bSOL
+    "27G8MtK7VtTcCHkpASjSDdkWWYfoqT6ggEuKidVJidD4",  # JLP
+    "3NZ9JMVBmGAqocybic2c7LQCJScmgsAZ6vQqTDzcqmJh",  # wBTC
+    "7vfCXTUXx5WJV5JADk17DUJ4ksgau7utNKj4b963voxs",  # wETH
+}
 
 _THESIS_PREFIX_RE = re.compile(
     r"^[^\n:]{1,60}\bposted\s+a\s+thesis\s+on\s+\$?[A-Za-z0-9_.\-]{1,24}\s*:\s*",
@@ -114,13 +131,13 @@ def _safe_pos_float(val: Any) -> float:
         return 0.0
 
 
-def parse_elysium_ws_alert(
+def parse_fomo_ws_alert(
     msg: dict[str, Any],
     max_age_sec: float = 600.0,
     max_replay_age_sec: float = 180.0,
 ) -> dict[str, Any] | None:
     """
-    Нормализует событие из FOMO WS /ws/alerts строго для сети Elysium (chainId=99901).
+    Нормализует событие из FOMO WS /ws/alerts для сетей Elysium (chainId=99901) и Solana (chain=solana).
     Пропускает свежий replay (<180с с валидными ts+eventId) для защиты от потерь при реконнекте,
     отсекая старый исторический replay, стейблы/инфра-токены и чужие сети.
     """
@@ -130,25 +147,39 @@ def parse_elysium_ws_alert(
         return None
 
     alert_type = str(msg.get("alertType") or "").strip().lower()
-    if alert_type not in ("thesis", "buy"):
-        return None
 
-    # Строго Elysium (в FOMO API это chainId=99901; при наличии chainId он имеет приоритет над chain)
     chain_id_raw = msg.get("chainId")
     if chain_id_raw is None:
         chain_id_raw = msg.get("networkId")
     parsed_cid = _parse_chain_id(chain_id_raw)
     chain_name = str(msg.get("chain") or "").strip().lower()
-    if chain_id_raw is not None:
-        is_elysium = parsed_cid == ELYSIUM_CHAIN_ID
-    else:
-        is_elysium = chain_name == "elysium"
-    if not is_elysium:
+
+    chain: str = ""
+    if chain_name in ("solana", "sol") or (parsed_cid in SOLANA_CHAIN_IDS):
+        chain = "solana"
+    elif chain_id_raw is not None:
+        if parsed_cid == ELYSIUM_CHAIN_ID:
+            chain = "elysium"
+    elif chain_name == "elysium":
+        chain = "elysium"
+
+    if not chain:
         return None
 
-    token_addr = str(msg.get("tokenAddress") or "").strip().lower()
-    if not (token_addr.startswith("0x") and len(token_addr) == 42):
-        return None
+    if chain == "elysium":
+        if alert_type not in ("thesis", "buy"):
+            return None
+        token_addr = str(msg.get("tokenAddress") or "").strip().lower()
+        if not (token_addr.startswith("0x") and len(token_addr) == 42):
+            return None
+    else:
+        if alert_type not in ("buy", "sell"):
+            return None
+        token_addr = str(msg.get("tokenAddress") or "").strip()
+        if token_addr.startswith("0x") or not _SOLANA_MINT_RE.match(token_addr):
+            return None
+        if token_addr in SOLANA_IGNORED_MINTS:
+            return None
 
     token_sym = str(msg.get("token") or "TOKEN").strip().lstrip("$")
     if is_ignored_token(token_addr, token_sym):
@@ -181,12 +212,19 @@ def parse_elysium_ws_alert(
         event_id = raw_event_id
     else:
         ts_bucket = int(ts_sec) if ts_sec is not None else (int(now_ts) // 30)
-        event_id = f"{alert_type}:{trader.lower()}:{token_addr}:{ts_bucket}"
+        event_id = f"{chain}:{alert_type}:{trader.lower()}:{token_addr}:{ts_bucket}"
 
-    # Для buy берём строго размер сделки (usdValue), не раздувая его общим размером сумки positionValueUsd!
+    # Для buy/sell берём строго размер сделки (usdValue), не раздувая его общим размером сумки positionValueUsd!
     if alert_type == "buy":
         usd_val = 0.0
-        for k in ("usdValue", "amountUsd", "buyUsd"):
+        for k in ("usdValue", "amountUsd", "buyUsd", "valueUsd"):
+            f = _safe_pos_float(msg.get(k))
+            if f > 0:
+                usd_val = f
+                break
+    elif alert_type == "sell":
+        usd_val = 0.0
+        for k in ("usdValue", "amountUsd", "sellUsd", "valueUsd"):
             f = _safe_pos_float(msg.get(k))
             if f > 0:
                 usd_val = f
@@ -204,6 +242,7 @@ def parse_elysium_ws_alert(
         return None
 
     return {
+        "chain": chain,
         "event_id": event_id,
         "alert_type": alert_type,
         "trader": trader,
@@ -214,6 +253,16 @@ def parse_elysium_ws_alert(
         "thesis_text": thesis_txt,
         "raw_text": raw_text,
     }
+
+
+def parse_elysium_ws_alert(
+    msg: dict[str, Any],
+    max_age_sec: float = 600.0,
+    max_replay_age_sec: float = 180.0,
+) -> dict[str, Any] | None:
+    """Обратная совместимость: парсит строго Elysium-события из FOMO WS."""
+    ev = parse_fomo_ws_alert(msg, max_age_sec=max_age_sec, max_replay_age_sec=max_replay_age_sec)
+    return ev if (ev is not None and ev.get("chain") == "elysium") else None
 
 
 def _is_auth_or_quota_error(exc: Exception) -> bool:
@@ -265,7 +314,7 @@ async def run_fomo_ws_loop(
                     close_timeout=5,
                     max_size=1_048_576,
                 ) as ws:
-                    logger.info("⚡ Подключён живой 0-кредитный FOMO WS (/ws/alerts, фильтр Elysium 99901)")
+                    logger.info("⚡ Подключён живой 0-кредитный FOMO WS (/ws/alerts, Elysium + Solana)")
                     backoff = 3.0
                     consecutive_errors = 0
                     while not stop_event.is_set():
@@ -283,7 +332,7 @@ async def run_fomo_ws_loop(
                         for item in items:
                             if not isinstance(item, dict):
                                 continue
-                            ev = parse_elysium_ws_alert(item)
+                            ev = parse_fomo_ws_alert(item)
                             if ev is not None:
                                 task = asyncio.create_task(_run_event(ev))
                                 inflight_tasks.add(task)

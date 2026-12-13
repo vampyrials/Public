@@ -12,7 +12,7 @@ from PIL import Image, ImageDraw, ImageFont
 logger = logging.getLogger("dexscreener-bot")
 
 GECKOTERMINAL_OHLCV_URL = (
-    "https://api.geckoterminal.com/api/v2/networks/elysium/pools/{pool}/ohlcv/{timeframe}"
+    "https://api.geckoterminal.com/api/v2/networks/{network}/pools/{pool}/ohlcv/{timeframe}"
 )
 
 # Obsidian Terminal Palette (HEX // 00)
@@ -179,15 +179,22 @@ async def fetch_elysium_ohlcv(
     client: httpx.AsyncClient,
     pool_address: str,
     age_min: float = 0.0,
+    network: str = "elysium",
 ) -> tuple[list[list[float]], str]:
     """
-    Загружает бесплатные реальные свечи OHLCV для пула Elysium с GeckoTerminal ($0, без ключа).
+    Загружает бесплатные реальные свечи OHLCV для пула (Elysium или Solana) с GeckoTerminal ($0, без ключа).
     Автоматически выбирает таймфрейм по возрасту токена: <=0 или <2ч -> 1m, 2-24ч -> 5m, >24ч -> 15m.
     Возвращает (ohlcv_chronological, tf_label).
     """
-    pool = pool_address.strip().lower()
-    if not pool.startswith("0x"):
-        return [], ""
+    net = (network or "elysium").strip().lower()
+    if net == "solana":
+        pool = pool_address.strip()
+        if len(pool) < 32 or pool.startswith("0x"):
+            return [], ""
+    else:
+        pool = pool_address.strip().lower()
+        if not pool.startswith("0x"):
+            return [], ""
 
     if age_min <= 0.0 or age_min < 120.0:
         agg, tf_label = 1, "1m"
@@ -198,7 +205,7 @@ async def fetch_elysium_ohlcv(
 
     try:
         r = await client.get(
-            GECKOTERMINAL_OHLCV_URL.format(pool=pool, timeframe="minute"),
+            GECKOTERMINAL_OHLCV_URL.format(network=net, pool=pool, timeframe="minute"),
             params={"aggregate": agg, "limit": 48, "currency": "usd"},
             timeout=2.8,
         )
@@ -209,7 +216,7 @@ async def fetch_elysium_ohlcv(
         if len(candles) < 4 and agg != 1:
             # Фоллбэк на 1m если 5m/15m ещё мало свечей
             r2 = await client.get(
-                GECKOTERMINAL_OHLCV_URL.format(pool=pool, timeframe="minute"),
+                GECKOTERMINAL_OHLCV_URL.format(network=net, pool=pool, timeframe="minute"),
                 params={"aggregate": 1, "limit": 48, "currency": "usd"},
                 timeout=2.5,
             )
