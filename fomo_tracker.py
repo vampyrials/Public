@@ -725,16 +725,17 @@ class FomoDirectory:
         api_key: str,
         min_pnl_usd: float = 5000.0,
         radar: ElysiumFomoRadar | None = None,
+        windows: tuple[str, ...] = ("24h", "7d"),
     ) -> tuple[int, int]:
-        """Раз в 2 дня тихо подтягивает новых плюсовых EVM-топов (24h + 7d) из FOMO API (500 кредитов)."""
-        if not api_key:
+        """Подтягивает плюсовых EVM + Solana топов из FOMO API (250 кредитов за окно)."""
+        if not api_key or not windows:
             return 0, 0
-        if radar is not None and not radar.can_spend_fomo_credits(credits=500):
+        if radar is not None and not radar.can_spend_fomo_credits(credits=250):
             return 0, 0
         headers = {"Authorization": f"Bearer {api_key}", "Accept": "application/json"}
         added_cnt = 0
         updated_cnt = 0
-        for win in ("24h", "7d"):
+        for win in windows:
             if radar is not None and not radar.can_spend_fomo_credits(credits=250):
                 break
             try:
@@ -777,6 +778,8 @@ class FomoDirectory:
                     wallets = row.get("wallets") if isinstance(row.get("wallets"), dict) else {}
                     evm = str(wallets.get("evm") or row.get("evm") or "").strip().lower()
                     sol = str(wallets.get("solana") or row.get("solana") or "").strip()
+                    is_evm = evm.startswith("0x") and len(evm) == 42
+                    is_sol = (not sol.startswith("0x")) and (32 <= len(sol) <= 44)
                     pnl_raw = row.get("pnlUsd") if row.get("pnlUsd") is not None else row.get("pnl")
                     if isinstance(pnl_raw, dict):
                         pnl_val = _safe_float(pnl_raw.get(win) or pnl_raw.get("all"), 0.0)
@@ -786,36 +789,44 @@ class FomoDirectory:
                     uid_raw = row.get("userId") or row.get("id")
                     uid = str(uid_raw).strip() if _has_real_fomo_uid(uid_raw) else None
 
-                    existing = self.by_handle.get(handle.lower()) or (
-                        self.by_evm.get(evm) if evm.startswith("0x") and len(evm) == 42 else None
+                    existing = (
+                        self.by_handle.get(handle.lower())
+                        or (self.by_evm.get(evm) if is_evm else None)
+                        or (self.by_solana.get(sol) if is_sol else None)
                     )
                     if existing is not None:
                         if uid and not _has_real_fomo_uid(existing.get("userId")):
                             existing["userId"] = uid
-                        if evm.startswith("0x") and len(evm) == 42 and not existing.get("evm"):
+                        if is_evm and not existing.get("evm"):
                             existing["evm"] = evm
-                        if sol and not existing.get("solana"):
+                        if is_sol and not existing.get("solana"):
                             existing["solana"] = sol
                         if followers > _safe_int(existing.get("followers"), 0):
                             existing["followers"] = followers
                         if pnl_val:
                             existing[f"pnl_{win}"] = round(pnl_val, 1)
+                        wins_list = existing.get("windows")
+                        if not isinstance(wins_list, list):
+                            wins_list = []
+                            existing["windows"] = wins_list
+                        if win not in wins_list:
+                            wins_list.append(win)
                         self._index_item(existing)
                         updated_cnt += 1
                     else:
-                        if not (evm.startswith("0x") and len(evm) == 42) or pnl_val < min_pnl_usd:
+                        if not (is_evm or is_sol) or pnl_val < min_pnl_usd:
                             continue
                         new_item = {
                             "handle": handle,
                             "displayName": row.get("displayName") or handle,
                             "userId": uid,
-                            "solana": sol or None,
-                            "evm": evm,
+                            "solana": sol if is_sol else None,
+                            "evm": evm if is_evm else None,
                             "followers": followers,
                             "pnl_24h": round(pnl_val, 1) if win == "24h" else None,
                             "pnl_7d": round(pnl_val, 1) if win == "7d" else None,
-                            "pnl_30d": None,
-                            "pnl_all": None,
+                            "pnl_30d": round(pnl_val, 1) if win == "30d" else None,
+                            "pnl_all": round(pnl_val, 1) if win == "all" else None,
                             "windows": [win],
                         }
                         self._index_item(new_item)

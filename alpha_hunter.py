@@ -107,11 +107,17 @@ class AlphaHunter:
         self.shadow_wallets: dict[str, dict[str, Any]] = {}
         self.analyzed_winners: dict[str, float] = {}
         self.alerted_dev_deploys: dict[str, float] = {}
+        self.sol_early_candidates: dict[str, dict[str, Any]] = {}
+        self.sol_shadow_wallets: dict[str, dict[str, Any]] = {}
+        self.sol_analyzed_winners: dict[str, float] = {}
         self._last_dev_poll_mono: float = 0.0
         self._last_gt_trending_mono: float = -1800.0
+        self._last_sol_gt_trending_mono: float = -1800.0
         self._dev_poll_cursor: int = 0
         self._analyze_lock: asyncio.Lock | None = None
         self._analyze_lock_loop_id: int | None = None
+        self._sol_analyze_lock: asyncio.Lock | None = None
+        self._sol_analyze_lock_loop_id: int | None = None
         self.load()
 
     def _get_analyze_lock(self) -> asyncio.Lock:
@@ -120,6 +126,13 @@ class AlphaHunter:
             self._analyze_lock = asyncio.Lock()
             self._analyze_lock_loop_id = loop_id
         return self._analyze_lock
+
+    def _get_sol_analyze_lock(self) -> asyncio.Lock:
+        loop_id = id(asyncio.get_running_loop())
+        if self._sol_analyze_lock is None or self._sol_analyze_lock_loop_id != loop_id:
+            self._sol_analyze_lock = asyncio.Lock()
+            self._sol_analyze_lock_loop_id = loop_id
+        return self._sol_analyze_lock
 
     def load(self) -> None:
         if not self.state_path.exists():
@@ -134,16 +147,23 @@ class AlphaHunter:
                     and str(k).lower() not in IGNORED_PROTOCOL_DEPLOYERS
                     and not is_ignored_token(str(v.get("token_address") or ""), str(v.get("symbol") or ""))
                 }
-                self.rugger_devs = {
-                    str(k).lower(): dict(v)
-                    for k, v in (raw.get("rugger_devs") or {}).items()
-                    if isinstance(v, dict)
-                    and str(k).lower().startswith("0x")
-                    and len(str(k)) == 42
-                    and str(k).lower() not in IGNORED_PROTOCOL_DEPLOYERS
-                    and str(k).lower() not in IGNORED_FACTORIES
-                    and str(k).lower() not in BURN_AND_SYSTEM_ADDRS
-                }
+                loaded_ruggers: dict[str, dict[str, Any]] = {}
+                for k, v in (raw.get("rugger_devs") or {}).items():
+                    if not isinstance(v, dict):
+                        continue
+                    k_low = str(k).lower()
+                    raw_w = str(v.get("raw_wallet") or k).strip()
+                    is_evm_r = (
+                        k_low.startswith("0x")
+                        and len(k_low) == 42
+                        and k_low not in IGNORED_PROTOCOL_DEPLOYERS
+                        and k_low not in IGNORED_FACTORIES
+                        and k_low not in BURN_AND_SYSTEM_ADDRS
+                    )
+                    is_sol_r = bool(_SOL_B58_RE.match(raw_w) and k_low not in _SOL_IGNORED_DEV_ADDRS)
+                    if is_evm_r or is_sol_r:
+                        loaded_ruggers[k_low] = dict(v)
+                self.rugger_devs = loaded_ruggers
                 self.known_factories = {
                     str(x).lower()
                     for x in (raw.get("known_factories") or [])
@@ -167,11 +187,26 @@ class AlphaHunter:
                     str(k).lower(): float(v)
                     for k, v in (raw.get("alerted_dev_deploys") or {}).items()
                 }
+                self.sol_early_candidates = {
+                    str(k).lower(): dict(v)
+                    for k, v in (raw.get("sol_early_candidates") or {}).items()
+                    if isinstance(v, dict) and str(k).lower() not in _SOL_IGNORED_DEV_ADDRS
+                }
+                self.sol_shadow_wallets = {
+                    str(k).lower(): dict(v)
+                    for k, v in (raw.get("sol_shadow_wallets") or {}).items()
+                    if isinstance(v, dict) and str(k).lower() not in _SOL_IGNORED_DEV_ADDRS
+                }
+                self.sol_analyzed_winners = {
+                    str(k).lower(): float(v)
+                    for k, v in (raw.get("sol_analyzed_winners") or {}).items()
+                }
                 logger.info(
-                    "🕵️ Загружен AlphaHunter: %d Shadow-кошельков, %d Winner-девов, %d кандидатов",
+                    "🕵️ Загружен AlphaHunter: %d Shadow EVM / %d Shadow SOL, %d Winner-девов, %d кандидатов",
                     len(self.shadow_wallets),
+                    len(self.sol_shadow_wallets),
                     len(self.winner_devs),
-                    len(self.early_candidates),
+                    len(self.early_candidates) + len(self.sol_early_candidates),
                 )
         except Exception as exc:
             logger.warning("Не удалось прочитать %s: %s", self.state_path, exc)
@@ -226,6 +261,35 @@ class AlphaHunter:
                     reverse=True,
                 )
                 self.rugger_devs = dict(sorted_r[:300])
+
+            if len(self.sol_early_candidates) > 500:
+                sol_non_bots = [
+                    (k, v) for k, v in self.sol_early_candidates.items() if not v.get("rejected_bot")
+                ]
+                sol_bots = [
+                    (k, v) for k, v in self.sol_early_candidates.items() if v.get("rejected_bot")
+                ]
+                sol_non_bots.sort(
+                    key=lambda kv: (len(kv[1].get("wins") or []), float(kv[1].get("updated_at") or 0.0)),
+                    reverse=True,
+                )
+                sol_bots.sort(key=lambda kv: float(kv[1].get("updated_at") or 0.0), reverse=True)
+                kept_sb = sol_bots[:80]
+                kept_sn = sol_non_bots[: max(0, 500 - len(kept_sb))]
+                self.sol_early_candidates = dict(kept_sn + kept_sb)
+            if len(self.sol_shadow_wallets) > 100:
+                sorted_ss = sorted(
+                    self.sol_shadow_wallets.items(),
+                    key=lambda kv: (len(kv[1].get("wins") or []), float(kv[1].get("promoted_at") or 0.0)),
+                    reverse=True,
+                )
+                self.sol_shadow_wallets = dict(sorted_ss[:100])
+            for k in [k for k, ts in self.sol_analyzed_winners.items() if now_ts - ts > 30 * 86400.0]:
+                self.sol_analyzed_winners.pop(k, None)
+            if len(self.sol_analyzed_winners) > 400:
+                sorted_saw = sorted(self.sol_analyzed_winners.items(), key=lambda kv: kv[1], reverse=True)
+                self.sol_analyzed_winners = dict(sorted_saw[:400])
+
             tmp = self.state_path.with_suffix(".tmp")
             payload = {
                 "winner_devs": self.winner_devs,
@@ -235,6 +299,9 @@ class AlphaHunter:
                 "shadow_wallets": self.shadow_wallets,
                 "analyzed_winners": self.analyzed_winners,
                 "alerted_dev_deploys": self.alerted_dev_deploys,
+                "sol_early_candidates": self.sol_early_candidates,
+                "sol_shadow_wallets": self.sol_shadow_wallets,
+                "sol_analyzed_winners": self.sol_analyzed_winners,
                 "saved_at": int(now_ts),
             }
             tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -993,6 +1060,156 @@ class AlphaHunter:
                 )
         return scanned
 
+    async def analyze_solana_winner_token(
+        self,
+        client: httpx.AsyncClient,
+        mint: str,
+        symbol: str,
+        peak_mcap: float,
+        peak_mult: float,
+        helius_api_key: str,
+        fomo_dir: Any = None,
+    ) -> int:
+        """
+        Разбирает подтверждённую 3x+ ракету Solana через Helius и повышает скрытых не-FOMO
+        ранних покупателей (3+ побед) в приватную базу SHADOW SOL.
+        """
+        clean_mint = str(mint or "").strip()
+        m_key = clean_mint.lower()
+        if (
+            not _SOL_B58_RE.match(clean_mint)
+            or not helius_api_key
+            or m_key in self.sol_analyzed_winners
+            or is_ignored_token(clean_mint, symbol)
+        ):
+            return 0
+
+        from solana_explorer import extract_solana_early_winner_buyers
+
+        promoted_cnt = 0
+        async with self._get_sol_analyze_lock():
+            if m_key in self.sol_analyzed_winners:
+                return 0
+            now_ts = time.time()
+            self.sol_analyzed_winners[m_key] = now_ts
+            fomo_sol_set = set(fomo_dir.by_solana.keys()) if (fomo_dir is not None and getattr(fomo_dir, "by_solana", None)) else set()
+            early_owners = await extract_solana_early_winner_buyers(client, clean_mint, helius_api_key, fomo_sol_set)
+            for owner_pk in early_owners:
+                w_key = owner_pk.lower()
+                if w_key in _SOL_IGNORED_DEV_ADDRS:
+                    continue
+                cand = self.sol_early_candidates.setdefault(
+                    w_key,
+                    {"raw_wallet": owner_pk, "chain": "solana", "wins": [], "updated_at": now_ts},
+                )
+                if not cand.get("raw_wallet"):
+                    cand["raw_wallet"] = owner_pk
+                cand["updated_at"] = now_ts
+                wins = [x for x in (cand.get("wins") or []) if isinstance(x, dict)]
+                if not any(str(x.get("ca") or "").lower() == m_key for x in wins):
+                    wins.append(
+                        {
+                            "ca": clean_mint,
+                            "symbol": str(symbol or "TOKEN")[:16],
+                            "peak_mcap": round(float(peak_mcap or 0.0), 1),
+                            "mult": round(float(peak_mult or 0.0), 2),
+                            "ts": int(now_ts),
+                        }
+                    )
+                cand["wins"] = wins[-12:]
+                if len(cand["wins"]) >= 3 and w_key not in self.sol_shadow_wallets:
+                    self.sol_shadow_wallets[w_key] = {
+                        "raw_wallet": owner_pk,
+                        "chain": "solana",
+                        "wins": cand["wins"][-10:],
+                        "promoted_at": int(now_ts),
+                    }
+                    promoted_cnt += 1
+                    logger.info("🕵️ НОВЫЙ SHADOW SOL ИНСАЙДЕР: %s (3+ ракеты, последняя $%s)", owner_pk[:10], symbol)
+            self.save()
+        return promoted_cnt
+
+    async def discover_solana_from_geckoterminal_trending(
+        self,
+        client: httpx.AsyncClient,
+        helius_api_key: str,
+        fomo_dir: Any = None,
+        min_interval_sec: float = 1800.0,
+    ) -> int:
+        """
+        Раз в 30 мин бесплатно ($0) берёт свежие (<7д) ракеты Solana из GeckoTerminal trending_pools
+        (FDV >= $250K, Liq >= $25K) и учит SHADOW SOL (до 2 токенов за проход).
+        """
+        if not helius_api_key:
+            return 0
+        now_m = time.monotonic()
+        if (now_m - self._last_sol_gt_trending_mono) < min_interval_sec:
+            return 0
+        self._last_sol_gt_trending_mono = now_m
+
+        try:
+            r = await client.get(
+                "https://api.geckoterminal.com/api/v2/networks/solana/trending_pools",
+                params={"page": 1},
+                headers={"Accept": "application/json", "User-Agent": "hex-oracle/12.0"},
+                timeout=10.0,
+            )
+            if r.status_code != 200:
+                return 0
+            pools = (r.json() or {}).get("data") or []
+        except Exception as exc:
+            logger.debug("GeckoTerminal Solana trending_pools error: %s", exc)
+            return 0
+
+        from datetime import datetime, timezone
+
+        now_ts = time.time()
+        scanned = 0
+        for p in pools:
+            if scanned >= 2:
+                break
+            if not isinstance(p, dict):
+                continue
+            attrs = p.get("attributes") or {}
+            rel = (p.get("relationships") or {}).get("base_token") or {}
+            raw_bt_id = str(((rel.get("data") or {}).get("id")) or "").strip()
+            if not raw_bt_id.startswith("solana_"):
+                continue
+            mint = raw_bt_id[len("solana_") :]
+            if not _SOL_B58_RE.match(mint) or mint.lower() in self.sol_analyzed_winners:
+                continue
+            raw_name = str(attrs.get("name") or "")
+            sym = raw_name.split("/")[0].strip() if "/" in raw_name else raw_name.strip()
+            if not sym or is_ignored_token(mint, sym):
+                continue
+            try:
+                fdv = float(attrs.get("market_cap_usd") or attrs.get("fdv_usd") or 0.0)
+                liq = float(attrs.get("reserve_in_usd") or 0.0)
+            except Exception:
+                continue
+            if fdv < 250_000.0 or (liq > 0.0 and liq < 25_000.0):
+                continue
+            created_str = str(attrs.get("pool_created_at") or "").strip()
+            if created_str:
+                try:
+                    dt = datetime.fromisoformat(created_str.replace("Z", "+00:00"))
+                    if (now_ts - dt.timestamp()) > 7 * 86400.0:
+                        continue
+                except Exception:
+                    pass
+            promoted = await self.analyze_solana_winner_token(
+                client=client,
+                mint=mint,
+                symbol=sym,
+                peak_mcap=fdv,
+                peak_mult=max(3.0, round(fdv / 60_000.0, 1)),
+                helius_api_key=helius_api_key,
+                fomo_dir=fomo_dir,
+            )
+            scanned += 1
+            logger.info("🔥 GeckoTerminal SOL AlphaHunter: $%s (FDV $%.0fK) → +%d Shadow SOL", sym, fdv / 1000.0, promoted)
+        return scanned
+
 
 async def clean_json_databases(
     fomo_kols_path: Path | None = None,
@@ -1107,6 +1324,9 @@ async def clean_json_databases(
                 "shadow_wallets": clean_shadows,
                 "analyzed_winners": clean_analyzed,
                 "alerted_dev_deploys": raw_aw.get("alerted_dev_deploys") or {},
+                "sol_early_candidates": raw_aw.get("sol_early_candidates") or {},
+                "sol_shadow_wallets": raw_aw.get("sol_shadow_wallets") or {},
+                "sol_analyzed_winners": raw_aw.get("sol_analyzed_winners") or {},
                 "saved_at": int(time.time()),
             }
             report["alpha_wallets"] = {

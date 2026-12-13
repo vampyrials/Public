@@ -82,6 +82,13 @@ AUTO_MUTE_ZERO_WINS_CALLS = 7
 AUTO_MUTE_MIN_CALLS = 10
 AUTO_MUTE_MAX_WR2 = 0.15
 
+AUTO_ULTRA_MIN_CALLS = 8
+AUTO_ULTRA_MIN_WR2 = 0.45
+AUTO_ULTRA_MIN_AVG_MULT = 3.0
+AUTO_ULTRA_MAX_RUG_RATE = 0.10
+BOOTSTRAP_ULTRA_MIN_PNL_7D = 15_000.0
+BOOTSTRAP_ULTRA_MIN_PNL_30D = 75_000.0
+
 
 def _safe_positive_float(val: Any) -> float:
     try:
@@ -724,18 +731,33 @@ class TraderStatsEngine:
         traders_map = self.sol_traders if str(chain_id or "").lower() == "solana" else self.traders
         return traders_map.get(handle.strip().lower().lstrip("@"))
 
+    @staticmethod
+    def _qualifies_sol_bootstrap_ultra(fomo_profile: dict[str, Any] | None) -> bool:
+        """Стартовый бутстрап элиты ULTRA SMART по подтверждённым PnL (7d+30d или 7d+all, с реальным userId)."""
+        if not isinstance(fomo_profile, dict) or not fomo_profile.get("userId"):
+            return False
+        p7 = _safe_positive_float(fomo_profile.get("pnl_7d"))
+        p30 = _safe_positive_float(fomo_profile.get("pnl_30d"))
+        p_all = _safe_positive_float(fomo_profile.get("pnl_all"))
+        return (
+            (p7 >= BOOTSTRAP_ULTRA_MIN_PNL_7D and p30 >= BOOTSTRAP_ULTRA_MIN_PNL_30D)
+            or (p7 >= 25_000.0 and p_all >= 150_000.0)
+        )
+
     def get_tier(
         self,
         handle: str,
         static_vips: set[str],
         static_muted: set[str],
         chain_id: str = "elysium",
+        fomo_profile: dict[str, Any] | None = None,
     ) -> str:
         """
         Динамически определяет статус трейдера с учётом свежей формы (последние 5–6 сделок):
+        - 'ultra' (только Solana): >= 8 сд., WR 2x+ >= 45%, avg >= 3.0x, раги <= 10% (без холодной серии),
+          либо стартовый бутстрап (userId + pnl_7d >= $15K + pnl_30d >= $75K) до набора 8 сделок;
         - 'vip': WR 2x+ >= 30% (8+ сд., раги <= 25%), ИЛИ ранний снайпер WR >= 40% (5+ сд., раги <= 20%),
                  ИЛИ высокий средний пик avg >= 2.8x (6+ сд., 0 рагов), ИЛИ горячая серия (3+/5 иксов, 0 рагов);
-                 остывший VIP (0 побед 2x+ в последних 6 сделках ИЛИ >=3 рагов в последних 6) понижается до 'normal'.
         - 'muted': 0 побед 2x+ на 7+ сделках ИЛИ WR 2x+ <= 15% на 10+ сделках (exit-liquidity авто-мут);
         - 'normal': обычный кит из базы.
         """
@@ -745,10 +767,11 @@ class TraderStatsEngine:
         eff_vips = set() if is_sol else static_vips
         eff_muted = set() if is_sol else static_muted
         rec = traders_map.get(h)
-        if rec and int(rec.get("total_calls", 0)) >= 5:
-            n = int(rec["total_calls"])
+        n = int((rec or {}).get("total_calls") or 0)
+        rugs = int((rec or {}).get("rugs") or 0)
+
+        if rec and n >= 5:
             w2 = int(rec.get("wins_2x", 0))
-            rugs = int(rec.get("rugs", 0))
             wr2 = w2 / n
             rug_rate = rugs / n
             avg_mult = float(rec.get("sum_peak_mult") or 0.0) / n
@@ -770,6 +793,26 @@ class TraderStatsEngine:
                 if l5_wins >= 3 and l5_rugs == 0:
                     is_hot = True
 
+            if (n >= AUTO_MUTE_ZERO_WINS_CALLS and w2 == 0) or (n >= AUTO_MUTE_MIN_CALLS and wr2 <= AUTO_MUTE_MAX_WR2):
+                return "muted"
+
+            if is_sol:
+                if n >= AUTO_ULTRA_MIN_CALLS:
+                    if (
+                        not is_cold
+                        and wr2 >= AUTO_ULTRA_MIN_WR2
+                        and avg_mult >= AUTO_ULTRA_MIN_AVG_MULT
+                        and rug_rate <= AUTO_ULTRA_MAX_RUG_RATE
+                    ):
+                        return "ultra"
+                elif (
+                    self._qualifies_sol_bootstrap_ultra(fomo_profile)
+                    and not is_cold
+                    and rug_rate <= 0.15
+                    and wr2 >= 0.35
+                ):
+                    return "ultra"
+
             vip_qual = (
                 is_hot
                 or (n >= AUTO_VIP_MIN_CALLS and wr2 >= AUTO_VIP_MIN_WR2 and rug_rate <= AUTO_VIP_MAX_RUG_RATE)
@@ -778,14 +821,14 @@ class TraderStatsEngine:
             )
             if vip_qual and not is_cold:
                 return "vip"
-            if (n >= AUTO_MUTE_ZERO_WINS_CALLS and w2 == 0) or (n >= AUTO_MUTE_MIN_CALLS and wr2 <= AUTO_MUTE_MAX_WR2):
-                return "muted"
             if h in eff_vips and not is_cold and n < 10 and wr2 >= 0.25 and rug_rate <= AUTO_VIP_MAX_RUG_RATE:
                 return "vip"
             if h in eff_muted and wr2 < 0.25:
                 return "muted"
             return "normal"
 
+        if is_sol and self._qualifies_sol_bootstrap_ultra(fomo_profile) and rugs == 0:
+            return "ultra"
         if h in eff_vips:
             return "vip"
         if h in eff_muted:

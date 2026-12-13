@@ -1886,9 +1886,17 @@ def build_holders_blockquote(
         if thesis_note:
             lines.append(f"💬 <i>«{html.escape(thesis_note)}»</i>")
     else:
+        shadow_h = (snap.get("shadow_holders") or [])[:3] if eff_chain == "solana" else []
+        if shadow_h:
+            sh_items = [
+                f'<a href="{html.escape(explorer_address_url("solana", w_a), quote=True)}">{w_a[:4]}..{w_a[-4:]}</a> <code>{w_p:.1f}%</code> ({w_n}р)'
+                for w_a, w_p, w_n in shadow_h
+            ]
+            lines.append("🕵️ <b>Shadow:</b> " + " · ".join(sh_items))
         fomo_h = (snap.get("fomo_holders") or [])[:3]
         if fomo_h:
             f_items = [
+                f'{"👑 " if (eff_chain == "solana" and _is_sol_ultra_handle(h)) else ""}'
                 f'<a href="{html.escape(_fomo_profile_url(h), quote=True)}">@{html.escape(h)}</a> <code>{p:.1f}%</code>'
                 for h, p in fomo_h
             ]
@@ -2700,7 +2708,12 @@ async def handle_callback_query(
                             if isinstance(p, dict) and p.get("pairAddress")
                         }
                         s_res = await fetch_solana_deep_snapshot(
-                            client, raw_ca, p_addrs, cfg.helius_api_key, _FOMO_DIR
+                            client,
+                            raw_ca,
+                            p_addrs,
+                            cfg.helius_api_key,
+                            _FOMO_DIR,
+                            sol_shadow_wallets=(_ALPHA_HUNTER.sol_shadow_wallets if _ALPHA_HUNTER is not None else None),
                         )
                         if s_res and s_res.get("ok"):
                             bp_h = select_best_pair(pairs or [], "solana", raw_ca) if isinstance(pairs, list) else None
@@ -4919,6 +4932,12 @@ async def process_fomo_radar_milestones(
                         client, ca, sym_raw, cur_mcap, mult, _FOMO_DIR
                     )
                 )
+            elif chain_id == "solana" and _ALPHA_HUNTER is not None and cfg.helius_api_key and mult >= 3.0:
+                _spawn_bg(
+                    _ALPHA_HUNTER.analyze_solana_winner_token(
+                        client, raw_ca, sym_raw, cur_mcap, mult, cfg.helius_api_key, _FOMO_DIR
+                    )
+                )
             logger.info("🚀 Икс-реплай отправлен: $%s %.1fx (%s -> %s)", sym_raw, mult, format_usd(entry_mcap), format_usd(cur_mcap))
 
     if state_dirty:
@@ -4930,13 +4949,13 @@ async def process_alpha_hunter(
     cfg: Config,
     stats: BotRuntimeStats,
 ) -> None:
-    """Фоновый цикл AlphaHunter: учится на ракетах Elysium (Shadow Smart) и ловит новые деплои Winner-девов."""
+    """Фоновый цикл AlphaHunter: учится на ракетах Elysium & Solana (Shadow Smart) и ловит деплои Winner-девов."""
     global _LAST_ALPHA_SCAN_MONO
-    if stats.paused or _ALPHA_HUNTER is None or "elysium" not in cfg.chains:
+    if stats.paused or _ALPHA_HUNTER is None:
         return
 
     # 1. Раз в 3 мин проверяем новые деплои от Winner-девов (Pro-Terminal карточка + PNG + трекинг)
-    launches = await _ALPHA_HUNTER.poll_winner_dev_launches(client)
+    launches = await _ALPHA_HUNTER.poll_winner_dev_launches(client) if "elysium" in cfg.chains else []
     for item in launches:
         new_ca = str(item["new_token_address"])
         new_ca_l = new_ca.lower()
@@ -5071,51 +5090,69 @@ async def process_alpha_hunter(
     _LAST_ALPHA_SCAN_MONO = now_mono
 
     to_analyze: list[tuple[str, str, float, float]] = []
+    sol_to_analyze: list[tuple[str, str, float, float]] = []
     for item in _TRADER_STATS.recent_closed:
+        ch_i = str(item.get("chain_id") or "elysium").lower()
         ca = str(item.get("token_address") or "").lower()
+        raw_ca = str(item.get("raw_address") or item.get("token_address") or "").strip()
         sym_c = str(item.get("symbol") or "TOKEN")
-        if str(item.get("chain_id") or "").lower() != "elysium" or not ca or ca in _ALPHA_HUNTER.analyzed_winners:
-            continue
-        if is_ignored_token(ca, sym_c):
+        if not ca or is_ignored_token(raw_ca, sym_c):
             continue
         pm = float(item.get("peak_mult") or 0.0)
         pk = float(item.get("peak_mcap") or 0.0)
-        if pm >= 2.5 or (pk >= 400_000.0 and pm >= 2.0):
-            to_analyze.append((ca, sym_c, pk, pm))
+        if ch_i == "elysium" and "elysium" in cfg.chains:
+            if ca not in _ALPHA_HUNTER.analyzed_winners and (pm >= 2.5 or (pk >= 400_000.0 and pm >= 2.0)):
+                to_analyze.append((ca, sym_c, pk, pm))
+        elif ch_i == "solana" and cfg.helius_api_key:
+            if ca not in _ALPHA_HUNTER.sol_analyzed_winners and pm >= 3.0:
+                sol_to_analyze.append((raw_ca, sym_c, pk, pm))
 
     for tr in _TRADER_STATS.active_trades.values():
+        ch_t = str(tr.get("chain_id") or "elysium").lower()
         ca = str(tr.get("token_address") or "").lower()
+        raw_ca = str(tr.get("raw_address") or tr.get("token_address") or "").strip()
         sym_a = str(tr.get("symbol") or "TOKEN")
-        if str(tr.get("chain_id") or "").lower() != "elysium" or not ca or ca in _ALPHA_HUNTER.analyzed_winners:
-            continue
-        if is_ignored_token(ca, sym_a):
+        if not ca or is_ignored_token(raw_ca, sym_a):
             continue
         pk = float(tr.get("peak_mcap") or 0.0)
         es = list((tr.get("entries") or {}).values())
         em = min((float(e.get("entry_mcap") or 0.0) for e in es if float(e.get("entry_mcap") or 0.0) > 0), default=0.0)
         pm = (pk / em) if em > 0 else 0.0
-        if pm >= 2.5 or (pk >= 400_000.0 and pm >= 2.0):
-            to_analyze.append((ca, sym_a, pk, pm))
+        if ch_t == "elysium" and "elysium" in cfg.chains:
+            if ca not in _ALPHA_HUNTER.analyzed_winners and (pm >= 2.5 or (pk >= 400_000.0 and pm >= 2.0)):
+                to_analyze.append((ca, sym_a, pk, pm))
+        elif ch_t == "solana" and cfg.helius_api_key:
+            if ca not in _ALPHA_HUNTER.sol_analyzed_winners and pm >= 3.0:
+                sol_to_analyze.append((raw_ca, sym_a, pk, pm))
 
     for ca, sym, pk, pm in to_analyze[:2]:
         _spawn_bg(_ALPHA_HUNTER.analyze_winner_token(client, ca, sym, pk, pm, _FOMO_DIR))
+    for s_mint, s_sym, s_pk, s_pm in sol_to_analyze[:2]:
+        _spawn_bg(_ALPHA_HUNTER.analyze_solana_winner_token(client, s_mint, s_sym, s_pk, s_pm, cfg.helius_api_key, _FOMO_DIR))
+
+
+def _get_sol_tier(handle: str) -> str:
+    h = str(handle or "").strip()
+    if not h or h.lower().startswith("shadow "):
+        return "normal"
+    if _GROUP_UI is not None and _GROUP_UI.is_trader_muted(h):
+        return "muted"
+    if _TRADER_STATS is None:
+        return "normal"
+    prof = _FOMO_DIR.by_handle.get(h.lower().lstrip("@")) if _FOMO_DIR is not None else None
+    return _TRADER_STATS.get_tier(h, set(), set(), chain_id="solana", fomo_profile=prof)
+
+
+def _is_sol_ultra_handle(handle: str) -> bool:
+    return _get_sol_tier(handle) == "ultra"
 
 
 def _is_sol_vip_handle(handle: str) -> bool:
-    if _TRADER_STATS is None:
-        return False
-    return _TRADER_STATS.get_tier(handle, set(), set(), chain_id="solana") == "vip"
+    return _get_sol_tier(handle) in ("ultra", "vip")
 
 
 def _is_sol_muted_handle(handle: str) -> bool:
-    h = str(handle or "").strip()
-    if not h or h.lower().startswith("shadow "):
-        return False
-    if _GROUP_UI is not None and _GROUP_UI.is_trader_muted(h):
-        return True
-    if _TRADER_STATS is not None:
-        return _TRADER_STATS.get_tier(h, set(), set(), chain_id="solana") == "muted"
-    return False
+    return _get_sol_tier(handle) == "muted"
 
 
 async def _send_solana_alert_card(
@@ -5163,8 +5200,9 @@ async def _send_solana_alert_card(
         for h, u in ranked_b[:8]:
             b_badge = _TRADER_STATS.format_badge(h, chain_id="solana") if _TRADER_STATS else ""
             b_lbl = f" <i>({b_badge})</i>" if b_badge else ""
+            u_pfx = "👑 " if _is_sol_ultra_handle(h) else ""
             b_items.append(
-                f'<a href="{html.escape(_fomo_profile_url(h), quote=True)}">@{html.escape(h)}</a>{b_lbl} {format_usd(u)}'
+                f'{u_pfx}<a href="{html.escape(_fomo_profile_url(h), quote=True)}">@{html.escape(h)}</a>{b_lbl} {format_usd(u)}'
             )
         if len(ranked_b) >= 4:
             p_lines = [" · ".join(b_items[j : j + 2]) for j in range(0, len(b_items), 2)]
@@ -5431,8 +5469,11 @@ async def _handle_solana_ws_event(
     buyers_map[handle] = buyers_map.get(handle, 0.0) + usd_val
 
     active_buyers = {h: float(v or 0.0) for h, v in buyers_map.items() if float(v or 0.0) > 0.0}
-    non_muted_buyers = {h: u for h, u in active_buyers.items() if not _is_sol_muted_handle(h)}
-    vip_buyers = {h: u for h, u in non_muted_buyers.items() if _is_sol_vip_handle(h)}
+    buyer_tiers = {h: _get_sol_tier(h) for h in active_buyers}
+    non_muted_buyers = {h: u for h, u in active_buyers.items() if buyer_tiers.get(h) != "muted"}
+    ultra_buyers = {h: u for h, u in non_muted_buyers.items() if buyer_tiers.get(h) == "ultra"}
+    vip_buyers = {h: u for h, u in non_muted_buyers.items() if buyer_tiers.get(h) in ("ultra", "vip")}
+    eff_whale_weight = sum(2 if buyer_tiers.get(h) == "ultra" else 1 for h in non_muted_buyers)
     combo_count = len(active_buyers)
     total_combo_u = sum(active_buyers.values())
     total_non_muted_u = sum(non_muted_buyers.values())
@@ -5454,28 +5495,28 @@ async def _handle_solana_ws_event(
         and 100 not in sent_milestones
         and mcap_val >= 35_000.0
         and liq_usd >= 12_000.0
-        and ((len(vip_buyers) >= 1 and total_non_muted_u >= 300.0) or (len(non_muted_buyers) >= 2 and total_non_muted_u >= 600.0))
+        and ((len(vip_buyers) >= 1 and total_non_muted_u >= 300.0) or (eff_whale_weight >= 2 and total_non_muted_u >= 600.0))
     ):
         dp_info = await check_solana_dex_paid(client, mint, fomo_radar.sol_dex_paid_cache)
         is_dex_paid = bool(dp_info.get("is_paid"))
 
     sol_ms: int | None = None
     trigger_kind = ""
+    is_mature = _is_mature_token(mcap_val, age_min)
     if (
         is_fresh_migration
         and is_dex_paid
         and 100 not in sent_milestones
         and mcap_val >= 35_000.0
         and liq_usd >= 12_000.0
-        and ((len(vip_buyers) >= 1 and total_non_muted_u >= 300.0) or (len(non_muted_buyers) >= 2 and total_non_muted_u >= 600.0))
+        and ((len(vip_buyers) >= 1 and total_non_muted_u >= 300.0) or (eff_whale_weight >= 2 and total_non_muted_u >= 600.0))
     ):
         sol_ms = 100
         trigger_kind = "god"
-    elif len(non_muted_buyers) >= 1:
-        is_mature = _is_mature_token(mcap_val, age_min)
+    elif len(non_muted_buyers) >= 2:
         if is_mature:
-            if mcap_val >= 300_000.0 and liq_usd >= 30_000.0 and combo_count >= 3 and total_combo_u >= 2_500.0:
-                cand_ms = next((m for m in (10, 5, 3) if combo_count >= m), None)
+            if mcap_val >= 300_000.0 and liq_usd >= 30_000.0 and eff_whale_weight >= 3 and total_combo_u >= 2_500.0:
+                cand_ms = next((m for m in (10, 5, 3) if eff_whale_weight >= m), None)
                 if cand_ms is not None and cand_ms not in sent_milestones:
                     if cand_ms >= 10 or last_sol_combo <= 0.0 or (now_ts - last_sol_combo) >= 900.0:
                         sol_ms = cand_ms
@@ -5485,7 +5526,11 @@ async def _handle_solana_ws_event(
                 if last_sol_combo <= 0.0 or (now_ts - last_sol_combo) >= 900.0:
                     sol_ms = 2
                     trigger_kind = "vip2"
-            elif len(vip_buyers) >= 1 and len(non_muted_buyers) >= 2 and total_combo_u >= 1_200.0 and 2 not in sent_milestones:
+            elif eff_whale_weight >= 3 and total_combo_u >= 800.0 and 2 not in sent_milestones:
+                if last_sol_combo <= 0.0 or (now_ts - last_sol_combo) >= 900.0:
+                    sol_ms = 2
+                    trigger_kind = "early2"
+            elif len(vip_buyers) >= 1 and total_combo_u >= 1_200.0 and 2 not in sent_milestones:
                 if last_sol_combo <= 0.0 or (now_ts - last_sol_combo) >= 900.0:
                     sol_ms = 2
                     trigger_kind = "early2"
@@ -5496,8 +5541,19 @@ async def _handle_solana_ws_event(
                         sol_ms = cand_ms
                         trigger_kind = "combo"
 
+    if (
+        sol_ms is None
+        and buyer_tiers.get(handle) == "ultra"
+        and not sent_milestones
+        and mcap_val >= 35_000.0
+        and liq_usd >= 12_000.0
+        and ((not is_mature and usd_val >= 300.0) or usd_val >= 1_500.0)
+    ):
+        sol_ms = 1
+        trigger_kind = "ultra_solo"
+
     if sol_ms is None:
-        fomo_radar.mark_token_activity(mint, is_mature=_is_mature_token(mcap_val, age_min))
+        fomo_radar.mark_token_activity(mint, is_mature=is_mature)
         await _maybe_send_second_wave_reply(
             client,
             cfg,
@@ -5516,7 +5572,7 @@ async def _handle_solana_ws_event(
         )
         return
 
-    # Если токен уже был отправлен как CLEAN MIGRATION (milestone 1) и апгрейдится в GOD CONFLUENCE — шлём громкий реплай вместо дубля
+    # Если токен уже был отправлен (CLEAN MIGRATION / ULTRA SOLO: milestone 1) и апгрейдится в GOD CONFLUENCE — шлём громкий реплай вместо дубля
     if trigger_kind == "god" and 1 in sent_milestones and tracked_sol is not None and tracked_sol.get("targets"):
         sent_milestones.add(100)
         fomo_radar.mark_token_activity(mint, is_mature=False)
@@ -5549,21 +5605,29 @@ async def _handle_solana_ws_event(
         for p in pairs
         if isinstance(p, dict) and p.get("pairAddress")
     }
-    snap = await fetch_solana_deep_snapshot(client, mint, pair_addrs, cfg.helius_api_key, _FOMO_DIR)
+    snap = await fetch_solana_deep_snapshot(
+        client,
+        mint,
+        pair_addrs,
+        cfg.helius_api_key,
+        _FOMO_DIR,
+        sol_shadow_wallets=(_ALPHA_HUNTER.sol_shadow_wallets if _ALPHA_HUNTER is not None else None),
+    )
     bundle = await detect_solana_bundles(client, mint, snap, cfg.helius_api_key, created_ms)
     snap["bundle"] = bundle
 
-    max_bundle_pct = 25.0 if trigger_kind == "god" else 35.0
+    max_top10_pct = 25.0 if trigger_kind == "ultra_solo" else 32.0
+    max_bundle_pct = 20.0 if trigger_kind == "ultra_solo" else (25.0 if trigger_kind == "god" else 35.0)
     lp_l = snap.get("lp_locked_pct")
     if (
         snap.get("mint_active")
         or snap.get("freeze_active")
         or snap.get("has_toxic_ext")
         or (lp_l is not None and float(lp_l) < 80.0)
-        or float(snap.get("people_top10_pct") or 0.0) > 32.0
+        or float(snap.get("people_top10_pct") or 0.0) > max_top10_pct
         or float(bundle.get("pct") or 0.0) >= max_bundle_pct
     ):
-        fomo_radar.mark_token_activity(mint, is_mature=_is_mature_token(mcap_val, age_min))
+        fomo_radar.mark_token_activity(mint, is_mature=is_mature)
         logger.info(
             "🛡 Solana shield заблокировал $%s (%s): top10=%.1f%%, bundle=%.1f%%, mint=%s, freeze=%s",
             sym_raw,
@@ -5576,9 +5640,10 @@ async def _handle_solana_ws_event(
         return
 
     creator_s = str(snap.get("creator") or "")
-    r_meta = _ALPHA_HUNTER.get_rugger_dev(creator_s) if (_ALPHA_HUNTER is not None and creator_s) else None
-    if r_meta is not None and (trigger_kind == "god" or combo_count < 3):
-        fomo_radar.mark_token_activity(mint, is_mature=_is_mature_token(mcap_val, age_min))
+    min_rugs_block = 1 if trigger_kind == "ultra_solo" else 2
+    r_meta = _ALPHA_HUNTER.get_rugger_dev(creator_s, min_rugs=min_rugs_block) if (_ALPHA_HUNTER is not None and creator_s) else None
+    if r_meta is not None and (trigger_kind in ("god", "ultra_solo") or combo_count < 3):
+        fomo_radar.mark_token_activity(mint, is_mature=is_mature)
         logger.info("🛡 Серийный рагер-дев заблокирован для %s ($%s)", trigger_kind, sym_raw)
         return
 
@@ -5601,14 +5666,22 @@ async def _handle_solana_ws_event(
         tags.append(early_b)
     if is_dex_paid:
         tags.append("💎 DEX PAID")
+    shadow_hits = snap.get("shadow_holders") or []
+    if shadow_hits:
+        tags.append(f"🕵️ {len(shadow_hits)} Shadow")
 
     if trigger_kind == "god":
         title_line = f"🔥 <b>GOD CONFLUENCE · ${symbol}</b>  <i>{' · '.join(tags)}</i>"
+    elif trigger_kind == "ultra_solo":
+        title_line = f"👑 <b>ULTRA SMART · ${symbol}</b>  <i>{' · '.join(tags)}</i>"
     elif trigger_kind == "vip2":
         tags.append(f"{len(vip_buyers)} VIP")
         title_line = f"{_ui_emoji('vip')} <b>SOL VIP COMBO · ${symbol}</b>  <i>{' · '.join(tags)} · {speed_lbl}</i>"
     elif trigger_kind == "early2":
-        tags.append(f"{_ru_whales(len(non_muted_buyers))}")
+        if ultra_buyers:
+            tags.append("👑 ULTRA+" + _ru_whales(len(non_muted_buyers) - len(ultra_buyers)))
+        else:
+            tags.append(f"{_ru_whales(len(non_muted_buyers))}")
         title_line = f"{_ui_emoji('combo')} <b>EARLY SOL COMBO · ${symbol}</b>  <i>{' · '.join(tags)} · {speed_lbl}</i>"
     else:
         combo_title = "FAST COMBO" if elapsed_s <= 300.0 else "COMBO"
@@ -5616,7 +5689,8 @@ async def _handle_solana_ws_event(
         title_line = f"{_ui_emoji('combo')} <b>{combo_title} · ${symbol}</b>  <i>{' · '.join(tags)} · {speed_lbl}</i>"
 
     prof_url = html.escape(_fomo_profile_url(handle), quote=True)
-    subtitle_line = f'{_ui_emoji("user")} <a href="{prof_url}"><b>@{html.escape(handle)}</b></a> · <b>{format_usd(usd_val)}</b>'
+    lead_ico = "👑" if buyer_tiers.get(handle) == "ultra" else _ui_emoji("user")
+    subtitle_line = f'{lead_ico} <a href="{prof_url}"><b>@{html.escape(handle)}</b></a> · <b>{format_usd(usd_val)}</b>'
 
     targets = await _send_solana_alert_card(
         client,
@@ -5633,7 +5707,7 @@ async def _handle_solana_ws_event(
         snap=snap,
         title_line=title_line,
         subtitle_line=subtitle_line,
-        buyers_items=active_buyers,
+        buyers_items=(None if trigger_kind == "ultra_solo" else active_buyers),
         lead_handle=handle,
         rugger_meta=r_meta,
         disable_notification=False,
@@ -5679,60 +5753,70 @@ async def _evaluate_solana_migration(
     mint: str,
 ) -> None:
     """
-    Тир 3: CLEAN MIGRATION (тихий алерт, 3-8 идеальных миграций/день):
-    1) Ждём 75с после миграции, чтобы отсечь block-0 снайп-дамп и дождаться индексации AMM-пула.
-    2) Stage 1 ($0): AMM не pumpfun, MC $35K..$600K, Liq >= $12K, 5m buys >= 25, buys >= 52%, DEX PAID = True.
-    3) Stage 2 (Helius+RugCheck): Mint/Freeze/Token2022 OK, LP >= 80%, Дев <= 6% и не в ЧС рагеров,
-       Top-10 <= 25%, Top-1 <= 6%, Бандл < 15%, Свежие < 15%.
+    Тир 3: CLEAN MIGRATION (быстрый пошаговый опрос 20с -> 35с -> 50с, тихий алерт):
+    1) Stage 1 ($0): AMM не pumpfun, MC $35K..$600K, Liq >= $12K, 5m buys >= 15, buys >= 52%, DEX PAID = True.
+    2) Stage 2 (Helius+RugCheck): Mint/Freeze/Token2022 OK, LP >= 80%, Дев <= 6% и не в ЧС рагеров,
+       Top-10 <= 33%, Top-1 <= 6%, Бандл < 15%, Свежие < 15%.
     """
     t_key = mint.lower()
     try:
-        await asyncio.sleep(75.0)
-        if stats.paused or t_key in fomo_radar.tracked_alerts or fomo_radar.is_token_muted(mint):
-            return
-
         best_pair: dict[str, Any] | None = None
         pairs: list[dict[str, Any]] = []
-        for attempt in range(2):
+        sym_raw = "TOKEN"
+        liq_usd = 0.0
+        mcap: Any = None
+        mcap_val = 0.0
+        created_ms: Any = None
+        age_min: float | None = None
+
+        for wait_s in (20.0, 15.0, 15.0):
+            await asyncio.sleep(wait_s)
+            if stats.paused or t_key in fomo_radar.tracked_alerts or fomo_radar.is_token_muted(mint):
+                return
             tdata = await request_json_safe(
                 client, "GET", DEX_TOKENS_URL.format(address=mint), timeout=8.0, max_retries=0
             )
             raw_pairs = (tdata or {}).get("pairs") if isinstance(tdata, dict) else None
-            if isinstance(raw_pairs, list) and raw_pairs:
-                pairs = raw_pairs
-                cand = select_best_pair(pairs, "solana", mint)
-                if cand and str(cand.get("dexId") or "").lower() != "pumpfun":
-                    best_pair = cand
-                    break
-            if attempt == 0:
-                await asyncio.sleep(45.0)
+            if not isinstance(raw_pairs, list) or not raw_pairs:
+                continue
+            cand = select_best_pair(raw_pairs, "solana", mint)
+            if not cand or str(cand.get("dexId") or "").lower() == "pumpfun":
+                continue
+
+            c_sym = str((cand.get("baseToken") or {}).get("symbol") or "TOKEN")
+            if is_ignored_token(mint, c_sym):
+                return
+            c_liq = float((cand.get("liquidity") or {}).get("usd") or 0.0)
+            c_mcap = cand.get("marketCap") or cand.get("fdv")
+            c_mc_val = float(c_mcap or 0.0)
+            if not (35_000.0 <= c_mc_val <= 600_000.0) or c_liq < 12_000.0:
+                continue
+
+            c_created = cand.get("pairCreatedAt")
+            txns_m5 = (cand.get("txns") or {}).get("m5") or {}
+            m5_buys = int(txns_m5.get("buys") or 0)
+            m5_sells = int(txns_m5.get("sells") or 0)
+            m5_tot = m5_buys + m5_sells
+            m5_pct = int(round(m5_buys / m5_tot * 100.0)) if m5_tot > 0 else 0
+            pc_m5 = float((cand.get("priceChange") or {}).get("m5") or 0.0)
+            if m5_buys < 15 or m5_pct < 52 or pc_m5 <= -35.0:
+                continue
+
+            dp_info = await check_solana_dex_paid(client, mint, fomo_radar.sol_dex_paid_cache)
+            if not dp_info.get("is_paid"):
+                continue
+
+            pairs = raw_pairs
+            best_pair = cand
+            sym_raw = c_sym
+            liq_usd = c_liq
+            mcap = c_mcap
+            mcap_val = c_mc_val
+            created_ms = c_created
+            age_min = max(0.0, (time.time() * 1000.0 - float(c_created)) / 60_000.0) if c_created else None
+            break
 
         if not best_pair or t_key in fomo_radar.tracked_alerts or fomo_radar.is_token_muted(mint):
-            return
-
-        sym_raw = str((best_pair.get("baseToken") or {}).get("symbol") or "TOKEN")
-        if is_ignored_token(mint, sym_raw):
-            return
-
-        liq_usd = float((best_pair.get("liquidity") or {}).get("usd") or 0.0)
-        mcap = best_pair.get("marketCap") or best_pair.get("fdv")
-        mcap_val = float(mcap or 0.0)
-        if not (35_000.0 <= mcap_val <= 600_000.0) or liq_usd < 12_000.0:
-            return
-
-        created_ms = best_pair.get("pairCreatedAt")
-        age_min = max(0.0, (time.time() * 1000.0 - float(created_ms)) / 60_000.0) if created_ms else None
-        txns_m5 = (best_pair.get("txns") or {}).get("m5") or {}
-        m5_buys = int(txns_m5.get("buys") or 0)
-        m5_sells = int(txns_m5.get("sells") or 0)
-        m5_tot = m5_buys + m5_sells
-        m5_pct = int(round(m5_buys / m5_tot * 100.0)) if m5_tot > 0 else 0
-        pc_m5 = float((best_pair.get("priceChange") or {}).get("m5") or 0.0)
-        if m5_buys < 25 or m5_pct < 52 or pc_m5 <= -35.0:
-            return
-
-        dp_info = await check_solana_dex_paid(client, mint, fomo_radar.sol_dex_paid_cache)
-        if not dp_info.get("is_paid"):
             return
 
         # Stage 2: Helius + RugCheck
@@ -5741,7 +5825,14 @@ async def _evaluate_solana_migration(
             for p in pairs
             if isinstance(p, dict) and p.get("pairAddress")
         }
-        snap = await fetch_solana_deep_snapshot(client, mint, pair_addrs, cfg.helius_api_key, _FOMO_DIR)
+        snap = await fetch_solana_deep_snapshot(
+            client,
+            mint,
+            pair_addrs,
+            cfg.helius_api_key,
+            _FOMO_DIR,
+            sol_shadow_wallets=(_ALPHA_HUNTER.sol_shadow_wallets if _ALPHA_HUNTER is not None else None),
+        )
         if not snap.get("ok"):
             return
         lp_l = snap.get("lp_locked_pct")
@@ -5757,7 +5848,7 @@ async def _evaluate_solana_migration(
             return
         if (
             float(snap.get("creator_pct") or 0.0) > 6.0
-            or float(snap.get("people_top10_pct") or 0.0) > 25.0
+            or float(snap.get("people_top10_pct") or 0.0) > 33.0
             or float(snap.get("top1_pct") or 0.0) > 6.0
         ):
             return
@@ -5772,7 +5863,11 @@ async def _evaluate_solana_migration(
 
         symbol = html.escape(sym_raw)
         dex_lbl = str(best_pair.get("dexId") or "AMM").title()
-        title_line = f"🚀 <b>CLEAN MIGRATION · ${symbol}</b>  <i>SOL · 💎 DEX PAID</i>"
+        mig_tags = ["SOL", "💎 DEX PAID"]
+        shadow_hits = snap.get("shadow_holders") or []
+        if shadow_hits:
+            mig_tags.append(f"🕵️ {len(shadow_hits)} Shadow")
+        title_line = f"🚀 <b>CLEAN MIGRATION · ${symbol}</b>  <i>{' · '.join(mig_tags)}</i>"
         sub_line = f"<i>Свежая миграция на {html.escape(dex_lbl)} · чистый ончейн</i>"
         targets = await _send_solana_alert_card(
             client,
@@ -6218,14 +6313,21 @@ async def poll_once(
             await process_dexscreener_paid_boosts(client, cfg, fomo_radar, stats)
             await process_solana_dev_dumps(client, cfg, fomo_radar)
             await process_alpha_hunter(client, cfg, stats)
-            # Раз в 30 мин бесплатно ($0) подпитываем AlphaHunter из GeckoTerminal trending_pools Elysium
-            if _ALPHA_HUNTER is not None and _FOMO_DIR is not None and "elysium" in cfg.chains:
+            # Раз в 30 мин бесплатно ($0) подпитываем AlphaHunter из GeckoTerminal trending_pools Elysium и Solana
+            if _ALPHA_HUNTER is not None and _FOMO_DIR is not None:
                 now_gt_m = time.monotonic()
-                if (now_gt_m - _ALPHA_HUNTER._last_gt_trending_mono) >= 1800.0:
+                if "elysium" in cfg.chains and (now_gt_m - _ALPHA_HUNTER._last_gt_trending_mono) >= 1800.0:
                     _ALPHA_HUNTER._last_gt_trending_mono = now_gt_m
                     _spawn_bg(
                         _ALPHA_HUNTER.discover_from_geckoterminal_trending(
                             client, set(_FOMO_DIR.by_evm.keys()), min_interval_sec=0.0
+                        )
+                    )
+                if cfg.helius_api_key and (now_gt_m - _ALPHA_HUNTER._last_sol_gt_trending_mono) >= 1800.0:
+                    _ALPHA_HUNTER._last_sol_gt_trending_mono = now_gt_m
+                    _spawn_bg(
+                        _ALPHA_HUNTER.discover_solana_from_geckoterminal_trending(
+                            client, cfg.helius_api_key, _FOMO_DIR, min_interval_sec=0.0
                         )
                     )
             # Тихий Watchdog: 1 уведомление в личку ТОЛЬКО если Elysium RPC лежит 15+ мин подряд
@@ -6481,15 +6583,19 @@ async def main() -> None:
         except NotImplementedError:
             pass
 
+    sol_ultra_cnt = sum(1 for h in _FOMO_DIR.by_handle if _is_sol_ultra_handle(h))
     logger.info(
-        "Старт HEX // ORACLE | Сеть: %s | Интервал: %d сек | AI: %s (primary=%s, fallback=%s) | FOMO: %d EVM | Shadow: %d | Devs: %d",
+        "Старт HEX // ORACLE | Сеть: %s | Интервал: %d сек | AI: %s (primary=%s, fallback=%s) | FOMO: %d EVM / %d SOL (%d ULTRA) | Shadow: %d EVM / %d SOL | Devs: %d",
         ", ".join(sorted(cfg.chains)),
         cfg.poll_interval_seconds,
         "ВКЛ" if cfg.enable_ai_audit else "ВЫКЛ",
         cfg.openai_model,
         cfg.openai_fallback_model,
         len(_FOMO_DIR.by_evm),
+        len(_FOMO_DIR.by_solana),
+        sol_ultra_cnt,
         len(_ALPHA_HUNTER.shadow_wallets),
+        len(_ALPHA_HUNTER.sol_shadow_wallets),
         len(_ALPHA_HUNTER.winner_devs),
     )
 

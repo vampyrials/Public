@@ -213,13 +213,14 @@ async def fetch_solana_deep_snapshot(
     pair_addresses: set[str] | None,
     helius_api_key: str,
     fomo_dir: Any = None,
+    sol_shadow_wallets: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """
     2-ступенчатый ончейн-снимок Solana-токена (RugCheck + Helius RPC):
     - детерминированно отделяет AMM-пулы/программы от живых кошельков (по owner_program_id);
     - проверяет Token-2022 токсичные расширения (PermanentDelegate, NonTransferable, высокий TransferFee);
     - определяет реального creator и точный процент у дева;
-    - скрещивает с FOMO Solana кошельками.
+    - скрещивает с FOMO Solana кошельками и приватной базой SHADOW SOL.
     """
     clean_mint = str(mint or "").strip()
     pool_set: set[str] = set(KNOWN_AMM_AND_PROGRAMS)
@@ -242,6 +243,7 @@ async def fetch_solana_deep_snapshot(
         "people_top10_pct": 0.0,
         "contracts_top": [],
         "fomo_holders": [],
+        "shadow_holders": [],
         "mint_active": False,
         "freeze_active": False,
         "lp_locked_pct": None,
@@ -483,20 +485,132 @@ async def fetch_solana_deep_snapshot(
                 snap["creator_pct"] = round(c_pct, 1)
         snap["dev_status"] = "держит" if float(snap["creator_pct"] or 0.0) >= 0.5 else "продал всё"
 
-    # Скрещиваем живых людей с FOMO Solana кошельками ($0)
+    # Скрещиваем живых людей с FOMO Solana кошельками и SHADOW SOL ($0)
     fomo_list: list[tuple[str, float]] = []
+    shadow_list: list[tuple[str, float, int]] = []
     fomo_owners: set[str] = set()
-    if fomo_dir is not None and getattr(fomo_dir, "by_solana", None):
-        by_sol = fomo_dir.by_solana
-        for h in snap["top_people_holders"]:
-            owner_s = str(h.get("owner") or "")
-            f_item = by_sol.get(owner_s)
-            if isinstance(f_item, dict) and f_item.get("handle"):
-                fomo_list.append((str(f_item["handle"]), round(float(h.get("pct") or 0.0), 1)))
+    by_sol = fomo_dir.by_solana if (fomo_dir is not None and getattr(fomo_dir, "by_solana", None)) else {}
+    for h in snap["top_people_holders"]:
+        owner_s = str(h.get("owner") or "")
+        pct_f = round(float(h.get("pct") or 0.0), 1)
+        f_item = by_sol.get(owner_s) if by_sol else None
+        if isinstance(f_item, dict) and f_item.get("handle"):
+            fomo_list.append((str(f_item["handle"]), pct_f))
+            fomo_owners.add(owner_s)
+        if sol_shadow_wallets:
+            sw = sol_shadow_wallets.get(owner_s.lower())
+            if isinstance(sw, dict):
+                shadow_list.append((owner_s, pct_f, len(sw.get("wins") or [])))
                 fomo_owners.add(owner_s)
     snap["fomo_holders"] = fomo_list[:6]
+    snap["shadow_holders"] = shadow_list[:4]
     snap["fomo_holder_owners"] = fomo_owners
     return snap
+
+
+async def extract_solana_early_winner_buyers(
+    client: httpx.AsyncClient,
+    mint: str,
+    helius_api_key: str,
+    fomo_sol_set: set[str],
+) -> list[str]:
+    """
+    Находит не-FOMO кошельки ранних покупателей (первые 5 минут) на подтверждённой 3x+ ракете Solana,
+    отсекая одноразовые кошельки (<=2 tx), HFT/wash-ботов и 0-слотовые Jito-бандлы.
+    """
+    clean_mint = str(mint or "").strip()
+    if not clean_mint or clean_mint.startswith("0x") or not helius_api_key or not can_spend_helius(26):
+        return []
+
+    snap = await fetch_solana_deep_snapshot(client, clean_mint, None, helius_api_key)
+    if not snap.get("ok"):
+        return []
+
+    creator = str(snap.get("creator") or "").strip()
+    candidates = [
+        h
+        for h in (snap.get("top_people_holders") or [])
+        if isinstance(h, dict)
+        and float(h.get("pct") or 0.0) >= 0.35
+        and str(h.get("owner") or "")
+        and str(h.get("owner") or "") not in fomo_sol_set
+        and str(h.get("owner") or "") != creator
+    ][:10]
+    if not candidates:
+        return []
+
+    batch_reqs: list[dict[str, Any]] = []
+    req_meta: list[tuple[str, str]] = []
+    idx_id = 1
+    for h in candidates:
+        owner_pk = str(h.get("owner") or "").strip()
+        ata_pk = str(h.get("ata") or "").strip()
+        if ata_pk:
+            batch_reqs.append(
+                {"jsonrpc": "2.0", "id": idx_id, "method": "getSignaturesForAddress", "params": [ata_pk, {"limit": 15}]}
+            )
+            req_meta.append(("ata", owner_pk))
+            idx_id += 1
+        if owner_pk:
+            batch_reqs.append(
+                {"jsonrpc": "2.0", "id": idx_id, "method": "getSignaturesForAddress", "params": [owner_pk, {"limit": 25}]}
+            )
+            req_meta.append(("wallet", owner_pk))
+            idx_id += 1
+
+    if not batch_reqs:
+        return []
+    batch_resp = await _helius_rpc_post(client, helius_api_key, batch_reqs, timeout=7.5)
+    if not isinstance(batch_resp, list):
+        return []
+
+    by_id = {int(it.get("id") or 0): (it.get("result") or []) for it in batch_resp if isinstance(it, dict)}
+    buy_slots: dict[str, int] = {}
+    buy_times: dict[str, int] = {}
+    bad_bots: set[str] = set()
+
+    for pos, (kind, owner_pk) in enumerate(req_meta, 1):
+        sigs = by_id.get(pos)
+        if not isinstance(sigs, list) or not sigs:
+            bad_bots.add(owner_pk)
+            continue
+        newest = sigs[0] if isinstance(sigs[0], dict) else {}
+        oldest = sigs[-1] if isinstance(sigs[-1], dict) else {}
+        bt_new = _safe_int(newest.get("blockTime"), 0)
+        bt_old = _safe_int(oldest.get("blockTime"), 0)
+        if kind == "ata":
+            if len(sigs) >= 15 and bt_new > 0 and bt_old > 0 and (bt_new - bt_old) < 900:
+                bad_bots.add(owner_pk)
+                continue
+            slot_v = _safe_int(oldest.get("slot"), 0)
+            if slot_v > 0:
+                buy_slots[owner_pk] = slot_v
+            if bt_old > 0:
+                buy_times[owner_pk] = bt_old
+        elif kind == "wallet":
+            if len(sigs) <= 2:
+                bad_bots.add(owner_pk)
+                continue
+            if len(sigs) >= 25 and bt_new > 0 and bt_old > 0 and (bt_new - bt_old) < 900:
+                bad_bots.add(owner_pk)
+
+    if not buy_times:
+        return []
+    min_slot = min(buy_slots.values()) if buy_slots else 0
+    ref_ts = min(buy_times.values())
+    slot0_owners = {o for o, s in buy_slots.items() if min_slot > 0 and (s - min_slot) <= 1}
+    if len(slot0_owners) >= 3:
+        bad_bots.update(slot0_owners)
+
+    out: list[str] = []
+    for h in candidates:
+        o_pk = str(h.get("owner") or "").strip()
+        if not o_pk or o_pk in bad_bots:
+            continue
+        bt = buy_times.get(o_pk, 0)
+        if bt > 0 and (bt - ref_ts) <= 300:
+            out.append(o_pk)
+    return out
 
 
 async def detect_solana_bundles(
