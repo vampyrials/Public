@@ -181,6 +181,20 @@
       ],
       "count": 1,
       "updated_at": 1796855556.115304
+    },
+    "wlhv2uazm6z4kyaaeli5pjdbjh6resmva1rnn8pjvvh": {
+      "rugs": [
+        {
+          "ca": "cdvazq6q5uuj1dkcnf8zawpyyn6haspsqhq9zuq2node",
+          "symbol": "Node² ",
+          "reason": "closed_rug",
+          "ts": 1797286927
+        }
+      ],
+      "count": 1,
+      "updated_at": 1797286927.4983876,
+      "raw_wallet": "WLHv2UAZm6z4KyaaELi5pjdbJh6RESMva1Rnn8pJVVh",
+      "chain": "solana"
     }
   },
   "known_factories": [
@@ -7061,6 +7075,20 @@
         }
       ],
       "updated_at": 1797271544.5944269
+    },
+    "eg5xddqzktytj11ixwpxlksy4wvzfahzduae4ecbuufq": {
+      "raw_wallet": "Eg5XdDQZKTYTJ11iXWpXLKsy4WVZFAhZDUae4ecbUUFq",
+      "chain": "solana",
+      "wins": [
+        {
+          "ca": "2s9ycNwMgVCB4SWtXmTu14w1ospd88MVYZdHLVEHLdVC",
+          "symbol": "SKYNET",
+          "peak_mcap": 1526134.0,
+          "mult": 3.31,
+          "ts": 1797292152
+        }
+      ],
+      "updated_at": 1797292152.6477818
     }
   },
   "sol_shadow_wallets": {},
@@ -7077,7 +7105,9 @@
     "bfyb7sdw9klajkh4irdtd4lt2bggjn5k2mv7mpj1etch": 1797235789.2731214,
     "bgbzcbdbcdfigftdqqjyzbsojmuy8aknhdrmstzppump": 1797241198.891248,
     "2j5sas7xy776qcbpypqbzjyqsatkifgrwjferthnw2zm": 1797261311.1802573,
-    "btmos9bqfnitppzqkbrlw4njd4g3gw7eszya7cxnetch": 1797271544.5944269
+    "btmos9bqfnitppzqkbrlw4njd4g3gw7eszya7cxnetch": 1797271544.5944269,
+    "dz9mq9nzkbccsugpfj3r1bs4wgqkmhbpivuniw8mbonk": 1797276468.9703865,
+    "2s9ycnwmgvcb4swtxmtu14w1ospd88mvyzdhlvehldvc": 1797292152.6477818
   },
-  "saved_at": 1797273005
+  "saved_at": 1797292539
 }
