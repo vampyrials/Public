@@ -86,7 +86,7 @@
     "userId": "d676a05f-0b3e-57d1-86dc-d6986927c6c8",
     "solana": "9BMzTpSo4URse1oN666pmexhdjpU1vA5p7LtroCFQdLU",
     "evm": "0x0c175c6a0065ee05f871a68783d2de432a1e6cbe",
-    "followers": 428848,
+    "followers": 429351,
     "pnl_24h": 47361.0,
     "pnl_7d": 105129.0,
     "pnl_30d": null,
@@ -232,7 +232,7 @@
     "userId": "e89522ff-73b5-52f3-b1e3-ef8f60e90775",
     "solana": "CzU8MaRcwvwUoNkwJFLbvtFWJugcEXAhDDQqNFE4ybb7",
     "evm": "0x03ba951f72e59899ac8dab30cb5624dbe5d52bb8",
-    "followers": 258461,
+    "followers": 258466,
     "pnl_24h": 175479,
     "pnl_7d": 364640,
     "pnl_30d": null,
@@ -542,7 +542,7 @@
     "userId": "0339343d-cb6c-5223-bfd7-721203a5f024",
     "solana": "CBKJmhjDp7mxBYGAFWxCaPjD2BSJWpb4nQqnLd7rhSaM",
     "evm": "0xefe9764acb00822338a80f907075c53f60a5781e",
-    "followers": 112512,
+    "followers": 112551,
     "pnl_24h": 69589.0,
     "pnl_7d": 718345,
     "pnl_30d": 62098.0,
@@ -734,7 +734,7 @@
     "userId": "72460ae6-1ddc-5a56-b155-f8e187a4f388",
     "solana": "EC2f5DnHzuNRit1ExqghSifDbp1wgrzktsRRZCtU92MJ",
     "evm": "0x838a336d19ae121a0ca754ebbdd57282de656dfa",
-    "followers": 91844,
+    "followers": 91861,
     "pnl_24h": 7115.0,
     "pnl_7d": 33672.0,
     "pnl_30d": null,
@@ -1610,7 +1610,7 @@
     "userId": "8929f835-e3e7-5256-9a48-6bfca97cf997",
     "solana": "4JafciCHuforHqeWqBhK36DMCGbjbMMZRkvZKis74c4s",
     "evm": "0xa98fdae24104a6fbf0799a15069caf749112790c",
-    "followers": 34323,
+    "followers": 34390,
     "pnl_24h": null,
     "pnl_7d": 25692.0,
     "pnl_30d": null,
@@ -1831,7 +1831,7 @@
     "userId": "824a1161-c212-507a-9881-0d9d5fe63c5e",
     "solana": "HspgvMUZf9AtZz6EiqL5wjFPaEDSDegGtqFqXE6MDNxm",
     "evm": "0x33e2230066c8665c525b1b5a25f857e243086ac2",
-    "followers": 26357,
+    "followers": 26360,
     "pnl_24h": 19198.0,
     "pnl_7d": 295256,
     "pnl_30d": null,
@@ -2140,6 +2140,22 @@
     ]
   },
   {
+    "handle": "LingonBerry",
+    "displayName": "Lingönberry Capital",
+    "userId": "672ff962-23db-5cc4-acbd-4326eb7bbf3b",
+    "solana": "3kfRbS3HhkLyirFth2EfokCwQLvQA1LwWxrxca7U2C5T",
+    "evm": "0x50c0b87bdf73888cc5972a40f060ee8d08e836b2",
+    "followers": 21524,
+    "pnl_24h": 14827.0,
+    "pnl_7d": 124918,
+    "pnl_30d": null,
+    "pnl_all": null,
+    "windows": [
+      "24h",
+      "7d"
+    ]
+  },
+  {
     "handle": "trencHog8",
     "displayName": "trencHog8",
     "userId": "45fe53a7-2e20-5cc5-a887-347fb8325f45",
@@ -2153,22 +2169,6 @@
     "windows": [
       "csv_aug",
       "24h"
-    ]
-  },
-  {
-    "handle": "LingonBerry",
-    "displayName": "Lingönberry Capital",
-    "userId": "672ff962-23db-5cc4-acbd-4326eb7bbf3b",
-    "solana": "3kfRbS3HhkLyirFth2EfokCwQLvQA1LwWxrxca7U2C5T",
-    "evm": "0x50c0b87bdf73888cc5972a40f060ee8d08e836b2",
-    "followers": 21231,
-    "pnl_24h": 14827.0,
-    "pnl_7d": 124918,
-    "pnl_30d": null,
-    "pnl_all": null,
-    "windows": [
-      "24h",
-      "7d"
     ]
   },
   {
@@ -5383,7 +5383,7 @@
     "userId": "c24792a7-c6dd-5a5c-8251-f6983705bc09",
     "solana": "3NVjcwonVe2jmXuQWS4BndFjE43vt4f2KapzRgxia8HX",
     "evm": "0x14fb876dbfcd0f719e00c14073382d9db7f0fa2c",
-    "followers": 2878,
+    "followers": 2893,
     "pnl_24h": 17235,
     "pnl_7d": null,
     "pnl_30d": null,
@@ -6990,7 +6990,7 @@
     "userId": null,
     "solana": "7iEZe18xKy8Ei1wvsTcgohrG5MTaGNUBnmpTtze53zQH",
     "evm": "0x1172e61ae40ed5e8c1cf74f2d201c3444f7d1574",
-    "followers": 1434,
+    "followers": 1436,
     "pnl_24h": null,
     "pnl_7d": null,
     "pnl_30d": null,
