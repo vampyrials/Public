@@ -98,11 +98,11 @@ function patchActionRow(markup, ca, { newMcBtn = null, tab = null } = {}) {
       const copy = { ...btn };
       const cb = String(copy.callback_data || "");
       const cbLow = cb.toLowerCase();
-      const isTabBtn = cbLow === `hld:${caLow}` || cbLow === `flw:${caLow}` || (cbLow === `ref:${caLow}` && copy.text === "Обзор");
+      const isTabBtn = cbLow === `hld:${caLow}` || cbLow === `flw:${caLow}` || (cbLow === `ref:${caLow}` && (copy.text === "Обзор" || copy.text === "Overview"));
       if (isTabBtn && tab) {
-        if (tab === "overview") return { text: "Холдеры", callback_data: `hld:${caRaw}` };
-        return { text: "Обзор", callback_data: `ref:${caRaw}` };
-      } else if (newMcBtn && cbLow === `ref:${caLow}` && copy.text !== "Обзор") {
+        if (tab === "overview") return { text: "Holders", callback_data: `hld:${caRaw}` };
+        return { text: "Overview", callback_data: `ref:${caRaw}` };
+      } else if (newMcBtn && cbLow === `ref:${caLow}` && copy.text !== "Обзор" && copy.text !== "Overview") {
         return { ...newMcBtn };
       }
       return copy;
@@ -253,30 +253,30 @@ async function handleTelegramWebhook(request, env, ctx) {
     if (data.startsWith("dig:")) {
       const tab = data.slice(4).trim();
       if (tab !== "coins" && tab !== "traders") {
-        await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: "Вкладка удалена" });
+        await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: "Tab removed" });
         return jsonResp({ ok: true });
       }
       const digestState = await getKvJson(env, "digest_latest", null);
       const tabHtml = digestState?.tabs?.[tab];
       if (tabHtml && msgId) {
-        const specs = [["coins", "Монеты"], ["traders", "Трейдеры"]];
+        const specs = [["coins", "Coins"], ["traders", "Traders"]];
         const kb = { inline_keyboard: [specs.map(([k, lbl]) => { const b = { text: lbl, callback_data: `dig:${k}` }; if (k === tab) b.style = "primary"; return b; })] };
         const method = isPhoto ? "editMessageCaption" : "editMessageText";
         const body = isPhoto
           ? { chat_id: chatId, message_id: msgId, caption: tabHtml, parse_mode: "HTML", reply_markup: kb }
           : { chat_id: chatId, message_id: msgId, text: tabHtml, parse_mode: "HTML", disable_web_page_preview: true, reply_markup: kb };
         await tgCall(env, method, body);
-        await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: tab === "coins" ? "Монеты 24ч" : "Топ трейдеров" });
+        await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: tab === "coins" ? "Coins 24h" : "Top traders" });
         return jsonResp({ ok: true });
       }
       await enqueueCommand(env, "callback_query", update);
-      await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: "⏳ Загружаю вкладку…" });
+      await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: "⏳ Loading tab…" });
       return jsonResp({ ok: true });
     }
 
-    // 4. Legacy flw: -> graceful toast; Instant Card Tab hld:<ca> -> Холдеры ↔ Обзор
+    // 4. Legacy flw: -> graceful toast; Instant Card Tab hld:<ca> -> Holders ↔ Overview
     if (data.startsWith("flw:")) {
-      await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: "Вкладка «Поток» убрана — смотри Обзор / Холдеры" });
+      await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: "Flow tab removed — use Overview / Holders" });
       return jsonResp({ ok: true });
     }
     if (data.startsWith("hld:")) {
@@ -300,11 +300,11 @@ async function handleTelegramWebhook(request, env, ctx) {
           env.DB.prepare("UPDATE alert_cards SET active_tab = 'holders', markup_json = ?, updated_at = ? WHERE card_key = ?")
             .bind(JSON.stringify(newMk), nowSec, cardKey).run()
         );
-        await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: "Холдеры ⚡" });
+        await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: "Holders ⚡" });
         return jsonResp({ ok: true });
       }
       await enqueueCommand(env, "callback_query", update);
-      await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: "⏳ Сканирую холдеров…" });
+      await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: "⏳ Scanning holders…" });
       return jsonResp({ ok: true });
     }
 
@@ -323,7 +323,14 @@ async function handleTelegramWebhook(request, env, ctx) {
         const dsRes = await fetch(`https://api.dexscreener.com/latest/dex/tokens/${caRaw}`, { headers: { "User-Agent": "hex-oracle-edge/2.0" } });
         if (dsRes.ok) {
           const dsJson = await dsRes.json();
-          const pairs = (dsJson?.pairs || []).filter((p) => String(p.chainId || "").toLowerCase() === targetChain && String(p.baseToken?.address || "").toLowerCase() === caDb);
+          const pairs = (dsJson?.pairs || []).filter((p) => {
+            if (String(p.chainId || "").toLowerCase() !== targetChain || String(p.baseToken?.address || "").toLowerCase() !== caDb) return false;
+            const mc = Number(p.marketCap || p.fdv || 0);
+            const liq = Number(p.liquidity?.usd || 0);
+            if (!Number.isFinite(mc) || mc > 5e9) return false;
+            if (mc > 0 && liq > 0 && (mc / liq) > 2000) return false;
+            return true;
+          });
           pairs.sort((a, b) => Number(b.liquidity?.usd || 0) - Number(a.liquidity?.usd || 0));
           if (pairs[0]) { curMc = Number(pairs[0].marketCap || pairs[0].fdv || 0); liqUsd = Number(pairs[0].liquidity?.usd || 0); pairFound = curMc > 0; }
         }
@@ -354,7 +361,7 @@ async function handleTelegramWebhook(request, env, ctx) {
         return jsonResp({ ok: true });
       }
       await enqueueCommand(env, "callback_query", update);
-      await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: "⏳ Обновляю карточку…" });
+      await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: "⏳ Refreshing card…" });
       return jsonResp({ ok: true });
     }
 

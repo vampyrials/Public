@@ -792,9 +792,9 @@ def render_digest_card_png(
     draw.text((W - tw - 43, 32), temp_txt, font=f_bar_meta, fill=temp_col)
 
     kpis = [
-        ("СИГНАЛОВ 24Ч", str(total), TEXT_HI),
-        ("В ПЛЮСЕ / РАГИ", f"{green} / {rugs}", EMERALD if green >= rugs else CRIMSON),
-        ("СРЕДНИЙ ПИК", f"×{avg_peak:.1f}" if total else "-", GOLD if avg_peak >= 1.5 else TEXT_HI),
+        ("24H SIGNALS", str(total), TEXT_HI),
+        ("GREEN / RUGS", f"{green} / {rugs}", EMERALD if green >= rugs else CRIMSON),
+        ("AVG PEAK", f"×{avg_peak:.1f}" if total else "-", GOLD if avg_peak >= 1.5 else TEXT_HI),
     ]
     tile_w = (W - 64 - 28) // 3
     for idx, (lbl, val, col) in enumerate(kpis):
@@ -803,8 +803,8 @@ def render_digest_card_png(
         draw.text((x0 + 18, 86), _fit_text_width(draw, lbl, f_kpi_lbl, tile_w - 32), font=f_kpi_lbl, fill=TEXT_DIM)
         draw.text((x0 + 18, 109), _fit_text_width(draw, val, f_kpi_val, tile_w - 32), font=f_kpi_val, fill=col)
 
-    # Горизонтальный бар-чарт Топ-6 монет дня (sqrt-масштабирование защищает от одного выброса ×40+)
-    draw.text((32, 170), "ТОП МОНЕТ ДНЯ (ПИК ОТ СИГНАЛА)", font=f_kpi_lbl, fill=TEXT_DIM)
+    # Horizontal bar chart of Top-6 coins (sqrt scale prevents a single 40x+ outlier from flattening others)
+    draw.text((32, 170), "TOP COINS (PEAK FROM ALERT)", font=f_kpi_lbl, fill=TEXT_DIM)
     runners = (digest.get("top_runners") or [])[:6]
 
     if runners:
@@ -852,11 +852,11 @@ def render_digest_card_png(
             )
     else:
         draw.rounded_rectangle([32, 204, W - 32, 430], radius=12, fill=PANEL, outline=BORDER, width=1)
-        empty_txt = "За 24ч сигналов в группе пока не было"
+        empty_txt = "No signals in the last 24h"
         ew = int(draw.textlength(empty_txt, font=f_sub))
         draw.text((int((W - ew) / 2), 305), empty_txt, font=f_sub, fill=TEXT_MID)
 
-    # Чистый нижний колонтитул (с компактным индикатором Solana, если были сигналы за 24ч)
+    # Clean bottom footer (with compact Solana summary if any SOL signals in 24h)
     draw.line([(32, H - 48), (W - 32, H - 48)], fill=BORDER, width=1)
     foot_r = "HEX // ORACLE"
     foot_rw = int(draw.textlength(foot_r, font=f_bar_meta))
@@ -869,7 +869,7 @@ def render_digest_card_png(
         foot_l = "ELYSIUM + SOLANA"
         foot_lw = int(draw.textlength(foot_l, font=f_bar_meta))
         draw.text((32, H - 35), foot_l, font=f_bar_meta, fill=TEXT_DIM)
-        sol_line = f"SOL 24H: {sol_tot} СИГН.  ·  {s_grn}/{s_rug} ПЛЮС/РАГ  ·  ПИК ×{s_avg:.1f}"
+        sol_line = f"SOL 24H: {sol_tot} SIG  ·  {s_grn}/{s_rug} WIN/RUG  ·  PEAK ×{s_avg:.1f}"
         sol_max_w = (W - 32 - foot_rw) - (32 + foot_lw) - 36
         if sol_max_w >= 120:
             sol_fit = _fit_text_width(draw, sol_line, f_bar_meta, sol_max_w)
