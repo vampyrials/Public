@@ -6879,6 +6879,34 @@
         }
       ],
       "updated_at": 1797197505.6054065
+    },
+    "h3pvkry7mlgfr7bmvedfhvn7ky5m3be5pdhspkamv2hj": {
+      "raw_wallet": "H3pVkRY7mLGFR7bmVeDFHvn7Ky5m3be5pDHsPkAmV2hJ",
+      "chain": "solana",
+      "wins": [
+        {
+          "ca": "9PjVeywZNMR8prDYZy29eDxeQdEcsP52dwXyKi6LEZMc",
+          "symbol": "PUNCH",
+          "peak_mcap": 268154.1,
+          "mult": 4.5,
+          "ts": 1797204391
+        }
+      ],
+      "updated_at": 1797204391.2302802
+    },
+    "71fz1bfzvcyjfzbo3erqkgybdosbn6gnst41rvrmqj8q": {
+      "raw_wallet": "71FZ1bfZVCYjFZBo3ERQkgybDosbN6gnsT41RvrmqJ8Q",
+      "chain": "solana",
+      "wins": [
+        {
+          "ca": "2eqFvLZTCUNxNPSKVdcpjFPuudvP44fHSQVJHyVgETCH",
+          "symbol": "BROK",
+          "peak_mcap": 1182768.9,
+          "mult": 19.7,
+          "ts": 1797215209
+        }
+      ],
+      "updated_at": 1797215209.2184508
     }
   },
   "sol_shadow_wallets": {},
@@ -6888,7 +6916,9 @@
     "7jhgjfwer6d7emjvpuhjdxprxsqk7tdz7bxvyhefpump": 1797183073.5441887,
     "dyxn4rtm6pdvpw523m2pn9ero3rm6wu3cin49bcrpump": 1797183073.9626188,
     "97fcbghuzrr8tkah1yk5a5rlkjxznira6oqwizrretch": 1797192093.317141,
-    "5yrkpbvmenw8xz8ckw2phtsc4i9pdq1qn9cwmjksetch": 1797197505.6054065
+    "5yrkpbvmenw8xz8ckw2phtsc4i9pdq1qn9cwmjksetch": 1797197505.6054065,
+    "9pjveywznmr8prdyzy29edxeqdecsp52dwxyki6lezmc": 1797204391.2302802,
+    "2eqfvlztcunxnpskvdcpjfpuudvp44fhsqvjhyvgetch": 1797215209.2184508
   },
-  "saved_at": 1797200766
+  "saved_at": 1797220284
 }
