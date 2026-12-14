@@ -6907,6 +6907,62 @@
         }
       ],
       "updated_at": 1797215209.2184508
+    },
+    "bpco9ghps8vs3ubf3dsjvauwytqfxsecbckjzakaobvp": {
+      "raw_wallet": "BPCo9GHPS8VS3uBF3dsjVAuwytqfxSEcbCKJZakaoBvP",
+      "chain": "solana",
+      "wins": [
+        {
+          "ca": "BfYb7sdw9kLajKh4iRdtD4LT2bGgjN5k2MV7mPJ1ETCH",
+          "symbol": "BCAT",
+          "peak_mcap": 278727.8,
+          "mult": 4.6,
+          "ts": 1797235789
+        }
+      ],
+      "updated_at": 1797235789.2731214
+    },
+    "yjuvpakkvrmqkzj2ufukwv1bhjkrcux5xebyeijdtmo": {
+      "raw_wallet": "yjuVpAkkVRmQkzj2ufuKWv1bhjKRcUX5xEBYeijdtMo",
+      "chain": "solana",
+      "wins": [
+        {
+          "ca": "BgbZcbdbcdfigFtdqQjYzBSoJMUY8akNhdRMStzPpump",
+          "symbol": "SI-01",
+          "peak_mcap": 983538.9,
+          "mult": 16.4,
+          "ts": 1797241198
+        }
+      ],
+      "updated_at": 1797241198.891248
+    },
+    "ewru9vqmrjsmgat5kgnwrxyzvjwpoigjvuusggyelqim": {
+      "raw_wallet": "EWrU9vQMrjsmgaT5KGnWRXyZvJwpoiGjvUUSGgyELqim",
+      "chain": "solana",
+      "wins": [
+        {
+          "ca": "BgbZcbdbcdfigFtdqQjYzBSoJMUY8akNhdRMStzPpump",
+          "symbol": "SI-01",
+          "peak_mcap": 983538.9,
+          "mult": 16.4,
+          "ts": 1797241198
+        }
+      ],
+      "updated_at": 1797241198.891248
+    },
+    "6dluhhqtvdi5p85pyiyknsztrcasyfwp9pq5e6isxqvj": {
+      "raw_wallet": "6dLUHhQTvDi5p85pYiyknszTrCaSYFwp9Pq5E6isxQVj",
+      "chain": "solana",
+      "wins": [
+        {
+          "ca": "BgbZcbdbcdfigFtdqQjYzBSoJMUY8akNhdRMStzPpump",
+          "symbol": "SI-01",
+          "peak_mcap": 983538.9,
+          "mult": 16.4,
+          "ts": 1797241198
+        }
+      ],
+      "updated_at": 1797241198.891248
     }
   },
   "sol_shadow_wallets": {},
@@ -6918,7 +6974,10 @@
     "97fcbghuzrr8tkah1yk5a5rlkjxznira6oqwizrretch": 1797192093.317141,
     "5yrkpbvmenw8xz8ckw2phtsc4i9pdq1qn9cwmjksetch": 1797197505.6054065,
     "9pjveywznmr8prdyzy29edxeqdecsp52dwxyki6lezmc": 1797204391.2302802,
-    "2eqfvlztcunxnpskvdcpjfpuudvp44fhsqvjhyvgetch": 1797215209.2184508
+    "2eqfvlztcunxnpskvdcpjfpuudvp44fhsqvjhyvgetch": 1797215209.2184508,
+    "9vv3ftog9thyuv14qyxorf1zt8waerh7plfcbyj6pump": 1797233988.9000955,
+    "bfyb7sdw9klajkh4irdtd4lt2bggjn5k2mv7mpj1etch": 1797235789.2731214,
+    "bgbzcbdbcdfigftdqqjyzbsojmuy8aknhdrmstzppump": 1797241198.891248
   },
-  "saved_at": 1797220284
+  "saved_at": 1797253486
 }
