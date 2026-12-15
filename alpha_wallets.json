@@ -7243,6 +7243,20 @@
         }
       ],
       "updated_at": 1797327851.1307302
+    },
+    "cj4bveji1truukh5aqzsct6dc52naqmtrlw1uhntzjkn": {
+      "raw_wallet": "Cj4bVEJi1TruUKH5AqZsCt6dC52NaQMtRLw1UHNtzjkn",
+      "chain": "solana",
+      "wins": [
+        {
+          "ca": "AnAL9QQBFE3QiAnVDUXFUSutaNXei4msP6sV1npQpump",
+          "symbol": "NOVA",
+          "peak_mcap": 361859.0,
+          "mult": 6.0,
+          "ts": 1797349631
+        }
+      ],
+      "updated_at": 1797349631.339116
     }
   },
   "sol_shadow_wallets": {},
@@ -7266,7 +7280,9 @@
     "ws74kapwkzgajkr3uta4dcdavabk5u4vttiecdppump": 1797296749.2341714,
     "ai66lhzg9mczg1wkdawwqduvaxpnduuv8m3uyq5ppump": 1797314611.4842045,
     "8rinauyf2gwjxwkn825stramyj5pn1zjarjrltkypump": 1797315699.834606,
-    "6gmafsys4gk3fdao5fzzysqppzawsa4rujhacpmpungx": 1797327851.1307302
+    "6gmafsys4gk3fdao5fzzysqppzawsa4rujhacpmpungx": 1797327851.1307302,
+    "anal9qqbfe3qianvduxfusutanxei4msp6sv1npqpump": 1797349631.339116,
+    "5o84yaplyeifujurze6acbhp4kticsnupndk1snkpump": 1797349633.0571253
   },
-  "saved_at": 1797331589
+  "saved_at": 1797351108
 }

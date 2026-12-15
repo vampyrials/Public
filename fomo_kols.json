@@ -542,7 +542,7 @@
     "userId": "0339343d-cb6c-5223-bfd7-721203a5f024",
     "solana": "CBKJmhjDp7mxBYGAFWxCaPjD2BSJWpb4nQqnLd7rhSaM",
     "evm": "0xefe9764acb00822338a80f907075c53f60a5781e",
-    "followers": 112587,
+    "followers": 112656,
     "pnl_24h": 69589.0,
     "pnl_7d": 718345,
     "pnl_30d": 62098.0,
@@ -1337,7 +1337,7 @@
     "userId": "d47559fc-02c3-5165-b94f-1316fdd19560",
     "solana": "2L17Sw85Lh2Ca7ejEzWqyJsZ3yS4DxQhYr52X5H5xRns",
     "evm": "0xdce001e4ec11ab58650c51ae9658accbe0f49c48",
-    "followers": 48217,
+    "followers": 48259,
     "pnl_24h": 8295.0,
     "pnl_7d": 260846,
     "pnl_30d": 39351.0,
@@ -1590,6 +1590,22 @@
     ]
   },
   {
+    "handle": "Visi235",
+    "displayName": "Visionary",
+    "userId": "8929f835-e3e7-5256-9a48-6bfca97cf997",
+    "solana": "4JafciCHuforHqeWqBhK36DMCGbjbMMZRkvZKis74c4s",
+    "evm": "0xa98fdae24104a6fbf0799a15069caf749112790c",
+    "followers": 34423,
+    "pnl_24h": null,
+    "pnl_7d": 25692.0,
+    "pnl_30d": null,
+    "pnl_all": 930982.0,
+    "windows": [
+      "all",
+      "7d"
+    ]
+  },
+  {
     "handle": "lesabre",
     "displayName": "lesabre",
     "userId": "9ba39cb4-23c2-5a1c-ab0a-236726226564",
@@ -1602,22 +1618,6 @@
     "pnl_all": 285681.0,
     "windows": [
       "all"
-    ]
-  },
-  {
-    "handle": "Visi235",
-    "displayName": "Visionary",
-    "userId": "8929f835-e3e7-5256-9a48-6bfca97cf997",
-    "solana": "4JafciCHuforHqeWqBhK36DMCGbjbMMZRkvZKis74c4s",
-    "evm": "0xa98fdae24104a6fbf0799a15069caf749112790c",
-    "followers": 34390,
-    "pnl_24h": null,
-    "pnl_7d": 25692.0,
-    "pnl_30d": null,
-    "pnl_all": 930982.0,
-    "windows": [
-      "all",
-      "7d"
     ]
   },
   {
@@ -1721,7 +1721,7 @@
     "userId": "2868f386-903a-5a9d-b70f-0ce15714a99e",
     "solana": "2FhGQ8XSxoeM8PFGg14QdkWGwdukyEoXa36Qags2m5uw",
     "evm": "0x1fce5a5d5b00c8a8cd80e8bdc608ebf8eb17cd7e",
-    "followers": 31002,
+    "followers": 31005,
     "pnl_24h": null,
     "pnl_7d": null,
     "pnl_30d": null,
@@ -2145,7 +2145,7 @@
     "userId": "672ff962-23db-5cc4-acbd-4326eb7bbf3b",
     "solana": "3kfRbS3HhkLyirFth2EfokCwQLvQA1LwWxrxca7U2C5T",
     "evm": "0x50c0b87bdf73888cc5972a40f060ee8d08e836b2",
-    "followers": 21524,
+    "followers": 21559,
     "pnl_24h": 14827.0,
     "pnl_7d": 124918,
     "pnl_30d": null,
@@ -2994,7 +2994,7 @@
     "userId": "18f5adee-0d82-5558-b4e1-526e36637034",
     "solana": "7ypsqMyhGPZNXyQKnf4UtUKeymKWofg6kTGs2uVziC6y",
     "evm": "0x7d33ff5cc473d0cec8c9a37dcfb448828a89e82c",
-    "followers": 12324,
+    "followers": 12337,
     "pnl_24h": 15500.0,
     "pnl_7d": 102130,
     "pnl_30d": 31073.0,
