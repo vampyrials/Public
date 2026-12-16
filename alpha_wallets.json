@@ -7688,6 +7688,20 @@
         }
       ],
       "updated_at": 1797409603.7712524
+    },
+    "ftvq2huuhu33tnmebmeqb4kwdefzeu9tfvbgk7mwwnbx": {
+      "raw_wallet": "FtVq2huUhU33TNmEbmEQb4kwDEfZeU9tFvBgk7mwWnBx",
+      "chain": "solana",
+      "wins": [
+        {
+          "ca": "AhEQuwVHmBufqe9kNpsPah7qUEdAx4kETLD4R4R9pump",
+          "symbol": "BROK",
+          "peak_mcap": 1127982.0,
+          "mult": 3.4,
+          "ts": 1797426765
+        }
+      ],
+      "updated_at": 1797426765.503263
     }
   },
   "sol_shadow_wallets": {},
@@ -7717,7 +7731,9 @@
     "cbbtcf3aa214zxhbiazqwf4122fbybrandfqgw4imij": 1797358868.9349413,
     "63hc4n3m1wjjcie9ri1t78971ky51uh3mbkr1dybpump": 1797398787.577812,
     "jnbq9imrbjdwwttxqygy6tsdmb3pqkrvtnc8xmjsray": 1797398788.04185,
-    "7vyeg5w8vqhk9fnu6tzxvtfmsncfdiwkjvwfxb4fpump": 1797409603.7712524
+    "7vyeg5w8vqhk9fnu6tzxvtfmsncfdiwkjvwfxb4fpump": 1797409603.7712524,
+    "vanup8gqqogci6u17ndlaiqi9irvwkqa9emlgnrpump": 1797423722.293291,
+    "ahequwvhmbufqe9knpspah7quedax4ketld4r4r9pump": 1797426765.503263
   },
-  "saved_at": 1797418285
+  "saved_at": 1797437805
 }
