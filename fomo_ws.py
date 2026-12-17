@@ -211,7 +211,7 @@ def parse_fomo_ws_alert(
         if not (token_addr.startswith("0x") and len(token_addr) == 42):
             return None
     else:
-        if alert_type not in ("buy", "sell"):
+        if alert_type not in ("buy", "sell", "thesis"):
             return None
         token_addr = str(msg.get("tokenAddress") or "").strip()
         if token_addr.startswith("0x") or not _SOLANA_MINT_RE.match(token_addr):

@@ -462,7 +462,7 @@ def first_funders(call, wallets):
     """(payer, wallet) for each fresh wallet's oldest transaction, when someone else paid for it."""
     def one(w):
         page = call("getSignaturesForAddress", [w, {"limit": 1000}])
-        if len(page) >= 1000:
+        if not page or len(page) >= 1000:
             return None
         tx = call("getTransaction", [page[-1]["signature"], {"encoding": "jsonParsed", "maxSupportedTransactionVersion": 1}])
         payer = fee_payer(tx)

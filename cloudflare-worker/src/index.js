@@ -311,6 +311,10 @@ async function handleTelegramWebhook(request, env, ctx) {
     // 5. Instant Live MC Refresh / Return to Overview: ref:<ca>
     if (data.startsWith("ref:")) {
       const caRaw = normCa(data.slice(4));
+      if (!/^(?:0x[0-9a-fA-F]{40}|[1-9A-HJ-NP-Za-km-z]{32,44})$/.test(caRaw)) {
+        await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: "Invalid token address" });
+        return jsonResp({ ok: true });
+      }
       const caDb = caRaw.toLowerCase();
       const isSol = !caDb.startsWith("0x");
       const allowedChains = isSol ? ["solana"] : ["elysium", "base", "ethereum", "bsc"];
@@ -528,13 +532,22 @@ async function handleApiCommands(env) {
     const ids = items.map((r) => r.id);
     await env.DB.prepare(`UPDATE pending_commands SET status = 'processing' WHERE id IN (${ids.map(() => "?").join(",")})`).bind(...ids).run();
   }
-  return jsonResp({ ok: true, commands: items.map((r) => ({ id: r.id, kind: r.kind, payload: JSON.parse(r.payload_json), created_at: r.created_at })) });
+  const commands = [];
+  for (const r of items) {
+    try {
+      commands.push({ id: r.id, kind: r.kind, payload: JSON.parse(r.payload_json), created_at: r.created_at });
+    } catch {}
+  }
+  return jsonResp({ ok: true, commands });
 }
 
 async function handleApiCommandsAck(request, env) {
   const body = await request.json().catch(() => ({}));
   const ids = Array.isArray(body.ids) ? body.ids.map(Number).filter(Number.isFinite) : [];
-  if (ids.length > 0) await env.DB.prepare(`DELETE FROM pending_commands WHERE id IN (${ids.map(() => "?").join(",")})`).bind(...ids).run();
+  for (let i = 0; i < ids.length; i += 50) {
+    const chunk = ids.slice(i, i + 50);
+    await env.DB.prepare(`DELETE FROM pending_commands WHERE id IN (${chunk.map(() => "?").join(",")})`).bind(...chunk).run();
+  }
   await env.DB.prepare("DELETE FROM pending_commands WHERE created_at < ?").bind(Math.floor(Date.now() / 1000) - 21600).run();
   return jsonResp({ ok: true, acked: ids.length });
 }

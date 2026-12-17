@@ -773,7 +773,7 @@ class AlphaHunter:
             sells = [ts for ts, d in evs if d == "S"]
             if buys and sells:
                 min_b = min(buys)
-                if any(0 < (s - min_b) <= 900 for s in sells):
+                if any(0 <= (s - min_b) <= 900 for s in sells):
                     fast_flips += 1
         return fast_flips >= 3
 
@@ -964,6 +964,12 @@ class AlphaHunter:
         self.save()
         if rec["count"] >= 2:
             logger.info("🚨 Серийный рагер-дев в ЧС: %s (%d рагов, последний $%s · %s)", cw_raw[:10], rec["count"], symbol, reason)
+        if cw in self.winner_devs:
+            self.winner_devs.pop(cw, None)
+            self.save()
+        if is_sol and cw in self.sol_winner_devs:
+            self.sol_winner_devs.pop(cw, None)
+            self.save()
         return int(rec["count"])
 
     def get_rugger_dev(self, creator_wallet: str, min_rugs: int = 2) -> dict[str, Any] | None:
@@ -979,7 +985,7 @@ class AlphaHunter:
     async def discover_from_geckoterminal_trending(
         self,
         client: httpx.AsyncClient,
-        fomo_evm_set: set[str],
+        fomo_dir: Any = None,
         min_interval_sec: float = 1800.0,
     ) -> int:
         """
@@ -1041,13 +1047,14 @@ class AlphaHunter:
                         continue
                 except Exception:
                     pass
+            eff_fomo_dir = None if isinstance(fomo_dir, set) else fomo_dir
             res = await self.analyze_winner_token(
                 client=client,
                 token_address=ca,
                 symbol=sym,
                 peak_mcap=fdv,
                 peak_mult=3.0,
-                fomo_evm_set=fomo_evm_set,
+                fomo_dir=eff_fomo_dir,
             )
             if not res.get("skipped"):
                 scanned += 1
@@ -1056,7 +1063,7 @@ class AlphaHunter:
                     sym,
                     fdv / 1000.0,
                     res.get("added_dev"),
-                    len(res.get("new_shadows") or []),
+                    len(res.get("promoted_shadows") or []),
                 )
         return scanned
 
@@ -1084,16 +1091,20 @@ class AlphaHunter:
         ):
             return 0
 
-        from solana_explorer import extract_solana_early_winner_buyers
+        from solana_explorer import extract_solana_early_winner_buyers, has_helius_budget
 
         promoted_cnt = 0
         async with self._get_sol_analyze_lock():
             if m_key in self.sol_analyzed_winners:
                 return 0
+            if not has_helius_budget(26):
+                return 0
             now_ts = time.time()
-            self.sol_analyzed_winners[m_key] = now_ts
             fomo_sol_set = set(fomo_dir.by_solana.keys()) if (fomo_dir is not None and getattr(fomo_dir, "by_solana", None)) else set()
             early_owners = await extract_solana_early_winner_buyers(client, clean_mint, helius_api_key, fomo_sol_set)
+            if not early_owners and not has_helius_budget(1):
+                return 0
+            self.sol_analyzed_winners[m_key] = now_ts
             for owner_pk in early_owners:
                 w_key = owner_pk.lower()
                 if w_key in _SOL_IGNORED_DEV_ADDRS:

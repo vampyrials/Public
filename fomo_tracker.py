@@ -9,10 +9,24 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 
 logger = logging.getLogger("dexscreener-bot")
+
+_SOL_MINT_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
+_KEY_QS_RE = re.compile(r"([?&](?:key|api_key|api-key|apikey|token)=)[^&\s'\"]+", re.IGNORECASE)
+_BEARER_RE = re.compile(r"(Bearer\s+)[A-Za-z0-9._\-]+", re.IGNORECASE)
+
+
+def _redact_fomo_secrets(text: Any, secret: str = "") -> str:
+    s = str(text or "")
+    if secret:
+        s = s.replace(secret, "<REDACTED>")
+    s = _KEY_QS_RE.sub(r"\1<REDACTED>", s)
+    s = _BEARER_RE.sub(r"\1<REDACTED>", s)
+    return s
 
 ELYSIUM_RPC_URL = "https://rpc.elysium.kinetiq.xyz"
 ELYSIUM_V4_POOL_MANAGER_HEX = "e2e105d3f7209a9da11f83ccf3e7398a753823f1"
@@ -189,7 +203,7 @@ async def check_solana_rugcheck(
         "sec_text": "",
     }
     clean_mint = str(mint or "").strip()
-    if not clean_mint or clean_mint.startswith("0x"):
+    if not clean_mint or not _SOL_MINT_RE.match(clean_mint):
         return res
     try:
         r = await client.get(
@@ -685,10 +699,11 @@ class FomoDirectory:
             return False, "FOMO API временно на паузе по лимиту кредитов — попробуй позже."
 
         headers = {"Authorization": f"Bearer {fomo_api_key}"}
+        q_handle = quote(handle, safe="")
         # Сначала пробуем быстрый store-эндпоинт /v2/wallets/{handle} (250 кред), затем live /v2/users/{handle} (2500 кред)
         for url, est_credits in (
-            (f"https://api.fomoapi.io/v2/wallets/{handle}", 250),
-            (f"https://api.fomoapi.io/v2/users/{handle}", 2500),
+            (f"https://api.fomoapi.io/v2/wallets/{q_handle}", 250),
+            (f"https://api.fomoapi.io/v2/users/{q_handle}", 2500),
         ):
             if radar is not None and not radar.can_spend_fomo_credits(credits=est_credits):
                 return False, "Превышен месячный/временный лимит кредитов FOMO API."
@@ -746,7 +761,7 @@ class FomoDirectory:
                     f"• SOL: <code>{html.escape(str(sol or 'нет'))}</code>",
                 )
             except Exception as exc:
-                logger.warning("Ошибка запроса FOMO API (%s): %s", url, exc)
+                logger.warning("Ошибка запроса FOMO API (%s): %s", url, _redact_fomo_secrets(exc, fomo_api_key))
 
         return False, f"Не удалось найти кошельки для <code>@{safe_h}</code> через FOMO API."
 
@@ -1179,6 +1194,9 @@ class ElysiumFomoRadar:
             self.last_ws_buy_alert_ts.pop(ca, None)
         for tk in [k for k, ts in self.thesis_seen.items() if now_ts - ts > 24 * 3600.0]:
             self.thesis_seen.pop(tk, None)
+        if len(self._recent_dca) > 300:
+            for dk in list(self._recent_dca.keys())[: len(self._recent_dca) - 200]:
+                self._recent_dca.pop(dk, None)
         for ca in [k for k, ts in self.last_combo_ts.items() if now_ts - ts > 24 * 3600.0]:
             self.last_combo_ts.pop(ca, None)
         for dp_k in [k for k, ts in self.dex_paid_seen.items() if now_ts - ts > 24 * 3600.0]:
@@ -2522,32 +2540,37 @@ class ElysiumFomoRadar:
 
         while cur_from <= target_head:
             cur_to = min(target_head, cur_from + 399)
-            try:
-                res = await self._rpc_call(
-                    client,
-                    "eth_getLogs",
-                    [
-                        {
-                            "fromBlock": hex(cur_from),
-                            "toBlock": hex(cur_to),
-                            "address": V4_POOL_MANAGER_ADDR,
-                            "topics": [V4_MODIFY_LIQUIDITY_TOPIC, pool_ids],
-                        }
-                    ],
-                )
-            except Exception as exc:
-                logger.debug("poll_new_lp_removals eth_getLogs error (%d-%d): %s", cur_from, cur_to, exc)
+            had_err = False
+            for idx in range(0, len(pool_ids), 150):
+                chunk_pids = pool_ids[idx : idx + 150]
+                try:
+                    res = await self._rpc_call(
+                        client,
+                        "eth_getLogs",
+                        [
+                            {
+                                "fromBlock": hex(cur_from),
+                                "toBlock": hex(cur_to),
+                                "address": V4_POOL_MANAGER_ADDR,
+                                "topics": [V4_MODIFY_LIQUIDITY_TOPIC, chunk_pids],
+                            }
+                        ],
+                    )
+                except Exception as exc:
+                    logger.debug("poll_new_lp_removals eth_getLogs error (%d-%d): %s", cur_from, cur_to, exc)
+                    had_err = True
+                    break
+                if isinstance(res, list):
+                    for lg in res:
+                        if not isinstance(lg, dict):
+                            continue
+                        lk = (str(lg.get("transactionHash") or "").lower(), str(lg.get("logIndex") or ""))
+                        if lk not in seen_keys:
+                            seen_keys.add(lk)
+                            all_logs.append(lg)
+            if had_err:
                 break
-
             self.last_lp_block = cur_to
-            if isinstance(res, list):
-                for lg in res:
-                    if not isinstance(lg, dict):
-                        continue
-                    lk = (str(lg.get("transactionHash") or "").lower(), str(lg.get("logIndex") or ""))
-                    if lk not in seen_keys:
-                        seen_keys.add(lk)
-                        all_logs.append(lg)
             cur_from = cur_to + 1
 
         if not all_logs:

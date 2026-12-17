@@ -236,16 +236,17 @@ def build_full_sync_payload(
     if trader_stats is not None:
         for item in (trader_stats.recent_closed or [])[-60:]:
             ca = str(item.get("token_address") or "").lower()
-            if not ca or not item.get("alerted_at"):
+            if not ca or not item.get("alerted"):
                 continue
-            em = float(item.get("alert_mcap") or item.get("entry_mcap") or 0.0)
+            em = float(item.get("entry_mcap") or item.get("alert_mcap") or 0.0)
             pm = float(item.get("peak_mcap") or em)
             lm = float(item.get("last_mcap") or pm)
+            buyers = list(item.get("buyers") or item.get("handles") or [])
             sig_map[ca] = {
                 "ca": ca,
                 "symbol": str(item.get("symbol") or "TOKEN"),
                 "tier": "",
-                "topic": "combo" if len(item.get("handles") or []) >= 2 else "feed",
+                "topic": "combo" if len(buyers) >= 2 else "feed",
                 "entry_mcap": em,
                 "cur_mcap": lm,
                 "peak_mcap": pm,
@@ -253,16 +254,16 @@ def build_full_sync_payload(
                 "vol_h1": 0.0,
                 "buys_pct": None,
                 "sec_text": "",
-                "whales": list(item.get("handles") or [])[:8],
-                "buyers_count": max(1, len(item.get("handles") or [])),
+                "whales": buyers[:8],
+                "buyers_count": max(1, len(buyers)),
                 "pool_address": "",
                 "is_rug": bool(item.get("is_rug")),
                 "is_muted": bool(fomo_radar and fomo_radar.is_token_muted(ca)),
-                "alerted_at": int(float(item.get("alerted_at") or item.get("closed_at") or now_ts)),
+                "alerted_at": int(float(item.get("alert_ts") or item.get("alerted_at") or item.get("closed_at") or now_ts)),
             }
         for tr in (trader_stats.active_trades or {}).values():
             ca = str(tr.get("token_address") or "").lower()
-            if not ca or not tr.get("alerted_at"):
+            if not ca or not tr.get("alerted"):
                 continue
             entries = tr.get("entries") or {}
             handles = list(entries.keys())
@@ -272,6 +273,18 @@ def build_full_sync_payload(
                 em = min(ems) if ems else 0.0
             pm = float(tr.get("peak_mcap") or em)
             lm = float(tr.get("last_mcap") or pm)
+            last_liq = float(tr.get("last_liq") or tr.get("alert_liq") or 0.0)
+            is_rug_val = (
+                trader_stats._is_rug_or_dump(
+                    em,
+                    pm,
+                    lm,
+                    last_liq,
+                    checked=bool(tr.get("checked_once")) or (last_liq > 0.0),
+                )
+                if em > 0.0
+                else False
+            )
             sig_map[ca] = {
                 "ca": ca,
                 "symbol": str(tr.get("symbol") or "TOKEN"),
@@ -280,16 +293,16 @@ def build_full_sync_payload(
                 "entry_mcap": em,
                 "cur_mcap": lm,
                 "peak_mcap": pm,
-                "liq_usd": float(tr.get("last_liq") or tr.get("alert_liq") or 0.0),
+                "liq_usd": last_liq,
                 "vol_h1": 0.0,
                 "buys_pct": None,
                 "sec_text": "",
                 "whales": handles[:8],
                 "buyers_count": max(1, len(handles)),
                 "pool_address": "",
-                "is_rug": bool(tr.get("is_rug")),
+                "is_rug": bool(tr.get("is_rug")) or is_rug_val,
                 "is_muted": bool(fomo_radar and fomo_radar.is_token_muted(ca)),
-                "alerted_at": int(float(tr.get("alerted_at") or now_ts)),
+                "alerted_at": int(float(tr.get("alert_ts") or tr.get("alerted_at") or now_ts)),
             }
 
     if fomo_radar is not None:

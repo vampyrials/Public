@@ -58,7 +58,7 @@ def mint_trap_findings(account_value):
             "Mint trap checks did not run because the mint account was not returned as jsonParsed; set HELIUS_API_KEY "
             "(free at helius.dev) or RPC_SOLANA and run again."
         )
-        return flags, cant_check
+        return flags, notes, cant_check
 
     decimals = info.get("decimals")
     if not isinstance(decimals, int):

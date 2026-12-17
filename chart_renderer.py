@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 import io
 import logging
 import math
+import re
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +16,8 @@ logger = logging.getLogger("dexscreener-bot")
 GECKOTERMINAL_OHLCV_URL = (
     "https://api.geckoterminal.com/api/v2/networks/{network}/pools/{pool}/ohlcv/{timeframe}"
 )
+_VALID_EVM_POOL_RE = re.compile(r"^0x(?:[0-9a-f]{40}|[0-9a-f]{64})$")
+_VALID_SOL_POOL_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
 
 # Obsidian Terminal Palette (HEX // 00)
 BG = (10, 11, 15)          # #0A0B0F
@@ -223,11 +226,11 @@ async def fetch_elysium_ohlcv(
     net = _gecko_network_slug(network)
     if net == "solana":
         pool = pool_address.strip()
-        if len(pool) < 32 or pool.startswith("0x"):
+        if not _VALID_SOL_POOL_RE.match(pool):
             return [], ""
     else:
         pool = pool_address.strip().lower()
-        if not pool.startswith("0x"):
+        if not _VALID_EVM_POOL_RE.match(pool):
             return [], ""
 
     if age_min <= 0.0 or age_min < 120.0:
@@ -370,7 +373,7 @@ def render_token_chart_png(
         draw.text((right_edge - pct_w, 32), pct_str, font=f_sub, fill=pct_col)
     draw.text((right_start, 26), mc_str, font=f_mono_lg, fill=TEXT_HI)
 
-    raw_sym = f"${_clean_symbol_text(symbol.upper(), 12)}"
+    raw_sym = f"${_clean_symbol_text(str(symbol or 'TOKEN').upper(), 12)}"
     max_sym_w = max(120, right_start - 30 - 20)
     sym_clean = _fit_text_width(draw, raw_sym, f_title, max_sym_w)
     draw.text((30, 24), sym_clean, font=f_title, fill=TEXT_HI)
@@ -670,7 +673,7 @@ def render_token_splash_png(
         draw.text((right_edge - pct_w, 32), pct_str, font=f_sub, fill=pct_col)
     draw.text((right_start, 26), mc_str, font=f_mono_lg, fill=TEXT_HI)
 
-    raw_sym = f"${_clean_symbol_text(symbol.upper(), 12)}"
+    raw_sym = f"${_clean_symbol_text(str(symbol or 'TOKEN').upper(), 12)}"
     max_sym_w = max(120, right_start - 30 - 20)
     sym_clean = _fit_text_width(draw, raw_sym, f_title, max_sym_w)
     draw.text((30, 24), sym_clean, font=f_title, fill=TEXT_HI)
@@ -743,7 +746,9 @@ def render_token_splash_png(
     bar_w = bar_x1 - bar_x0
     if eff_pct is not None:
         eff_pct = max(0, min(100, int(eff_pct)))
-        r_txt = f"BUYS {eff_pct}%   ({int(buys)} / {int(sells)})"
+        b_cnt = max(0, int(buys or 0))
+        s_cnt = max(0, int(sells or 0))
+        r_txt = f"BUYS {eff_pct}%   ({b_cnt} / {s_cnt})"
         r_col = EMERALD if eff_pct >= 52 else (CRIMSON if eff_pct <= 45 else TEXT_HI)
         rw = int(draw.textlength(r_txt, font=f_mono_sm))
         draw.text((bar_x1 - rw, 265), r_txt, font=f_mono_sm, fill=r_col)
@@ -805,7 +810,12 @@ def render_digest_card_png(
     total = int(digest.get("total_tokens") or 0)
     green = int(digest.get("green_count") or 0)
     rugs = int(digest.get("rugs") or 0)
-    avg_peak = float(digest.get("avg_peak_mult") or 0.0)
+    try:
+        avg_peak = float(digest.get("avg_peak_mult") or 0.0)
+    except (TypeError, ValueError):
+        avg_peak = 0.0
+    if not math.isfinite(avg_peak) or avg_peak < 0.0:
+        avg_peak = 0.0
 
     # Температура рынка по активности и качеству сигналов за 24ч
     if total >= 8 and avg_peak >= 2.0:
@@ -835,7 +845,14 @@ def render_digest_card_png(
     runners = (digest.get("top_runners") or [])[:6]
 
     if runners:
-        max_m = max([float(r.get("peak_mult") or 1.0) for r in runners] + [2.0])
+        def _fin_float(v: Any, default: float = 0.0) -> float:
+            try:
+                f = float(v or 0.0)
+                return f if math.isfinite(f) else default
+            except (TypeError, ValueError):
+                return default
+
+        max_m = max([max(0.0, _fin_float(r.get("peak_mult"), 1.0)) for r in runners] + [2.0])
         sqrt_max = math.sqrt(max_m)
         bar_x0 = 176
         bar_max_w = 434
@@ -844,10 +861,10 @@ def render_digest_card_png(
             yy = 200 + i * 44
             raw_sym = f"${_clean_symbol_text(str(item.get('symbol') or 'TOKEN'), 10)}"
             sym = _fit_text_width(draw, raw_sym, f_bar_sym, sym_max_w)
-            pm = max(0.0, float(item.get("peak_mult") or 1.0))
-            em = float(item.get("entry_mcap") or 0.0)
-            pk = float(item.get("peak_mcap") or 0.0)
-            lm = float(item.get("last_mcap") or 0.0)
+            pm = max(0.0, _fin_float(item.get("peak_mult"), 1.0))
+            em = max(0.0, _fin_float(item.get("entry_mcap"), 0.0))
+            pk = max(0.0, _fin_float(item.get("peak_mcap"), 0.0))
+            lm = max(0.0, _fin_float(item.get("last_mcap"), 0.0))
             is_rug = bool(item.get("is_rug"))
 
             bar_col = CRIMSON if is_rug else (GOLD if pm >= 2.5 else (EMERALD if pm >= 1.3 else TEXT_MID))

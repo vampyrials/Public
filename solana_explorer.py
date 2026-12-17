@@ -83,6 +83,13 @@ _HELIUS_CREDITS_TODAY: int = 0
 _DEX_PAID_LOCAL_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
 
 
+def has_helius_budget(cost: int = 1) -> bool:
+    """Только чтение остатка дневного лимита Helius без списания."""
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    used = _HELIUS_CREDITS_TODAY if _HELIUS_DAY == today else 0
+    return (used + max(0, int(cost))) <= MAX_HELIUS_DAILY_CREDITS
+
+
 def can_spend_helius(cost: int = 1) -> bool:
     """Проверяет и резервирует дневной лимит кредитов Helius (не более 15K/сутки UTC)."""
     global _HELIUS_DAY, _HELIUS_CREDITS_TODAY
@@ -164,7 +171,7 @@ async def check_solana_dex_paid(
         return dict(local_hit[1])
 
     res: dict[str, Any] = {"is_paid": False, "is_cto": False, "boost_amount": 0}
-    if not clean_mint or clean_mint.startswith("0x"):
+    if not clean_mint or not _SOLANA_MINT_RE.match(clean_mint):
         return res
 
     try:
@@ -700,17 +707,18 @@ async def detect_solana_bundles(
                 if not isinstance(oldest, dict):
                     continue
                 if kind == "ata":
-                    slot_v = _safe_int(oldest.get("slot"), 0)
-                    bt_v = _safe_int(oldest.get("blockTime"), 0)
-                    if slot_v > 0:
-                        buy_slots[owner_pk] = slot_v
-                    if bt_v > 0:
-                        buy_times[owner_pk] = bt_v
+                    if len(sigs) < 10:
+                        slot_v = _safe_int(oldest.get("slot"), 0)
+                        bt_v = _safe_int(oldest.get("blockTime"), 0)
+                        if slot_v > 0:
+                            buy_slots[owner_pk] = slot_v
+                        if bt_v > 0:
+                            buy_times[owner_pk] = bt_v
                 elif kind == "wallet":
                     bt_old = _safe_int(oldest.get("blockTime"), 0)
                     if 1 <= len(sigs) <= 6 and bt_old > 0 and (now_ts - bt_old) <= 72 * 3600.0:
                         fresh_owners.add(owner_pk)
-                    if len(sigs) <= 10 and len(funding_sigs) < 6:
+                    if 1 <= len(sigs) < 10 and len(funding_sigs) < 6:
                         sig_s = str(oldest.get("signature") or "").strip()
                         if sig_s:
                             funding_sigs.append((sig_s, owner_pk))
@@ -748,8 +756,10 @@ async def detect_solana_bundles(
                     json={"transactions": [s for s, _ in funding_sigs]},
                     timeout=7.0,
                 )
-                if rv.status_code == 200 and isinstance(rv.json(), list):
+                if rv.status_code == 200:
                     txs_v0 = rv.json()
+                    if not isinstance(txs_v0, list):
+                        txs_v0 = []
                     sig_to_owner = {s: o for s, o in funding_sigs}
                     funder_groups: dict[str, set[str]] = {}
                     for tx in txs_v0:

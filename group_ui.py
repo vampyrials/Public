@@ -96,6 +96,7 @@ class GroupUIConfig:
         self.muted_traders: set[str] = set()
         self.last_digest_pin_msg_id: int = 0
         self._sync_lock: asyncio.Lock | None = None
+        self._topic_locks: dict[int, asyncio.Lock] = {}
         self.load()
 
     def load(self) -> None:
@@ -339,23 +340,34 @@ class GroupUIConfig:
             return int(existing)
         if not bot_token:
             return None
+        lid = id(asyncio.get_running_loop())
+        t_lock = self._topic_locks.get(lid)
+        if t_lock is None:
+            if len(self._topic_locks) > 4:
+                self._topic_locks.clear()
+            t_lock = asyncio.Lock()
+            self._topic_locks[lid] = t_lock
         base_tg = f"https://api.telegram.org/bot{bot_token}"
-        try:
-            resp = await client.post(
-                f"{base_tg}/createForumTopic",
-                json={"chat_id": self.group_chat_id, "name": title},
-                timeout=10.0,
-            )
-            data = resp.json()
-            if data.get("ok") and data.get("result", {}).get("message_thread_id"):
-                thread_id = int(data["result"]["message_thread_id"])
-                self.topics[key] = thread_id
-                self.save()
-                logger.info("💬 Создан топик %s (thread_id=%d)", title, thread_id)
-                return thread_id
-            desc = _redact_bot_token(str(data.get("description", resp.status_code)), bot_token)
-            logger.warning("Не удалось создать топик %s: %s", title, desc)
-        except Exception as exc:
-            safe_err = _redact_bot_token(f"{type(exc).__name__}: {exc}", bot_token)
-            logger.warning("Ошибка создания топика %s: %s", title, safe_err)
-        return None
+        async with t_lock:
+            existing = self.topics.get(key)
+            if existing:
+                return int(existing)
+            try:
+                resp = await client.post(
+                    f"{base_tg}/createForumTopic",
+                    json={"chat_id": self.group_chat_id, "name": title},
+                    timeout=10.0,
+                )
+                data = resp.json()
+                if data.get("ok") and data.get("result", {}).get("message_thread_id"):
+                    thread_id = int(data["result"]["message_thread_id"])
+                    self.topics[key] = thread_id
+                    self.save()
+                    logger.info("💬 Создан топик %s (thread_id=%d)", title, thread_id)
+                    return thread_id
+                desc = _redact_bot_token(str(data.get("description", resp.status_code)), bot_token)
+                logger.warning("Не удалось создать топик %s: %s", title, desc)
+            except Exception as exc:
+                safe_err = _redact_bot_token(f"{type(exc).__name__}: {exc}", bot_token)
+                logger.warning("Ошибка создания топика %s: %s", title, safe_err)
+            return None

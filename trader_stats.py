@@ -131,6 +131,7 @@ class TraderStatsEngine:
         self.last_digest_day: str = ""
         self._last_eval_monotonic: float = 0.0
         self._sync_lock: asyncio.Lock | None = None
+        self._sync_lock_loop_id: int | None = None
         self.load()
 
     def load(self) -> None:
@@ -146,8 +147,8 @@ class TraderStatsEngine:
                 self.pair_stats = raw.get("pair_stats") or {}
                 self.sol_pair_stats = raw.get("sol_pair_stats") or {}
                 self.last_digest_day = str(raw.get("last_digest_day") or "")
-                # Одноразовый бутстрап связок китов из существующего recent_closed, если pair_stats пуст
-                if not self.pair_stats and self.recent_closed:
+                # Одноразовый бутстрап связок китов из существующего recent_closed, если оба pair_stats пусты
+                if not self.pair_stats and not self.sol_pair_stats and self.recent_closed:
                     seen_cas: set[str] = set()
                     for c in self.recent_closed:
                         ca_k = str(c.get("token_address") or "").lower()
@@ -936,8 +937,10 @@ class TraderStatsEngine:
         repo = os.getenv("GITHUB_REPOSITORY", "vampyrials/Public").strip()
         if not token or not repo or not self.path.exists():
             return False
-        if self._sync_lock is None:
+        lid = id(asyncio.get_running_loop())
+        if self._sync_lock is None or self._sync_lock_loop_id != lid:
             self._sync_lock = asyncio.Lock()
+            self._sync_lock_loop_id = lid
 
         rel_path = self._repo_rel_path()
         url = f"https://api.github.com/repos/{repo}/contents/{rel_path}"

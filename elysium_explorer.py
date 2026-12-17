@@ -226,7 +226,10 @@ async def _fetch_v4_pool_hook(
     hook_addr = "0x" + data_hex[128:192][-40:].lower()
     if hook_addr in SAFE_V4_HOOKS:
         return hook_addr, 0, []
-    flags = int(hook_addr, 16) & 0x3FFF
+    try:
+        flags = int(hook_addr, 16) & 0x3FFF
+    except ValueError:
+        return "", 0, []
     risks: list[str] = []
     # Bits 2 & 3: AFTER_SWAP_RETURNS_DELTA (0x4) | BEFORE_SWAP_RETURNS_DELTA (0x8) -> скрытый налог / списание на свапе
     if flags & 0x000C:
@@ -256,7 +259,7 @@ async def fetch_elysium_deep_snapshot(
     ca = token_address.lower()
     pools_set = {p.lower() for p in (pair_addresses or set()) if p}
     pools_set.add(V4_POOL_MANAGER)
-    v4_pool_id = next((p for p in pools_set if p.startswith("0x") and len(p) == 66), "")
+    v4_pool_id = next((p for p in sorted(pools_set) if p.startswith("0x") and len(p) == 66), "")
 
     # Шаг 1: параллельно забираем создателя, сапплай, топ-50 холдеров, верификацию, owner, v4-ловушку и v4-хук пула
     creation_res, supply_res, holders_res, source_res, owner_addr, has_v4_trap, v4_hook_info = await asyncio.gather(
@@ -421,7 +424,7 @@ async def fetch_elysium_deep_snapshot(
                     )
                     if is_direct_deploy or is_factory_deploy:
                         deploy_hashes.add(tx_h or f"{len(deploy_hashes)}")
-                if not creator_funder:
+                if not is_err and not creator_funder:
                     val_wei = _safe_int(tx.get("value"), 0)
                     if to_a == creator_addr and fr_a and fr_a != creator_addr and val_wei > 0:
                         creator_funder = fr_a
@@ -622,6 +625,8 @@ async def detect_elysium_bundles(
         if isinstance(res, list) and res:
             for tx in res:
                 if not isinstance(tx, dict):
+                    continue
+                if str(tx.get("isError") or "0") != "0":
                     continue
                 fr = str(tx.get("from") or "").lower()
                 to = str(tx.get("to") or "").lower()
