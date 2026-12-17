@@ -320,7 +320,7 @@ class AlphaHunter:
                 "sol_analyzed_winners": self.sol_analyzed_winners,
                 "saved_at": int(now_ts),
             }
-            tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+            tmp.write_text(json.dumps(payload, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
             tmp.replace(self.state_path)
         except Exception as exc:
             logger.debug("Ошибка сохранения %s: %s", self.state_path, exc)

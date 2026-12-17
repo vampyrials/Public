@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timezone
 import io
 import logging
 import math
 import re
+import time
 from pathlib import Path
 from typing import Any
 
@@ -189,6 +191,9 @@ def _parse_ohlcv_rows(raw_rows: Any) -> list[list[float]]:
     return out
 
 
+_OHLCV_CACHE: dict[str, tuple[float, list[list[float]], str]] = {}
+_OHLCV_INFLIGHT: dict[str, asyncio.Task[Any]] = {}
+
 _GECKO_NETWORK_SLUGS = {
     "ethereum": "eth",
     "eth": "eth",
@@ -244,33 +249,63 @@ async def fetch_elysium_ohlcv(
     else:
         agg, tf_label = 15, "15m"
 
-    try:
-        r = await client.get(
-            GECKOTERMINAL_OHLCV_URL.format(network=net, pool=pool, timeframe="minute"),
-            params={"aggregate": agg, "limit": 48, "currency": "usd"},
-            timeout=2.8,
-        )
-        if r.status_code != 200:
+    cache_k = f"{net}:{pool}:{agg}"
+    now_m = time.monotonic()
+    hit = _OHLCV_CACHE.get(cache_k)
+    if hit and (now_m - hit[0]) <= 20.0:
+        return [list(c) for c in hit[1]], hit[2]
+
+    inflight = _OHLCV_INFLIGHT.get(cache_k)
+    if inflight is not None and not inflight.done():
+        try:
+            c_rows, t_lbl = await asyncio.shield(inflight)
+            return [list(c) for c in c_rows], t_lbl
+        except Exception:
             return [], ""
-        raw_ohlcv = (((r.json() or {}).get("data") or {}).get("attributes") or {}).get("ohlcv_list") or []
-        candles = _parse_ohlcv_rows(raw_ohlcv)
-        if len(candles) < 4 and agg != 1:
-            # Фоллбэк на 1m если 5m/15m ещё мало свечей
-            r2 = await client.get(
+
+    async def _fetch_ohlcv() -> tuple[list[list[float]], str]:
+        eff_tf = tf_label
+        try:
+            r = await client.get(
                 GECKOTERMINAL_OHLCV_URL.format(network=net, pool=pool, timeframe="minute"),
-                params={"aggregate": 1, "limit": 48, "currency": "usd"},
-                timeout=2.5,
+                params={"aggregate": agg, "limit": 48, "currency": "usd"},
+                timeout=2.8,
             )
-            if r2.status_code == 200:
-                raw_ohlcv2 = (((r2.json() or {}).get("data") or {}).get("attributes") or {}).get("ohlcv_list") or []
-                candles = _parse_ohlcv_rows(raw_ohlcv2)
-                tf_label = "1m"
-        if len(candles) < 4:
+            if r.status_code != 200:
+                return [], ""
+            raw_ohlcv = (((r.json() or {}).get("data") or {}).get("attributes") or {}).get("ohlcv_list") or []
+            candles = _parse_ohlcv_rows(raw_ohlcv)
+            if len(candles) < 4 and agg != 1:
+                # Фоллбэк на 1m если 5m/15m ещё мало свечей
+                r2 = await client.get(
+                    GECKOTERMINAL_OHLCV_URL.format(network=net, pool=pool, timeframe="minute"),
+                    params={"aggregate": 1, "limit": 48, "currency": "usd"},
+                    timeout=2.5,
+                )
+                if r2.status_code == 200:
+                    raw_ohlcv2 = (((r2.json() or {}).get("data") or {}).get("attributes") or {}).get("ohlcv_list") or []
+                    candles = _parse_ohlcv_rows(raw_ohlcv2)
+                    eff_tf = "1m"
+            if len(candles) < 4:
+                return [], ""
+            out_c = candles[-48:]
+            if len(_OHLCV_CACHE) > 250:
+                for old_k in list(_OHLCV_CACHE.keys())[:80]:
+                    _OHLCV_CACHE.pop(old_k, None)
+            _OHLCV_CACHE[cache_k] = (time.monotonic(), out_c, eff_tf)
+            return out_c, eff_tf
+        except Exception as exc:
+            logger.debug("GeckoTerminal OHLCV недоступен для %s: %s", pool[:10], exc)
             return [], ""
-        return candles[-48:], tf_label
-    except Exception as exc:
-        logger.debug("GeckoTerminal OHLCV недоступен для %s: %s", pool[:10], exc)
-        return [], ""
+
+    task = asyncio.create_task(_fetch_ohlcv())
+    _OHLCV_INFLIGHT[cache_k] = task
+    try:
+        c_rows, t_lbl = await asyncio.shield(task)
+        return [list(c) for c in c_rows], t_lbl
+    finally:
+        if _OHLCV_INFLIGHT.get(cache_k) is task and task.done():
+            _OHLCV_INFLIGHT.pop(cache_k, None)
 
 
 def _rects_overlap(
@@ -623,7 +658,7 @@ def render_token_chart_png(
     draw.text((W - 20 - wm_w, vol_b + 7), wm_txt, font=f_mono_sm, fill=TEXT_DIM)
 
     buf = io.BytesIO()
-    img.save(buf, format="PNG", optimize=True)
+    img.save(buf, format="PNG", compress_level=1)
     return buf.getvalue()
 
 
@@ -782,7 +817,7 @@ def render_token_splash_png(
     draw.text((W - 32 - wm_w, 412), wm_txt, font=f_mono_sm, fill=TEXT_DIM)
 
     buf = io.BytesIO()
-    img.save(buf, format="PNG", optimize=True)
+    img.save(buf, format="PNG", compress_level=1)
     return buf.getvalue()
 
 
@@ -932,5 +967,5 @@ def render_digest_card_png(
     draw.text((W - 32 - foot_rw, H - 35), foot_r, font=f_bar_meta, fill=TEXT_DIM)
 
     buf = io.BytesIO()
-    img.save(buf, format="PNG", optimize=True)
+    img.save(buf, format="PNG", compress_level=1)
     return buf.getvalue()

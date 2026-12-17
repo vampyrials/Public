@@ -257,7 +257,7 @@ class TraderStatsEngine:
                 "updated_at": int(time.time()),
             }
             tmp.write_text(
-                json.dumps(payload, ensure_ascii=False, indent=2),
+                json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
                 encoding="utf-8",
             )
             tmp.replace(self.path)
@@ -347,6 +347,7 @@ class TraderStatsEngine:
         symbol: str,
         alert_mcap: float,
         alert_liq: float = 0.0,
+        alpha_score: int = 0,
     ) -> None:
         """Помечает токен как реально вышедший алертом в группу (только такие идут в дайджест)."""
         if not _is_valid_token_and_mcap(token_address, symbol, alert_mcap):
@@ -377,6 +378,7 @@ class TraderStatsEngine:
                 "alert_mcap": safe_mc,
                 "alert_peak_mcap": safe_mc,
                 "alert_ts": now_ts,
+                "alpha_score": int(alpha_score or 0),
                 "entries": {},
             }
             self.active_trades[t_key] = trade
@@ -397,6 +399,8 @@ class TraderStatsEngine:
             trade["peak_mcap"] = max(float(trade.get("peak_mcap") or 0.0), safe_mc)
             if safe_liq > 0.0 and float(trade.get("last_liq") or 0.0) <= 0.0:
                 trade["last_liq"] = safe_liq
+            if alpha_score > 0 and int(trade.get("alpha_score") or 0) < int(alpha_score):
+                trade["alpha_score"] = int(alpha_score)
         self.save()
 
     @staticmethod
@@ -728,6 +732,7 @@ class TraderStatsEngine:
                                 "total_buy_usd": flow_usd,
                                 "alerted": True,
                                 "alert_ts": int(alert_ts),
+                                "alpha_score": int(trade.get("alpha_score") or 0),
                                 "is_rug": is_alert_rug,
                                 "closed_at": int(now_ts),
                             }
@@ -1184,6 +1189,7 @@ class TraderStatsEngine:
                     "buyers": buyers_all,
                     "alerted": True,
                     "alert_ts": int(alert_ts),
+                    "alpha_score": int(trade.get("alpha_score") or 0),
                     "is_rug": self._is_rug_or_dump(base_mc, peak_mc, last_mc, last_liq, checked=checked),
                     "closed_at": int(now_ts),
                 }
@@ -1268,6 +1274,20 @@ class TraderStatsEngine:
 
         top_snipers, auto_muted = self.get_leaderboard(min_calls=5, chain_id="elysium")
 
+        scored_items = [x for x in raw_all_items if int(x.get("alpha_score") or 0) > 0]
+        hi_items = [x for x in scored_items if int(x.get("alpha_score") or 0) >= 78]
+        lo_items = [x for x in scored_items if int(x.get("alpha_score") or 0) < 78]
+        score_calibration = {
+            "hi_n": len(hi_items),
+            "hi_w2": sum(
+                1 for x in hi_items if (not x.get("is_rug")) and float(x.get("peak_mult") or 0.0) >= 2.0
+            ),
+            "lo_n": len(lo_items),
+            "lo_w2": sum(
+                1 for x in lo_items if (not x.get("is_rug")) and float(x.get("peak_mult") or 0.0) >= 2.0
+            ),
+        }
+
         return {
             "total_tokens": len(all_items),
             "green_count": green_cnt,
@@ -1280,6 +1300,7 @@ class TraderStatsEngine:
             "fomo_flow_24h": round(fomo_flow_24h, 1),
             "active_whales_24h": len(whales_24h),
             "active_tracking": active_tracking_cnt,
+            "score_calibration": score_calibration,
             "solana": {
                 "total_tokens": len(sol_items),
                 "green_count": sol_green_cnt,

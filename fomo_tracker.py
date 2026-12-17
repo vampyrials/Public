@@ -174,6 +174,19 @@ _SOLANA_BURN_AND_AMM_ADDRS: set[str] = {
 }
 
 
+_RUGCHECK_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+_GOPLUS_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+
+
+def _copy_sec_dict(src: dict[str, Any]) -> dict[str, Any]:
+    out = dict(src)
+    if isinstance(out.get("insider_holders"), set):
+        out["insider_holders"] = set(out["insider_holders"])
+    if isinstance(out.get("non_pool_holders"), list):
+        out["non_pool_holders"] = list(out["non_pool_holders"])
+    return out
+
+
 async def check_solana_rugcheck(
     client: httpx.AsyncClient,
     mint: str,
@@ -205,6 +218,10 @@ async def check_solana_rugcheck(
     clean_mint = str(mint or "").strip()
     if not clean_mint or not _SOL_MINT_RE.match(clean_mint):
         return res
+    rc_key = clean_mint.lower()
+    rc_hit = _RUGCHECK_CACHE.get(rc_key)
+    if rc_hit and (time.monotonic() - rc_hit[0]) <= 90.0:
+        return _copy_sec_dict(rc_hit[1])
     try:
         r = await client.get(
             f"https://api.rugcheck.xyz/v1/tokens/{clean_mint}/report",
@@ -346,6 +363,11 @@ async def check_solana_rugcheck(
             if top10_pct is not None:
                 sec_parts.append(f"Top10 {top10_pct:.0f}%")
             res["sec_text"] = " · ".join(sec_parts)
+        if res.get("ok"):
+            if len(_RUGCHECK_CACHE) > 300:
+                for old_k in list(_RUGCHECK_CACHE.keys())[:100]:
+                    _RUGCHECK_CACHE.pop(old_k, None)
+            _RUGCHECK_CACHE[rc_key] = (time.monotonic(), _copy_sec_dict(res))
     except Exception as exc:
         logger.debug("RugCheck недоступен для %s: %s", clean_mint[:8], exc)
     return res
@@ -394,6 +416,10 @@ async def check_evm_multichain_security(
     ca = str(token_address or "").strip().lower()
     if not chain_num or not _EVM_ADDR_RE.match(ca):
         return res
+    gp_key = f"{chain_num}:{ca}"
+    gp_hit = _GOPLUS_CACHE.get(gp_key)
+    if gp_hit and (time.monotonic() - gp_hit[0]) <= 90.0:
+        return dict(gp_hit[1])
     try:
         r = await client.get(
             f"https://api.gopluslabs.io/api/v1/token_security/{chain_num}",
@@ -511,6 +537,11 @@ async def check_evm_multichain_security(
             res["sec_text"] = f"Dev {dev_pct:.0f}% · Top-10 {top10_pct:.0f}%"
         else:
             res["sec_text"] = "Clean"
+        if res.get("ok"):
+            if len(_GOPLUS_CACHE) > 300:
+                for old_k in list(_GOPLUS_CACHE.keys())[:100]:
+                    _GOPLUS_CACHE.pop(old_k, None)
+            _GOPLUS_CACHE[gp_key] = (time.monotonic(), dict(res))
     except Exception as exc:
         logger.debug("GoPlus недоступен для %s (%s): %s", ca[:10], chain, exc)
     return res
@@ -1487,6 +1518,8 @@ class ElysiumFomoRadar:
                         "lp_alerted_txs": list(rec.get("lp_alerted_txs") or [])[-40:],
                         "lp_last_alert_ts": float(rec.get("lp_last_alert_ts") or 0.0),
                         "auto_refreshed_marks": {int(m) for m in (rec.get("auto_refreshed_marks") or [])},
+                        "alpha_score": _safe_int(rec.get("alpha_score"), 0),
+                        "pullback_alerted": bool(rec.get("pullback_alerted", False)),
                         "chain": str(rec.get("chain") or "elysium"),
                         "raw_address": str(rec.get("raw_address") or k),
                     }
@@ -1649,6 +1682,8 @@ class ElysiumFomoRadar:
                     "lp_alerted_txs": list(rec.get("lp_alerted_txs") or [])[-40:],
                     "lp_last_alert_ts": float(rec.get("lp_last_alert_ts") or 0.0),
                     "auto_refreshed_marks": sorted(rec.get("auto_refreshed_marks") or set()),
+                    "alpha_score": int(rec.get("alpha_score") or 0),
+                    "pullback_alerted": bool(rec.get("pullback_alerted", False)),
                     "chain": str(rec.get("chain") or "elysium"),
                     "raw_address": str(rec.get("raw_address") or k),
                 }
@@ -1689,7 +1724,7 @@ class ElysiumFomoRadar:
                 "helius_credits_today": helius_used,
                 "saved_at": int(time.time()),
             }
-            tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+            tmp.write_text(json.dumps(payload, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
             tmp.replace(self.state_path)
             self._last_save_mono = time.monotonic()
             self._dirty = False
@@ -2104,6 +2139,7 @@ class ElysiumFomoRadar:
         creator_wallet: str = "",
         initial_creator_pct: float = 0.0,
         total_supply_raw: int = 0,
+        alpha_score: int = 0,
     ) -> None:
         """Запоминает алертованный токен и кошельки вошедших китов для Smart Exit, DCA, Потока и 2x/3x/5x/10x."""
         t_key = token_address.lower()
@@ -2142,6 +2178,8 @@ class ElysiumFomoRadar:
                 "lp_alerted_txs": [],
                 "lp_last_alert_ts": 0.0,
                 "auto_refreshed_marks": set(),
+                "alpha_score": int(alpha_score or 0),
+                "pullback_alerted": False,
             }
             self.tracked_alerts[t_key] = rec
         else:
@@ -2169,6 +2207,8 @@ class ElysiumFomoRadar:
                 rec["initial_creator_pct"] = float(initial_creator_pct)
             if total_supply_raw > 0 and int(rec.get("total_supply_raw") or 0) <= 0:
                 rec["total_supply_raw"] = int(total_supply_raw)
+            if alpha_score > 0 and int(rec.get("alpha_score") or 0) < int(alpha_score):
+                rec["alpha_score"] = int(alpha_score)
         if w_key.startswith("0x") and len(w_key) == 42:
             rec["buyers_wallets"][w_key] = handle
         self.save_state()
@@ -2650,6 +2690,9 @@ class ElysiumFomoRadar:
         receipt_cache: dict[str, dict[str, Any] | None] = {}
         eoa_cache: dict[str, bool] = {}
         confirmed_exits: list[dict[str, Any]] = []
+        pending_exits: list[tuple[str, str, str, int, dict[str, Any], bool, str]] = []
+        txs_to_fetch: list[str] = []
+        seen_txs: set[str] = set()
 
         for (tx_hash, token_addr, seller_addr), raw_out in grouped_amt.items():
             rec = self.tracked_alerts.get(token_addr)
@@ -2671,15 +2714,26 @@ class ElysiumFomoRadar:
                 dedupe_key = (handle.lower(), token_addr)
                 if dedupe_key in self._recent_exits:
                     continue
+            pending_exits.append((tx_hash, token_addr, seller_addr, raw_out, rec, is_dev_seller, handle))
+            if tx_hash not in seen_txs:
+                seen_txs.add(tx_hash)
+                txs_to_fetch.append(tx_hash)
 
-            if tx_hash not in receipt_cache:
-                try:
-                    receipt_cache[tx_hash] = await self._rpc_call(
-                        client, "eth_getTransactionReceipt", [tx_hash]
-                    )
-                except Exception:
-                    receipt_cache[tx_hash] = None
+        if txs_to_fetch:
+            rcpt_sem = asyncio.Semaphore(5)
 
+            async def _fetch_exit_rcpt(txh: str) -> tuple[str, dict[str, Any] | None]:
+                async with rcpt_sem:
+                    try:
+                        r = await self._rpc_call(client, "eth_getTransactionReceipt", [txh])
+                        return txh, (r if isinstance(r, dict) else None)
+                    except Exception:
+                        return txh, None
+
+            for txh, r_obj in await asyncio.gather(*(_fetch_exit_rcpt(txh) for txh in txs_to_fetch)):
+                receipt_cache[txh] = r_obj
+
+        for tx_hash, token_addr, seller_addr, raw_out, rec, is_dev_seller, handle in pending_exits:
             rcpt = receipt_cache.get(tx_hash)
             if not isinstance(rcpt, dict):
                 continue

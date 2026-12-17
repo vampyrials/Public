@@ -17,6 +17,7 @@ from fomo_tracker import check_solana_rugcheck
 logger = logging.getLogger("dexscreener-bot")
 
 HELIUS_RPC_BASE = "https://mainnet.helius-rpc.com/"
+HELIUS_WS_BASE = "wss://mainnet.helius-rpc.com/"
 HELIUS_V0_TX_URL = "https://api.helius.xyz/v0/transactions"
 PUMPPORTAL_WS_URL = "wss://pumpportal.fun/api/data"
 DEX_ORDERS_CHAIN_URL = "https://api.dexscreener.com/orders/v1/{chain}/{address}"
@@ -968,6 +969,299 @@ async def run_pumpportal_ws_loop(
                 except asyncio.TimeoutError:
                     pass
                 backoff = min(30.0, backoff * 1.8)
+    finally:
+        for t in list(inflight):
+            t.cancel()
+        if inflight:
+            await asyncio.gather(*inflight, return_exceptions=True)
+
+
+_SOL_STABLE_MINTS: set[str] = {
+    "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",  # USDC
+    "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB",  # USDT
+    "USD1ttGY1N17NEEHLmELoaybftRBUSErhqYiQzvEmuB",   # USD1
+}
+
+
+def parse_solana_wallet_buy_tx(
+    tx_result: dict[str, Any],
+    wallet_pubkey: str,
+    sol_usd_ref: float = 180.0,
+) -> dict[str, Any] | None:
+    """
+    Парсит jsonParsed-ответ getTransaction и извлекает чистую покупку SPL-токена кошельком wallet_pubkey.
+    Отсекает пыль (< 0.4 SOL и < $60 стейблами) и арбитраж/обратный слив в той же транзакции.
+    """
+    if not isinstance(tx_result, dict) or not wallet_pubkey:
+        return None
+    meta = tx_result.get("meta")
+    if not isinstance(meta, dict) or meta.get("err") is not None:
+        return None
+
+    tx_obj = tx_result.get("transaction") or {}
+    msg = tx_obj.get("message") if isinstance(tx_obj, dict) else {}
+    acct_keys_raw = msg.get("accountKeys") if isinstance(msg, dict) else []
+    acct_keys: list[str] = []
+    for ak in acct_keys_raw or []:
+        if isinstance(ak, dict):
+            acct_keys.append(str(ak.get("pubkey") or "").strip())
+        elif isinstance(ak, str):
+            acct_keys.append(ak.strip())
+
+    sol_spent = 0.0
+    if wallet_pubkey in acct_keys:
+        w_idx = acct_keys.index(wallet_pubkey)
+        pre_bals = meta.get("preBalances") or []
+        post_bals = meta.get("postBalances") or []
+        if w_idx < len(pre_bals) and w_idx < len(post_bals):
+            lamports_diff = _safe_int(pre_bals[w_idx], 0) - _safe_int(post_bals[w_idx], 0)
+            if lamports_diff > 5_000_000:
+                sol_spent = lamports_diff / 1_000_000_000.0
+
+    pre_map: dict[str, float] = {}
+    post_map: dict[str, float] = {}
+    for b_list, target_map in (
+        (meta.get("preTokenBalances") or [], pre_map),
+        (meta.get("postTokenBalances") or [], post_map),
+    ):
+        for row in b_list:
+            if not isinstance(row, dict):
+                continue
+            if str(row.get("owner") or "").strip() != wallet_pubkey:
+                continue
+            mint_s = str(row.get("mint") or "").strip()
+            if not mint_s:
+                continue
+            ui_amt = _safe_float(((row.get("uiTokenAmount") or {}).get("uiAmount")), 0.0)
+            target_map[mint_s] = target_map.get(mint_s, 0.0) + ui_amt
+
+    wsol_mint = "So11111111111111111111111111111111111111112"
+    wsol_delta = pre_map.get(wsol_mint, 0.0) - post_map.get(wsol_mint, 0.0)
+    if wsol_delta > 0.05:
+        sol_spent = max(sol_spent, wsol_delta)
+
+    stable_spent = 0.0
+    for st_m in _SOL_STABLE_MINTS:
+        diff_st = pre_map.get(st_m, 0.0) - post_map.get(st_m, 0.0)
+        if diff_st > 0.0:
+            stable_spent += diff_st
+
+    if sol_spent < 0.4 and stable_spent < 60.0:
+        return None
+
+    bought_mint = ""
+    bought_delta = 0.0
+    for mint_s, post_u in post_map.items():
+        if mint_s in SOLANA_IGNORED_MINTS or mint_s in _SOL_STABLE_MINTS:
+            continue
+        if not _SOLANA_MINT_RE.match(mint_s):
+            continue
+        pre_u = pre_map.get(mint_s, 0.0)
+        delta_u = post_u - pre_u
+        if delta_u <= 0.0:
+            continue
+        if pre_u > 0.0 and delta_u < pre_u * 0.05:
+            continue
+        if delta_u > bought_delta:
+            bought_delta = delta_u
+            bought_mint = mint_s
+
+    if not bought_mint:
+        return None
+
+    usd_est = round((sol_spent * sol_usd_ref) + stable_spent, 1)
+    if usd_est < 60.0:
+        return None
+
+    return {
+        "mint": bought_mint,
+        "token_amount": bought_delta,
+        "sol_spent": round(sol_spent, 3),
+        "stable_spent": round(stable_spent, 1),
+        "usd_est": usd_est,
+    }
+
+
+async def run_solana_shadow_ws_loop(
+    client: httpx.AsyncClient,
+    helius_api_key: str,
+    stop_event: asyncio.Event,
+    get_watched_wallets: Callable[[], dict[str, dict[str, Any]]],
+    on_buy: Callable[[dict[str, Any]], Awaitable[None]],
+) -> None:
+    """
+    0-кредитный Helius WebSocket-радар (logsSubscribe) для топ-15 Shadow / Sniper кошельков Solana:
+    фильтрует DEX-свапы локально по логам программ ($0) и тратит 1 кредит getTransaction
+    только на реальный свап отслеживаемого кошелька.
+    """
+    key_clean = str(helius_api_key or "").strip()
+    if not key_clean:
+        return
+
+    ws_url = f"{HELIUS_WS_BASE}?api-key={key_clean}"
+    backoff = 5.0
+    consecutive_errors = 0
+    seen_sigs: dict[str, float] = {}
+    inflight: set[asyncio.Task[Any]] = set()
+    sem = asyncio.Semaphore(4)
+
+    async def _process_log_hit(wallet_pk: str, w_meta: dict[str, Any], sig: str) -> None:
+        async with sem:
+            if not can_spend_helius(1):
+                return
+            resp = await _helius_rpc_post(
+                client,
+                key_clean,
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "getTransaction",
+                    "params": [
+                        sig,
+                        {"encoding": "jsonParsed", "maxSupportedTransactionVersion": 0, "commitment": "confirmed"},
+                    ],
+                },
+                timeout=6.0,
+            )
+            tx_res = resp.get("result") if isinstance(resp, dict) else None
+            parsed = parse_solana_wallet_buy_tx(tx_res, wallet_pk) if isinstance(tx_res, dict) else None
+            if not parsed:
+                return
+            ev_payload = {
+                "mint": parsed["mint"],
+                "wallet": wallet_pk,
+                "label": str(w_meta.get("label") or f"{wallet_pk[:5]}..{wallet_pk[-4:]}"),
+                "handle": str(w_meta.get("handle") or ""),
+                "is_shadow": bool(w_meta.get("is_shadow")),
+                "sol_spent": parsed["sol_spent"],
+                "usd_est": parsed["usd_est"],
+                "signature": sig,
+            }
+            try:
+                await on_buy(ev_payload)
+            except Exception as exc:
+                logger.debug("Solana Shadow WS on_buy error: %s", type(exc).__name__)
+
+    try:
+        while not stop_event.is_set():
+            watched = dict(list((get_watched_wallets() or {}).items())[:15])
+            if not watched:
+                try:
+                    await asyncio.wait_for(stop_event.wait(), timeout=60.0)
+                except asyncio.TimeoutError:
+                    pass
+                continue
+
+            sub_to_wallet: dict[int, str] = {}
+            req_id_to_wallet: dict[int, str] = {}
+            subscribed_at = time.monotonic()
+
+            try:
+                async with websockets.connect(
+                    ws_url,
+                    open_timeout=15,
+                    ping_interval=20,
+                    ping_timeout=20,
+                    close_timeout=5,
+                    max_size=1_048_576,
+                ) as ws:
+                    req_seq = 1
+                    for w_pk in watched.keys():
+                        req_id_to_wallet[req_seq] = w_pk
+                        await ws.send(
+                            json.dumps(
+                                {
+                                    "jsonrpc": "2.0",
+                                    "id": req_seq,
+                                    "method": "logsSubscribe",
+                                    "params": [{"mentions": [w_pk]}, {"commitment": "confirmed"}],
+                                }
+                            )
+                        )
+                        req_seq += 1
+
+                    logger.info(
+                        "⚡ Подключён живой Helius WS-радар (%d топ-кошельков Solana)",
+                        len(watched),
+                    )
+                    backoff = 5.0
+                    consecutive_errors = 0
+
+                    while not stop_event.is_set():
+                        if (time.monotonic() - subscribed_at) >= 1800.0:
+                            latest_w = dict(list((get_watched_wallets() or {}).items())[:15])
+                            if set(latest_w.keys()) != set(watched.keys()):
+                                break
+                            subscribed_at = time.monotonic()
+
+                        try:
+                            raw = await asyncio.wait_for(ws.recv(), timeout=5.0)
+                        except asyncio.TimeoutError:
+                            continue
+                        if not raw:
+                            continue
+                        try:
+                            msg = json.loads(raw)
+                        except Exception:
+                            continue
+                        if not isinstance(msg, dict):
+                            continue
+
+                        if "id" in msg and "result" in msg and isinstance(msg.get("result"), int):
+                            rid = int(msg["id"])
+                            w_pk = req_id_to_wallet.pop(rid, "")
+                            if w_pk:
+                                sub_to_wallet[int(msg["result"])] = w_pk
+                            continue
+
+                        if msg.get("method") != "logsNotification":
+                            continue
+                        params = msg.get("params") or {}
+                        sub_id = params.get("subscription")
+                        w_pk = sub_to_wallet.get(int(sub_id), "") if isinstance(sub_id, int) else ""
+                        if not w_pk:
+                            continue
+                        val = (params.get("result") or {}).get("value") or {}
+                        if not isinstance(val, dict) or val.get("err") is not None:
+                            continue
+                        sig = str(val.get("signature") or "").strip()
+                        if not sig or sig in seen_sigs:
+                            continue
+                        logs = val.get("logs") or []
+                        if not any(
+                            isinstance(ln, str) and any(prog in ln for prog in KNOWN_AMM_AND_PROGRAMS)
+                            for ln in logs
+                        ):
+                            continue
+
+                        if len(seen_sigs) > 500:
+                            for old_s in list(seen_sigs.keys())[:150]:
+                                seen_sigs.pop(old_s, None)
+                        seen_sigs[sig] = time.monotonic()
+
+                        w_meta = watched.get(w_pk) or {}
+                        task = asyncio.create_task(_process_log_hit(w_pk, w_meta, sig))
+                        inflight.add(task)
+                        task.add_done_callback(inflight.discard)
+            except asyncio.CancelledError:
+                break
+            except Exception as exc:
+                if stop_event.is_set():
+                    break
+                consecutive_errors += 1
+                wait_s = min(60.0, backoff * random.uniform(0.85, 1.15))
+                err_name = type(exc).__name__
+                logger.warning(
+                    "Helius Shadow WS отключён (#%d, повтор через %.0fс): %s",
+                    consecutive_errors,
+                    wait_s,
+                    err_name,
+                )
+                try:
+                    await asyncio.wait_for(stop_event.wait(), timeout=wait_s)
+                except asyncio.TimeoutError:
+                    pass
+                backoff = min(60.0, backoff * 1.8)
     finally:
         for t in list(inflight):
             t.cancel()
