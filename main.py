@@ -48,6 +48,7 @@ from fomo_ws import run_fomo_ws_loop
 from group_ui import DEFAULT_EMOJI_FALLBACKS, GroupUIConfig
 from macro_radars import MacroRadarsEngine
 from solana_explorer import (
+    check_chain_dex_paid,
     check_solana_creator_balance_pct,
     check_solana_dex_paid,
     detect_solana_bundles,
@@ -100,6 +101,8 @@ _MSG_LOCKS: dict[tuple[str, int], asyncio.Lock] = {}
 _TOKEN_LOCKS: dict[str, asyncio.Lock] = {}
 _BACKGROUND_TASKS: set[asyncio.Task[Any]] = set()
 _SNAP_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+_DEX_TOKEN_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+_DEX_TOKEN_INFLIGHT: dict[str, asyncio.Task[Any]] = {}
 _FOMO_DIR: FomoDirectory | None = None
 _FOMO_RADAR: ElysiumFomoRadar | None = None
 _ALPHA_HUNTER: AlphaHunter | None = None
@@ -602,6 +605,59 @@ async def request_json_safe(
             await asyncio.sleep(1.5 * attempt)
 
     return None
+
+
+async def fetch_dex_token_cached(
+    client: httpx.AsyncClient,
+    address: str,
+    *,
+    ttl_sec: float = 12.0,
+    timeout: float = 8.0,
+    max_retries: int = 1,
+) -> dict[str, Any] | None:
+    """
+    Быстрый микро-кэш DexScreener /tokens/{address} (TTL 12с) с дедупликацией параллельных
+    in-flight запросов, чтобы пачка WS-покупок одного токена делала ровно 1 HTTP-запрос.
+    """
+    clean_addr = str(address or "").strip()
+    if not clean_addr:
+        return None
+    cache_k = clean_addr.lower()
+    now_m = time.monotonic()
+    hit = _DEX_TOKEN_CACHE.get(cache_k)
+    if hit and (now_m - hit[0]) <= ttl_sec:
+        return hit[1]
+
+    inflight = _DEX_TOKEN_INFLIGHT.get(cache_k)
+    if inflight is not None and not inflight.done():
+        try:
+            return await asyncio.shield(inflight)
+        except Exception:
+            return None
+
+    async def _do_fetch() -> dict[str, Any] | None:
+        data = await request_json_safe(
+            client,
+            "GET",
+            DEX_TOKENS_URL.format(address=clean_addr),
+            timeout=timeout,
+            max_retries=max_retries,
+        )
+        if isinstance(data, dict) and isinstance(data.get("pairs"), list):
+            if len(_DEX_TOKEN_CACHE) > 300:
+                for old_k in list(_DEX_TOKEN_CACHE.keys())[:100]:
+                    _DEX_TOKEN_CACHE.pop(old_k, None)
+            _DEX_TOKEN_CACHE[cache_k] = (time.monotonic(), data)
+            return data
+        return data if isinstance(data, dict) else None
+
+    task = asyncio.create_task(_do_fetch())
+    _DEX_TOKEN_INFLIGHT[cache_k] = task
+    try:
+        return await asyncio.shield(task)
+    finally:
+        if _DEX_TOKEN_INFLIGHT.get(cache_k) is task and task.done():
+            _DEX_TOKEN_INFLIGHT.pop(cache_k, None)
 
 
 _MAX_SITE_BYTES = 262_144
@@ -3922,6 +3978,82 @@ def _combo_milestone_for(
     return ms
 
 
+def _compute_conviction(
+    handle: str,
+    chain_id: str,
+    usd_val: float,
+    fomo_profile: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Оценивает убеждённость входа: размер сделки к среднему чеку трейдера и к балансу."""
+    avg_usd = 0.0
+    calls_n = 0
+    if _TRADER_STATS is not None and handle:
+        avg_usd, calls_n = _TRADER_STATS.get_avg_buy_usd(handle, chain_id=chain_id)
+    ratio = (usd_val / avg_usd) if (calls_n >= 3 and avg_usd > 0.0) else 0.0
+    bal = float((fomo_profile or {}).get("balance_usd") or 0.0)
+    is_high = bool(ratio >= 2.5 and usd_val >= 400.0)
+    is_dust = bool(
+        (calls_n >= 4 and avg_usd >= 300.0 and 0.0 < ratio < 0.35)
+        or (bal >= 250_000.0 and usd_val < 500.0)
+    )
+    return {
+        "ratio": round(ratio, 1),
+        "calls_n": calls_n,
+        "avg_usd": avg_usd,
+        "is_high": is_high,
+        "is_dust": is_dust,
+    }
+
+
+def _check_anti_chase(
+    best_pair: dict[str, Any],
+    age_min: float | None,
+    *,
+    is_solo: bool = False,
+) -> tuple[bool, str]:
+    """Отсекает входы в перегретый памп или явный слив (exit-liquidity protection)."""
+    pc_raw = best_pair.get("priceChange") or {}
+    try:
+        pc_m5 = float(pc_raw.get("m5") or 0.0)
+    except Exception:
+        pc_m5 = 0.0
+    try:
+        pc_h1 = float(pc_raw.get("h1") or 0.0)
+    except Exception:
+        pc_h1 = 0.0
+    buys, sells, buys_pct = extract_buys_sells(best_pair, age_min)
+    tot_tx = buys + sells
+    if is_solo:
+        if pc_m5 >= 120.0:
+            return True, f"5m +{pc_m5:.0f}%"
+        if pc_h1 >= 300.0:
+            return True, f"1h +{pc_h1:.0f}%"
+        if tot_tx >= 20 and buys_pct is not None and buys_pct < 48:
+            return True, f"sell pressure ({buys_pct}% buys)"
+    else:
+        if pc_m5 >= 180.0:
+            return True, f"5m +{pc_m5:.0f}%"
+        if pc_h1 >= 450.0:
+            return True, f"1h +{pc_h1:.0f}%"
+        if tot_tx >= 25 and buys_pct is not None and buys_pct < 44:
+            return True, f"heavy sell wall ({buys_pct}% buys)"
+    return False, ""
+
+
+def _has_volume_breakout(best_pair: dict[str, Any], liq_usd: float) -> bool:
+    """Проверяет импульсный пробой объёмом (vol_5m >= 0.5*Liq и преобладание покупок)."""
+    if liq_usd <= 0.0:
+        return False
+    vol_m5 = float((best_pair.get("volume") or {}).get("m5") or 0.0)
+    tx_m5 = (best_pair.get("txns") or {}).get("m5") or {}
+    b5 = int(tx_m5.get("buys") or 0)
+    s5 = int(tx_m5.get("sells") or 0)
+    tot5 = b5 + s5
+    if tot5 < 12:
+        return False
+    return (vol_m5 >= liq_usd * 0.5) and ((b5 / tot5) >= 0.58)
+
+
 async def _fast_solo_precheck(
     client: httpx.AsyncClient,
     token_address: str,
@@ -4270,8 +4402,8 @@ async def process_fomo_radar_buys(
         if not is_repeat and dedupe_key in fomo_radar._recent_alerts:
             continue
 
-        token_data = await request_json_safe(
-            client, "GET", DEX_TOKENS_URL.format(address=token_address), timeout=10.0
+        token_data = await fetch_dex_token_cached(
+            client, token_address, ttl_sec=10.0, timeout=10.0
         )
         pairs = (token_data or {}).get("pairs") if isinstance(token_data, dict) else None
         if not isinstance(pairs, list) or not pairs:
@@ -4324,6 +4456,7 @@ async def process_fomo_radar_buys(
                 if not sh_buyers or t_key not in fomo_radar.token_first_buy_ts:
                     fomo_radar.token_first_buy_ts[t_key] = time.time()
                 sh_buyers[sh_label] = sh_buyers.get(sh_label, 0.0) + buy_usd
+                fomo_radar.record_buyer_ts(t_key, sh_label)
                 fomo_radar.add_buyer_to_tracked(token_address, w_addr, sh_label)
 
                 sent_ms_sh = fomo_radar.alerted_milestones.setdefault(t_key, set())
@@ -4364,6 +4497,7 @@ async def process_fomo_radar_buys(
                 if not buyers_map or t_key not in fomo_radar.token_first_buy_ts:
                     fomo_radar.token_first_buy_ts[t_key] = time.time()
                 buyers_map[handle] = buyers_map.get(handle, 0.0) + buy_usd
+                fomo_radar.record_buyer_ts(t_key, handle)
                 fomo_radar.add_buyer_to_tracked(token_address, str(ev.get("wallet") or ""), handle)
 
             # Всегда фиксируем вход в движок авто-статистики (кроме Shadow-адресов)
@@ -4969,8 +5103,8 @@ async def process_fomo_radar_exits(
         is_dev_dump = bool(ev.get("is_dev_dump"))
         tx_hash = str(ev.get("tx_hash") or "")
 
-        token_data = await request_json_safe(
-            client, "GET", DEX_TOKENS_URL.format(address=token_address), timeout=10.0
+        token_data = await fetch_dex_token_cached(
+            client, token_address, ttl_sec=10.0, timeout=10.0
         )
         pairs = (token_data or {}).get("pairs") if isinstance(token_data, dict) else None
         best_pair = (
@@ -5903,8 +6037,12 @@ def _is_sol_ultra_handle(handle: str) -> bool:
     return _get_sol_tier(handle) == "ultra"
 
 
+def _is_sol_boot_ultra_handle(handle: str) -> bool:
+    return _get_sol_tier(handle) == "ultra_boot"
+
+
 def _is_sol_vip_handle(handle: str) -> bool:
-    return _get_sol_tier(handle) in ("ultra", "vip")
+    return _get_sol_tier(handle) in ("ultra", "ultra_boot", "vip")
 
 
 def _is_sol_muted_handle(handle: str) -> bool:
@@ -5932,6 +6070,7 @@ async def _send_solana_alert_card(
     rugger_meta: dict[str, Any] | None = None,
     disable_notification: bool = False,
     milestone_code: int = 1,
+    pre_rendered_chart: bytes | None = None,
 ) -> list[tuple[str, int, int | None]]:
     """Единый рендерер и отправитель Pro-Terminal карточки Solana (GOD CONFLUENCE / EARLY COMBO / CLEAN MIGRATION)."""
     t_key = mint.lower()
@@ -6006,8 +6145,12 @@ async def _send_solana_alert_card(
         tx_label="Solscan",
         chain="solana",
     )
-    chart_png = await _render_live_chart_for_pair(
-        client, best_pair, age_min, entry_mcap=mcap_val, buys_pct=buys_pct, network="solana"
+    chart_png = (
+        pre_rendered_chart
+        if pre_rendered_chart is not None
+        else await _render_live_chart_for_pair(
+            client, best_pair, age_min, entry_mcap=mcap_val, buys_pct=buys_pct, network="solana"
+        )
     )
     targets = await broadcast_alert(
         client,
@@ -6119,6 +6262,8 @@ async def _handle_solana_ws_event(
     # ── SOLANA MASS EXIT (sell из FOMO WS; single exits suppressed) ──────────
     if alert_type == "sell":
         async with _get_token_lock(t_key):
+            if usd_val >= 150.0:
+                fomo_radar.record_pre_alert_exit(t_key, handle)
             rec = fomo_radar.tracked_alerts.get(t_key)
             if rec is None or not rec.get("targets") or str(rec.get("chain") or "") != "solana":
                 return
@@ -6216,8 +6361,8 @@ async def _handle_solana_ws_event(
     if alert_type != "buy" or usd_val < 100.0:
         return
 
-    tdata = await request_json_safe(
-        client, "GET", DEX_TOKENS_URL.format(address=mint), timeout=8.0, max_retries=1
+    tdata = await fetch_dex_token_cached(
+        client, mint, ttl_sec=12.0, timeout=8.0, max_retries=1
     )
     pairs = (tdata or {}).get("pairs") if isinstance(tdata, dict) else None
     if not isinstance(pairs, list) or not pairs:
@@ -6239,6 +6384,8 @@ async def _handle_solana_ws_event(
         if created_ms
         else None
     )
+    prof = _FOMO_DIR.by_handle.get(h_low) if _FOMO_DIR is not None else None
+    conv = _compute_conviction(handle, "solana", usd_val, prof)
 
     async with _get_token_lock(t_key):
         tracked_sol = fomo_radar.tracked_alerts.get(t_key)
@@ -6255,15 +6402,28 @@ async def _handle_solana_ws_event(
         if not buyers_map or t_key not in fomo_radar.token_first_buy_ts:
             fomo_radar.token_first_buy_ts[t_key] = now_ts
         buyers_map[handle] = buyers_map.get(handle, 0.0) + usd_val
+        fomo_radar.record_buyer_ts(t_key, handle, now_ts)
 
         active_buyers = {h: float(v or 0.0) for h, v in buyers_map.items() if float(v or 0.0) > 0.0}
-        buyer_tiers = {h: _get_sol_tier(h) for h in active_buyers}
-        non_muted_buyers = {h: u for h, u in active_buyers.items() if buyer_tiers.get(h) != "muted"}
+        # Для новых карточек считаем скользящее 25-минутное окно и исключаем китов, уже продавших до алерта
+        eval_buyers = active_buyers if has_card else fomo_radar.get_recent_buyers(t_key, window_sec=1500.0)
+        if not eval_buyers:
+            eval_buyers = active_buyers
+        buyer_tiers = {h: _get_sol_tier(h) for h in eval_buyers}
+        non_muted_buyers = {h: u for h, u in eval_buyers.items() if buyer_tiers.get(h) != "muted"}
         ultra_buyers = {h: u for h, u in non_muted_buyers.items() if buyer_tiers.get(h) == "ultra"}
-        vip_buyers = {h: u for h, u in non_muted_buyers.items() if buyer_tiers.get(h) in ("ultra", "vip")}
-        eff_whale_weight = sum(2 if buyer_tiers.get(h) == "ultra" else 1 for h in non_muted_buyers)
-        combo_count = len(active_buyers)
-        total_combo_u = sum(active_buyers.values())
+        boot_ultra_buyers = {h: u for h, u in non_muted_buyers.items() if buyer_tiers.get(h) == "ultra_boot"}
+        vip_buyers = {
+            h: u
+            for h, u in non_muted_buyers.items()
+            if buyer_tiers.get(h) in ("ultra", "ultra_boot", "vip")
+        }
+        eff_whale_weight = sum(
+            2.0 if buyer_tiers.get(h) == "ultra" else (1.5 if buyer_tiers.get(h) == "ultra_boot" else 1.0)
+            for h in non_muted_buyers
+        )
+        combo_count = len(eval_buyers)
+        total_combo_u = sum(eval_buyers.values())
         total_non_muted_u = sum(non_muted_buyers.values())
         sent_milestones = fomo_radar.alerted_milestones.setdefault(t_key, set())
         last_sol_combo = float(fomo_radar.last_combo_ts.get(t_key, 0.0))
@@ -6275,8 +6435,7 @@ async def _handle_solana_ws_event(
             or (mint.endswith("pump") and dex_id_low != "pumpfun" and age_min is not None and age_min <= 90.0)
         )
 
-        # New entries strictly in $30K..$500K MC (no age cap so sleeping gems like $BROK still trigger);
-        # already-tracked tokens can still scale in or upgrade above $500K.
+        # Новые входы строго в диапазоне $30K..$500K MC (без age cap), отслеживаемые могут добирать выше
         in_entry_range = (30_000.0 <= mcap_val <= 500_000.0) and (liq_usd >= 12_000.0)
         in_tracked_range = (mcap_val >= 30_000.0) and (liq_usd >= 12_000.0)
         is_mature = _is_mature_token(mcap_val, age_min)
@@ -6286,9 +6445,9 @@ async def _handle_solana_ws_event(
             is_fresh_migration
             and 100 not in sent_milestones
             and (in_tracked_range if has_card else in_entry_range)
-            and ((len(vip_buyers) >= 1 and total_non_muted_u >= 300.0) or (eff_whale_weight >= 2 and total_non_muted_u >= 600.0))
+            and ((len(vip_buyers) >= 1 and total_non_muted_u >= 300.0) or (eff_whale_weight >= 2.0 and total_non_muted_u >= 600.0))
         ):
-            dp_info = await check_solana_dex_paid(client, mint, fomo_radar.sol_dex_paid_cache)
+            dp_info = await check_chain_dex_paid(client, "solana", mint, fomo_radar.sol_dex_paid_cache)
             is_dex_paid = bool(dp_info.get("is_paid"))
 
         sol_ms: int | None = None
@@ -6298,7 +6457,7 @@ async def _handle_solana_ws_event(
             and is_dex_paid
             and 100 not in sent_milestones
             and (in_tracked_range if has_card else in_entry_range)
-            and ((len(vip_buyers) >= 1 and total_non_muted_u >= 300.0) or (eff_whale_weight >= 2 and total_non_muted_u >= 600.0))
+            and ((len(vip_buyers) >= 1 and total_non_muted_u >= 300.0) or (eff_whale_weight >= 2.0 and total_non_muted_u >= 600.0))
         ):
             sol_ms = 100
             trigger_kind = "god"
@@ -6314,7 +6473,7 @@ async def _handle_solana_ws_event(
                 if last_sol_combo <= 0.0 or (now_ts - last_sol_combo) >= 900.0:
                     sol_ms = 2
                     trigger_kind = "vip2"
-            elif eff_whale_weight >= 3 and total_combo_u >= 800.0 and 2 not in sent_milestones:
+            elif eff_whale_weight >= 3.0 and total_combo_u >= 800.0 and 2 not in sent_milestones:
                 if last_sol_combo <= 0.0 or (now_ts - last_sol_combo) >= 900.0:
                     sol_ms = 2
                     trigger_kind = "early2"
@@ -6332,13 +6491,20 @@ async def _handle_solana_ws_event(
         if (
             not has_card
             and sol_ms is None
-            and buyer_tiers.get(handle) == "ultra"
             and not sent_milestones
             and in_entry_range
-            and usd_val >= 300.0
+            and not conv["is_dust"]
         ):
-            sol_ms = 1
-            trigger_kind = "ultra_solo"
+            cur_tier = buyer_tiers.get(handle, "normal")
+            if cur_tier == "ultra" and usd_val >= 300.0:
+                sol_ms = 1
+                trigger_kind = "ultra_solo"
+            elif cur_tier == "ultra_boot" and (
+                (conv["is_high"] and conv["ratio"] >= 3.0 and usd_val >= 400.0)
+                or usd_val >= 1_500.0
+            ):
+                sol_ms = 1
+                trigger_kind = "ultra_solo"
 
         if sol_ms is None:
             fomo_radar.mark_token_activity(mint, is_mature=is_mature)
@@ -6412,13 +6578,24 @@ async def _handle_solana_ws_event(
                 logger.info("🔥 Solana SCALE-IN: $%s (%s, MC %s)", sym_raw, _ru_whales(combo_count), format_usd(mcap_val))
             return
 
-        # 2-stage on-chain check (RugCheck + Helius anti-bundle & serial ruggers)
+        # Anti-Chase: отсекаем вход на перегретой свече / в явный слив ДО траты Helius-кредитов
+        if trigger_kind != "god" and combo_count < 5:
+            chase_blocked, chase_reason = _check_anti_chase(
+                best_pair, age_min, is_solo=(trigger_kind == "ultra_solo")
+            )
+            if chase_blocked:
+                fomo_radar.mark_token_activity(mint, is_mature=is_mature)
+                logger.info("🛑 Solana Anti-Chase blocked %s $%s: %s", trigger_kind, sym_raw, chase_reason)
+                return
+
+        # Параллельная проверка снимка + DexPaid + рендер графика (ускорение в 2–3 раза)
         pair_addrs = {
             str(p.get("pairAddress") or "").strip()
             for p in pairs
             if isinstance(p, dict) and p.get("pairAddress")
         }
-        snap = await fetch_solana_deep_snapshot(
+        _, _, buys_pct_chart = extract_buys_sells(best_pair, age_min)
+        snap_coro = fetch_solana_deep_snapshot(
             client,
             mint,
             pair_addrs,
@@ -6426,8 +6603,17 @@ async def _handle_solana_ws_event(
             _FOMO_DIR,
             sol_shadow_wallets=(_ALPHA_HUNTER.sol_shadow_wallets if _ALPHA_HUNTER is not None else None),
         )
-        bundle = await detect_solana_bundles(client, mint, snap, cfg.helius_api_key, created_ms)
-        snap["bundle"] = bundle
+        dp_coro = (
+            asyncio.sleep(0, result={"is_paid": True})
+            if is_dex_paid
+            else check_chain_dex_paid(client, "solana", mint, fomo_radar.sol_dex_paid_cache)
+        )
+        chart_coro = _render_live_chart_for_pair(
+            client, best_pair, age_min, entry_mcap=mcap_val, buys_pct=buys_pct_chart, network="solana"
+        )
+        snap, dp_opt, chart_png = await asyncio.gather(snap_coro, dp_coro, chart_coro)
+        if not is_dex_paid and isinstance(dp_opt, dict):
+            is_dex_paid = bool(dp_opt.get("is_paid"))
 
         max_top10_pct = 25.0 if trigger_kind == "ultra_solo" else 32.0
         max_bundle_pct = 20.0 if trigger_kind == "ultra_solo" else (25.0 if trigger_kind == "god" else 35.0)
@@ -6438,15 +6624,13 @@ async def _handle_solana_ws_event(
             or snap.get("has_toxic_ext")
             or (lp_l is not None and float(lp_l) < 80.0)
             or float(snap.get("people_top10_pct") or 0.0) > max_top10_pct
-            or float(bundle.get("pct") or 0.0) >= max_bundle_pct
         ):
             fomo_radar.mark_token_activity(mint, is_mature=is_mature)
             logger.info(
-                "🛡 Solana shield blocked $%s (%s): top10=%.1f%%, bundle=%.1f%%, mint=%s, freeze=%s",
+                "🛡 Solana shield blocked $%s (%s): top10=%.1f%%, mint=%s, freeze=%s",
                 sym_raw,
                 mint[:8],
                 float(snap.get("people_top10_pct") or 0.0),
-                float(bundle.get("pct") or 0.0),
                 snap.get("mint_active"),
                 snap.get("freeze_active"),
             )
@@ -6460,12 +6644,23 @@ async def _handle_solana_ws_event(
             logger.info("🛡 Serial rugger dev blocked for %s ($%s)", trigger_kind, sym_raw)
             return
 
-        if not is_dex_paid:
-            dp_opt = await check_solana_dex_paid(client, mint, fomo_radar.sol_dex_paid_cache)
-            is_dex_paid = bool(dp_opt.get("is_paid"))
+        bundle = await detect_solana_bundles(
+            client, mint, snap, cfg.helius_api_key, created_ms, early_stop_pct=max_bundle_pct
+        )
+        snap["bundle"] = bundle
+        if float(bundle.get("pct") or 0.0) >= max_bundle_pct:
+            fomo_radar.mark_token_activity(mint, is_mature=is_mature)
+            logger.info(
+                "🛡 Solana bundle shield blocked $%s (%s): bundle=%.1f%%",
+                sym_raw,
+                mint[:8],
+                float(bundle.get("pct") or 0.0),
+            )
+            return
 
         symbol = html.escape(sym_raw)
-        elapsed_s = max(0.0, now_ts - float(fomo_radar.token_first_buy_ts.get(t_key) or now_ts))
+        first_combo_ts = fomo_radar.get_recent_first_buy_ts(t_key, list(eval_buyers.keys()))
+        elapsed_s = max(0.0, now_ts - first_combo_ts)
         if elapsed_s < 60.0:
             speed_lbl = "&lt;1m"
         elif elapsed_s < 3600.0:
@@ -6477,6 +6672,8 @@ async def _handle_solana_ws_event(
         early_b = _early_badge(mcap_val)
         if early_b:
             tags.append(early_b)
+        if conv["is_high"]:
+            tags.append(f"⚡ {conv['ratio']:.1f}× чек")
         if is_dex_paid:
             tags.append("💎 DEX PAID")
         shadow_hits = snap.get("shadow_holders") or []
@@ -6491,8 +6688,9 @@ async def _handle_solana_ws_event(
             tags.append(f"{len(vip_buyers)} VIP")
             title_line = f"{_ui_emoji('vip')} <b>SOL VIP COMBO · ${symbol}</b>  <i>{' · '.join(tags)} · {speed_lbl}</i>"
         elif trigger_kind == "early2":
-            if ultra_buyers:
-                tags.append("👑 ULTRA + " + _ru_whales(max(1, len(non_muted_buyers) - len(ultra_buyers))))
+            if ultra_buyers or boot_ultra_buyers:
+                u_cnt = len(ultra_buyers) + len(boot_ultra_buyers)
+                tags.append("👑 ULTRA + " + _ru_whales(max(1, len(non_muted_buyers) - u_cnt)))
             else:
                 tags.append(f"{_ru_whales(len(non_muted_buyers))}")
             title_line = f"{_ui_emoji('combo')} <b>EARLY SOL COMBO · ${symbol}</b>  <i>{' · '.join(tags)} · {speed_lbl}</i>"
@@ -6502,7 +6700,7 @@ async def _handle_solana_ws_event(
             title_line = f"{_ui_emoji('combo')} <b>{combo_title} · ${symbol}</b>  <i>{' · '.join(tags)} · {speed_lbl}</i>"
 
         prof_url = html.escape(_fomo_profile_url(handle), quote=True)
-        lead_ico = "👑" if buyer_tiers.get(handle) == "ultra" else _ui_emoji("user")
+        lead_ico = "👑" if buyer_tiers.get(handle) in ("ultra", "ultra_boot") else _ui_emoji("user")
         subtitle_line = f'{lead_ico} <a href="{prof_url}"><b>@{html.escape(handle)}</b></a> · <b>{format_usd(usd_val)}</b>'
 
         targets = await _send_solana_alert_card(
@@ -6520,11 +6718,12 @@ async def _handle_solana_ws_event(
             snap=snap,
             title_line=title_line,
             subtitle_line=subtitle_line,
-            buyers_items=(None if trigger_kind == "ultra_solo" else active_buyers),
+            buyers_items=(None if trigger_kind == "ultra_solo" else eval_buyers),
             lead_handle=handle,
             rugger_meta=r_meta,
             disable_notification=False,
             milestone_code=sol_ms,
+            pre_rendered_chart=chart_png,
         )
         if targets:
             logger.info("🔥 Solana %s: $%s (MC %s, Liq %s, Top10 %.1f%%, Bundle %.1f%%)", trigger_kind.upper(), sym_raw, format_usd(mcap_val), format_usd(liq_usd), float(snap.get("people_top10_pct") or 0.0), float(bundle.get("pct") or 0.0))
@@ -6551,6 +6750,14 @@ def _get_multichain_tier(handle: str, chain: str) -> str:
 
 def _is_multichain_ultra_handle(handle: str, chain: str) -> bool:
     return _get_multichain_tier(handle, chain) == "ultra"
+
+
+def _is_multichain_boot_ultra_handle(handle: str, chain: str) -> bool:
+    return _get_multichain_tier(handle, chain) == "ultra_boot"
+
+
+def _is_multichain_vip_handle(handle: str, chain: str) -> bool:
+    return _get_multichain_tier(handle, chain) in ("ultra", "ultra_boot", "vip")
 
 
 async def _handle_multichain_evm_ws_event(
@@ -6631,10 +6838,10 @@ async def _handle_multichain_evm_ws_event(
             logger.info("💬 Multichain THESIS реплай (%s): @%s -> $%s", chain, handle, sym_hint)
             return
 
-        if tier not in ("ultra", "vip") and not (balance_usd >= 100_000.0 and usd_val >= 1_000.0):
+        if tier not in ("ultra", "ultra_boot", "vip") and not (balance_usd >= 100_000.0 and usd_val >= 1_000.0):
             return
 
-        tdata = await request_json_safe(client, "GET", DEX_TOKENS_URL.format(address=ca), timeout=8.0, max_retries=1)
+        tdata = await fetch_dex_token_cached(client, ca, ttl_sec=12.0, timeout=8.0, max_retries=1)
         pairs = (tdata or {}).get("pairs") if isinstance(tdata, dict) else None
         if not isinstance(pairs, list) or not pairs:
             return
@@ -6724,6 +6931,8 @@ async def _handle_multichain_evm_ws_event(
     # ── ВЕТКА 2: MASS EXIT (sell) ───────────────────────────────────────────
     if alert_type == "sell":
         async with _get_token_lock(ca):
+            if usd_val >= 250.0:
+                fomo_radar.record_pre_alert_exit(ca, handle)
             rec = fomo_radar.tracked_alerts.get(ca)
             if rec is None or not rec.get("targets") or str(rec.get("chain") or "").lower() != chain:
                 return
@@ -6816,11 +7025,11 @@ async def _handle_multichain_evm_ws_event(
             logger.info("🚪 Multichain MASS EXIT (%s): @%s -> $%s ($%.0f)", chain, handle, rec.get("symbol") or sym_hint, usd_val)
         return
 
-    # ── ВЕТКА 3: BUY (Zero-Spam Sniper: COMBO 2+ >= $1.5K или ULTRA >= $1K) ─
+    # ── ВЕТКА 3: BUY (Zero-Spam Alpha Sniper: Early $15K–$600K / Midcap $600K–$3M) ─
     if alert_type != "buy" or usd_val < 200.0:
         return
 
-    tdata = await request_json_safe(client, "GET", DEX_TOKENS_URL.format(address=ca), timeout=8.0, max_retries=1)
+    tdata = await fetch_dex_token_cached(client, ca, ttl_sec=12.0, timeout=8.0, max_retries=1)
     pairs = (tdata or {}).get("pairs") if isinstance(tdata, dict) else None
     if not isinstance(pairs, list) or not pairs:
         return
@@ -6843,6 +7052,9 @@ async def _handle_multichain_evm_ws_event(
         if created_ms
         else None
     )
+    conv = _compute_conviction(handle, chain, usd_val, prof)
+    buys_chk, sells_chk, buys_pct_chk = extract_buys_sells(best_pair, age_min)
+    is_breakout = _has_volume_breakout(best_pair, liq_usd)
 
     async with _get_token_lock(ca):
         tracked_rec = fomo_radar.tracked_alerts.get(ca)
@@ -6859,30 +7071,67 @@ async def _handle_multichain_evm_ws_event(
         if not buyers_map or ca not in fomo_radar.token_first_buy_ts:
             fomo_radar.token_first_buy_ts[ca] = now_ts
         buyers_map[handle] = buyers_map.get(handle, 0.0) + usd_val
+        fomo_radar.record_buyer_ts(ca, handle, now_ts)
 
         active_buyers = {h: float(v or 0.0) for h, v in buyers_map.items() if float(v or 0.0) > 0.0}
-        buyer_tiers = {h: _get_multichain_tier(h, chain) for h in active_buyers}
-        non_muted_buyers = {h: u for h, u in active_buyers.items() if buyer_tiers.get(h) != "muted"}
+        eval_buyers = active_buyers if has_card else fomo_radar.get_recent_buyers(ca, window_sec=1800.0)
+        if not eval_buyers:
+            eval_buyers = active_buyers
+        buyer_tiers = {h: _get_multichain_tier(h, chain) for h in eval_buyers}
+        non_muted_buyers = {h: u for h, u in eval_buyers.items() if buyer_tiers.get(h) != "muted"}
         combo_count = len(non_muted_buyers)
         total_combo_u = sum(non_muted_buyers.values())
+        has_ultra_in_combo = any(
+            buyer_tiers.get(h) in ("ultra", "ultra_boot") for h in non_muted_buyers
+        )
         sent_milestones = fomo_radar.alerted_milestones.setdefault(ca, set())
         last_combo = float(fomo_radar.last_combo_ts.get(ca, 0.0))
 
-        # Отсекаем мегакапы >$50M, если не набралось COMBO 3+ кита
-        if mcap_val > 50_000_000.0 and combo_count < 3:
+        # Для новых карточек режем тяжёлые монеты >$3M MC (отслеживаемые ещё могут давать SCALE-IN)
+        if not has_card and mcap_val > 3_000_000.0:
             return
 
         mc_ms: int | None = None
         trigger_kind = ""
-        if combo_count >= 2 and total_combo_u >= 1_500.0:
-            cand_ms = next((m for m in (10, 5, 3, 2) if combo_count >= m), None)
-            if cand_ms is not None and cand_ms not in sent_milestones:
-                if cand_ms >= 10 or last_combo <= 0.0 or (now_ts - last_combo) >= 900.0:
-                    mc_ms = cand_ms
-                    trigger_kind = "combo"
-        elif not has_card and not sent_milestones and tier == "ultra" and usd_val >= 1_000.0:
-            mc_ms = 1
-            trigger_kind = "ultra_solo"
+        if has_card:
+            if combo_count >= 3 and total_combo_u >= 1_500.0:
+                cand_ms = next((m for m in (10, 5, 3) if combo_count >= m), None)
+                if cand_ms is not None and cand_ms not in sent_milestones:
+                    if cand_ms >= 10 or last_combo <= 0.0 or (now_ts - last_combo) >= 900.0:
+                        mc_ms = cand_ms
+                        trigger_kind = "combo"
+        elif mcap_val <= 600_000.0:
+            # Коридор Early Alpha: $15K..$600K MC, Liq >= $10K
+            combo_floor = 800.0 if has_ultra_in_combo else 1_200.0
+            if combo_count >= 2 and total_combo_u >= combo_floor:
+                cand_ms = next((m for m in (10, 5, 3, 2) if combo_count >= m), None)
+                if cand_ms is not None and cand_ms not in sent_milestones:
+                    if cand_ms >= 10 or last_combo <= 0.0 or (now_ts - last_combo) >= 900.0:
+                        mc_ms = cand_ms
+                        trigger_kind = "combo"
+            elif not sent_milestones and not conv["is_dust"]:
+                if tier == "ultra" and usd_val >= 1_000.0:
+                    mc_ms = 1
+                    trigger_kind = "ultra_solo"
+                elif tier == "ultra_boot" and (
+                    (conv["is_high"] and conv["ratio"] >= 3.0 and usd_val >= 1_000.0)
+                    or usd_val >= 2_500.0
+                ):
+                    mc_ms = 1
+                    trigger_kind = "ultra_solo"
+        else:
+            # Коридор Midcap Breakout: $600K..$3M MC, Liq >= $35K, 3+ китов + живой импульс
+            if (
+                liq_usd >= 35_000.0
+                and combo_count >= 3
+                and total_combo_u >= 3_500.0
+                and (is_breakout or (buys_pct_chk is not None and buys_pct_chk >= 55))
+            ):
+                cand_ms = next((m for m in (10, 5, 3) if combo_count >= m), None)
+                if cand_ms is not None and cand_ms not in sent_milestones:
+                    if cand_ms >= 10 or last_combo <= 0.0 or (now_ts - last_combo) >= 900.0:
+                        mc_ms = cand_ms
+                        trigger_kind = "combo"
 
         if mc_ms is None:
             return
@@ -6908,21 +7157,51 @@ async def _handle_multichain_evm_ws_event(
                 logger.info("🔥 Multichain SCALE-IN (%s): $%s (%s)", chain, sym_raw, _ru_whales(combo_count))
             return
 
-        mc_sec = await check_evm_multichain_security(client, chain, ca)
+        if combo_count < 5:
+            chase_blocked, chase_reason = _check_anti_chase(
+                best_pair, age_min, is_solo=(trigger_kind == "ultra_solo")
+            )
+            if chase_blocked:
+                logger.info("🛑 Multichain Anti-Chase blocked (%s) $%s: %s", chain, sym_raw, chase_reason)
+                return
+
+        # Параллельный GoPlus + DexScreener Paid + рендер графика
+        mc_sec_coro = check_evm_multichain_security(client, chain, ca)
+        dp_coro = check_chain_dex_paid(client, chain, ca, fomo_radar.sol_dex_paid_cache)
+        chart_coro = _render_live_chart_for_pair(
+            client, best_pair, age_min, entry_mcap=mcap_val, buys_pct=buys_pct_chk, network=chain
+        )
+        mc_sec, dp_info, chart_png = await asyncio.gather(mc_sec_coro, dp_coro, chart_coro)
         if mc_sec.get("blocked"):
             logger.info("🛡 Multichain GoPlus blocked (%s) $%s: %s", chain, sym_raw, mc_sec.get("reason"))
             return
+        creator_addr = str(mc_sec.get("creator_address") or "").strip().lower()
+        min_rugs_mc = 1 if trigger_kind == "ultra_solo" else 2
+        r_meta_mc = (
+            _ALPHA_HUNTER.get_rugger_dev(creator_addr, min_rugs=min_rugs_mc)
+            if (_ALPHA_HUNTER is not None and creator_addr)
+            else None
+        )
+        if r_meta_mc is not None and (trigger_kind == "ultra_solo" or combo_count < 3):
+            logger.info("🛡 Multichain serial rugger dev blocked (%s) $%s", chain, sym_raw)
+            return
         mc_sec_text = str(mc_sec.get("sec_text") or "")
+        is_dex_paid_mc = bool(isinstance(dp_info, dict) and dp_info.get("is_paid"))
 
         symbol = html.escape(sym_raw)
         chain_tag = "ETH" if chain == "ethereum" else chain.upper()
-        elapsed_s = max(0.0, now_ts - float(fomo_radar.token_first_buy_ts.get(ca) or now_ts))
+        first_mc_ts = fomo_radar.get_recent_first_buy_ts(ca, list(non_muted_buyers.keys()))
+        elapsed_s = max(0.0, now_ts - first_mc_ts)
         speed_lbl = "&lt;1m" if elapsed_s < 60.0 else (f"{int(round(elapsed_s / 60.0))}m" if elapsed_s < 3600.0 else f"{elapsed_s / 3600.0:.1f}h")
 
         tags: list[str] = [chain_tag]
         early_b = _early_badge(mcap_val)
         if early_b:
             tags.append(early_b)
+        if conv["is_high"]:
+            tags.append(f"⚡ {conv['ratio']:.1f}× чек")
+        if is_dex_paid_mc:
+            tags.append("💎 DEX PAID")
         if balance_usd >= 250_000.0:
             tags.append(f"💰 {format_usd(balance_usd)}")
 
@@ -6934,10 +7213,12 @@ async def _handle_multichain_evm_ws_event(
             title_line = f"{_ui_emoji('combo')} <b>{combo_title} · ${symbol}</b>  <i>{' · '.join(tags)} · {speed_lbl}</i>"
 
         prof_url = html.escape(_fomo_profile_url(handle), quote=True)
-        lead_ico = "👑" if buyer_tiers.get(handle) == "ultra" else _ui_emoji("user")
+        lead_ico = "👑" if buyer_tiers.get(handle) in ("ultra", "ultra_boot") else _ui_emoji("user")
         subtitle_line = f'{lead_ico} <a href="{prof_url}"><b>@{html.escape(handle)}</b></a> · <b>{format_usd(usd_val)}</b>'
 
         head_lines: list[str] = [title_line, subtitle_line]
+        if r_meta_mc is not None:
+            head_lines.append(f"🚨 <b>SERIAL RUGGER</b> <i>({int(r_meta_mc.get('count') or 2)} rugs)</i>")
         if trigger_kind != "ultra_solo":
             ranked_b = sorted(non_muted_buyers.items(), key=lambda x: x[1], reverse=True)
             b_items: list[str] = []
@@ -6961,12 +7242,19 @@ async def _handle_multichain_evm_ws_event(
                 head_lines.append(
                     f"{_ui_emoji('gem')} <b>In ({format_usd(total_combo_u)}):</b> " + " · ".join(b_items)
                 )
+            if _TRADER_STATS is not None:
+                syn_mc = _TRADER_STATS.get_best_synergy(list(non_muted_buyers.keys()), chain_id=chain)
+                if syn_mc:
+                    sa, sb, sw, sn = syn_mc
+                    head_lines.append(
+                        f"🔥 <b>SYNERGY</b> @{html.escape(sa)} + @{html.escape(sb)} (<code>{sw}/{sn}</code> wins)"
+                    )
 
         vol_h1 = (best_pair.get("volume") or {}).get("h1")
         pc_m5 = (best_pair.get("priceChange") or {}).get("m5")
         pc_h1 = (best_pair.get("priceChange") or {}).get("h1")
         links = extract_links({}, best_pair)
-        buys, sells, buys_pct = extract_buys_sells(best_pair, age_min)
+        buys, sells, buys_pct = buys_chk, sells_chk, buys_pct_chk
         head_lines.append(
             ("\n" if not head_lines[-1].endswith("</blockquote>") else "")
             + build_metrics_blockquote(
@@ -6991,9 +7279,6 @@ async def _handle_multichain_evm_ws_event(
             handle=handle,
             tx_label=exp_label,
             chain=chain,
-        )
-        chart_png = await _render_live_chart_for_pair(
-            client, best_pair, age_min, entry_mcap=mcap_val, buys_pct=buys_pct, network=chain
         )
         targets = await broadcast_alert(
             client,
@@ -7020,6 +7305,7 @@ async def _handle_multichain_evm_ws_event(
                 handle=handle,
                 pool_address=str(best_pair.get("pairAddress") or ""),
                 chain=chain,
+                creator_wallet=creator_addr,
             )
             if _TRADER_STATS is not None and mcap_val > 0:
                 _TRADER_STATS.mark_alerted(chain, ca, sym_raw, mcap_val, alert_liq=liq_usd)
@@ -7069,10 +7355,11 @@ async def _evaluate_solana_migration(
     mint: str,
 ) -> None:
     """
-    Тир 3: CLEAN MIGRATION (быстрый пошаговый опрос 20с -> 35с -> 50с, тихий алерт):
-    1) Stage 1 ($0): AMM не pumpfun, MC $35K..$600K, Liq >= $12K, 5m buys >= 15, buys >= 52%, DEX PAID = True.
-    2) Stage 2 (Helius+RugCheck): Mint/Freeze/Token2022 OK, LP >= 80%, Дев <= 6% и не в ЧС рагеров,
-       Top-10 <= 33%, Top-1 <= 6%, Бандл < 15%, Свежие < 15%.
+    Тир 3: CLEAN MIGRATION (быстрый пошаговый опрос 6с -> 14с -> 26с -> 46с, Dual-Track):
+    - Track A (Paid): MC $30K..$500K, Liq >= $12K, 5m buys >= 12, buys >= 52%, DEX PAID = True.
+    - Track B (Organic Flow): MC $35K..$450K, Liq >= $15K, 5m buys >= 25, buys >= 60%, 5m Vol >= $20K.
+    - Stage 2 (Helius+RugCheck): Mint/Freeze/Token2022 OK, LP >= 80%, Дев <= 7% и не в ЧС,
+      Top-10 <= 36%, Top-1 <= 7.5%, Бандл < 20%, Свежие < 22% (Track B требует FOMO/Shadow или ultra-clean).
     """
     t_key = mint.lower()
     try:
@@ -7084,13 +7371,15 @@ async def _evaluate_solana_migration(
         mcap_val = 0.0
         created_ms: Any = None
         age_min: float | None = None
+        mig_track = ""
+        is_paid_mig = False
 
-        for wait_s in (20.0, 15.0, 15.0):
+        for wait_s in (6.0, 8.0, 12.0, 20.0):
             await asyncio.sleep(wait_s)
             if stats.paused or t_key in fomo_radar.tracked_alerts or fomo_radar.is_token_muted(mint):
                 return
-            tdata = await request_json_safe(
-                client, "GET", DEX_TOKENS_URL.format(address=mint), timeout=8.0, max_retries=0
+            tdata = await fetch_dex_token_cached(
+                client, mint, ttl_sec=5.0, timeout=8.0, max_retries=0
             )
             raw_pairs = (tdata or {}).get("pairs") if isinstance(tdata, dict) else None
             if not isinstance(raw_pairs, list) or not raw_pairs:
@@ -7105,7 +7394,7 @@ async def _evaluate_solana_migration(
             c_liq = float((cand.get("liquidity") or {}).get("usd") or 0.0)
             c_mcap = cand.get("marketCap") or cand.get("fdv")
             c_mc_val = float(c_mcap or 0.0)
-            if not (35_000.0 <= c_mc_val <= 500_000.0) or c_liq < 12_000.0:
+            if not (30_000.0 <= c_mc_val <= 500_000.0) or c_liq < 12_000.0:
                 continue
 
             c_created = cand.get("pairCreatedAt")
@@ -7114,12 +7403,27 @@ async def _evaluate_solana_migration(
             m5_sells = int(txns_m5.get("sells") or 0)
             m5_tot = m5_buys + m5_sells
             m5_pct = int(round(m5_buys / m5_tot * 100.0)) if m5_tot > 0 else 0
+            vol_m5 = float((cand.get("volume") or {}).get("m5") or 0.0)
             pc_m5 = float((cand.get("priceChange") or {}).get("m5") or 0.0)
-            if m5_buys < 15 or m5_pct < 52 or pc_m5 <= -35.0:
-                continue
 
-            dp_info = await check_solana_dex_paid(client, mint, fomo_radar.sol_dex_paid_cache)
-            if not dp_info.get("is_paid"):
+            dp_info = await check_chain_dex_paid(client, "solana", mint, fomo_radar.sol_dex_paid_cache)
+            paid_ok = bool(dp_info.get("is_paid"))
+
+            track_a = (
+                paid_ok
+                and m5_buys >= 12
+                and m5_pct >= 52
+                and (-30.0 < pc_m5 < 150.0)
+            )
+            track_b = (
+                (35_000.0 <= c_mc_val <= 450_000.0)
+                and c_liq >= 15_000.0
+                and m5_buys >= 25
+                and m5_pct >= 60
+                and vol_m5 >= 20_000.0
+                and (-15.0 < pc_m5 < 120.0)
+            )
+            if not (track_a or track_b):
                 continue
 
             pairs = raw_pairs
@@ -7130,24 +7434,32 @@ async def _evaluate_solana_migration(
             mcap_val = c_mc_val
             created_ms = c_created
             age_min = max(0.0, (time.time() * 1000.0 - float(c_created)) / 60_000.0) if c_created else None
+            is_paid_mig = paid_ok
+            mig_track = "paid" if track_a else "organic"
             break
 
         if not best_pair or t_key in fomo_radar.tracked_alerts or fomo_radar.is_token_muted(mint):
             return
 
-        # Stage 2: Helius + RugCheck
+        # Stage 2: Параллельно тянем Helius+RugCheck и рендерим график
         pair_addrs = {
             str(p.get("pairAddress") or "").strip()
             for p in pairs
             if isinstance(p, dict) and p.get("pairAddress")
         }
-        snap = await fetch_solana_deep_snapshot(
-            client,
-            mint,
-            pair_addrs,
-            cfg.helius_api_key,
-            _FOMO_DIR,
-            sol_shadow_wallets=(_ALPHA_HUNTER.sol_shadow_wallets if _ALPHA_HUNTER is not None else None),
+        _, _, buys_pct_mig = extract_buys_sells(best_pair, age_min)
+        snap, chart_png = await asyncio.gather(
+            fetch_solana_deep_snapshot(
+                client,
+                mint,
+                pair_addrs,
+                cfg.helius_api_key,
+                _FOMO_DIR,
+                sol_shadow_wallets=(_ALPHA_HUNTER.sol_shadow_wallets if _ALPHA_HUNTER is not None else None),
+            ),
+            _render_live_chart_for_pair(
+                client, best_pair, age_min, entry_mcap=mcap_val, buys_pct=buys_pct_mig, network="solana"
+            ),
         )
         if not snap.get("ok"):
             return
@@ -7162,17 +7474,26 @@ async def _evaluate_solana_migration(
         creator_s = str(snap.get("creator") or "")
         if _ALPHA_HUNTER is not None and creator_s and _ALPHA_HUNTER.get_rugger_dev(creator_s, min_rugs=1) is not None:
             return
+        top10_v = float(snap.get("people_top10_pct") or 0.0)
         if (
-            float(snap.get("creator_pct") or 0.0) > 6.0
-            or float(snap.get("people_top10_pct") or 0.0) > 33.0
-            or float(snap.get("top1_pct") or 0.0) > 6.0
+            float(snap.get("creator_pct") or 0.0) > 7.0
+            or top10_v > 36.0
+            or float(snap.get("top1_pct") or 0.0) > 7.5
         ):
             return
 
-        bundle = await detect_solana_bundles(client, mint, snap, cfg.helius_api_key, created_ms)
+        bundle = await detect_solana_bundles(
+            client, mint, snap, cfg.helius_api_key, created_ms, early_stop_pct=20.0
+        )
         snap["bundle"] = bundle
-        if float(bundle.get("pct") or 0.0) >= 15.0 or float(bundle.get("fresh_pct") or 0.0) >= 15.0:
+        bundle_pct = float(bundle.get("pct") or 0.0)
+        if bundle_pct >= 20.0 or float(bundle.get("fresh_pct") or 0.0) >= 22.0:
             return
+
+        has_smart_holders = bool(snap.get("fomo_holders") or snap.get("shadow_holders"))
+        if mig_track == "organic" and not is_paid_mig:
+            if not has_smart_holders and not (top10_v <= 28.0 and bundle_pct < 12.0):
+                return
 
         async with _get_token_lock(t_key):
             if t_key in fomo_radar.tracked_alerts or 100 in (fomo_radar.alerted_milestones.get(t_key) or set()):
@@ -7180,12 +7501,17 @@ async def _evaluate_solana_migration(
 
             symbol = html.escape(sym_raw)
             dex_lbl = str(best_pair.get("dexId") or "AMM").title()
-            mig_tags = ["SOL", "💎 DEX PAID"]
+            mig_tags = ["SOL"]
+            if is_paid_mig:
+                mig_tags.append("💎 DEX PAID")
+            else:
+                mig_tags.append("⚡ FLOW")
             shadow_hits = snap.get("shadow_holders") or []
             if shadow_hits:
                 mig_tags.append(f"🕵️ {len(shadow_hits)} Shadow")
             title_line = f"🚀 <b>CLEAN MIGRATION · ${symbol}</b>  <i>{' · '.join(mig_tags)}</i>"
-            sub_line = f"<i>Fresh migration on {html.escape(dex_lbl)} · clean on-chain</i>"
+            sub_desc = "organic flow · clean on-chain" if mig_track == "organic" and not is_paid_mig else "clean on-chain"
+            sub_line = f"<i>Fresh migration on {html.escape(dex_lbl)} · {sub_desc}</i>"
             targets = await _send_solana_alert_card(
                 client,
                 cfg,
@@ -7203,6 +7529,7 @@ async def _evaluate_solana_migration(
                 subtitle_line=sub_line,
                 disable_notification=True,
                 milestone_code=1,
+                pre_rendered_chart=chart_png,
             )
             if targets:
                 if t_key in fomo_radar.recent_sol_migrations:
@@ -7390,8 +7717,8 @@ async def handle_fomo_ws_event(
             if dedupe_key in fomo_radar._recent_alerts:
                 return
 
-            tdata = await request_json_safe(
-                client, "GET", DEX_TOKENS_URL.format(address=ca), timeout=8.0, max_retries=1
+            tdata = await fetch_dex_token_cached(
+                client, ca, ttl_sec=10.0, timeout=8.0, max_retries=1
             )
             pairs = (tdata or {}).get("pairs") if isinstance(tdata, dict) else None
             if not isinstance(pairs, list) or not pairs:
@@ -7435,6 +7762,7 @@ async def handle_fomo_ws_event(
                 if not buyers_map or ca not in fomo_radar.token_first_buy_ts:
                     fomo_radar.token_first_buy_ts[ca] = time.time()
                 buyers_map[handle] = buyers_map.get(handle, 0.0) + usd_val
+                fomo_radar.record_buyer_ts(ca, handle)
                 combo_count = len(buyers_map)
                 sent_milestones = fomo_radar.alerted_milestones.setdefault(ca, set())
                 combo_ms = _combo_milestone_for(
@@ -7648,7 +7976,7 @@ async def poll_once(
     stats: BotRuntimeStats,
     fomo_radar: ElysiumFomoRadar | None = None,
 ) -> None:
-    """Один цикл опроса: FOMO + Shadow Smart + Winner Dev Radar каждые ~5 сек (чистый поток без DexScreener шума)."""
+    """Горячий цикл Elysium-радара (покупки/выходы/LP/милстоуны каждые 3–5с без блокировки медленными задачами)."""
     stats.cycles += 1
     if stats.paused:
         return
@@ -7659,26 +7987,6 @@ async def poll_once(
             await process_fomo_radar_exits(client, cfg, fomo_radar, stats)
             await process_fomo_radar_lp_removals(client, cfg, fomo_radar, stats)
             await process_fomo_radar_milestones(client, cfg, fomo_radar, stats)
-            await process_dexscreener_paid_boosts(client, cfg, fomo_radar, stats)
-            await process_solana_dev_dumps(client, cfg, fomo_radar)
-            await process_alpha_hunter(client, cfg, stats)
-            # Раз в 30 мин бесплатно ($0) подпитываем AlphaHunter из GeckoTerminal trending_pools Elysium и Solana
-            if _ALPHA_HUNTER is not None and _FOMO_DIR is not None:
-                now_gt_m = time.monotonic()
-                if "elysium" in cfg.chains and (now_gt_m - _ALPHA_HUNTER._last_gt_trending_mono) >= 1800.0:
-                    _ALPHA_HUNTER._last_gt_trending_mono = now_gt_m
-                    _spawn_bg(
-                        _ALPHA_HUNTER.discover_from_geckoterminal_trending(
-                            client, _FOMO_DIR, min_interval_sec=0.0
-                        )
-                    )
-                if cfg.helius_api_key and (now_gt_m - _ALPHA_HUNTER._last_sol_gt_trending_mono) >= 1800.0:
-                    _ALPHA_HUNTER._last_sol_gt_trending_mono = now_gt_m
-                    _spawn_bg(
-                        _ALPHA_HUNTER.discover_solana_from_geckoterminal_trending(
-                            client, cfg.helius_api_key, _FOMO_DIR, min_interval_sec=0.0
-                        )
-                    )
             # Тихий Watchdog: 1 уведомление в личку ТОЛЬКО если Elysium RPC лежит 15+ мин подряд
             if (
                 fomo_radar.rpc_consecutive_errors >= 10
@@ -7694,84 +8002,135 @@ async def poll_once(
                     chat_id=cfg.telegram_chat_id,
                     disable_notification=True,
                 )
-            # Авто-обновление базы топов FOMO раз в 48 часов (24h + 7d top 150, 500 кредитов / 2 дня)
-            if _FOMO_DIR is not None and cfg.fomo_api_key:
-                now_ts = time.time()
-                if fomo_radar.last_fomo_refresh_ts <= 0.0:
-                    fomo_radar.last_fomo_refresh_ts = now_ts
-                    fomo_radar.save_state()
-                elif (now_ts - fomo_radar.last_fomo_refresh_ts) >= 48 * 3600.0:
-                    fomo_radar.last_fomo_refresh_ts = now_ts
-                    fomo_radar.save_state()
-                    _spawn_bg(
-                        _FOMO_DIR.refresh_leaderboard_from_fomo_api(
-                            client, cfg.fomo_api_key, min_pnl_usd=5000.0, radar=fomo_radar
-                        )
-                    )
         except Exception as exc:
             logger.warning("Ошибка в цикле FOMO-радара: %s", _redact_secrets(exc))
 
-    if _TRADER_STATS is not None:
-        try:
-            await _TRADER_STATS.evaluate_active_trades(client)
-            # Авто-обучение ЧС рагеров-девов из закрытых рагов (если creator_wallet известен в tracked_alerts)
-            if _ALPHA_HUNTER is not None and fomo_radar is not None:
-                for cl in (_TRADER_STATS.recent_closed or [])[-25:]:
-                    if not isinstance(cl, dict) or not cl.get("is_rug"):
-                        continue
-                    cl_ca = str(cl.get("raw_address") or cl.get("token_address") or "")
-                    tr_rec = fomo_radar.tracked_alerts.get(cl_ca.lower())
-                    cw = str((tr_rec or {}).get("raw_creator_wallet") or (tr_rec or {}).get("creator_wallet") or "")
-                    if cw:
-                        _ALPHA_HUNTER.record_rugger_dev(cw, cl_ca, str(cl.get("symbol") or "TOKEN"), reason="closed_rug")
-            # Ежедневный дайджест в 09:00 МСК (06:00 UTC), PNG-инфографика + вкладки + тихий автозакреп в FOMO COMBO
-            if _TRADER_STATS.should_send_daily_digest(target_utc_hour=6):
-                alerted_set = (
-                    {k for k, v in fomo_radar.alerted_milestones.items() if v}
-                    if fomo_radar is not None
-                    else None
-                )
-                digest_data = _TRADER_STATS.get_daily_digest_data(24.0, alerted_addrs=alerted_set)
-                sent = await post_and_pin_digest(client, cfg, digest_data)
-                if sent:
-                    _TRADER_STATS.mark_digest_sent()
-                    await _TRADER_STATS.sync_to_github(client)
-                    logger.info("📰 Ежедневный PNG-дайджест FOMO (09:00 МСК) отправлен, закреплён и сохранён!")
-        except Exception as exc:
-            logger.debug("Ошибка авто-оценки статистики / дайджеста: %s", _redact_secrets(exc))
-
-    # Синхронизация с Cloudflare Edge + D1 (муты каждые 15с, полный снимок/heartbeat каждые 45с)
-    if _CLOUD_BRIDGE is not None and _CLOUD_BRIDGE.is_enabled:
-        now_m = time.monotonic()
-        if (now_m - _CLOUD_BRIDGE.last_state_pull_mono) >= 15.0:
-            _CLOUD_BRIDGE.last_state_pull_mono = now_m
-            _spawn_bg(_CLOUD_BRIDGE.sync_edge_mutes_into_local(client, fomo_radar, _GROUP_UI))
-        if (now_m - _CLOUD_BRIDGE.last_sync_mono) >= 45.0:
-            _CLOUD_BRIDGE.last_sync_mono = now_m
-            sync_payload = build_full_sync_payload(
-                fomo_radar=fomo_radar,
-                trader_stats=_TRADER_STATS,
-                alpha_hunter=_ALPHA_HUNTER,
-                fomo_dir=_FOMO_DIR,
-                group_ui=_GROUP_UI,
-                stats=stats,
-                vip_set=VIP_FOMO_TRADERS,
-                muted_set=MUTED_SOLO_TRADERS,
-            )
-            _spawn_bg(_CLOUD_BRIDGE.push_sync(client, **sync_payload))
-
-    if cfg.enable_macro_radars and _MACRO_RADARS is not None:
-        try:
-            await _MACRO_RADARS.poll_once(client, cfg, _GROUP_UI, broadcast_alert)
-        except Exception as exc:
-            logger.warning("Ошибка в цикле Macro-радаров: %s", _redact_secrets(exc))
-
     if fomo_radar is not None:
         fomo_radar.flush_state_if_dirty()
-    if _TRADER_STATS is not None:
-        _TRADER_STATS.flush_if_dirty()
-    if _MACRO_RADARS is not None:
-        _MACRO_RADARS.flush_if_dirty()
+
+
+async def _maintenance_loop(
+    client: httpx.AsyncClient,
+    cfg: Config,
+    stats: BotRuntimeStats,
+    fomo_radar: ElysiumFomoRadar,
+    stop_event: asyncio.Event,
+) -> None:
+    """Фоновый цикл обслуживания (каждые 10с): DexPaid, SOL dev dumps, AlphaHunter, оценка сделок, дайджест и D1-синк."""
+    while not stop_event.is_set():
+        try:
+            if not stats.paused:
+                try:
+                    await process_dexscreener_paid_boosts(client, cfg, fomo_radar, stats)
+                    await process_solana_dev_dumps(client, cfg, fomo_radar)
+                    await process_alpha_hunter(client, cfg, stats)
+                    if _ALPHA_HUNTER is not None and _FOMO_DIR is not None:
+                        now_gt_m = time.monotonic()
+                        if "elysium" in cfg.chains and (now_gt_m - _ALPHA_HUNTER._last_gt_trending_mono) >= 1800.0:
+                            _ALPHA_HUNTER._last_gt_trending_mono = now_gt_m
+                            _spawn_bg(
+                                _ALPHA_HUNTER.discover_from_geckoterminal_trending(
+                                    client, _FOMO_DIR, min_interval_sec=0.0
+                                )
+                            )
+                        if cfg.helius_api_key and (now_gt_m - _ALPHA_HUNTER._last_sol_gt_trending_mono) >= 1800.0:
+                            _ALPHA_HUNTER._last_sol_gt_trending_mono = now_gt_m
+                            _spawn_bg(
+                                _ALPHA_HUNTER.discover_solana_from_geckoterminal_trending(
+                                    client, cfg.helius_api_key, _FOMO_DIR, min_interval_sec=0.0
+                                )
+                            )
+                    if _FOMO_DIR is not None and cfg.fomo_api_key:
+                        now_ts = time.time()
+                        if fomo_radar.last_fomo_refresh_ts <= 0.0:
+                            fomo_radar.last_fomo_refresh_ts = now_ts
+                            fomo_radar.save_state()
+                        elif (now_ts - fomo_radar.last_fomo_refresh_ts) >= 48 * 3600.0:
+                            fomo_radar.last_fomo_refresh_ts = now_ts
+                            fomo_radar.save_state()
+                            _spawn_bg(
+                                _FOMO_DIR.refresh_leaderboard_from_fomo_api(
+                                    client, cfg.fomo_api_key, min_pnl_usd=5000.0, radar=fomo_radar
+                                )
+                            )
+                except Exception as exc:
+                    logger.debug("Ошибка в maintenance radar step: %s", _redact_secrets(exc))
+
+                if _TRADER_STATS is not None:
+                    try:
+                        await _TRADER_STATS.evaluate_active_trades(client)
+                        if _ALPHA_HUNTER is not None:
+                            for cl in (_TRADER_STATS.recent_closed or [])[-25:]:
+                                if not isinstance(cl, dict) or not cl.get("is_rug"):
+                                    continue
+                                cl_ca = str(cl.get("raw_address") or cl.get("token_address") or "")
+                                tr_rec = fomo_radar.tracked_alerts.get(cl_ca.lower())
+                                cw = str((tr_rec or {}).get("raw_creator_wallet") or (tr_rec or {}).get("creator_wallet") or "")
+                                if cw:
+                                    _ALPHA_HUNTER.record_rugger_dev(cw, cl_ca, str(cl.get("symbol") or "TOKEN"), reason="closed_rug")
+                        if _TRADER_STATS.should_send_daily_digest(target_utc_hour=6):
+                            alerted_set = {k for k, v in fomo_radar.alerted_milestones.items() if v}
+                            digest_data = _TRADER_STATS.get_daily_digest_data(24.0, alerted_addrs=alerted_set)
+                            sent = await post_and_pin_digest(client, cfg, digest_data)
+                            if sent:
+                                _TRADER_STATS.mark_digest_sent()
+                                await _TRADER_STATS.sync_to_github(client)
+                                logger.info("📰 Ежедневный PNG-дайджест FOMO (09:00 МСК) отправлен, закреплён и сохранён!")
+                    except Exception as exc:
+                        logger.debug("Ошибка авто-оценки статистики / дайджеста: %s", _redact_secrets(exc))
+
+                if _CLOUD_BRIDGE is not None and _CLOUD_BRIDGE.is_enabled:
+                    now_m = time.monotonic()
+                    if (now_m - _CLOUD_BRIDGE.last_state_pull_mono) >= 15.0:
+                        _CLOUD_BRIDGE.last_state_pull_mono = now_m
+                        _spawn_bg(_CLOUD_BRIDGE.sync_edge_mutes_into_local(client, fomo_radar, _GROUP_UI))
+                    if (now_m - _CLOUD_BRIDGE.last_sync_mono) >= 45.0:
+                        _CLOUD_BRIDGE.last_sync_mono = now_m
+                        sync_payload = build_full_sync_payload(
+                            fomo_radar=fomo_radar,
+                            trader_stats=_TRADER_STATS,
+                            alpha_hunter=_ALPHA_HUNTER,
+                            fomo_dir=_FOMO_DIR,
+                            group_ui=_GROUP_UI,
+                            stats=stats,
+                            vip_set=VIP_FOMO_TRADERS,
+                            muted_set=MUTED_SOLO_TRADERS,
+                        )
+                        _spawn_bg(_CLOUD_BRIDGE.push_sync(client, **sync_payload))
+
+                fomo_radar.flush_state_if_dirty()
+                if _TRADER_STATS is not None:
+                    _TRADER_STATS.flush_if_dirty()
+        except asyncio.CancelledError:
+            break
+        except Exception as exc:
+            logger.debug("Ошибка в _maintenance_loop: %s", _redact_secrets(exc))
+        try:
+            await asyncio.wait_for(stop_event.wait(), timeout=10.0)
+        except asyncio.TimeoutError:
+            pass
+
+
+async def _macro_radars_loop(
+    client: httpx.AsyncClient,
+    cfg: Config,
+    stats: BotRuntimeStats,
+    stop_event: asyncio.Event,
+) -> None:
+    """Независимый цикл Hyperliquid & Polymarket Macro-радаров (каждые 15с)."""
+    while not stop_event.is_set():
+        try:
+            if not stats.paused and cfg.enable_macro_radars and _MACRO_RADARS is not None:
+                await _MACRO_RADARS.poll_once(client, cfg, _GROUP_UI, broadcast_alert)
+                _MACRO_RADARS.flush_if_dirty()
+        except asyncio.CancelledError:
+            break
+        except Exception as exc:
+            logger.warning("Ошибка в цикле Macro-радаров: %s", _redact_secrets(exc))
+        try:
+            await asyncio.wait_for(stop_event.wait(), timeout=15.0)
+        except asyncio.TimeoutError:
+            pass
 
 
 async def telegram_commands_loop(
@@ -7990,7 +8349,7 @@ async def main() -> None:
 
     health_server = await start_health_server(cfg.health_port, stats)
 
-    limits = httpx.Limits(max_keepalive_connections=15, max_connections=30)
+    limits = httpx.Limits(max_keepalive_connections=40, max_connections=80)
     async with httpx.AsyncClient(
         limits=limits,
         headers={"Accept": "application/json", "User-Agent": "DexScreenerElysiumBot/2.0"},
@@ -8030,6 +8389,12 @@ async def main() -> None:
                 stop_event,
                 lambda ev: _handle_pumpportal_migration(client, cfg, fomo_radar, stats, ev),
             )
+        )
+        maint_task = asyncio.create_task(
+            _maintenance_loop(client, cfg, stats, fomo_radar, stop_event)
+        )
+        macro_task = asyncio.create_task(
+            _macro_radars_loop(client, cfg, stats, stop_event)
         )
 
         try:
@@ -8071,10 +8436,20 @@ async def main() -> None:
             tg_task.cancel()
             ws_task.cancel()
             pump_ws_task.cancel()
+            maint_task.cancel()
+            macro_task.cancel()
             pending_bg = list(_BACKGROUND_TASKS)
             for t in pending_bg:
                 t.cancel()
-            await asyncio.gather(tg_task, ws_task, pump_ws_task, *pending_bg, return_exceptions=True)
+            await asyncio.gather(
+                tg_task,
+                ws_task,
+                pump_ws_task,
+                maint_task,
+                macro_task,
+                *pending_bg,
+                return_exceptions=True,
+            )
             if health_server:
                 health_server.close()
                 await health_server.wait_closed()

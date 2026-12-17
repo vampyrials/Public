@@ -125,11 +125,21 @@ class TraderStatsEngine:
         self.traders: dict[str, dict[str, Any]] = {}
         self.sol_traders: dict[str, dict[str, Any]] = {}
         self.multi_traders: dict[str, dict[str, Any]] = {}
+        self.evm_chain_traders: dict[str, dict[str, dict[str, Any]]] = {
+            "base": {},
+            "ethereum": {},
+            "bsc": {},
+        }
         self.active_trades: dict[str, dict[str, Any]] = {}
         self.recent_closed: list[dict[str, Any]] = []
         self.pair_stats: dict[str, dict[str, int]] = {}
         self.sol_pair_stats: dict[str, dict[str, int]] = {}
         self.multi_pair_stats: dict[str, dict[str, int]] = {}
+        self.evm_chain_pair_stats: dict[str, dict[str, dict[str, int]]] = {
+            "base": {},
+            "ethereum": {},
+            "bsc": {},
+        }
         self.last_digest_day: str = ""
         self._last_eval_monotonic: float = 0.0
         self._last_save_mono: float = 0.0
@@ -143,7 +153,7 @@ class TraderStatsEngine:
         if c == "solana":
             return self.sol_traders
         if c in ("base", "ethereum", "bsc"):
-            return self.multi_traders
+            return self.evm_chain_traders.setdefault(c, {})
         return self.traders
 
     def _pair_map_for(self, chain_id: str) -> dict[str, dict[str, int]]:
@@ -151,7 +161,7 @@ class TraderStatsEngine:
         if c == "solana":
             return self.sol_pair_stats
         if c in ("base", "ethereum", "bsc"):
-            return self.multi_pair_stats
+            return self.evm_chain_pair_stats.setdefault(c, {})
         return self.pair_stats
 
     def load(self) -> None:
@@ -163,11 +173,21 @@ class TraderStatsEngine:
                 self.traders = raw.get("traders") or {}
                 self.sol_traders = raw.get("sol_traders") or {}
                 self.multi_traders = raw.get("multi_traders") or {}
+                loaded_evm_t = raw.get("evm_chain_traders") or {}
+                self.evm_chain_traders = {
+                    ch: dict(loaded_evm_t.get(ch) or {})
+                    for ch in ("base", "ethereum", "bsc")
+                }
                 self.active_trades = raw.get("active_trades") or {}
                 self.recent_closed = raw.get("recent_closed") or []
                 self.pair_stats = raw.get("pair_stats") or {}
                 self.sol_pair_stats = raw.get("sol_pair_stats") or {}
                 self.multi_pair_stats = raw.get("multi_pair_stats") or {}
+                loaded_evm_p = raw.get("evm_chain_pair_stats") or {}
+                self.evm_chain_pair_stats = {
+                    ch: dict(loaded_evm_p.get(ch) or {})
+                    for ch in ("base", "ethereum", "bsc")
+                }
                 self.last_digest_day = str(raw.get("last_digest_day") or "")
                 # Одноразовый бутстрап связок китов из существующего recent_closed, если оба pair_stats пусты
                 if not self.pair_stats and not self.sol_pair_stats and self.recent_closed:
@@ -213,16 +233,26 @@ class TraderStatsEngine:
                         reverse=True,
                     )[:400]
                     setattr(self, p_attr, dict(top_p))
+            for ch_k, pmap in list(self.evm_chain_pair_stats.items()):
+                if len(pmap) > 400:
+                    top_p = sorted(
+                        pmap.items(),
+                        key=lambda kv: (int((kv[1] or {}).get("n") or 0), int((kv[1] or {}).get("w2") or 0)),
+                        reverse=True,
+                    )[:400]
+                    self.evm_chain_pair_stats[ch_k] = dict(top_p)
             tmp = self.path.with_suffix(".tmp")
             payload = {
                 "traders": self.traders,
                 "sol_traders": self.sol_traders,
                 "multi_traders": self.multi_traders,
+                "evm_chain_traders": self.evm_chain_traders,
                 "active_trades": self.active_trades,
                 "recent_closed": self.recent_closed[-600:],
                 "pair_stats": self.pair_stats,
                 "sol_pair_stats": self.sol_pair_stats,
                 "multi_pair_stats": self.multi_pair_stats,
+                "evm_chain_pair_stats": self.evm_chain_pair_stats,
                 "last_digest_day": self.last_digest_day,
                 "updated_at": int(time.time()),
             }
@@ -858,7 +888,7 @@ class TraderStatsEngine:
                     and rug_rate <= 0.15
                     and wr2 >= 0.35
                 ):
-                    return "ultra"
+                    return "ultra_boot"
 
             vip_qual = (
                 is_hot
@@ -875,7 +905,7 @@ class TraderStatsEngine:
             return "normal"
 
         if is_ultra_chain and self._qualifies_bootstrap_ultra(fomo_profile) and rugs == 0:
-            return "ultra"
+            return "ultra_boot"
         if h in eff_vips:
             return "vip"
         if h in eff_muted:
@@ -929,6 +959,64 @@ class TraderStatsEngine:
                     "wr3": w3 / n,
                     "avg_mult": float(rec.get("sum_peak_mult") or 0.0) / n,
                     "avg_usd": float(rec.get("sum_buy_usd") or 0.0) / n,
+                }
+            )
+        top_snipers = sorted(eligible, key=lambda x: (x["wr2"], x["wr3"], x["n"]), reverse=True)[:10]
+        auto_muted = sorted(
+            [
+                x
+                for x in eligible
+                if (x["n"] >= AUTO_MUTE_ZERO_WINS_CALLS and x["w2"] == 0)
+                or (x["n"] >= AUTO_MUTE_MIN_CALLS and x["wr2"] <= AUTO_MUTE_MAX_WR2)
+            ],
+            key=lambda x: (x["wr2"], -x["n"]),
+        )[:8]
+        return top_snipers, auto_muted
+
+    def get_multichain_leaderboard(
+        self,
+        min_calls: int = 5,
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        """Агрегирует рейтинг снайперов и авто-мутов по Base, Ethereum и BSC."""
+        agg: dict[str, dict[str, Any]] = {}
+        for ch in ("base", "ethereum", "bsc"):
+            for h_key, rec in (self.evm_chain_traders.get(ch) or {}).items():
+                if not isinstance(rec, dict):
+                    continue
+                cur = agg.setdefault(
+                    h_key,
+                    {
+                        "handle": str(rec.get("handle") or h_key),
+                        "n": 0,
+                        "w2": 0,
+                        "w3": 0,
+                        "rugs": 0,
+                        "sum_mult": 0.0,
+                        "sum_usd": 0.0,
+                    },
+                )
+                cur["n"] += int(rec.get("total_calls") or 0)
+                cur["w2"] += int(rec.get("wins_2x") or 0)
+                cur["w3"] += int(rec.get("wins_3x") or 0)
+                cur["rugs"] += int(rec.get("rugs") or 0)
+                cur["sum_mult"] += float(rec.get("sum_peak_mult") or 0.0)
+                cur["sum_usd"] += float(rec.get("sum_buy_usd") or 0.0)
+        eligible: list[dict[str, Any]] = []
+        for cur in agg.values():
+            n = int(cur["n"])
+            if n < min_calls:
+                continue
+            eligible.append(
+                {
+                    "handle": cur["handle"],
+                    "n": n,
+                    "w2": cur["w2"],
+                    "w3": cur["w3"],
+                    "rugs": cur["rugs"],
+                    "wr2": cur["w2"] / n,
+                    "wr3": cur["w3"] / n,
+                    "avg_mult": cur["sum_mult"] / n,
+                    "avg_usd": cur["sum_usd"] / n,
                 }
             )
         top_snipers = sorted(eligible, key=lambda x: (x["wr2"], x["wr3"], x["n"]), reverse=True)[:10]
@@ -1143,7 +1231,7 @@ class TraderStatsEngine:
             if multi_items
             else 0.0
         )
-        multi_top_snipers, multi_auto_muted = self.get_leaderboard(min_calls=5, chain_id="base")
+        multi_top_snipers, multi_auto_muted = self.get_multichain_leaderboard(min_calls=5)
 
         # Пульс рынка Elysium за полные 24ч: учитываем И активные, И закрытые сделки без двойного счёта
         fomo_flow_24h = 0.0

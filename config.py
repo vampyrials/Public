@@ -140,7 +140,7 @@ class Config:
             telegram_bot_token=os.getenv("TELEGRAM_BOT_TOKEN", "").strip(),
             telegram_chat_id=os.getenv("TELEGRAM_CHAT_ID", "").strip(),
             chains=chains,
-            poll_interval_seconds=max(4, _get_int("POLL_INTERVAL_SECONDS", 5)),
+            poll_interval_seconds=max(3, _get_int("POLL_INTERVAL_SECONDS", 5)),
             seen_tokens_file=seen_path,
             gmgn_url_template=os.getenv(
                 "GMGN_URL_TEMPLATE", "https://gmgn.ai/{chain}/token/{address}"

@@ -19,10 +19,12 @@ logger = logging.getLogger("dexscreener-bot")
 HELIUS_RPC_BASE = "https://mainnet.helius-rpc.com/"
 HELIUS_V0_TX_URL = "https://api.helius.xyz/v0/transactions"
 PUMPPORTAL_WS_URL = "wss://pumpportal.fun/api/data"
+DEX_ORDERS_CHAIN_URL = "https://api.dexscreener.com/orders/v1/{chain}/{address}"
 DEX_ORDERS_SOLANA_URL = "https://api.dexscreener.com/orders/v1/solana/{mint}"
 
 SYSTEM_PROGRAM = "11111111111111111111111111111111"
 _SOLANA_MINT_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
+_EVM_HEX_ADDR_RE = re.compile(r"^0x[a-f0-9]{40}$")
 
 SOLANA_IGNORED_MINTS: set[str] = {
     "So11111111111111111111111111111111111111112",   # WSOL
@@ -162,38 +164,49 @@ async def _helius_rpc_post(
         return None
 
 
-async def check_solana_dex_paid(
+async def check_chain_dex_paid(
     client: httpx.AsyncClient,
-    mint: str,
+    chain: str,
+    address: str,
     radar_paid_cache: dict[str, float] | None = None,
 ) -> dict[str, Any]:
     """
-    Бесплатная ($0) проверка статуса DexScreener Paid / CTO / Boosts на Solana.
-    Использует общий 24ч кэш радара и локальный 5-минутный кэш против лишних HTTP-запросов.
+    Бесплатная ($0) проверка статуса DexScreener Paid / CTO / Boosts для любой поддерживаемой сети
+    (solana, base, ethereum, bsc, elysium). Использует общий 24ч кэш и локальный 5-минутный кэш.
     """
-    clean_mint = str(mint or "").strip()
-    m_low = clean_mint.lower()
+    chain_low = str(chain or "solana").strip().lower()
+    clean_addr = str(address or "").strip()
+    a_low = clean_addr.lower()
+    cache_key = f"{chain_low}:{a_low}"
     now_ts = time.time()
     now_m = time.monotonic()
 
     if radar_paid_cache is not None:
-        cached_ts = float(radar_paid_cache.get(m_low) or 0.0)
+        cached_ts = float(radar_paid_cache.get(cache_key) or 0.0)
+        if cached_ts <= 0.0 and chain_low == "solana":
+            cached_ts = float(radar_paid_cache.get(a_low) or 0.0)
         if cached_ts > 0.0 and (now_ts - cached_ts) <= 86_400.0:
             return {"is_paid": True, "is_cto": False, "boost_amount": 0}
 
-    local_hit = _DEX_PAID_LOCAL_CACHE.get(m_low)
+    local_hit = _DEX_PAID_LOCAL_CACHE.get(cache_key)
     if local_hit and (now_m - local_hit[0]) <= 300.0:
         return dict(local_hit[1])
 
     res: dict[str, Any] = {"is_paid": False, "is_cto": False, "boost_amount": 0}
-    if not clean_mint or not _SOLANA_MINT_RE.match(clean_mint):
+    if not clean_addr:
+        return res
+    if chain_low == "solana":
+        if not _SOLANA_MINT_RE.match(clean_addr):
+            return res
+    elif not _EVM_HEX_ADDR_RE.match(a_low):
         return res
 
+    req_addr = clean_addr if chain_low == "solana" else a_low
     try:
         r = await client.get(
-            DEX_ORDERS_SOLANA_URL.format(mint=clean_mint),
+            DEX_ORDERS_CHAIN_URL.format(chain=chain_low, address=req_addr),
             headers={"User-Agent": "hex-oracle/1.0", "Accept": "application/json"},
-            timeout=4.0,
+            timeout=3.5,
         )
         if r.status_code != 200:
             return res
@@ -219,14 +232,23 @@ async def check_solana_dex_paid(
             res["boost_amount"] = boost_sum
 
         if res["is_paid"] and radar_paid_cache is not None:
-            radar_paid_cache[m_low] = now_ts
+            radar_paid_cache[cache_key] = now_ts
         if len(_DEX_PAID_LOCAL_CACHE) > 400:
             for old_k in list(_DEX_PAID_LOCAL_CACHE.keys())[:150]:
                 _DEX_PAID_LOCAL_CACHE.pop(old_k, None)
-        _DEX_PAID_LOCAL_CACHE[m_low] = (now_m, dict(res))
+        _DEX_PAID_LOCAL_CACHE[cache_key] = (now_m, dict(res))
     except Exception as exc:
-        logger.debug("DexScreener orders/v1/solana ошибка для %s: %s", clean_mint[:8], type(exc).__name__)
+        logger.debug("DexScreener orders/v1/%s ошибка для %s: %s", chain_low, clean_addr[:8], type(exc).__name__)
     return res
+
+
+async def check_solana_dex_paid(
+    client: httpx.AsyncClient,
+    mint: str,
+    radar_paid_cache: dict[str, float] | None = None,
+) -> dict[str, Any]:
+    """Обратная совместимость: проверка DexScreener Paid / CTO / Boosts на Solana."""
+    return await check_chain_dex_paid(client, "solana", mint, radar_paid_cache=radar_paid_cache)
 
 
 async def fetch_solana_deep_snapshot(
@@ -281,7 +303,7 @@ async def fetch_solana_deep_snapshot(
 
     rc_task = check_solana_rugcheck(client, clean_mint, timeout=4.5, pair_addresses=pool_set)
 
-    use_helius = bool(helius_api_key and can_spend_helius(6))
+    use_helius = bool(helius_api_key and can_spend_helius(7))
     helius_mint_largest_task = (
         _helius_rpc_post(
             client,
@@ -289,6 +311,7 @@ async def fetch_solana_deep_snapshot(
             [
                 {"jsonrpc": "2.0", "id": 1, "method": "getAccountInfo", "params": [clean_mint, {"encoding": "jsonParsed"}]},
                 {"jsonrpc": "2.0", "id": 2, "method": "getTokenLargestAccounts", "params": [clean_mint]},
+                {"jsonrpc": "2.0", "id": 5, "method": "getAsset", "params": {"id": clean_mint}},
             ],
             timeout=5.5,
         )
@@ -315,6 +338,7 @@ async def fetch_solana_deep_snapshot(
 
     mint_info: dict[str, Any] = {}
     largest_list: list[dict[str, Any]] = []
+    das_res: dict[str, Any] = {}
     if isinstance(hl_batch1, list):
         for item in hl_batch1:
             if not isinstance(item, dict):
@@ -324,6 +348,10 @@ async def fetch_solana_deep_snapshot(
                 mint_info = (((val.get("data") or {}).get("parsed") or {}).get("info") or {})
             elif item.get("id") == 2:
                 largest_list = (item.get("result") or {}).get("value") or []
+            elif item.get("id") == 5:
+                r_das = item.get("result")
+                if isinstance(r_das, dict):
+                    das_res = r_das
 
     total_supply_raw = _safe_int(mint_info.get("supply"), 0)
     decimals = _safe_int(mint_info.get("decimals"), 6)
@@ -471,30 +499,22 @@ async def fetch_solana_deep_snapshot(
             reverse=True,
         )[:4]
 
-    # Если RugCheck не вернул creator (или вернул системный адрес) — пробуем Helius DAS getAsset
+    # Если RugCheck не вернул creator (или вернул системный адрес) — берём из merged Helius DAS getAsset (id=5)
     creator = str(snap.get("creator") or "").strip()
     if creator in (SYSTEM_PROGRAM, "") or creator in BURN_ADDRESSES or creator in KNOWN_AMM_AND_PROGRAMS:
         creator = ""
         snap["creator"] = ""
-    if not creator and helius_api_key and can_spend_helius(1):
-        das = await _helius_rpc_post(
-            client,
-            helius_api_key,
-            {"jsonrpc": "2.0", "id": 5, "method": "getAsset", "params": {"id": clean_mint}},
-            timeout=4.5,
-        )
-        res_das = (das or {}).get("result") if isinstance(das, dict) else None
-        if isinstance(res_das, dict):
-            creators = res_das.get("creators") or []
-            auths = res_das.get("authorities") or []
-            cand_c = ""
-            if isinstance(creators, list) and creators and isinstance(creators[0], dict):
-                cand_c = str(creators[0].get("address") or "").strip()
-            elif isinstance(auths, list) and auths and isinstance(auths[0], dict):
-                cand_c = str(auths[0].get("address") or "").strip()
-            if cand_c and cand_c != SYSTEM_PROGRAM and cand_c not in BURN_ADDRESSES and cand_c not in KNOWN_AMM_AND_PROGRAMS:
-                creator = cand_c
-                snap["creator"] = creator
+    if not creator and das_res:
+        creators = das_res.get("creators") or []
+        auths = das_res.get("authorities") or []
+        cand_c = ""
+        if isinstance(creators, list) and creators and isinstance(creators[0], dict):
+            cand_c = str(creators[0].get("address") or "").strip()
+        elif isinstance(auths, list) and auths and isinstance(auths[0], dict):
+            cand_c = str(auths[0].get("address") or "").strip()
+        if cand_c and cand_c != SYSTEM_PROGRAM and cand_c not in BURN_ADDRESSES and cand_c not in KNOWN_AMM_AND_PROGRAMS:
+            creator = cand_c
+            snap["creator"] = creator
 
     # Точный баланс дева (сначала из top_people_holders, иначе 1-кредитный getTokenAccountsByOwner)
     if creator:
@@ -641,6 +661,7 @@ async def detect_solana_bundles(
     snap: dict[str, Any],
     helius_api_key: str,
     pair_created_ms: float | None = None,
+    early_stop_pct: float = 35.0,
 ) -> dict[str, Any]:
     """
     Детектор бандлов, свежих кошельков и ранних инсайдеров на Solana (Helius batch RPC + v0/transactions):
@@ -764,7 +785,10 @@ async def detect_solana_bundles(
                     early_owners.add(o_pk)
 
         # 3. Общий фандер / прямое финансирование от дева через v0/transactions
-        if funding_sigs and can_spend_helius(100):
+        # Если RugCheck инсайдеры + однослотовые уже превышают порог блокировки, экономим 100 кредитов v0/transactions!
+        pct_map_pre = {str(h.get("owner") or ""): float(h.get("pct") or 0.0) for h in people}
+        prelim_pct = sum(pct_map_pre.get(o, 0.0) for o in bundled_owners)
+        if funding_sigs and prelim_pct < early_stop_pct and can_spend_helius(100):
             try:
                 rv = await client.post(
                     f"{HELIUS_V0_TX_URL}?api-key={helius_api_key.strip()}",

@@ -375,11 +375,14 @@ async def check_evm_multichain_security(
         "blocked": False,
         "reason": "",
         "is_honeypot": False,
+        "cannot_sell_all": False,
+        "hidden_owner": False,
         "buy_tax_pct": 0.0,
         "sell_tax_pct": 0.0,
         "is_mintable": False,
         "is_proxy": False,
         "can_reclaim": False,
+        "creator_address": "",
         "dev_pct": 0.0,
         "top1_pct": 0.0,
         "top10_pct": 0.0,
@@ -414,11 +417,16 @@ async def check_evm_multichain_security(
 
         res["ok"] = True
         is_honeypot = str(d.get("is_honeypot") or "0") == "1"
+        cannot_sell_all = str(d.get("cannot_sell_all") or "0") == "1"
+        hidden_owner = str(d.get("hidden_owner") or "0") == "1"
         buy_tax = round(_safe_float(d.get("buy_tax"), 0.0) * 100.0, 1)
         sell_tax = round(_safe_float(d.get("sell_tax"), 0.0) * 100.0, 1)
         is_mintable = str(d.get("is_mintable") or "0") == "1"
         is_proxy = str(d.get("is_proxy") or "0") == "1"
         can_reclaim = str(d.get("can_take_back_ownership") or "0") == "1"
+        creator_address = str(d.get("creator_address") or "").strip().lower()
+        if not _EVM_ADDR_RE.match(creator_address):
+            creator_address = ""
         dev_pct = round(_safe_float(d.get("creator_percent"), 0.0) * 100.0, 1)
         holder_count = _safe_int(d.get("holder_count"), 0)
 
@@ -449,11 +457,14 @@ async def check_evm_multichain_security(
             lp_locked_pct = round(min(100.0, locked_sum), 1)
 
         res["is_honeypot"] = is_honeypot
+        res["cannot_sell_all"] = cannot_sell_all
+        res["hidden_owner"] = hidden_owner
         res["buy_tax_pct"] = buy_tax
         res["sell_tax_pct"] = sell_tax
         res["is_mintable"] = is_mintable
         res["is_proxy"] = is_proxy
         res["can_reclaim"] = can_reclaim
+        res["creator_address"] = creator_address
         res["dev_pct"] = dev_pct
         res["top1_pct"] = top1_pct
         res["top10_pct"] = top10_pct
@@ -463,12 +474,21 @@ async def check_evm_multichain_security(
         if is_honeypot:
             res["blocked"] = True
             res["reason"] = "Honeypot"
-        elif sell_tax >= 25.0:
+        elif cannot_sell_all:
+            res["blocked"] = True
+            res["reason"] = "Cannot sell all"
+        elif sell_tax >= 12.0:
             res["blocked"] = True
             res["reason"] = f"Sell tax {sell_tax:.0f}%"
-        elif buy_tax >= 25.0:
+        elif buy_tax >= 12.0:
             res["blocked"] = True
             res["reason"] = f"Buy tax {buy_tax:.0f}%"
+        elif top10_pct >= 45.0:
+            res["blocked"] = True
+            res["reason"] = f"Top-10 {top10_pct:.0f}%"
+        elif lp_locked_pct is not None and lp_locked_pct < 50.0 and holder_count < 1500:
+            res["blocked"] = True
+            res["reason"] = f"LP locked {lp_locked_pct:.0f}%"
 
         flags: list[str] = []
         if buy_tax >= 2.0 or sell_tax >= 2.0:
@@ -477,6 +497,8 @@ async def check_evm_multichain_security(
             flags.append("Mint")
         if can_reclaim:
             flags.append("Reclaim")
+        if hidden_owner:
+            flags.append("HiddenOwner")
         if is_proxy:
             flags.append("Proxy")
         if top1_pct >= 6.0:
@@ -1255,6 +1277,8 @@ class ElysiumFomoRadar:
         # Персистентные метки времени (wall-clock unix seconds), чтобы не спамить после 5.5ч ротации
         self.token_updated_at: dict[str, float] = {}
         self.token_first_buy_ts: dict[str, float] = {}
+        self.token_buyer_ts: dict[str, dict[str, float]] = {}
+        self.token_exited_pre_alert: dict[str, dict[str, float]] = {}
         self.mature_tokens: set[str] = set()
         self.ai_sent_at: dict[str, float] = {}
         self.onchain_sent_at: dict[str, float] = {}
@@ -1316,7 +1340,15 @@ class ElysiumFomoRadar:
                 self.alerted_milestones.pop(ca, None)
                 self.token_updated_at.pop(ca, None)
                 self.token_first_buy_ts.pop(ca, None)
+                self.token_buyer_ts.pop(ca, None)
+                self.token_exited_pre_alert.pop(ca, None)
                 self.mature_tokens.discard(ca)
+        for ca in list(self.token_buyer_ts.keys()):
+            if ca not in self.token_buyers and (now_ts - float(self.token_updated_at.get(ca) or 0.0) > 24 * 3600.0):
+                self.token_buyer_ts.pop(ca, None)
+        for ca in list(self.token_exited_pre_alert.keys()):
+            if ca not in self.token_buyers and (now_ts - float(self.token_updated_at.get(ca) or 0.0) > 24 * 3600.0):
+                self.token_exited_pre_alert.pop(ca, None)
         for ca in [k for k, ts in self.ai_sent_at.items() if now_ts - ts > 24 * 3600.0]:
             self.ai_sent_at.pop(ca, None)
         for ca in [k for k, ts in self.onchain_sent_at.items() if now_ts - ts > 24 * 3600.0]:
@@ -1385,6 +1417,16 @@ class ElysiumFomoRadar:
                 self.token_first_buy_ts = {
                     str(k).lower(): float(v)
                     for k, v in (raw.get("token_first_buy_ts") or {}).items()
+                }
+                self.token_buyer_ts = {
+                    str(k).lower(): {str(h): float(ts) for h, ts in (v or {}).items()}
+                    for k, v in (raw.get("token_buyer_ts") or {}).items()
+                    if isinstance(v, dict)
+                }
+                self.token_exited_pre_alert = {
+                    str(k).lower(): {str(h).lower(): float(ts) for h, ts in (v or {}).items()}
+                    for k, v in (raw.get("token_exited_pre_alert") or {}).items()
+                    if isinstance(v, dict)
                 }
                 self.mature_tokens = {str(x).lower() for x in (raw.get("mature_tokens") or [])}
                 self.ai_sent_at = {
@@ -1615,6 +1657,8 @@ class ElysiumFomoRadar:
                 "alerted_milestones": {k: sorted(v) for k, v in self.alerted_milestones.items()},
                 "token_updated_at": self.token_updated_at,
                 "token_first_buy_ts": self.token_first_buy_ts,
+                "token_buyer_ts": self.token_buyer_ts,
+                "token_exited_pre_alert": self.token_exited_pre_alert,
                 "mature_tokens": sorted(self.mature_tokens),
                 "ai_sent_at": self.ai_sent_at,
                 "onchain_sent_at": self.onchain_sent_at,
@@ -1760,6 +1804,69 @@ class ElysiumFomoRadar:
     def mark_ws_buy_alerted(self, token_address: str) -> None:
         self.last_ws_buy_alert_ts[token_address.lower()] = time.time()
         self.save_state()
+
+    def record_buyer_ts(self, token_address: str, handle: str, ts: float | None = None) -> None:
+        """Запоминает время последней покупки кита для скользящего окна COMBO и очищает пре-алерт выход при ре-энтри."""
+        ca = str(token_address or "").strip().lower()
+        h = str(handle or "").strip()
+        if not ca or not h:
+            return
+        now_t = float(ts if ts is not None else time.time())
+        self.token_buyer_ts.setdefault(ca, {})[h] = now_t
+        if now_t > float(self.token_updated_at.get(ca) or 0.0):
+            self.token_updated_at[ca] = now_t
+        ex_map = self.token_exited_pre_alert.get(ca)
+        if ex_map:
+            ex_map.pop(h.lower(), None)
+
+    def record_pre_alert_exit(self, token_address: str, handle: str, ts: float | None = None) -> None:
+        """Фиксирует продажу кита до выхода карточки, чтобы не собирать COMBO из вышедших китов."""
+        ca = str(token_address or "").strip().lower()
+        h_low = str(handle or "").strip().lower()
+        if not ca or not h_low:
+            return
+        now_t = float(ts if ts is not None else time.time())
+        self.token_exited_pre_alert.setdefault(ca, {})[h_low] = now_t
+        self.save_state()
+
+    def get_recent_buyers(self, token_address: str, window_sec: float = 1800.0) -> dict[str, float]:
+        """Возвращает активных покупателей в скользящем окне window_sec без вышедших до алерта."""
+        ca = str(token_address or "").strip().lower()
+        buyers = self.token_buyers.get(ca) or {}
+        if not buyers:
+            return {}
+        ts_map = self.token_buyer_ts.get(ca) or {}
+        ts_map_low = {k.lower(): float(v) for k, v in ts_map.items()}
+        ex_map = self.token_exited_pre_alert.get(ca) or {}
+        now_t = time.time()
+        out: dict[str, float] = {}
+        for h, usd in buyers.items():
+            u = float(usd or 0.0)
+            if u <= 0.0:
+                continue
+            h_low = str(h).lower()
+            buy_t = float(ts_map.get(h) or ts_map_low.get(h_low) or 0.0)
+            ex_t = float(ex_map.get(h_low) or 0.0)
+            if ex_t > 0.0 and (buy_t <= 0.0 or ex_t >= buy_t):
+                continue
+            if buy_t > 0.0 and window_sec > 0.0 and (now_t - buy_t) > window_sec:
+                continue
+            out[h] = u
+        return out
+
+    def get_recent_first_buy_ts(self, token_address: str, active_handles: Any) -> float:
+        """Возвращает самый ранний timestamp покупки среди переданных активных покупателей."""
+        ca = str(token_address or "").strip().lower()
+        ts_map = self.token_buyer_ts.get(ca) or {}
+        ts_map_low = {k.lower(): float(v) for k, v in ts_map.items()}
+        found: list[float] = []
+        for h in (active_handles or ()):
+            t_v = float(ts_map.get(h) or ts_map_low.get(str(h).lower()) or 0.0)
+            if t_v > 0.0:
+                found.append(t_v)
+        if found:
+            return min(found)
+        return float(self.token_first_buy_ts.get(ca) or time.time())
 
     def get_digest_snapshot(self, msg_id: int) -> dict[str, Any] | None:
         """Возвращает снимок дайджеста по конкретному message_id с фоллбэком на last_digest_snapshot."""
@@ -2211,25 +2318,34 @@ class ElysiumFomoRadar:
         cur_from = scan_start
         scanned_to: int | None = None
 
-        # Сканируем чанками <= 400 блоков и <= 300 адресов; last_block сдвигаем ТОЛЬКО после успеха чанка
+        # Сканируем чанками <= 400 блоков и <= 300 адресов (параллельно до 3 чанков адресов);
+        # last_block сдвигаем ТОЛЬКО после успеха всех чанков блока
+        log_sem = asyncio.Semaphore(3)
+
+        async def _fetch_chunk_logs(f_blk: int, t_blk: int, t_chunk: list[str]) -> list[dict[str, Any]]:
+            async with log_sem:
+                res = await self._rpc_call(
+                    client,
+                    "eth_getLogs",
+                    [
+                        {
+                            "fromBlock": hex(f_blk),
+                            "toBlock": hex(t_blk),
+                            "topics": [ERC20_TRANSFER_TOPIC, None, t_chunk],
+                        }
+                    ],
+                )
+                return res if isinstance(res, list) else []
+
         while cur_from <= head:
             cur_to = min(head, cur_from + 399)
             chunk_logs: list[dict[str, Any]] = []
             try:
-                for t_chunk in topic_chunks:
-                    res = await self._rpc_call(
-                        client,
-                        "eth_getLogs",
-                        [
-                            {
-                                "fromBlock": hex(cur_from),
-                                "toBlock": hex(cur_to),
-                                "topics": [ERC20_TRANSFER_TOPIC, None, t_chunk],
-                            }
-                        ],
-                    )
-                    if isinstance(res, list):
-                        chunk_logs.extend(res)
+                chunk_results = await asyncio.gather(
+                    *(_fetch_chunk_logs(cur_from, cur_to, tc) for tc in topic_chunks)
+                )
+                for res_list in chunk_results:
+                    chunk_logs.extend(res_list)
             except Exception as exc:
                 self.rpc_consecutive_errors += 1
                 logger.warning("ElysiumFomoRadar eth_getLogs error (%d-%d): %s", cur_from, cur_to, exc)
@@ -2288,6 +2404,9 @@ class ElysiumFomoRadar:
 
         receipt_cache: dict[str, dict[str, Any] | None] = {}
         confirmed_events: list[dict[str, Any]] = []
+        pending_items: list[tuple[str, str, str, int, dict[str, Any], bool, bool]] = []
+        txs_to_fetch: list[str] = []
+        seen_txs: set[str] = set()
 
         for (tx_hash, token_addr, kol_addr), raw_amt in grouped.items():
             if self.is_token_muted(token_addr):
@@ -2312,15 +2431,27 @@ class ElysiumFomoRadar:
                     is_repeat_buy = True
                 else:
                     continue
+            pending_items.append((tx_hash, token_addr, kol_addr, raw_amt, trader, is_repeat_buy, is_shadow))
+            if tx_hash not in seen_txs:
+                seen_txs.add(tx_hash)
+                txs_to_fetch.append(tx_hash)
 
-            if tx_hash not in receipt_cache:
-                try:
-                    receipt_cache[tx_hash] = await self._rpc_call(
-                        client, "eth_getTransactionReceipt", [tx_hash]
-                    )
-                except Exception:
-                    receipt_cache[tx_hash] = None
+        if txs_to_fetch:
+            rcpt_sem = asyncio.Semaphore(5)
 
+            async def _fetch_rcpt(txh: str) -> tuple[str, dict[str, Any] | None]:
+                async with rcpt_sem:
+                    try:
+                        r = await self._rpc_call(client, "eth_getTransactionReceipt", [txh])
+                        return txh, (r if isinstance(r, dict) else None)
+                    except Exception:
+                        return txh, None
+
+            fetched_rcpts = await asyncio.gather(*(_fetch_rcpt(txh) for txh in txs_to_fetch))
+            for txh, r_obj in fetched_rcpts:
+                receipt_cache[txh] = r_obj
+
+        for tx_hash, token_addr, kol_addr, raw_amt, trader, is_repeat_buy, is_shadow in pending_items:
             rcpt = receipt_cache.get(tx_hash)
             if not isinstance(rcpt, dict):
                 continue
