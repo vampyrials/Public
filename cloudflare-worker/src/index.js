@@ -313,7 +313,7 @@ async function handleTelegramWebhook(request, env, ctx) {
       const caRaw = normCa(data.slice(4));
       const caDb = caRaw.toLowerCase();
       const isSol = !caDb.startsWith("0x");
-      const targetChain = isSol ? "solana" : "elysium";
+      const allowedChains = isSol ? ["solana"] : ["elysium", "base", "ethereum", "bsc"];
       const [card, sig] = await Promise.all([
         env.DB.prepare("SELECT * FROM alert_cards WHERE card_key = ?").bind(cardKey).first(),
         env.DB.prepare("SELECT entry_mcap FROM signals WHERE ca = ?").bind(caDb).first(),
@@ -324,7 +324,8 @@ async function handleTelegramWebhook(request, env, ctx) {
         if (dsRes.ok) {
           const dsJson = await dsRes.json();
           const pairs = (dsJson?.pairs || []).filter((p) => {
-            if (String(p.chainId || "").toLowerCase() !== targetChain || String(p.baseToken?.address || "").toLowerCase() !== caDb) return false;
+            const pChain = String(p.chainId || "").toLowerCase();
+            if (!allowedChains.includes(pChain) || String(p.baseToken?.address || "").toLowerCase() !== caDb) return false;
             const mc = Number(p.marketCap || p.fdv || 0);
             const liq = Number(p.liquidity?.usd || 0);
             if (!Number.isFinite(mc) || mc > 5e9) return false;

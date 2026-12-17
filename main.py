@@ -296,10 +296,10 @@ def _fomo_token_url(chain_id: str, address: str) -> str:
 
 
 def _fomo_profile_url(handle: str) -> str:
-    # Если кошелёк из внешней CT-базы (userId=None, как @game_for_one), ведём сразу на X/Twitter вместо пустой страницы FOMO
+    # Если кошелёк из внешней CT-базы (userId=None и не fomo_verified), ведём на X/Twitter
     if _FOMO_DIR is not None:
         item = _FOMO_DIR.by_handle.get(handle.strip().lower().lstrip("@"))
-        if item is not None and not item.get("userId"):
+        if item is not None and not item.get("userId") and not item.get("fomo_verified"):
             return f"https://x.com/{handle.strip().lstrip('@')}"
     if _GROUP_UI is not None:
         return _GROUP_UI.fomo_profile_url(handle)
@@ -1613,10 +1613,27 @@ def build_pro_keyboard(
     chain: str = "elysium",
 ) -> dict[str, Any]:
     """Идеальная 2-рядная терминальная клавиатура без прыгающего 3-го ряда."""
-    is_sol = str(chain or "elysium").lower() == "solana"
+    c_low = str(chain or "elysium").strip().lower()
+    is_sol = c_low == "solana"
     ca = token_address if is_sol else (token_address.lower() if token_address.startswith("0x") else token_address)
-    gmgn_chain = "sol" if is_sol else "elysium"
-    fomo_chain = "solana" if is_sol else "elysium"
+    gmgn_chain = {
+        "solana": "sol",
+        "elysium": "elysium",
+        "base": "base",
+        "ethereum": "eth",
+        "eth": "eth",
+        "bsc": "bsc",
+        "bnb": "bsc",
+    }.get(c_low, "elysium")
+    fomo_chain = {
+        "solana": "solana",
+        "elysium": "elysium",
+        "base": "base",
+        "ethereum": "ethereum",
+        "eth": "ethereum",
+        "bsc": "bsc",
+        "bnb": "bsc",
+    }.get(c_low, "elysium")
     gmgn_url = cfg.gmgn_url_template.format(chain=gmgn_chain, address=token_address)
     fomo_url = _fomo_token_url(fomo_chain, token_address)
 
@@ -2047,9 +2064,10 @@ def _resolve_token_chain_and_raw(ca_input: str) -> tuple[str, str, str]:
     """Определяет (chain_id, raw_address_preserving_case, lower_key) по адресу контракта/минта."""
     raw = str(ca_input or "").strip()
     ca_key = raw.lower()
-    if ca_key.startswith("0x"):
-        return "elysium", ca_key, ca_key
     rec = _FOMO_RADAR.tracked_alerts.get(ca_key) if _FOMO_RADAR is not None else None
+    if ca_key.startswith("0x"):
+        rec_chain = str((rec or {}).get("chain") or "elysium").strip().lower()
+        return (rec_chain or "elysium"), ca_key, ca_key
     raw_saved = str((rec or {}).get("raw_address") or "").strip()
     if raw_saved and not raw_saved.startswith("0x"):
         raw = raw_saved
@@ -2747,6 +2765,51 @@ async def handle_callback_query(
             if not cached_html or "<blockquote>" not in cached_html:
                 await answer_callback_query(client, cfg, cb_id, "Card expired (>60 alerts)")
                 return
+            if chain_id in ("base", "ethereum", "bsc"):
+                await answer_callback_query(client, cfg, cb_id, "Loading holders…")
+                fomo_h_data = (
+                    await _FOMO_DIR.fetch_token_fomo_holders(
+                        client, ca_key, cfg.fomo_api_key, limit=10, is_auto=False, radar=_FOMO_RADAR
+                    )
+                    if (_FOMO_DIR is not None and cfg.fomo_api_key)
+                    else None
+                )
+                exp_label, exp_tpl = _MULTICHAIN_EXPLORERS[chain_id]
+                exp_url = html.escape(exp_tpl.format(ca=ca_key), quote=True)
+                dex_url = html.escape(f"https://dexscreener.com/{chain_id}/{ca_key}", quote=True)
+                h_lines = [f"<b>HOLDERS · {chain_id.upper()}</b>"]
+                f_list = (fomo_h_data or {}).get("holders") or []
+                f_tot = int((fomo_h_data or {}).get("total_holders") or len(f_list))
+                if f_list:
+                    top_parts: list[str] = []
+                    for fh in f_list[:5]:
+                        fh_name = str(fh.get("handle") or "").strip().lstrip("@")
+                        fh_usd = float(fh.get("usd_value") or 0.0)
+                        if fh_name:
+                            top_parts.append(
+                                f'<a href="{html.escape(_fomo_profile_url(fh_name), quote=True)}">@{html.escape(fh_name)}</a> {format_usd(fh_usd)}'
+                            )
+                    if top_parts:
+                        h_lines.append(f"<b>FOMO ({f_tot}):</b> " + " · ".join(top_parts))
+                else:
+                    h_lines.append("<i>Live FOMO holders unavailable — check explorer</i>")
+                h_lines.append(f'<a href="{exp_url}">{exp_label} Holders</a> · <a href="{dex_url}">DexScreener</a>')
+                hld_bq = "<blockquote>" + "\n".join(h_lines) + "</blockquote>"
+                updated_html = _replace_metrics_blockquote(cached_html, hld_bq)
+                cur_mk = msg.get("reply_markup") or _get_cached_alert_markup(chat_id, msg_id)
+                new_mk = _patch_keyboard_action_row(cur_mk, raw_ca, tab="holders")
+                await edit_alert_smart(
+                    client,
+                    cfg,
+                    chat_id,
+                    msg_id,
+                    updated_html,
+                    reply_markup=new_mk,
+                    force_is_photo=msg_is_photo,
+                    update_canonical=False,
+                    active_tab="holders",
+                )
+                return
             cached_snap = _SNAP_CACHE.get(ca_key)
             used_cached_snap = bool(cached_snap and (time.monotonic() - cached_snap[0] < 180.0))
             answered = False
@@ -3005,7 +3068,13 @@ async def broadcast_alert(
             targets.append((cfg.telegram_chat_id, dm_id, None))
 
     if has_group and _GROUP_UI is not None:
-        thread_id = _GROUP_UI.topics.get(topic_slot) or _GROUP_UI.topics.get("feed")
+        if topic_slot == "multichain":
+            thread_id = _GROUP_UI.topics.get("multichain")
+            if not thread_id:
+                logger.warning("Пропуск group-алерта для multichain: топик не создан")
+                return targets
+        else:
+            thread_id = _GROUP_UI.topics.get(topic_slot) or _GROUP_UI.topics.get("feed")
         used_photo = False
         grp_id: int | None = None
         if photo_bytes:
@@ -3590,7 +3659,10 @@ async def _send_scale_in_reply(
         if h.lower().startswith("shadow "):
             b_parts.append(f"<b>{html.escape(h)}</b> {format_usd(u)}")
         else:
-            u_pfx = "👑 " if (chain == "solana" and _is_sol_ultra_handle(h)) else ""
+            u_pfx = "👑 " if (
+                (chain == "solana" and _is_sol_ultra_handle(h))
+                or (chain in ("base", "ethereum", "bsc") and _is_multichain_ultra_handle(h, chain))
+            ) else ""
             b_parts.append(
                 f'{u_pfx}<a href="{html.escape(_fomo_profile_url(h), quote=True)}">@{html.escape(h)}</a> {format_usd(u)}'
             )
@@ -3775,6 +3847,7 @@ async def process_fomo_radar_buys(
 
         # Ветка SHADOW SMART (проверенные алмазные кошельки вне базы FOMO, без микро-скальперов!)
         shadow_promoted_combo = False
+        shadow_solo_vip = False
         if is_shadow:
             w_addr = str(ev.get("wallet") or "")
             short_w = f"{w_addr[:6]}..{w_addr[-4:]}" if len(w_addr) > 12 else w_addr
@@ -3796,11 +3869,23 @@ async def process_fomo_radar_buys(
                 liq_usd=liq_usd,
                 last_combo_ts=fomo_radar.last_combo_ts.get(t_key, 0.0),
             )
-            # Если Shadow-кошелёк довёл монету до нового 3+ COMBO — шлём COMBO; соло Shadow Smart выключен (тихий режим Elysium)
+            # Если Shadow-кошелёк довёл монету до нового 3+ COMBO — шлём COMBO;
+            # на свежих токенах (<$300K, <=24ч) от $300 отправляем соло в VIP SMART (с пре-чеком).
             if next_combo_ms is not None:
                 handle = sh_label
                 is_shadow = False
                 shadow_promoted_combo = True
+            elif (
+                not already_combo
+                and 1 not in sent_ms_sh
+                and not _is_mature_token(mcap_val, age_min)
+                and buy_usd >= 300.0
+                and mcap_val >= 8_000.0
+                and liq_usd >= 4_000.0
+            ):
+                handle = sh_label
+                is_shadow = False
+                shadow_solo_vip = True
             else:
                 await _maybe_send_second_wave_reply(
                     client, cfg, fomo_radar, token_address, sym_raw, sh_label, buy_usd, mcap_val, liq_usd, age_min
@@ -3808,14 +3893,14 @@ async def process_fomo_radar_buys(
                 continue
 
         buyers_map = fomo_radar.token_buyers.setdefault(t_key, {})
-        if not shadow_promoted_combo:
+        if not shadow_promoted_combo and not shadow_solo_vip:
             if not buyers_map or t_key not in fomo_radar.token_first_buy_ts:
                 fomo_radar.token_first_buy_ts[t_key] = time.time()
             buyers_map[handle] = buyers_map.get(handle, 0.0) + buy_usd
             fomo_radar.add_buyer_to_tracked(token_address, str(ev.get("wallet") or ""), handle)
 
         # Всегда фиксируем вход в движок авто-статистики (кроме Shadow-адресов)
-        if _TRADER_STATS is not None and mcap_val > 0 and not is_repeat and not shadow_promoted_combo:
+        if _TRADER_STATS is not None and mcap_val > 0 and not is_repeat and not shadow_promoted_combo and not shadow_solo_vip:
             _TRADER_STATS.record_entry(
                 "elysium", token_address, sym_raw, handle, mcap_val, buy_usd, entry_liq=liq_usd
             )
@@ -3879,7 +3964,7 @@ async def process_fomo_radar_buys(
             if 1 in sent_milestones or is_muted_solo:
                 continue
 
-        # Тихий фоновый режим Elysium: шлём только 3+ COMBO (соло-ленты выключены, Вторая Волна на COMBO активна)
+        # 3+ COMBO или свежие соло Shadow Smart ($300+) / FOMO VIP ($500+) в VIP SMART (соло LIVE FEED выключен)
         combo_ms = _combo_milestone_for(
             buyers_map,
             mcap_val,
@@ -3890,6 +3975,21 @@ async def process_fomo_radar_buys(
         )
         if combo_ms is not None:
             milestone = combo_ms
+            display_buy_usd = buy_usd
+        elif shadow_solo_vip:
+            milestone = 1
+            display_buy_usd = buy_usd
+        elif (
+            (is_vip or is_conviction)
+            and not is_muted_solo
+            and not any(m >= 2 for m in sent_milestones)
+            and 1 not in sent_milestones
+            and not _is_mature_token(mcap_val, age_min)
+            and buy_usd >= 500.0
+            and mcap_val >= 8_000.0
+            and liq_usd >= 4_000.0
+        ):
+            milestone = 1
             display_buy_usd = buy_usd
         else:
             await _maybe_send_second_wave_reply(
@@ -3963,6 +4063,10 @@ async def process_fomo_radar_buys(
             combo_title = "FAST COMBO" if elapsed_s <= 300.0 else "COMBO"
             header = f"{_ui_emoji('combo')} <b>{combo_title} · ${symbol}</b>  <i>{_ru_whales(combo_count)} · {speed_lbl}{early_sub}</i>"
             topic_slot = "combo"
+        elif shadow_solo_vip:
+            sh_sub = f"  <i>{early_lbl}</i>" if early_lbl else ""
+            header = f"{_ui_emoji('vip')} <b>SHADOW SMART · ${symbol}</b>{sh_sub}"
+            topic_slot = "vip"
         elif is_vip or is_conviction:
             vip_sub_parts: list[str] = []
             if is_conviction:
@@ -4042,7 +4146,7 @@ async def process_fomo_radar_buys(
         # - 0с локальная проверка ЧС серийных рагеров везде;
         # - для соло LIVE FEED — быстрый ~1.5–2.2с пре-чек (бандл >= 35% / кастом-хук / LP-ловушка / рагер = блок!);
         # - для COMBO / VIP — 0с мгновенная отправка без задержки!
-        if topic_slot == "feed":
+        if topic_slot == "feed" or (topic_slot == "vip" and milestone == 1):
             if rugger_meta or has_lp_risk:
                 logger.info("🛡 Блок соло LIVE FEED $%s: серийный рагер / LP-ловушка", sym_raw)
                 continue
@@ -5052,53 +5156,84 @@ async def process_fomo_radar_milestones(
                             if upd_mk:
                                 await edit_telegram_reply_markup(client, cfg, t_chat, t_msg_id, upd_mk)
 
-            # 2. Реплаи иксов 2x / 3x / 5x / 10x (тихие, 2 строчки Pro-терминал <= 38 симв.)
+            # 2. Реплаи иксов 1.5x (+50%) / 2x / 3x / 5x / 10x (тихие, Pro-терминал)
             mult = cur_mcap / entry_mcap
             sent_set = fomo_radar.x_milestones_sent.setdefault(ca, set())
             crossed = [m for m in (2, 3, 5, 10) if mult >= float(m) and m not in sent_set]
-            if not crossed:
-                continue
+            if crossed:
+                top_m = max(crossed)
+                sent_set.add(1)
+                for m in (2, 3, 5, 10):
+                    if m <= top_m:
+                        sent_set.add(m)
+                state_dirty = True
 
-            top_m = max(crossed)
-            for m in (2, 3, 5, 10):
-                if m <= top_m:
-                    sent_set.add(m)
-            state_dirty = True
-
-            sym_raw = str(rec.get("symbol") or (best_pair.get("baseToken") or {}).get("symbol") or "TOKEN")
-            sym = html.escape(sym_raw)
-            pc_h1 = (best_pair.get("priceChange") or {}).get("h1")
-            ico = _ui_emoji("combo") if top_m >= 5 else _ui_emoji("gem")
-            msg_text = (
-                f"{ico} <b>${sym} · ×{mult:.1f}</b>\n"
-                f"<blockquote>"
-                f"<b>MC</b> <code>{format_usd(entry_mcap)} → {format_usd(cur_mcap)}</code>\n"
-                f"<b>LIQ</b> <code>{format_usd(liq_usd)}</code> · <b>1h</b> <code>{format_pct(pc_h1)}</code>"
-                f"</blockquote>"
-            )
-            for t_chat, t_reply_id, t_thread_id in _reply_targets_for(fomo_radar, ca, rec.get("targets")):
-                await send_telegram_message(
-                    client,
-                    cfg,
-                    msg_text,
-                    chat_id=t_chat,
-                    reply_to_message_id=t_reply_id,
-                    message_thread_id=t_thread_id,
-                    disable_notification=True,
+                sym_raw = str(rec.get("symbol") or (best_pair.get("baseToken") or {}).get("symbol") or "TOKEN")
+                sym = html.escape(sym_raw)
+                pc_h1 = (best_pair.get("priceChange") or {}).get("h1")
+                ico = _ui_emoji("combo") if top_m >= 5 else _ui_emoji("gem")
+                msg_text = (
+                    f"{ico} <b>${sym} · ×{mult:.1f}</b>\n"
+                    f"<blockquote>"
+                    f"<b>MC</b> <code>{format_usd(entry_mcap)} → {format_usd(cur_mcap)}</code>\n"
+                    f"<b>LIQ</b> <code>{format_usd(liq_usd)}</code> · <b>1h</b> <code>{format_pct(pc_h1)}</code>"
+                    f"</blockquote>"
                 )
-            if chain_id == "elysium" and _ALPHA_HUNTER is not None and (mult >= 2.5 or cur_mcap >= 400_000.0):
-                _spawn_bg(
-                    _ALPHA_HUNTER.analyze_winner_token(
-                        client, ca, sym_raw, cur_mcap, mult, _FOMO_DIR
+                for t_chat, t_reply_id, t_thread_id in _reply_targets_for(fomo_radar, ca, rec.get("targets")):
+                    await send_telegram_message(
+                        client,
+                        cfg,
+                        msg_text,
+                        chat_id=t_chat,
+                        reply_to_message_id=t_reply_id,
+                        message_thread_id=t_thread_id,
+                        disable_notification=True,
                     )
-                )
-            elif chain_id == "solana" and _ALPHA_HUNTER is not None and cfg.helius_api_key and mult >= 3.0:
-                _spawn_bg(
-                    _ALPHA_HUNTER.analyze_solana_winner_token(
-                        client, raw_ca, sym_raw, cur_mcap, mult, cfg.helius_api_key, _FOMO_DIR
+                if chain_id == "elysium" and _ALPHA_HUNTER is not None and (mult >= 2.5 or cur_mcap >= 400_000.0):
+                    _spawn_bg(
+                        _ALPHA_HUNTER.analyze_winner_token(
+                            client, ca, sym_raw, cur_mcap, mult, _FOMO_DIR
+                        )
                     )
+                elif chain_id == "solana" and _ALPHA_HUNTER is not None and cfg.helius_api_key and mult >= 2.0:
+                    _spawn_bg(
+                        _ALPHA_HUNTER.analyze_solana_winner_token(
+                            client, raw_ca, sym_raw, cur_mcap, mult, cfg.helius_api_key, _FOMO_DIR
+                        )
+                    )
+                logger.info("🚀 Икс-реплай отправлен: $%s %.1fx (%s -> %s)", sym_raw, mult, format_usd(entry_mcap), format_usd(cur_mcap))
+            elif mult >= 1.5 and 1 not in sent_set and not any(m >= 2 for m in sent_set):
+                sent_set.add(1)
+                state_dirty = True
+                sym_raw = str(rec.get("symbol") or (best_pair.get("baseToken") or {}).get("symbol") or "TOKEN")
+                sym = html.escape(sym_raw)
+                pc_h1 = (best_pair.get("priceChange") or {}).get("h1")
+                init_b = rec.get("initial_buyers") or set()
+                exited_h = rec.get("exited_handles") or set()
+                total_w = len(init_b)
+                exited_w = len(init_b & exited_h) if total_w > 0 else len(exited_h)
+                holding_w = max(0, total_w - exited_w)
+                whales_line = f"\n<b>Киты</b> <code>Держат: {holding_w} · Вышли: {exited_w}</code>" if (total_w > 0 or exited_w > 0) else ""
+                pct_gain = int(round((mult - 1.0) * 100.0))
+                msg_text = (
+                    f"{_ui_emoji('gem')} <b>${sym} · +{pct_gain}% (×{mult:.2f})</b>\n"
+                    f"<blockquote>"
+                    f"<b>MC</b> <code>{format_usd(entry_mcap)} → {format_usd(cur_mcap)}</code>\n"
+                    f"<b>LIQ</b> <code>{format_usd(liq_usd)}</code> · <b>1h</b> <code>{format_pct(pc_h1)}</code>"
+                    f"{whales_line}"
+                    f"</blockquote>"
                 )
-            logger.info("🚀 Икс-реплай отправлен: $%s %.1fx (%s -> %s)", sym_raw, mult, format_usd(entry_mcap), format_usd(cur_mcap))
+                for t_chat, t_reply_id, t_thread_id in _reply_targets_for(fomo_radar, ca, rec.get("targets")):
+                    await send_telegram_message(
+                        client,
+                        cfg,
+                        msg_text,
+                        chat_id=t_chat,
+                        reply_to_message_id=t_reply_id,
+                        message_thread_id=t_thread_id,
+                        disable_notification=True,
+                    )
+                logger.info("📈 +50%% ориентир отправлен: $%s %.2fx (%s -> %s)", sym_raw, mult, format_usd(entry_mcap), format_usd(cur_mcap))
 
     if state_dirty:
         fomo_radar.save_state()
@@ -5915,6 +6050,478 @@ async def _handle_solana_ws_event(
             logger.info("🔥 Solana %s: $%s (MC %s, Liq %s, Top10 %.1f%%, Bundle %.1f%%)", trigger_kind.upper(), sym_raw, format_usd(mcap_val), format_usd(liq_usd), float(snap.get("people_top10_pct") or 0.0), float(bundle.get("pct") or 0.0))
 
 
+_MULTICHAIN_EXPLORERS: dict[str, tuple[str, str]] = {
+    "base": ("Basescan", "https://basescan.org/token/{ca}"),
+    "ethereum": ("Etherscan", "https://etherscan.io/token/{ca}"),
+    "bsc": ("BscScan", "https://bscscan.com/token/{ca}"),
+}
+
+
+def _get_multichain_tier(handle: str, chain: str) -> str:
+    h = str(handle or "").strip()
+    if not h:
+        return "normal"
+    if _GROUP_UI is not None and _GROUP_UI.is_trader_muted(h):
+        return "muted"
+    if _TRADER_STATS is None:
+        return "normal"
+    prof = _FOMO_DIR.by_handle.get(h.lower().lstrip("@")) if _FOMO_DIR is not None else None
+    return _TRADER_STATS.get_tier(h, set(), set(), chain_id=chain, fomo_profile=prof)
+
+
+def _is_multichain_ultra_handle(handle: str, chain: str) -> bool:
+    return _get_multichain_tier(handle, chain) == "ultra"
+
+
+async def _handle_multichain_evm_ws_event(
+    client: httpx.AsyncClient,
+    cfg: Config,
+    fomo_radar: ElysiumFomoRadar,
+    stats: BotRuntimeStats,
+    ev: dict[str, Any],
+) -> None:
+    """
+    Zero-Spam Sniper для EVM-мультичейна (Base / Ethereum / BSC) из 0-кредитного FOMO WS:
+    - COMBO 2+ не-мут кита с суммой >= $1,500;
+    - Solo ULTRA SMART вход >= $1,000;
+    - FOMO THESIS от VIP/ULTRA (или кита с balance >= $100K и сделкой >= $1,000);
+    - MASS EXIT (2+ отслеживаемых китов продали >= $500 за 15м).
+    """
+    chain = str(ev.get("chain") or "").strip().lower()
+    if chain not in _MULTICHAIN_EXPLORERS:
+        return
+
+    alert_type = str(ev.get("alert_type") or "")
+    handle = str(ev.get("trader") or "").strip().lstrip("@")
+    ca = str(ev.get("token_address") or "").strip().lower()
+    sym_hint = str(ev.get("token") or "TOKEN").strip().lstrip("$")
+    usd_val = float(ev.get("usd_value") or 0.0)
+    thesis_text = str(ev.get("thesis_text") or "").strip()
+
+    if not handle or not ca or is_ignored_token(ca, sym_hint) or fomo_radar.is_token_muted(ca):
+        return
+
+    h_low = handle.lower()
+    tier = _get_multichain_tier(handle, chain)
+    if tier == "muted":
+        return
+
+    prof = _FOMO_DIR.by_handle.get(h_low) if _FOMO_DIR is not None else None
+    balance_usd = float((prof or {}).get("balance_usd") or 0.0)
+
+    # Авто-создание топика 🌐 EVM MULTICHAIN перед отправкой карточек
+    had_topic = bool(_GROUP_UI and _GROUP_UI.topics.get("multichain"))
+    if _GROUP_UI is not None and _GROUP_UI.group_chat_id and not had_topic:
+        tid = await _GROUP_UI.ensure_topic(client, cfg.telegram_bot_token, "multichain", "🌐 EVM MULTICHAIN")
+        if tid:
+            _spawn_bg(_GROUP_UI.sync_to_github(client))
+
+    # ── ВЕТКА 1: FOMO THESIS ────────────────────────────────────────────────
+    if alert_type == "thesis":
+        if not thesis_text:
+            return
+        t_low = thesis_text.lower()
+        if "x.com/i/chat/group_join" in t_low or "twitter.com/i/chat/group_join" in t_low:
+            return
+        if len(re.sub(r"https?://\S+", "", thesis_text).strip()) < 15:
+            return
+        if not fomo_radar.can_alert_thesis(handle, ca):
+            return
+
+        rec = fomo_radar.tracked_alerts.get(ca)
+        prof_url = html.escape(_fomo_profile_url(handle), quote=True)
+        if rec is not None and rec.get("targets"):
+            sym_lbl = html.escape(str(rec.get("symbol") or sym_hint))
+            reply_txt = (
+                f"{_ui_emoji('news')} <b>THESIS · ${sym_lbl}</b>  "
+                f'<a href="{prof_url}"><b>@{html.escape(handle)}</b></a>\n'
+                f"<blockquote><i>«{html.escape(thesis_text)}»</i></blockquote>"
+            )
+            for t_chat, t_reply_id, t_thread_id in _reply_targets_for(fomo_radar, ca, rec.get("targets")):
+                await send_telegram_message(
+                    client,
+                    cfg,
+                    reply_txt,
+                    chat_id=t_chat,
+                    reply_to_message_id=t_reply_id,
+                    message_thread_id=t_thread_id,
+                    disable_notification=True,
+                )
+            fomo_radar.mark_thesis_alerted(handle, ca, is_card=False)
+            logger.info("💬 Multichain THESIS реплай (%s): @%s -> $%s", chain, handle, sym_hint)
+            return
+
+        if tier not in ("ultra", "vip") and not (balance_usd >= 100_000.0 and usd_val >= 1_000.0):
+            return
+
+        tdata = await request_json_safe(client, "GET", DEX_TOKENS_URL.format(address=ca), timeout=8.0, max_retries=1)
+        pairs = (tdata or {}).get("pairs") if isinstance(tdata, dict) else None
+        if not isinstance(pairs, list) or not pairs:
+            return
+        best_pair = select_best_pair(pairs, chain, ca)
+        if not best_pair:
+            return
+        sym_raw = str((best_pair.get("baseToken") or {}).get("symbol") or sym_hint)
+        if is_ignored_token(ca, sym_raw):
+            return
+        liq_usd = float((best_pair.get("liquidity") or {}).get("usd") or 0.0)
+        mcap = best_pair.get("marketCap") or best_pair.get("fdv")
+        mcap_val = float(mcap or 0.0)
+        if liq_usd < 10_000.0 or mcap_val < 15_000.0:
+            return
+
+        created_ms = best_pair.get("pairCreatedAt")
+        age_min = max(0.0, (time.time() * 1000.0 - float(created_ms)) / 60_000.0) if created_ms else None
+        vol_h1 = (best_pair.get("volume") or {}).get("h1")
+        pc_m5 = (best_pair.get("priceChange") or {}).get("m5")
+        pc_h1 = (best_pair.get("priceChange") or {}).get("h1")
+        links = extract_links({}, best_pair)
+        buys, sells, buys_pct = extract_buys_sells(best_pair, age_min)
+        chain_tag = "ETH" if chain == "ethereum" else chain.upper()
+        lead_ico = "👑" if tier == "ultra" else _ui_emoji("news")
+        bal_tag = f" · 💰 {format_usd(balance_usd)}" if balance_usd >= 250_000.0 else ""
+        size_tag = f" · <b>{format_usd(usd_val)}</b>" if usd_val > 0 else ""
+
+        lines = [
+            f"{lead_ico} <b>THESIS · ${html.escape(sym_raw)}</b>  <i>{chain_tag}{bal_tag}</i>",
+            f'<a href="{prof_url}"><b>@{html.escape(handle)}</b></a>{size_tag}',
+            f"<blockquote><i>«{html.escape(thesis_text)}»</i></blockquote>",
+            build_metrics_blockquote(
+                mcap, liq_usd, vol_h1, pc_m5, pc_h1, age_min, buys=buys, sells=sells, buys_pct=buys_pct
+            ),
+        ]
+        soc_s = format_socials_inline(links)
+        if soc_s:
+            lines.append(soc_s)
+        lines.append(f"<code>{html.escape(ca)}</code>")
+
+        exp_label, exp_tpl = _MULTICHAIN_EXPLORERS[chain]
+        dex_url = str(best_pair.get("url") or f"https://dexscreener.com/{chain}/{ca}")
+        markup = build_pro_keyboard(
+            cfg=cfg,
+            token_address=ca,
+            dex_url=dex_url,
+            tx_url=exp_tpl.format(ca=ca),
+            cur_mcap=mcap,
+            entry_mcap=mcap_val,
+            topic_slot="multichain",
+            handle=handle,
+            tx_label=exp_label,
+            chain=chain,
+        )
+        chart_png = await _render_live_chart_for_pair(
+            client, best_pair, age_min, entry_mcap=mcap_val, buys_pct=buys_pct, network=chain
+        )
+        targets = await broadcast_alert(
+            client,
+            cfg,
+            "multichain",
+            "\n".join(lines),
+            markup,
+            photo_bytes=chart_png,
+            disable_notification=False,
+            meta={"entry_mcap": mcap_val, "ca": ca, "chain": chain},
+        )
+        if targets:
+            fomo_radar.mark_thesis_alerted(handle, ca, is_card=True)
+            fomo_radar.alerted_milestones.setdefault(ca, set()).add(1)
+            fomo_radar.mark_token_activity(ca, is_mature=_is_mature_token(mcap_val, age_min))
+            fomo_radar.register_alert_for_exit_tracking(
+                token_address=ca,
+                symbol=sym_raw,
+                entry_mcap=mcap_val,
+                targets=targets,
+                buyer_wallet="",
+                handle=handle,
+                pool_address=str(best_pair.get("pairAddress") or ""),
+                chain=chain,
+            )
+            if _TRADER_STATS is not None and mcap_val > 0:
+                _TRADER_STATS.mark_alerted(chain, ca, sym_raw, mcap_val, alert_liq=liq_usd)
+            logger.info("💬 Multichain THESIS карточка (%s): @%s -> $%s", chain, handle, sym_raw)
+        return
+
+    # ── ВЕТКА 2: MASS EXIT (sell) ───────────────────────────────────────────
+    if alert_type == "sell":
+        async with _get_token_lock(ca):
+            rec = fomo_radar.tracked_alerts.get(ca)
+            if rec is None or not rec.get("targets") or str(rec.get("chain") or "").lower() != chain:
+                return
+            if usd_val < 500.0:
+                return
+            init_buyers = rec.get("initial_buyers") or set()
+            buyers_map = fomo_radar.token_buyers.get(ca) or {}
+            if h_low not in init_buyers and not any(k.lower() == h_low for k in buyers_map.keys()):
+                return
+            exited_set = rec.setdefault("exited_handles", set())
+            if h_low in exited_set:
+                return
+            exited_set.add(h_low)
+            rec.setdefault("exited_usd", {})[handle] = usd_val
+            now_ts = time.time()
+            ex_ts = [float(t) for t in (rec.get("exit_events_ts") or []) if (now_ts - float(t)) <= 900.0]
+            ex_ts.append(now_ts)
+            rec["exit_events_ts"] = ex_ts[-20:]
+
+            is_mass = (
+                len(ex_ts) >= 2
+                and (now_ts - float(rec.get("mass_exit_alerted_at") or 0.0)) >= 900.0
+            )
+            if not is_mass:
+                fomo_radar.save_state()
+                return
+
+            cur_mc_val = 0.0
+            tdata_s = await request_json_safe(client, "GET", DEX_TOKENS_URL.format(address=ca), timeout=6.0, max_retries=0)
+            pairs_s = (tdata_s or {}).get("pairs") if isinstance(tdata_s, dict) else None
+            if isinstance(pairs_s, list) and pairs_s:
+                bp_s = select_best_pair(pairs_s, chain, ca)
+                if bp_s:
+                    cur_mc_val = float(bp_s.get("marketCap") or bp_s.get("fdv") or 0.0)
+
+            sym_esc = html.escape(str(rec.get("symbol") or sym_hint))
+            entry_mc_s = float(rec.get("entry_mcap") or 0.0)
+            delta_s, _ = _format_mc_delta(cur_mc_val, entry_mc_s)
+            mult_s = f" (<b>{delta_s}</b>)" if delta_s else ""
+            total_b_s = max(len(init_buyers), len(buyers_map), len(exited_set), 1)
+            exp_label, exp_tpl = _MULTICHAIN_EXPLORERS[chain]
+            exp_url = html.escape(exp_tpl.format(ca=ca), quote=True)
+            mc_row = (
+                f'<b>MC</b> <code>{format_usd(cur_mc_val)}</code>{mult_s} · <a href="{exp_url}">{exp_label}</a>'
+                if cur_mc_val > 0
+                else f'<a href="{exp_url}">{exp_label}</a>'
+            )
+
+            rec["mass_exit_alerted_at"] = now_ts
+            ex_list = list(rec.get("exited_usd", {}).items())[-4:]
+            ex_parts = [f"@{html.escape(h)} {format_usd(float(u))}" for h, u in ex_list]
+            sum_ex_u = sum(float(u) for _, u in ex_list)
+            exit_txt = (
+                f"{_ui_emoji('alert')} <b>MASS EXIT · ${sym_esc}</b>  "
+                f"<code>{_ru_whales(len(ex_ts))} · -{format_usd(sum_ex_u)}</code>\n"
+                f"<blockquote>"
+                f"{' · '.join(ex_parts)} · <b>Exited</b> <code>{len(exited_set)}/{total_b_s}</code>\n"
+                f"{mc_row}"
+                f"</blockquote>"
+            )
+            fomo_radar.save_state()
+            for t_chat, t_reply_id, t_thread_id in _reply_targets_for(fomo_radar, ca, rec.get("targets")):
+                await send_telegram_message(
+                    client,
+                    cfg,
+                    exit_txt,
+                    chat_id=t_chat,
+                    reply_to_message_id=t_reply_id,
+                    message_thread_id=t_thread_id,
+                    disable_notification=False,
+                )
+            logger.info("🚪 Multichain MASS EXIT (%s): @%s -> $%s ($%.0f)", chain, handle, rec.get("symbol") or sym_hint, usd_val)
+        return
+
+    # ── ВЕТКА 3: BUY (Zero-Spam Sniper: COMBO 2+ >= $1.5K или ULTRA >= $1K) ─
+    if alert_type != "buy" or usd_val < 200.0:
+        return
+
+    tdata = await request_json_safe(client, "GET", DEX_TOKENS_URL.format(address=ca), timeout=8.0, max_retries=1)
+    pairs = (tdata or {}).get("pairs") if isinstance(tdata, dict) else None
+    if not isinstance(pairs, list) or not pairs:
+        return
+    best_pair = select_best_pair(pairs, chain, ca)
+    if not best_pair:
+        return
+
+    sym_raw = str((best_pair.get("baseToken") or {}).get("symbol") or sym_hint)
+    if is_ignored_token(ca, sym_raw):
+        return
+    liq_usd = float((best_pair.get("liquidity") or {}).get("usd") or 0.0)
+    mcap = best_pair.get("marketCap") or best_pair.get("fdv")
+    mcap_val = float(mcap or 0.0)
+    if liq_usd < 10_000.0 or mcap_val < 15_000.0:
+        return
+
+    created_ms = best_pair.get("pairCreatedAt")
+    age_min: float | None = (
+        max(0.0, (time.time() * 1000.0 - float(created_ms)) / 60_000.0)
+        if created_ms
+        else None
+    )
+
+    async with _get_token_lock(ca):
+        tracked_rec = fomo_radar.tracked_alerts.get(ca)
+        has_card = bool(tracked_rec is not None and tracked_rec.get("targets"))
+        if tracked_rec is not None and liq_usd >= 10_000.0 and mcap_val > float(tracked_rec.get("peak_mcap") or 0.0):
+            tracked_rec["peak_mcap"] = mcap_val
+
+        if _TRADER_STATS is not None and mcap_val > 0.0:
+            _TRADER_STATS.record_entry(chain, ca, sym_raw, handle, mcap_val, usd_val, entry_liq=liq_usd)
+
+        buyers_map = fomo_radar.token_buyers.setdefault(ca, {})
+        now_ts = time.time()
+        fomo_radar.token_updated_at[ca] = now_ts
+        if not buyers_map or ca not in fomo_radar.token_first_buy_ts:
+            fomo_radar.token_first_buy_ts[ca] = now_ts
+        buyers_map[handle] = buyers_map.get(handle, 0.0) + usd_val
+
+        active_buyers = {h: float(v or 0.0) for h, v in buyers_map.items() if float(v or 0.0) > 0.0}
+        buyer_tiers = {h: _get_multichain_tier(h, chain) for h in active_buyers}
+        non_muted_buyers = {h: u for h, u in active_buyers.items() if buyer_tiers.get(h) != "muted"}
+        combo_count = len(non_muted_buyers)
+        total_combo_u = sum(non_muted_buyers.values())
+        sent_milestones = fomo_radar.alerted_milestones.setdefault(ca, set())
+        last_combo = float(fomo_radar.last_combo_ts.get(ca, 0.0))
+
+        # Отсекаем мегакапы >$50M, если не набралось COMBO 3+ кита
+        if mcap_val > 50_000_000.0 and combo_count < 3:
+            return
+
+        mc_ms: int | None = None
+        trigger_kind = ""
+        if combo_count >= 2 and total_combo_u >= 1_500.0:
+            cand_ms = next((m for m in (10, 5, 3, 2) if combo_count >= m), None)
+            if cand_ms is not None and cand_ms not in sent_milestones:
+                if cand_ms >= 10 or last_combo <= 0.0 or (now_ts - last_combo) >= 900.0:
+                    mc_ms = cand_ms
+                    trigger_kind = "combo"
+        elif not has_card and not sent_milestones and tier == "ultra" and usd_val >= 1_000.0:
+            mc_ms = 1
+            trigger_kind = "ultra_solo"
+
+        if mc_ms is None:
+            return
+
+        if has_card and tracked_rec is not None:
+            if await _send_scale_in_reply(
+                client,
+                cfg,
+                fomo_radar,
+                ca,
+                sym_raw,
+                non_muted_buyers,
+                mcap_val,
+                liq_usd,
+                tracked_rec.get("targets"),
+                milestone_code=mc_ms,
+                chain=chain,
+            ):
+                sent_milestones.add(mc_ms)
+                fomo_radar.last_combo_ts[ca] = time.time()
+                fomo_radar.mark_token_activity(ca, is_mature=_is_mature_token(mcap_val, age_min))
+                fomo_radar.save_state()
+                logger.info("🔥 Multichain SCALE-IN (%s): $%s (%s)", chain, sym_raw, _ru_whales(combo_count))
+            return
+
+        symbol = html.escape(sym_raw)
+        chain_tag = "ETH" if chain == "ethereum" else chain.upper()
+        elapsed_s = max(0.0, now_ts - float(fomo_radar.token_first_buy_ts.get(ca) or now_ts))
+        speed_lbl = "<1m" if elapsed_s < 60.0 else (f"{int(round(elapsed_s / 60.0))}m" if elapsed_s < 3600.0 else f"{elapsed_s / 3600.0:.1f}h")
+
+        tags: list[str] = [chain_tag]
+        early_b = _early_badge(mcap_val)
+        if early_b:
+            tags.append(early_b)
+        if balance_usd >= 250_000.0:
+            tags.append(f"💰 {format_usd(balance_usd)}")
+
+        if trigger_kind == "ultra_solo":
+            title_line = f"👑 <b>ULTRA SMART · ${symbol}</b>  <i>{' · '.join(tags)}</i>"
+        else:
+            combo_title = "FAST COMBO" if elapsed_s <= 300.0 else "COMBO"
+            tags.append(_ru_whales(combo_count))
+            title_line = f"{_ui_emoji('combo')} <b>{combo_title} · ${symbol}</b>  <i>{' · '.join(tags)} · {speed_lbl}</i>"
+
+        prof_url = html.escape(_fomo_profile_url(handle), quote=True)
+        lead_ico = "👑" if buyer_tiers.get(handle) == "ultra" else _ui_emoji("user")
+        subtitle_line = f'{lead_ico} <a href="{prof_url}"><b>@{html.escape(handle)}</b></a> · <b>{format_usd(usd_val)}</b>'
+
+        head_lines: list[str] = [title_line, subtitle_line]
+        if trigger_kind != "ultra_solo":
+            ranked_b = sorted(non_muted_buyers.items(), key=lambda x: x[1], reverse=True)
+            b_items: list[str] = []
+            for h, u in ranked_b[:8]:
+                b_badge = _TRADER_STATS.format_badge(h, chain_id=chain) if _TRADER_STATS else ""
+                b_lbl = f" <i>({b_badge})</i>" if b_badge else ""
+                u_pfx = "👑 " if buyer_tiers.get(h) == "ultra" else ""
+                b_items.append(
+                    f'{u_pfx}<a href="{html.escape(_fomo_profile_url(h), quote=True)}">@{html.escape(h)}</a>{b_lbl} {format_usd(u)}'
+                )
+            if len(ranked_b) >= 4:
+                p_lines = [" · ".join(b_items[j : j + 2]) for j in range(0, len(b_items), 2)]
+                if len(ranked_b) > 8:
+                    p_lines.append(f"<i>+{len(ranked_b) - 8} more</i>")
+                head_lines.append(
+                    f"<blockquote expandable><b>In ({format_usd(total_combo_u)}):</b>\n"
+                    + "\n".join(p_lines)
+                    + "</blockquote>"
+                )
+            else:
+                head_lines.append(
+                    f"{_ui_emoji('gem')} <b>In ({format_usd(total_combo_u)}):</b> " + " · ".join(b_items)
+                )
+
+        vol_h1 = (best_pair.get("volume") or {}).get("h1")
+        pc_m5 = (best_pair.get("priceChange") or {}).get("m5")
+        pc_h1 = (best_pair.get("priceChange") or {}).get("h1")
+        links = extract_links({}, best_pair)
+        buys, sells, buys_pct = extract_buys_sells(best_pair, age_min)
+        head_lines.append(
+            ("\n" if not head_lines[-1].endswith("</blockquote>") else "")
+            + build_metrics_blockquote(
+                mcap, liq_usd, vol_h1, pc_m5, pc_h1, age_min, buys=buys, sells=sells, buys_pct=buys_pct
+            )
+        )
+        soc_s = format_socials_inline(links)
+        if soc_s:
+            head_lines.append(soc_s)
+        head_lines.append(f"<code>{html.escape(ca)}</code>")
+
+        exp_label, exp_tpl = _MULTICHAIN_EXPLORERS[chain]
+        dex_url = str(best_pair.get("url") or f"https://dexscreener.com/{chain}/{ca}")
+        markup = build_pro_keyboard(
+            cfg=cfg,
+            token_address=ca,
+            dex_url=dex_url,
+            tx_url=exp_tpl.format(ca=ca),
+            cur_mcap=mcap,
+            entry_mcap=mcap_val,
+            topic_slot="multichain",
+            handle=handle,
+            tx_label=exp_label,
+            chain=chain,
+        )
+        chart_png = await _render_live_chart_for_pair(
+            client, best_pair, age_min, entry_mcap=mcap_val, buys_pct=buys_pct, network=chain
+        )
+        targets = await broadcast_alert(
+            client,
+            cfg,
+            "multichain",
+            "\n".join(head_lines),
+            markup,
+            photo_bytes=chart_png,
+            disable_notification=False,
+            meta={"entry_mcap": mcap_val, "ca": ca, "chain": chain},
+        )
+        if targets:
+            sent_milestones.add(mc_ms)
+            if mc_ms >= 2:
+                fomo_radar.last_combo_ts[ca] = time.time()
+            stats.alerts_sent += 1
+            fomo_radar.mark_token_activity(ca, is_mature=_is_mature_token(mcap_val, age_min))
+            fomo_radar.register_alert_for_exit_tracking(
+                token_address=ca,
+                symbol=sym_raw,
+                entry_mcap=mcap_val,
+                targets=targets,
+                buyer_wallet="",
+                handle=handle,
+                pool_address=str(best_pair.get("pairAddress") or ""),
+                chain=chain,
+            )
+            if _TRADER_STATS is not None and mcap_val > 0:
+                _TRADER_STATS.mark_alerted(chain, ca, sym_raw, mcap_val, alert_liq=liq_usd)
+            logger.info("🔥 Multichain %s (%s): $%s (MC %s, Liq %s)", trigger_kind.upper(), chain, sym_raw, format_usd(mcap_val), format_usd(liq_usd))
+
+
 async def _handle_pumpportal_migration(
     client: httpx.AsyncClient,
     cfg: Config,
@@ -6181,14 +6788,20 @@ async def handle_fomo_ws_event(
     2) BUY от нового кита вне базы 603 ($1,000+): LIVE FEED или авто-повышение в COMBO + тихий автодобор EVM.
     """
     try:
-        if stats.paused or not cfg.enable_fomo_radar or "elysium" not in cfg.chains:
+        if stats.paused or not cfg.enable_fomo_radar:
             return
         event_id = str(ev.get("event_id") or "")
         if not fomo_radar.mark_ws_event_seen(event_id):
             return
 
-        if str(ev.get("chain") or "elysium").lower() == "solana":
+        ev_chain = str(ev.get("chain") or "elysium").lower()
+        if ev_chain == "solana":
             await _handle_solana_ws_event(client, cfg, fomo_radar, stats, ev)
+            return
+        if ev_chain in ("base", "ethereum", "bsc"):
+            await _handle_multichain_evm_ws_event(client, cfg, fomo_radar, stats, ev)
+            return
+        if "elysium" not in cfg.chains:
             return
 
         alert_type = str(ev.get("alert_type") or "")

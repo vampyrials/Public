@@ -88,6 +88,8 @@ AUTO_ULTRA_MIN_AVG_MULT = 3.0
 AUTO_ULTRA_MAX_RUG_RATE = 0.10
 BOOTSTRAP_ULTRA_MIN_PNL_7D = 15_000.0
 BOOTSTRAP_ULTRA_MIN_PNL_30D = 75_000.0
+BOOTSTRAP_ULTRA_MIN_BALANCE_USD = 250_000.0
+BOOTSTRAP_ULTRA_MIN_PNL_ALL_WITH_BAL = 100_000.0
 
 
 def _safe_positive_float(val: Any) -> float:
@@ -732,17 +734,27 @@ class TraderStatsEngine:
         return traders_map.get(handle.strip().lower().lstrip("@"))
 
     @staticmethod
-    def _qualifies_sol_bootstrap_ultra(fomo_profile: dict[str, Any] | None) -> bool:
-        """Стартовый бутстрап элиты ULTRA SMART по подтверждённым PnL (7d+30d или 7d+all, с реальным userId)."""
-        if not isinstance(fomo_profile, dict) or not fomo_profile.get("userId"):
+    def _qualifies_bootstrap_ultra(fomo_profile: dict[str, Any] | None) -> bool:
+        """Стартовый бутстрап элиты ULTRA SMART по подтверждённым PnL или балансу + долгосрочному профиту."""
+        if not isinstance(fomo_profile, dict):
+            return False
+        if not (fomo_profile.get("userId") or fomo_profile.get("fomo_verified")):
             return False
         p7 = _safe_positive_float(fomo_profile.get("pnl_7d"))
         p30 = _safe_positive_float(fomo_profile.get("pnl_30d"))
         p_all = _safe_positive_float(fomo_profile.get("pnl_all"))
+        bal = _safe_positive_float(fomo_profile.get("balance_usd"))
         return (
             (p7 >= BOOTSTRAP_ULTRA_MIN_PNL_7D and p30 >= BOOTSTRAP_ULTRA_MIN_PNL_30D)
             or (p7 >= 25_000.0 and p_all >= 150_000.0)
+            or (
+                bal >= BOOTSTRAP_ULTRA_MIN_BALANCE_USD
+                and p_all >= BOOTSTRAP_ULTRA_MIN_PNL_ALL_WITH_BAL
+                and (p30 >= 25_000.0 or p7 >= 5_000.0)
+            )
         )
+
+    _qualifies_sol_bootstrap_ultra = _qualifies_bootstrap_ultra
 
     def get_tier(
         self,
@@ -761,11 +773,14 @@ class TraderStatsEngine:
         - 'muted': 0 побед 2x+ на 7+ сделках ИЛИ WR 2x+ <= 15% на 10+ сделках (exit-liquidity авто-мут);
         - 'normal': обычный кит из базы.
         """
-        is_sol = str(chain_id or "").lower() == "solana"
+        c_low = str(chain_id or "").lower()
+        is_sol = c_low == "solana"
+        is_multi_evm = c_low in ("base", "ethereum", "bsc")
+        is_ultra_chain = is_sol or is_multi_evm
         h = handle.strip().lower().lstrip("@")
         traders_map = self.sol_traders if is_sol else self.traders
-        eff_vips = set() if is_sol else static_vips
-        eff_muted = set() if is_sol else static_muted
+        eff_vips = set() if is_ultra_chain else static_vips
+        eff_muted = set() if is_ultra_chain else static_muted
         rec = traders_map.get(h)
         n = int((rec or {}).get("total_calls") or 0)
         rugs = int((rec or {}).get("rugs") or 0)
@@ -796,7 +811,7 @@ class TraderStatsEngine:
             if (n >= AUTO_MUTE_ZERO_WINS_CALLS and w2 == 0) or (n >= AUTO_MUTE_MIN_CALLS and wr2 <= AUTO_MUTE_MAX_WR2):
                 return "muted"
 
-            if is_sol:
+            if is_ultra_chain:
                 if n >= AUTO_ULTRA_MIN_CALLS:
                     if (
                         not is_cold
@@ -806,7 +821,7 @@ class TraderStatsEngine:
                     ):
                         return "ultra"
                 elif (
-                    self._qualifies_sol_bootstrap_ultra(fomo_profile)
+                    self._qualifies_bootstrap_ultra(fomo_profile)
                     and not is_cold
                     and rug_rate <= 0.15
                     and wr2 >= 0.35
@@ -827,7 +842,7 @@ class TraderStatsEngine:
                 return "muted"
             return "normal"
 
-        if is_sol and self._qualifies_sol_bootstrap_ultra(fomo_profile) and rugs == 0:
+        if is_ultra_chain and self._qualifies_bootstrap_ultra(fomo_profile) and rugs == 0:
             return "ultra"
         if h in eff_vips:
             return "vip"

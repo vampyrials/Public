@@ -631,7 +631,7 @@ class AlphaHunter:
                     wins.append(win_entry)
                     cand["updated_at"] = now_ts
 
-                    if len(wins) >= 3:
+                    if len(wins) >= 2:
                         if w not in self.shadow_wallets:
                             is_human = await self._is_human_cadence(client, w)
                             if not is_human or await self._is_fast_scalper(client, w):
@@ -1117,7 +1117,7 @@ class AlphaHunter:
                         }
                     )
                 cand["wins"] = wins[-12:]
-                if len(cand["wins"]) >= 3 and w_key not in self.sol_shadow_wallets:
+                if len(cand["wins"]) >= 2 and w_key not in self.sol_shadow_wallets:
                     self.sol_shadow_wallets[w_key] = {
                         "raw_wallet": owner_pk,
                         "chain": "solana",
@@ -1125,7 +1125,7 @@ class AlphaHunter:
                         "promoted_at": int(now_ts),
                     }
                     promoted_cnt += 1
-                    logger.info("🕵️ НОВЫЙ SHADOW SOL ИНСАЙДЕР: %s (3+ ракеты, последняя $%s)", owner_pk[:10], symbol)
+                    logger.info("🕵️ НОВЫЙ SHADOW SOL ИНСАЙДЕР: %s (2+ ракеты, последняя $%s)", owner_pk[:10], symbol)
             self.save()
         return promoted_cnt
 
@@ -1289,7 +1289,7 @@ async def clean_json_databases(
                     if isinstance(x, dict)
                     and not is_ignored_token(str(x.get("token_address") or ""), str(x.get("symbol") or ""))
                 ]
-                if len(wins) >= 3:
+                if len(wins) >= 2:
                     r_copy = dict(rec)
                     r_copy["wins"] = wins
                     clean_shadows[wl] = r_copy

@@ -451,12 +451,43 @@ def _has_real_fomo_uid(uid: Any) -> bool:
 
 
 def _trader_priority(item: dict[str, Any]) -> tuple[int, int, int]:
-    """Приоритет записи при конфликте EVM/Solana адресов: верифицированный FOMO > csv_aug > больше подписчиков."""
-    real_uid = 1 if _has_real_fomo_uid(item.get("userId")) else 0
+    """Приоритет записи при конфликте EVM/Solana адресов: верифицированный FOMO > slotshark fomo_verified > csv_aug > больше подписчиков."""
+    if _has_real_fomo_uid(item.get("userId")):
+        real_uid = 2
+    elif item.get("fomo_verified"):
+        real_uid = 1
+    else:
+        real_uid = 0
     wins = item.get("windows") or []
     not_csv_only = 0 if (wins == ["csv_aug"] and real_uid == 0) else 1
     followers = _safe_int(item.get("followers"), 0)
     return (real_uid, not_csv_only, followers)
+
+
+def _merge_trader_metadata(winner: dict[str, Any], donor: dict[str, Any]) -> None:
+    """Доливает недостающие кошельки, баланс, PnL и окна при дедупликации записей."""
+    if not winner.get("solana") and donor.get("solana"):
+        winner["solana"] = donor["solana"]
+    if not winner.get("evm") and donor.get("evm"):
+        winner["evm"] = donor["evm"]
+    if not winner.get("fomo_verified") and donor.get("fomo_verified"):
+        winner["fomo_verified"] = True
+    w_bal = _safe_float(winner.get("balance_usd"), 0.0)
+    d_bal = _safe_float(donor.get("balance_usd"), 0.0)
+    if d_bal > w_bal:
+        winner["balance_usd"] = round(d_bal, 1)
+    d_fol = _safe_int(donor.get("followers"), 0)
+    if d_fol > _safe_int(winner.get("followers"), 0):
+        winner["followers"] = d_fol
+    for pf in ("pnl_24h", "pnl_7d", "pnl_30d", "pnl_all", "rank_24h", "rank_7d", "rank_30d", "rank_all"):
+        if winner.get(pf) is None and donor.get(pf) is not None:
+            winner[pf] = donor[pf]
+    w_wins = list(winner.get("windows") or [])
+    for w in (donor.get("windows") or []):
+        if w not in w_wins:
+            w_wins.append(w)
+    if w_wins:
+        winner["windows"] = w_wins
 
 
 def clean_fomo_kols_data(items: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, int]]:
@@ -489,13 +520,13 @@ def clean_fomo_kols_data(items: list[dict[str, Any]]) -> tuple[list[dict[str, An
 
         if evm and evm in by_evm:
             winner = by_evm[evm]
-            # Подливаем только недостающие метаданные (например solana), не ломая handle/userId/followers
-            if not winner.get("solana") and item.get("solana"):
-                winner["solana"] = item["solana"]
+            _merge_trader_metadata(winner, item)
             removed_dups += 1
             continue
 
         if h_key in by_handle:
+            winner = by_handle[h_key]
+            _merge_trader_metadata(winner, item)
             removed_dups += 1
             continue
 
@@ -805,6 +836,12 @@ class FomoDirectory:
                             existing["followers"] = followers
                         if pnl_val:
                             existing[f"pnl_{win}"] = round(pnl_val, 1)
+                        if uid:
+                            existing["fomo_verified"] = True
+                        elif existing.get("fomo_verified") is not None:
+                            existing["fomo_verified"] = bool(existing["fomo_verified"])
+                        if existing.get("balance_usd") is not None:
+                            existing["balance_usd"] = round(_safe_float(existing.get("balance_usd"), 0.0), 1)
                         wins_list = existing.get("windows")
                         if not isinstance(wins_list, list):
                             wins_list = []

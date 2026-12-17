@@ -18,6 +18,34 @@ logger = logging.getLogger("dexscreener-bot")
 FOMO_WS_ALERTS_URL = "wss://api.fomoapi.io/ws/alerts"
 ELYSIUM_CHAIN_ID = 99901
 SOLANA_CHAIN_IDS = {101, 501, 900, 1399811149}
+EVM_MULTICHAIN_IDS = {8453: "base", 1: "ethereum", 56: "bsc"}
+EVM_MULTICHAIN_NAMES = {
+    "base": "base",
+    "ethereum": "ethereum",
+    "eth": "ethereum",
+    "bsc": "bsc",
+    "bnb": "bsc",
+}
+MULTICHAIN_IGNORED_SYMBOLS = {
+    "ETH",
+    "WETH",
+    "USDC",
+    "USDT",
+    "DAI",
+    "USDBC",
+    "WBTC",
+    "CBBTC",
+    "BNB",
+    "WBNB",
+    "SOL",
+    "WSOL",
+    "USD1",
+    "USDE",
+    "SUSDE",
+    "STETH",
+    "WSTETH",
+    "CBETH",
+}
 
 _SOLANA_MINT_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
 
@@ -157,6 +185,10 @@ def parse_fomo_ws_alert(
     chain: str = ""
     if chain_name in ("solana", "sol") or (parsed_cid in SOLANA_CHAIN_IDS):
         chain = "solana"
+    elif parsed_cid in EVM_MULTICHAIN_IDS:
+        chain = EVM_MULTICHAIN_IDS[parsed_cid]
+    elif chain_name in EVM_MULTICHAIN_NAMES:
+        chain = EVM_MULTICHAIN_NAMES[chain_name]
     elif chain_id_raw is not None:
         if parsed_cid == ELYSIUM_CHAIN_ID:
             chain = "elysium"
@@ -172,6 +204,12 @@ def parse_fomo_ws_alert(
         token_addr = str(msg.get("tokenAddress") or "").strip().lower()
         if not (token_addr.startswith("0x") and len(token_addr) == 42):
             return None
+    elif chain in ("base", "ethereum", "bsc"):
+        if alert_type not in ("buy", "sell", "thesis"):
+            return None
+        token_addr = str(msg.get("tokenAddress") or "").strip().lower()
+        if not (token_addr.startswith("0x") and len(token_addr) == 42):
+            return None
     else:
         if alert_type not in ("buy", "sell"):
             return None
@@ -182,6 +220,8 @@ def parse_fomo_ws_alert(
             return None
 
     token_sym = str(msg.get("token") or "TOKEN").strip().lstrip("$")
+    if chain in ("base", "ethereum", "bsc") and token_sym.upper() in MULTICHAIN_IGNORED_SYMBOLS:
+        return None
     if is_ignored_token(token_addr, token_sym):
         return None
 
@@ -314,7 +354,7 @@ async def run_fomo_ws_loop(
                     close_timeout=5,
                     max_size=1_048_576,
                 ) as ws:
-                    logger.info("⚡ Подключён живой 0-кредитный FOMO WS (/ws/alerts, Elysium + Solana)")
+                    logger.info("⚡ Подключён живой 0-кредитный FOMO WS (/ws/alerts, Elysium + Solana + Base/ETH/BSC)")
                     backoff = 3.0
                     consecutive_errors = 0
                     while not stop_event.is_set():

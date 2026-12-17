@@ -12,8 +12,12 @@
     "pnl_all": null,
     "windows": [
       "24h",
-      "7d"
-    ]
+      "7d",
+      "slotshark"
+    ],
+    "balance_usd": 5293756.0,
+    "fomo_verified": true,
+    "rank_7d": 3
   },
   {
     "handle": "DumbCrayonEater",
@@ -29,8 +33,15 @@
     "windows": [
       "7d",
       "all",
-      "24h"
-    ]
+      "24h",
+      "30d",
+      "slotshark"
+    ],
+    "balance_usd": 539759.0,
+    "fomo_verified": true,
+    "rank_7d": 7,
+    "rank_30d": 123,
+    "rank_all": 5
   },
   {
     "handle": "pointfarmcap",
@@ -45,8 +56,14 @@
     "pnl_all": null,
     "windows": [
       "24h",
-      "7d"
-    ]
+      "7d",
+      "30d",
+      "slotshark"
+    ],
+    "balance_usd": 2598168.0,
+    "fomo_verified": true,
+    "rank_24h": 19,
+    "rank_30d": 2
   },
   {
     "handle": "PoorGoat_",
@@ -58,12 +75,16 @@
     "pnl_24h": 49115.0,
     "pnl_7d": 15588.0,
     "pnl_30d": null,
-    "pnl_all": 511586.0,
+    "pnl_all": 474585.0,
     "windows": [
       "24h",
       "7d",
-      "all"
-    ]
+      "all",
+      "slotshark"
+    ],
+    "balance_usd": 476754.0,
+    "fomo_verified": true,
+    "rank_all": 54
   },
   {
     "handle": "The__Solstice",
@@ -71,14 +92,18 @@
     "userId": "888d8a2c-a25d-5543-86b2-1dbd03cf4479",
     "solana": "4ugDhHJ8XDXAeABmrNmGffFaLbJb9BkPyiFGVSV9ocwo",
     "evm": "0xd1c77a04b87393e98a1220532e72e8f7d0a31c5a",
-    "followers": 444217,
+    "followers": 444600,
     "pnl_24h": null,
     "pnl_7d": null,
     "pnl_30d": null,
-    "pnl_all": 504460.0,
+    "pnl_all": 495191.0,
     "windows": [
-      "all"
-    ]
+      "all",
+      "slotshark"
+    ],
+    "balance_usd": 7118.0,
+    "fomo_verified": true,
+    "rank_all": 52
   },
   {
     "handle": "Aurelius",
@@ -102,15 +127,22 @@
     "userId": "aefe2ddd-c580-5245-a2f5-e4ed62f7ef10",
     "solana": "498g1rVnFcnjBjpfw1xyqA1WvgQXUU8RWuELjxkjAayQ",
     "evm": "0x696d1265c8fc4f14797abebfae3c43ebfa9d8e28",
-    "followers": 425116,
-    "pnl_24h": 6170.0,
-    "pnl_7d": 22620.0,
+    "followers": 426100,
+    "pnl_24h": 46203.0,
+    "pnl_7d": 58268.0,
     "pnl_30d": null,
-    "pnl_all": 2262340.0,
+    "pnl_all": 2301842.0,
     "windows": [
       "all",
-      "7d"
-    ]
+      "7d",
+      "24h",
+      "slotshark"
+    ],
+    "balance_usd": 25226.0,
+    "fomo_verified": true,
+    "rank_24h": 10,
+    "rank_7d": 28,
+    "rank_all": 2
   },
   {
     "handle": "tvmx",
@@ -126,8 +158,16 @@
     "windows": [
       "24h",
       "7d",
-      "all"
-    ]
+      "all",
+      "30d",
+      "slotshark",
+      "csv_aug"
+    ],
+    "balance_usd": 1071796.0,
+    "fomo_verified": true,
+    "rank_7d": 125,
+    "rank_30d": 11,
+    "rank_all": 82
   },
   {
     "handle": "0xAvast",
@@ -151,14 +191,18 @@
     "userId": "2e955ffc-6fac-578a-93d8-3324605f6bed",
     "solana": "J9WiAZKf8JnCkHFL8fLCCXdEgdoLjLRqU2EGsDjdqYga",
     "evm": "0x92bff72e6c943a1348aedf15d68e758e811dec64",
-    "followers": 369073,
+    "followers": 369300,
     "pnl_24h": null,
     "pnl_7d": null,
     "pnl_30d": null,
-    "pnl_all": 1442038.0,
+    "pnl_all": 1447729.0,
     "windows": [
-      "all"
-    ]
+      "all",
+      "slotshark"
+    ],
+    "balance_usd": 142.0,
+    "fomo_verified": true,
+    "rank_all": 4
   },
   {
     "handle": "ether_monk",
@@ -174,8 +218,12 @@
     "windows": [
       "24h",
       "7d",
-      "all"
-    ]
+      "all",
+      "slotshark"
+    ],
+    "balance_usd": 763131.0,
+    "fomo_verified": true,
+    "rank_24h": 76
   },
   {
     "handle": "Quanterty",
@@ -183,11 +231,11 @@
     "userId": "36565fe5-7f8b-5a43-a8d0-c76b12f44225",
     "solana": "8f39XhhZoRD8sYb6K5K9N7iSHXkL7BDmFFQNDF3TtsEr",
     "evm": "0x0121525f755c9e7bbc525bba6672716ab46ced57",
-    "followers": 338678,
+    "followers": 338900,
     "pnl_24h": null,
     "pnl_7d": null,
     "pnl_30d": null,
-    "pnl_all": 944171.0,
+    "pnl_all": 944936.0,
     "windows": [
       "all"
     ]
@@ -223,8 +271,35 @@
       "all",
       "7d",
       "30d",
-      "24h"
-    ]
+      "24h",
+      "slotshark"
+    ],
+    "balance_usd": 3389385.0,
+    "fomo_verified": true,
+    "rank_24h": 1,
+    "rank_7d": 1,
+    "rank_30d": 1,
+    "rank_all": 1
+  },
+  {
+    "handle": "Salem1299534",
+    "displayName": "Salem",
+    "userId": "00903129-2c44-5803-9b25-cb0bfdfd6878",
+    "solana": "2yXwy5Dsa1XtEXcsrkFVRJeyuWD3qKkMN3pP3p5VTW3V",
+    "evm": "0xb8f305f27ccc406373de0082cc06cb1d065504ea",
+    "followers": 303400,
+    "pnl_24h": 42988.0,
+    "pnl_7d": 76122.0,
+    "pnl_30d": null,
+    "pnl_all": null,
+    "windows": [
+      "7d",
+      "24h",
+      "slotshark"
+    ],
+    "balance_usd": 352131.0,
+    "fomo_verified": true,
+    "rank_7d": 18
   },
   {
     "handle": "Rowdy",
@@ -265,17 +340,22 @@
     "userId": "30d4f0d1-e895-524c-b45e-ec67c29ce1a8",
     "solana": "9LF3d3fxAbeabsxn2GLzMKqNbS1MUMtKvMcNLjTPbDNo",
     "evm": "0x5b850e8a2dd74e0ff872a53c1b1b5d82b74a60c8",
-    "followers": 241059,
+    "followers": 242000,
     "pnl_24h": 29842.0,
     "pnl_7d": 57240.0,
-    "pnl_30d": 693864.0,
-    "pnl_all": 2127073.0,
+    "pnl_30d": 330377.0,
+    "pnl_all": 2130080.0,
     "windows": [
       "24h",
       "7d",
       "30d",
-      "all"
-    ]
+      "all",
+      "slotshark"
+    ],
+    "balance_usd": 1271881.0,
+    "fomo_verified": true,
+    "rank_30d": 4,
+    "rank_all": 3
   },
   {
     "handle": "ogle",
@@ -290,7 +370,35 @@
     "pnl_all": null,
     "windows": [
       "24h",
-      "7d"
+      "7d",
+      "30d",
+      "slotshark"
+    ],
+    "balance_usd": 859514.0,
+    "fomo_verified": true,
+    "rank_7d": 6,
+    "rank_30d": 88
+  },
+  {
+    "handle": "Binkieee",
+    "displayName": "Binkieee",
+    "userId": null,
+    "fomo_verified": true,
+    "solana": "6zMVSeukMUMKu5tDsECh4QMqrCRZqTbTvuawztFfwNti",
+    "evm": "0xd874259110c6e086f1d2fee474b73e69b8f5dab0",
+    "followers": 208600,
+    "balance_usd": 13409.0,
+    "pnl_24h": 25752.0,
+    "pnl_7d": null,
+    "pnl_30d": null,
+    "pnl_all": null,
+    "rank_24h": 38,
+    "rank_7d": null,
+    "rank_30d": null,
+    "rank_all": null,
+    "windows": [
+      "24h",
+      "slotshark"
     ]
   },
   {
@@ -306,8 +414,36 @@
     "pnl_all": null,
     "windows": [
       "7d",
-      "24h"
-    ]
+      "24h",
+      "slotshark"
+    ],
+    "balance_usd": 406251.0,
+    "fomo_verified": true,
+    "rank_7d": 15
+  },
+  {
+    "handle": "AvgJoesCrypto",
+    "displayName": "AJC",
+    "userId": "35a98e8f-d962-5256-9b39-89624b524e57",
+    "solana": "H2QSGECp13sFLJgdTsDtayX3dk18Dm6sQMSQKcew7Xzk",
+    "evm": "0x06de9c48b1e639ed5c13ec8fbd4080a38e39f2d1",
+    "followers": 171900,
+    "pnl_24h": 17867.0,
+    "pnl_7d": 113871.0,
+    "pnl_30d": 45288.0,
+    "pnl_all": 1229856.0,
+    "windows": [
+      "24h",
+      "7d",
+      "all",
+      "30d",
+      "slotshark"
+    ],
+    "balance_usd": 787707.0,
+    "fomo_verified": true,
+    "rank_7d": 10,
+    "rank_30d": 76,
+    "rank_all": 8
   },
   {
     "handle": "end837",
@@ -319,11 +455,37 @@
     "pnl_24h": 41705,
     "pnl_7d": 43996,
     "pnl_30d": null,
-    "pnl_all": 811627.0,
+    "pnl_all": 813310.0,
     "windows": [
       "24h",
       "7d",
-      "all"
+      "all",
+      "slotshark"
+    ],
+    "balance_usd": 377.0,
+    "fomo_verified": true,
+    "rank_all": 18
+  },
+  {
+    "handle": "Redactet",
+    "displayName": "Redactet",
+    "userId": null,
+    "fomo_verified": true,
+    "solana": "8RCEq8RrBJ1G6eji9vZqjtjQgkDjUHMysPtynZENWo7S",
+    "evm": "0x0e17fc4e333958e7b259ab652f334b2f5bbdb27e",
+    "followers": 166900,
+    "balance_usd": 913.0,
+    "pnl_24h": 13873.0,
+    "pnl_7d": null,
+    "pnl_30d": null,
+    "pnl_all": null,
+    "rank_24h": 92,
+    "rank_7d": null,
+    "rank_30d": null,
+    "rank_all": null,
+    "windows": [
+      "24h",
+      "slotshark"
     ]
   },
   {
@@ -340,8 +502,12 @@
     "windows": [
       "24h",
       "7d",
-      "all"
-    ]
+      "30d",
+      "slotshark"
+    ],
+    "balance_usd": 5269853.0,
+    "fomo_verified": true,
+    "rank_30d": 3
   },
   {
     "handle": "ThePumponomics",
@@ -385,7 +551,7 @@
     "pnl_24h": 35354.0,
     "pnl_7d": 42898.0,
     "pnl_30d": null,
-    "pnl_all": 345463.0,
+    "pnl_all": 352041.0,
     "windows": [
       "24h",
       "all",
@@ -418,12 +584,17 @@
     "pnl_24h": 67700.0,
     "pnl_7d": 106461.0,
     "pnl_30d": null,
-    "pnl_all": 666664.0,
+    "pnl_all": 643360.0,
     "windows": [
       "7d",
       "all",
-      "24h"
-    ]
+      "24h",
+      "slotshark"
+    ],
+    "balance_usd": 417334.0,
+    "fomo_verified": true,
+    "rank_7d": 11,
+    "rank_all": 26
   },
   {
     "handle": "heat",
@@ -453,8 +624,12 @@
     "pnl_all": null,
     "windows": [
       "7d",
-      "24h"
-    ]
+      "24h",
+      "slotshark"
+    ],
+    "balance_usd": 136440.0,
+    "fomo_verified": true,
+    "rank_7d": 27
   },
   {
     "handle": "ResellCalendar",
@@ -466,11 +641,15 @@
     "pnl_24h": null,
     "pnl_7d": 21440.0,
     "pnl_30d": null,
-    "pnl_all": 531731.0,
+    "pnl_all": 518268.0,
     "windows": [
       "all",
-      "7d"
-    ]
+      "7d",
+      "slotshark"
+    ],
+    "balance_usd": 61608.0,
+    "fomo_verified": true,
+    "rank_all": 47
   },
   {
     "handle": "Pasterniq",
@@ -482,10 +661,14 @@
     "pnl_24h": null,
     "pnl_7d": null,
     "pnl_30d": null,
-    "pnl_all": 542989.0,
+    "pnl_all": 541879.0,
     "windows": [
-      "all"
-    ]
+      "all",
+      "slotshark"
+    ],
+    "balance_usd": 119.0,
+    "fomo_verified": true,
+    "rank_all": 39
   },
   {
     "handle": "397397",
@@ -493,14 +676,38 @@
     "userId": "61902b09-5394-5cf3-83ed-ea5fa93e963a",
     "solana": "5dB6rj9CoXMLQCAymoC5UXCb1LtFjbM5rbut3MNuj9Q",
     "evm": "0xcbaea88c17888e3c7b84117bd6ebbdbf4f95b810",
-    "followers": 123172,
+    "followers": 123300,
     "pnl_24h": null,
     "pnl_7d": null,
     "pnl_30d": null,
-    "pnl_all": 1106776.0,
+    "pnl_all": 1108940.0,
     "windows": [
-      "all"
-    ]
+      "all",
+      "slotshark"
+    ],
+    "balance_usd": 13202.0,
+    "fomo_verified": true,
+    "rank_all": 9
+  },
+  {
+    "handle": "RuneCrypto_",
+    "displayName": "RUNE",
+    "userId": "c75d52a1-020a-542c-9ad7-422a30095ec6",
+    "solana": "3CPHk5b7SRvAsTsocehAu1bA5YKMXJYMr3qc2SuMFkWY",
+    "evm": "0x180906a0ef400e4747eac35d4e02ffa18979e328",
+    "followers": 122300,
+    "pnl_24h": 17981.0,
+    "pnl_7d": 24372.0,
+    "pnl_30d": 30211.0,
+    "pnl_all": null,
+    "windows": [
+      "7d",
+      "30d",
+      "slotshark"
+    ],
+    "balance_usd": 194160.0,
+    "fomo_verified": true,
+    "rank_30d": 127
   },
   {
     "handle": "marvolo_hl",
@@ -521,22 +728,6 @@
     ]
   },
   {
-    "handle": "RuneCrypto_",
-    "displayName": "RUNE",
-    "userId": "c75d52a1-020a-542c-9ad7-422a30095ec6",
-    "solana": "3CPHk5b7SRvAsTsocehAu1bA5YKMXJYMr3qc2SuMFkWY",
-    "evm": "0x180906a0ef400e4747eac35d4e02ffa18979e328",
-    "followers": 121647,
-    "pnl_24h": 17981.0,
-    "pnl_7d": 24372.0,
-    "pnl_30d": 22390.0,
-    "pnl_all": null,
-    "windows": [
-      "7d",
-      "30d"
-    ]
-  },
-  {
     "handle": "inyourwalls",
     "displayName": "inyourwalls",
     "userId": "0339343d-cb6c-5223-bfd7-721203a5f024",
@@ -545,14 +736,20 @@
     "followers": 114135,
     "pnl_24h": 69589.0,
     "pnl_7d": 718345,
-    "pnl_30d": 62098.0,
-    "pnl_all": 568373.0,
+    "pnl_30d": 232157.0,
+    "pnl_all": 547796.0,
     "windows": [
       "24h",
       "7d",
       "30d",
-      "all"
-    ]
+      "all",
+      "slotshark"
+    ],
+    "balance_usd": 602274.0,
+    "fomo_verified": true,
+    "rank_24h": 4,
+    "rank_30d": 9,
+    "rank_all": 37
   },
   {
     "handle": "bluntz_capital",
@@ -576,15 +773,19 @@
     "userId": "37d7f7be-a3fb-52a1-80b6-181d668aadfb",
     "solana": "AH75Bn6QHSt5K2Ad4p1otns3JTwpSJWZTwiwKWNhmnKx",
     "evm": "0xd0b3f02a7ce7669acb6eaf251e719f62426be440",
-    "followers": 104436,
+    "followers": 104800,
     "pnl_24h": 11228.0,
     "pnl_7d": null,
     "pnl_30d": null,
-    "pnl_all": 319087.0,
+    "pnl_all": 300858.0,
     "windows": [
       "all",
-      "24h"
-    ]
+      "24h",
+      "slotshark"
+    ],
+    "balance_usd": 184083.0,
+    "fomo_verified": true,
+    "rank_all": 89
   },
   {
     "handle": "frogmanhaha",
@@ -592,14 +793,18 @@
     "userId": "8c4dbc62-ee24-5426-acdb-abbad855cd91",
     "solana": "9wMSNoA7TzhwUjqsACVGEvzAxAibCHnsZTgXEAGov8zQ",
     "evm": "0x14aa2a71dbb5ef87b81f92205e2699aa4aa65794",
-    "followers": 103510,
+    "followers": 103700,
     "pnl_24h": null,
     "pnl_7d": null,
     "pnl_30d": null,
-    "pnl_all": 1252265.0,
+    "pnl_all": 1252802.0,
     "windows": [
-      "all"
-    ]
+      "all",
+      "slotshark"
+    ],
+    "balance_usd": 175.0,
+    "fomo_verified": true,
+    "rank_all": 6
   },
   {
     "handle": "ExactTallTakin",
@@ -611,10 +816,14 @@
     "pnl_24h": null,
     "pnl_7d": null,
     "pnl_30d": null,
-    "pnl_all": 679931.0,
+    "pnl_all": 679971.0,
     "windows": [
-      "all"
-    ]
+      "all",
+      "slotshark"
+    ],
+    "balance_usd": 13.0,
+    "fomo_verified": true,
+    "rank_all": 24
   },
   {
     "handle": "bigbabba",
@@ -625,8 +834,8 @@
     "followers": 102062,
     "pnl_24h": 7153.0,
     "pnl_7d": 65097,
-    "pnl_30d": null,
-    "pnl_all": 1236228.0,
+    "pnl_30d": 46255.0,
+    "pnl_all": 1248065.0,
     "windows": [
       "7d",
       "all",
@@ -643,12 +852,16 @@
     "pnl_24h": 38003.0,
     "pnl_7d": 74146,
     "pnl_30d": null,
-    "pnl_all": 370281.0,
+    "pnl_all": 319387.0,
     "windows": [
       "7d",
       "all",
-      "24h"
-    ]
+      "24h",
+      "slotshark"
+    ],
+    "balance_usd": 201606.0,
+    "fomo_verified": true,
+    "rank_all": 86
   },
   {
     "handle": "cosby",
@@ -673,14 +886,18 @@
     "userId": "27e9831d-a746-5566-9e33-a8eaf702872f",
     "solana": "6bQSN4d6anoTwnE6XDPGLA9RV8cqZPeNJro4iQUsWmso",
     "evm": "0xeea1a89465e31fbd95ab99b2f81ab3b974cb674e",
-    "followers": 97858,
+    "followers": 98100,
     "pnl_24h": 9657.0,
     "pnl_7d": null,
-    "pnl_30d": 51138.0,
+    "pnl_30d": 36283.0,
     "pnl_all": null,
     "windows": [
-      "30d"
-    ]
+      "30d",
+      "slotshark"
+    ],
+    "balance_usd": 87828.0,
+    "fomo_verified": true,
+    "rank_30d": 99
   },
   {
     "handle": "MemeKingdom",
@@ -720,16 +937,20 @@
     "userId": "e8d56799-ed96-54cf-92ff-31feee0db00c",
     "solana": "7iPPqPyrqcmfenRs4xZ72ab4pyuUofXB5YaQB83WJmT9",
     "evm": "0xb02208d1b27811480cf6171bccc2b7af9513cddb",
-    "followers": 92153,
+    "followers": 92400,
     "pnl_24h": 41973,
     "pnl_7d": 43134,
     "pnl_30d": null,
-    "pnl_all": 771379.0,
+    "pnl_all": 771767.0,
     "windows": [
       "24h",
       "7d",
-      "all"
-    ]
+      "all",
+      "slotshark"
+    ],
+    "balance_usd": 4.0,
+    "fomo_verified": true,
+    "rank_all": 22
   },
   {
     "handle": "0xdetweiler",
@@ -740,13 +961,19 @@
     "followers": 91861,
     "pnl_24h": 7115.0,
     "pnl_7d": 33672.0,
-    "pnl_30d": null,
-    "pnl_all": 385182.0,
+    "pnl_30d": 27966.0,
+    "pnl_all": 352879.0,
     "windows": [
       "24h",
       "7d",
-      "all"
-    ]
+      "all",
+      "30d",
+      "slotshark"
+    ],
+    "balance_usd": 430659.0,
+    "fomo_verified": true,
+    "rank_30d": 150,
+    "rank_all": 77
   },
   {
     "handle": "smokey0x",
@@ -794,8 +1021,12 @@
     "pnl_all": null,
     "windows": [
       "24h",
-      "7d"
-    ]
+      "7d",
+      "slotshark"
+    ],
+    "balance_usd": 232874.0,
+    "fomo_verified": true,
+    "rank_7d": 46
   },
   {
     "handle": "traderpow",
@@ -866,15 +1097,20 @@
     "userId": "2bb2bd0a-35e9-50a1-b25f-f591717458d6",
     "solana": "EjhX8RakDRQzxg8YHAPDvVNPp2eog8bWX26KDmhivBhf",
     "evm": "0xcf4c0955739ac06b3955b14dccb885e65ababe09",
-    "followers": 76684,
+    "followers": 77200,
     "pnl_24h": 53225.0,
     "pnl_7d": 9134.0,
-    "pnl_30d": null,
+    "pnl_30d": 78476.0,
     "pnl_all": null,
     "windows": [
       "24h",
-      "7d"
-    ]
+      "7d",
+      "30d",
+      "slotshark"
+    ],
+    "balance_usd": 411659.0,
+    "fomo_verified": true,
+    "rank_30d": 37
   },
   {
     "handle": "pikachu34",
@@ -882,15 +1118,19 @@
     "userId": "79f8d55b-2aca-5834-a0ae-a417458485ea",
     "solana": "23cKMyD5BLnSyy7riTCjgbNj4sTbPQrC1Ei69X6HuAea",
     "evm": "0x6cc149a4b50f1e963b45813b3ee314c1567febf0",
-    "followers": 76252,
+    "followers": 76400,
     "pnl_24h": 17658,
     "pnl_7d": null,
-    "pnl_30d": 247820.0,
+    "pnl_30d": 250522.0,
     "pnl_all": null,
     "windows": [
       "24h",
-      "30d"
-    ]
+      "30d",
+      "slotshark"
+    ],
+    "balance_usd": 344.0,
+    "fomo_verified": true,
+    "rank_30d": 6
   },
   {
     "handle": "DONBAGS",
@@ -936,8 +1176,12 @@
     "pnl_all": null,
     "windows": [
       "7d",
-      "24h"
-    ]
+      "24h",
+      "slotshark"
+    ],
+    "balance_usd": 84959.0,
+    "fomo_verified": true,
+    "rank_7d": 57
   },
   {
     "handle": "moonboy666___",
@@ -953,6 +1197,29 @@
     "windows": [
       "30d"
     ]
+  },
+  {
+    "handle": "panceramic",
+    "displayName": "Panceramic",
+    "userId": "486ca834-1162-5bde-9157-c046c9fe3ce2",
+    "solana": "GRP6a4VV5F1EV2o8AfJDq9CC8SVeoNCmi7S94RKzkKCX",
+    "evm": "0x9cf687eaca65e5da625d3fde534a73513b0a959f",
+    "followers": 68800,
+    "pnl_24h": 66872.0,
+    "pnl_7d": 197404.0,
+    "pnl_30d": 110308.0,
+    "pnl_all": null,
+    "windows": [
+      "24h",
+      "7d",
+      "30d",
+      "slotshark"
+    ],
+    "balance_usd": 621836.0,
+    "fomo_verified": true,
+    "rank_24h": 5,
+    "rank_7d": 2,
+    "rank_30d": 27
   },
   {
     "handle": "Dxranteth",
@@ -976,15 +1243,19 @@
     "userId": "9a44e792-3ace-5ebe-9842-722d690ad31a",
     "solana": "DVFYHVKFYLxws4bV97va6EceVRrKjddHSWYq3is4ad49",
     "evm": "0xccdeb7744e778992bfbff798f239638b76448e75",
-    "followers": 68123,
-    "pnl_24h": 39980.0,
+    "followers": 68200,
+    "pnl_24h": 17405.0,
     "pnl_7d": 82789,
     "pnl_30d": null,
     "pnl_all": null,
     "windows": [
       "24h",
-      "7d"
-    ]
+      "7d",
+      "slotshark"
+    ],
+    "balance_usd": 866331.0,
+    "fomo_verified": true,
+    "rank_24h": 68
   },
   {
     "handle": "panceramic",
@@ -1012,10 +1283,34 @@
     "pnl_24h": null,
     "pnl_7d": null,
     "pnl_30d": null,
-    "pnl_all": 307713.0,
+    "pnl_all": 320154.0,
     "windows": [
-      "all"
-    ]
+      "all",
+      "slotshark"
+    ],
+    "balance_usd": 63106.0,
+    "fomo_verified": true,
+    "rank_all": 85
+  },
+  {
+    "handle": "iruletrenches",
+    "displayName": "Miyamoto",
+    "userId": "4b5d8c3d-419c-5734-8a9b-830f2c1b4d9d",
+    "solana": "DyXg3Xp6BoMq5K6Nmdb7hEzPMpkRWH2aXHHZhUgN1gd6",
+    "evm": "0xddd462bb053b57d5d73c9615e11a7284cfee9233",
+    "followers": 65200,
+    "pnl_24h": 25909.0,
+    "pnl_7d": 52306,
+    "pnl_30d": null,
+    "pnl_all": null,
+    "windows": [
+      "7d",
+      "24h",
+      "slotshark"
+    ],
+    "balance_usd": 170407.0,
+    "fomo_verified": true,
+    "rank_24h": 36
   },
   {
     "handle": "RunningClam",
@@ -1042,7 +1337,7 @@
     "pnl_24h": 12058.0,
     "pnl_7d": null,
     "pnl_30d": null,
-    "pnl_all": 481052.0,
+    "pnl_all": 465252.0,
     "windows": [
       "all",
       "24h"
@@ -1090,12 +1385,17 @@
     "pnl_24h": 12960.0,
     "pnl_7d": 58612.0,
     "pnl_30d": null,
-    "pnl_all": 385605.0,
+    "pnl_all": 369869.0,
     "windows": [
       "7d",
       "all",
-      "24h"
-    ]
+      "24h",
+      "slotshark"
+    ],
+    "balance_usd": 295487.0,
+    "fomo_verified": true,
+    "rank_7d": 26,
+    "rank_all": 73
   },
   {
     "handle": "macdegods",
@@ -1103,11 +1403,11 @@
     "userId": "8bc47708-012c-54c5-9d41-0449a956283b",
     "solana": "5RZPhPW9qGEd3hRGibgYaF5Yk2jBzXR1VZMKSP71C3Lb",
     "evm": "0x6150b917c11443d5c885ea6751db92a38fd4f5a4",
-    "followers": 55094,
+    "followers": 55100,
     "pnl_24h": 11721.0,
     "pnl_7d": 18171.0,
     "pnl_30d": null,
-    "pnl_all": 367251.0,
+    "pnl_all": 354732.0,
     "windows": [
       "all"
     ]
@@ -1167,15 +1467,20 @@
     "userId": "abf24083-ca1e-5a9e-8da8-60be3f5b2c1d",
     "solana": "7JR6yU9GtRppGoU5kRRLjT9wWuSjHhZMEqqpNcTSwCCf",
     "evm": "0x1cd026a1d83f8077100c9e98ccd29507a7b8844e",
-    "followers": 53435,
+    "followers": 53800,
     "pnl_24h": 35371.0,
     "pnl_7d": 98167,
-    "pnl_30d": null,
+    "pnl_30d": 62376.0,
     "pnl_all": null,
     "windows": [
       "24h",
-      "7d"
-    ]
+      "7d",
+      "30d",
+      "slotshark"
+    ],
+    "balance_usd": 149361.0,
+    "fomo_verified": true,
+    "rank_30d": 50
   },
   {
     "handle": "bigwarzeth",
@@ -1186,13 +1491,18 @@
     "followers": 52721,
     "pnl_24h": 16400.0,
     "pnl_7d": 33740,
-    "pnl_30d": 90095.0,
+    "pnl_30d": 111393.0,
     "pnl_all": null,
     "windows": [
       "7d",
       "30d",
-      "24h"
-    ]
+      "24h",
+      "slotshark"
+    ],
+    "balance_usd": 160050.0,
+    "fomo_verified": true,
+    "rank_24h": 77,
+    "rank_30d": 26
   },
   {
     "handle": "gtsb",
@@ -1200,15 +1510,20 @@
     "userId": "a62c9554-5faa-57a2-8079-8cbd222887b5",
     "solana": "BSWzqnWrir5s54Fa94GEwBi1CSAR1q6Nio9JGsPGFcy1",
     "evm": "0x7d69f630edb9b9ce7c6db869631ce92500d2d13c",
-    "followers": 52284,
+    "followers": 52400,
     "pnl_24h": null,
     "pnl_7d": null,
-    "pnl_30d": 193684.0,
-    "pnl_all": 298981.0,
+    "pnl_30d": 235128.0,
+    "pnl_all": 298999.0,
     "windows": [
       "30d",
-      "all"
-    ]
+      "all",
+      "slotshark"
+    ],
+    "balance_usd": 26433.0,
+    "fomo_verified": true,
+    "rank_30d": 8,
+    "rank_all": 91
   },
   {
     "handle": "kyle",
@@ -1216,14 +1531,18 @@
     "userId": "87f77c24-44e0-5696-baaf-dfe732083954",
     "solana": "EJ1izM56eBS5baVLk7Q4iaQvsgCPa3W5bZgc44wwHz8U",
     "evm": "0x39b337121494b10cffe3e581ab3281b2d62c5b08",
-    "followers": 51350,
+    "followers": 51500,
     "pnl_24h": null,
     "pnl_7d": null,
     "pnl_30d": null,
-    "pnl_all": 1053704.0,
+    "pnl_all": 1050932.0,
     "windows": [
-      "all"
-    ]
+      "all",
+      "slotshark"
+    ],
+    "balance_usd": 45744.0,
+    "fomo_verified": true,
+    "rank_all": 11
   },
   {
     "handle": "OuterHeavyBat",
@@ -1247,17 +1566,22 @@
     "userId": "6eded5cb-8146-5627-9112-8e954ad3756d",
     "solana": "F5MYbjEATQFD6rxwdS2zXzEHBGuUhSGvJkUhLFAcr4hv",
     "evm": "0x6802190b213325612bc709b4972f7e6f408456a9",
-    "followers": 50838,
+    "followers": 51100,
     "pnl_24h": 8479.0,
     "pnl_7d": 66152.0,
-    "pnl_30d": 98408.0,
-    "pnl_all": 609854.0,
+    "pnl_30d": 142467.0,
+    "pnl_all": 600070.0,
     "windows": [
       "24h",
       "7d",
       "30d",
-      "all"
-    ]
+      "all",
+      "slotshark"
+    ],
+    "balance_usd": 315009.0,
+    "fomo_verified": true,
+    "rank_30d": 19,
+    "rank_all": 30
   },
   {
     "handle": "0xsneakky",
@@ -1265,15 +1589,19 @@
     "userId": "2f672788-0d2a-59f9-890d-b2c2316eb0bd",
     "solana": "FfztZq1outrYfyYbKw5P4LGo4xUc4XYEdf7o91UdS7qu",
     "evm": "0xe9132a6e4a610b796abba5fd4210911fafa55a22",
-    "followers": 50500,
+    "followers": 50700,
     "pnl_24h": null,
     "pnl_7d": null,
     "pnl_30d": 77157.0,
-    "pnl_all": 648667.0,
+    "pnl_all": 625413.0,
     "windows": [
       "30d",
-      "all"
-    ]
+      "all",
+      "slotshark"
+    ],
+    "balance_usd": 177629.0,
+    "fomo_verified": true,
+    "rank_all": 28
   },
   {
     "handle": "DonnyDicey",
@@ -1345,14 +1673,42 @@
     "followers": 48259,
     "pnl_24h": 8295.0,
     "pnl_7d": 260846,
-    "pnl_30d": 39351.0,
-    "pnl_all": 825844.0,
+    "pnl_30d": 51649.0,
+    "pnl_all": 805404.0,
     "windows": [
       "24h",
       "7d",
       "30d",
-      "all"
-    ]
+      "all",
+      "slotshark"
+    ],
+    "balance_usd": 33165.0,
+    "fomo_verified": true,
+    "rank_30d": 64,
+    "rank_all": 20
+  },
+  {
+    "handle": "Moneylord",
+    "displayName": "MONEYLORD",
+    "userId": "48c47f84-dd1b-518e-b2e9-66b9dc7d3983",
+    "solana": "6VAN619AsUhnsoAjnZTfYo8Whrrn92dfLFYK1rDxfZtn",
+    "evm": "0xfb2f8e284ed4149358775409f163cb917a62f51e",
+    "followers": 48000,
+    "pnl_24h": 21203.0,
+    "pnl_7d": 92494.0,
+    "pnl_30d": 58118.0,
+    "pnl_all": null,
+    "windows": [
+      "24h",
+      "7d",
+      "30d",
+      "slotshark"
+    ],
+    "balance_usd": 78773.0,
+    "fomo_verified": true,
+    "rank_24h": 54,
+    "rank_7d": 12,
+    "rank_30d": 55
   },
   {
     "handle": "GuavaGuy2001",
@@ -1360,16 +1716,21 @@
     "userId": "c14ff2bb-2b07-5e3c-8597-9019c4ab7a9c",
     "solana": "C481ZKiw4TZGs4EjNkhm6TB7s17swzmqAmCcNm73vGnW",
     "evm": "0x566dc593a1b15d5fdd8ef2a04f2c9acf3b0749b4",
-    "followers": 46592,
-    "pnl_24h": 16144.0,
+    "followers": 46600,
+    "pnl_24h": 15746.0,
     "pnl_7d": 48734,
     "pnl_30d": null,
-    "pnl_all": 465741.0,
+    "pnl_all": 465994.0,
     "windows": [
       "24h",
       "7d",
-      "all"
-    ]
+      "all",
+      "slotshark"
+    ],
+    "balance_usd": 197928.0,
+    "fomo_verified": true,
+    "rank_24h": 78,
+    "rank_all": 56
   },
   {
     "handle": "Moneylord",
@@ -1425,15 +1786,20 @@
     "userId": "acec7486-cbc8-56ef-8361-db91d26fa9ba",
     "solana": "5B9YG9eutctcKc2AQ3MmC3kUHqAizVpsXttXJDfxhg8t",
     "evm": "0x0f30f41a5dd7e14fbcddad5c345eefdd7418a7ff",
-    "followers": 42257,
+    "followers": 42300,
     "pnl_24h": 63922,
     "pnl_7d": 144134.0,
-    "pnl_30d": null,
+    "pnl_30d": 202118.0,
     "pnl_all": null,
     "windows": [
       "24h",
-      "7d"
-    ]
+      "7d",
+      "30d",
+      "slotshark"
+    ],
+    "balance_usd": 197.0,
+    "fomo_verified": true,
+    "rank_30d": 12
   },
   {
     "handle": "jusatrades",
@@ -1491,7 +1857,7 @@
     "followers": 40255,
     "pnl_24h": 16406.0,
     "pnl_7d": 39982.0,
-    "pnl_30d": null,
+    "pnl_30d": 76414.0,
     "pnl_all": null,
     "windows": [
       "24h",
@@ -1556,12 +1922,16 @@
     "pnl_24h": 19713,
     "pnl_7d": 16157.0,
     "pnl_30d": null,
-    "pnl_all": 363689.0,
+    "pnl_all": 370239.0,
     "windows": [
       "24h",
       "7d",
-      "all"
-    ]
+      "all",
+      "slotshark"
+    ],
+    "balance_usd": 66400.0,
+    "fomo_verified": true,
+    "rank_all": 72
   },
   {
     "handle": "zelda89",
@@ -1588,11 +1958,16 @@
     "pnl_24h": null,
     "pnl_7d": 20466.0,
     "pnl_30d": null,
-    "pnl_all": 822524.0,
+    "pnl_all": 814969.0,
     "windows": [
       "all",
-      "7d"
-    ]
+      "7d",
+      "slotshark"
+    ],
+    "balance_usd": 124893.0,
+    "fomo_verified": true,
+    "rank_7d": 129,
+    "rank_all": 17
   },
   {
     "handle": "Bull_Path",
@@ -1671,8 +2046,14 @@
     "windows": [
       "24h",
       "30d",
-      "7d"
-    ]
+      "7d",
+      "slotshark"
+    ],
+    "balance_usd": 552299.0,
+    "fomo_verified": true,
+    "rank_24h": 66,
+    "rank_7d": 19,
+    "rank_30d": 7
   },
   {
     "handle": "CardinalSaint2",
@@ -1684,12 +2065,36 @@
     "pnl_24h": 23283.0,
     "pnl_7d": 34856.0,
     "pnl_30d": null,
-    "pnl_all": 729778.0,
+    "pnl_all": 715431.0,
     "windows": [
       "7d",
       "all",
-      "24h"
-    ]
+      "24h",
+      "slotshark"
+    ],
+    "balance_usd": 84680.0,
+    "fomo_verified": true,
+    "rank_7d": 65,
+    "rank_all": 23
+  },
+  {
+    "handle": "lordarbiter",
+    "displayName": "lordarbiter",
+    "userId": "4c88563b-770a-5abe-810a-bd6be308fe16",
+    "solana": "9EhcDGGJ6NpetxNumZKwD1o1kuHBwvfNGKrmS6zekP7C",
+    "evm": "0x712b009be8006d28738fd4810ee1440e277bae03",
+    "followers": 33000,
+    "pnl_24h": null,
+    "pnl_7d": 13999.0,
+    "pnl_30d": null,
+    "pnl_all": 812577.0,
+    "windows": [
+      "all",
+      "slotshark"
+    ],
+    "balance_usd": 20.0,
+    "fomo_verified": true,
+    "rank_all": 19
   },
   {
     "handle": "USronaldcarter",
@@ -1701,25 +2106,14 @@
     "pnl_24h": null,
     "pnl_7d": null,
     "pnl_30d": null,
-    "pnl_all": 363294.0,
+    "pnl_all": 361574.0,
     "windows": [
-      "all"
-    ]
-  },
-  {
-    "handle": "lordarbiter",
-    "displayName": "lordarbiter",
-    "userId": "4c88563b-770a-5abe-810a-bd6be308fe16",
-    "solana": "9EhcDGGJ6NpetxNumZKwD1o1kuHBwvfNGKrmS6zekP7C",
-    "evm": "0x712b009be8006d28738fd4810ee1440e277bae03",
-    "followers": 32936,
-    "pnl_24h": null,
-    "pnl_7d": 13999.0,
-    "pnl_30d": null,
-    "pnl_all": 820696.0,
-    "windows": [
-      "all"
-    ]
+      "all",
+      "slotshark"
+    ],
+    "balance_usd": 49357.0,
+    "fomo_verified": true,
+    "rank_all": 74
   },
   {
     "handle": "breaktheloop",
@@ -1727,14 +2121,18 @@
     "userId": "6fb966e5-ae85-5909-a99e-2ffa041ace5b",
     "solana": "8QrAeBvyNj1f54pMwqKkxXXK95bStDZRcqGEcp3nSa4s",
     "evm": "0x1c7a74cd8a4944aacfd61716e874e0f1bf4df38a",
-    "followers": 31249,
+    "followers": 31400,
     "pnl_24h": 5887.0,
     "pnl_7d": null,
     "pnl_30d": null,
-    "pnl_all": 554216.0,
+    "pnl_all": 541038.0,
     "windows": [
-      "all"
-    ]
+      "all",
+      "slotshark"
+    ],
+    "balance_usd": 100405.0,
+    "fomo_verified": true,
+    "rank_all": 41
   },
   {
     "handle": "soby0x",
@@ -1742,15 +2140,19 @@
     "userId": "03c707fe-6f15-5e27-9af2-43202a57103a",
     "solana": "5opd5KBmodmoNuAThQ5cmXKbRxHbQDfomWGKAs3uEUP9",
     "evm": "0x0f9a7a53b36daf1f52fe7a616ea4b25c532d2fd2",
-    "followers": 31249,
+    "followers": 31300,
     "pnl_24h": null,
     "pnl_7d": null,
     "pnl_30d": null,
-    "pnl_all": 854488.0,
+    "pnl_all": 854514.0,
     "windows": [
       "csv_aug",
-      "all"
-    ]
+      "all",
+      "slotshark"
+    ],
+    "balance_usd": 378.0,
+    "fomo_verified": true,
+    "rank_all": 15
   },
   {
     "handle": "LP1111",
@@ -1762,10 +2164,14 @@
     "pnl_24h": null,
     "pnl_7d": null,
     "pnl_30d": null,
-    "pnl_all": 300156.0,
+    "pnl_all": 298476.0,
     "windows": [
-      "all"
-    ]
+      "all",
+      "slotshark"
+    ],
+    "balance_usd": 3821.0,
+    "fomo_verified": true,
+    "rank_all": 92
   },
   {
     "handle": "_benji_",
@@ -1810,8 +2216,39 @@
     "pnl_all": null,
     "windows": [
       "24h",
-      "7d"
-    ]
+      "7d",
+      "30d",
+      "slotshark"
+    ],
+    "balance_usd": 263571.0,
+    "fomo_verified": true,
+    "rank_24h": 13,
+    "rank_7d": 4,
+    "rank_30d": 111
+  },
+  {
+    "handle": "Milliardi",
+    "displayName": "Milliardi",
+    "userId": "0b01ca3f-54bc-5ef9-a66e-d54c7c3dd8d2",
+    "solana": "C4DKn6oqmJE8cZgPDU3X8N2S9MPFSjFSnUjv7WJCGxHh",
+    "evm": "0x8b1d384748b787efc3915ca02b8e7015b30fae3c",
+    "followers": 27400,
+    "pnl_24h": null,
+    "pnl_7d": 55083.0,
+    "pnl_30d": 280052.0,
+    "pnl_all": 455104.0,
+    "windows": [
+      "csv_aug",
+      "7d",
+      "30d",
+      "all",
+      "slotshark"
+    ],
+    "balance_usd": 1163974.0,
+    "fomo_verified": true,
+    "rank_7d": 33,
+    "rank_30d": 5,
+    "rank_all": 59
   },
   {
     "handle": "Milliardi",
@@ -1872,10 +2309,14 @@
     "pnl_24h": null,
     "pnl_7d": null,
     "pnl_30d": null,
-    "pnl_all": 569940.0,
+    "pnl_all": 569925.0,
     "windows": [
-      "all"
-    ]
+      "all",
+      "slotshark"
+    ],
+    "balance_usd": 289620.0,
+    "fomo_verified": true,
+    "rank_all": 36
   },
   {
     "handle": "TheDazzleNovak",
@@ -1900,14 +2341,18 @@
     "userId": "699d520e-b770-5d7b-997f-c4c4fe848f7d",
     "solana": "DPAN2Vig8BokpQCCu4mtV1mTWYLS7ktKe1hHKVBcsayL",
     "evm": "0x4946384166c60244cf383927bd7d2536ed2ae962",
-    "followers": 25746,
+    "followers": 25800,
     "pnl_24h": null,
     "pnl_7d": null,
     "pnl_30d": null,
-    "pnl_all": 503247.0,
+    "pnl_all": 503531.0,
     "windows": [
-      "all"
-    ]
+      "all",
+      "slotshark"
+    ],
+    "balance_usd": 136706.0,
+    "fomo_verified": true,
+    "rank_all": 50
   },
   {
     "handle": "kitkatstan",
@@ -1919,10 +2364,14 @@
     "pnl_24h": null,
     "pnl_7d": null,
     "pnl_30d": null,
-    "pnl_all": 533386.0,
+    "pnl_all": 533316.0,
     "windows": [
-      "all"
-    ]
+      "all",
+      "slotshark"
+    ],
+    "balance_usd": 1909.0,
+    "fomo_verified": true,
+    "rank_all": 45
   },
   {
     "handle": "aki11a",
@@ -1930,14 +2379,40 @@
     "userId": "c0fc530a-4274-5c49-bb78-06f33c82588f",
     "solana": "85o5GZhor1ygRCzGDNRcsRCJyiQ3daGTGYHNXvCTJ4J7",
     "evm": "0x3740315ddb76c09c873eddb71fcf3e2802991abe",
-    "followers": 25368,
+    "followers": 25400,
     "pnl_24h": null,
     "pnl_7d": null,
     "pnl_30d": null,
-    "pnl_all": 547478.0,
+    "pnl_all": 547475.0,
     "windows": [
-      "all"
-    ]
+      "all",
+      "slotshark"
+    ],
+    "balance_usd": 345.0,
+    "fomo_verified": true,
+    "rank_all": 38
+  },
+  {
+    "handle": "tibbiracer",
+    "displayName": "TibbiЯacer",
+    "userId": "d5cd4a29-13fc-558a-a59b-ab43b9643ce5",
+    "solana": "9eeQ2gtHWJesWRbQWpiQM43RQny46TBC6qJrJFDL73BD",
+    "evm": "0x6811ccdb7aa180e53e7848ce22fc9a8853e6724d",
+    "followers": 25300,
+    "pnl_24h": 64713.0,
+    "pnl_7d": 74352.0,
+    "pnl_30d": 231685.0,
+    "pnl_all": null,
+    "windows": [
+      "24h",
+      "7d",
+      "30d",
+      "slotshark"
+    ],
+    "balance_usd": 252395.0,
+    "fomo_verified": true,
+    "rank_7d": 20,
+    "rank_30d": 10
   },
   {
     "handle": "tibbiracer",
@@ -1962,16 +2437,20 @@
     "userId": "892d9b25-f366-5e3f-8688-d641c11ca6eb",
     "solana": "3CsSwbDLMKq38AQe5iiVA7AinC8DET6vCH1CaKcKP2vC",
     "evm": "0x5f1e0e095118066628780a1579dfd000af54c2ab",
-    "followers": 25091,
+    "followers": 25100,
     "pnl_24h": 12550.0,
     "pnl_7d": 14959.0,
-    "pnl_30d": 114308.0,
+    "pnl_30d": 162103.0,
     "pnl_all": null,
     "windows": [
       "24h",
       "7d",
-      "30d"
-    ]
+      "30d",
+      "slotshark"
+    ],
+    "balance_usd": 152805.0,
+    "fomo_verified": true,
+    "rank_30d": 16
   },
   {
     "handle": "0xForgivable",
@@ -1994,14 +2473,19 @@
     "userId": "5b57fc7a-4218-576e-a481-a10b66d5ea85",
     "solana": "4GELppbfrevo3eQ8nAywmN2irRrCeGTSmQ19vwzyTS8P",
     "evm": "0x04e4ba53f19b3e4deb4a78ca9543b7e92a228199",
-    "followers": 24718,
+    "followers": 24800,
     "pnl_24h": 61909.0,
     "pnl_7d": 34741.0,
-    "pnl_30d": null,
+    "pnl_30d": 173284.0,
     "pnl_all": null,
     "windows": [
-      "7d"
-    ]
+      "7d",
+      "30d",
+      "slotshark"
+    ],
+    "balance_usd": 451708.0,
+    "fomo_verified": true,
+    "rank_30d": 14
   },
   {
     "handle": "staticc",
@@ -2021,20 +2505,65 @@
     ]
   },
   {
+    "handle": "Conviction",
+    "displayName": "Conviction",
+    "userId": null,
+    "solana": "FcTTjHafvSrXu11BLGBRsLoKGbVnLgkZxz3hACpwN4A8",
+    "evm": "0x96ca1d29c52693afe505ba9a4ce2303fa8c48e91",
+    "followers": 24500,
+    "pnl_24h": null,
+    "pnl_7d": null,
+    "pnl_30d": 29479.0,
+    "pnl_all": null,
+    "windows": [
+      "csv_aug",
+      "30d",
+      "slotshark"
+    ],
+    "balance_usd": 18.0,
+    "fomo_verified": true,
+    "rank_30d": 132
+  },
+  {
     "handle": "CryptoTalkMan",
     "displayName": "CTM",
     "userId": "f7bb979e-74e7-59ec-aafe-69a0c3846c69",
     "solana": "7jNRZuKsEXBEp8JSBbEKHsL42mw8WxveriEBthURg3oF",
     "evm": "0x94b65e74aff27e819198fc5837dc8dcedc24043a",
-    "followers": 24258,
+    "followers": 24300,
     "pnl_24h": 11876.0,
     "pnl_7d": 21293.0,
-    "pnl_30d": null,
+    "pnl_30d": 50520.0,
     "pnl_all": null,
     "windows": [
       "7d",
-      "24h"
-    ]
+      "24h",
+      "30d",
+      "slotshark"
+    ],
+    "balance_usd": 219459.0,
+    "fomo_verified": true,
+    "rank_30d": 66
+  },
+  {
+    "handle": "xbrazilzz",
+    "displayName": "BrazilZZ🇧🇷",
+    "userId": "a6f044ea-a91d-553a-97fd-99e8a5a950a3",
+    "solana": "HTYho9ioTJcS4Dymi57HB65RBFu549gjyQ7kncfkknti",
+    "evm": "0xe4419cc511a5c462f06639a58b452b6c153af8b3",
+    "followers": 23900,
+    "pnl_24h": null,
+    "pnl_7d": 41760,
+    "pnl_30d": 45264.0,
+    "pnl_all": null,
+    "windows": [
+      "7d",
+      "30d",
+      "slotshark"
+    ],
+    "balance_usd": 263.0,
+    "fomo_verified": true,
+    "rank_30d": 77
   },
   {
     "handle": "ArtofConviction",
@@ -2069,37 +2598,29 @@
     ]
   },
   {
-    "handle": "xbrazilzz",
-    "displayName": "BrazilZZ🇧🇷",
-    "userId": "a6f044ea-a91d-553a-97fd-99e8a5a950a3",
-    "solana": "HTYho9ioTJcS4Dymi57HB65RBFu549gjyQ7kncfkknti",
-    "evm": "0xe4419cc511a5c462f06639a58b452b6c153af8b3",
-    "followers": 23711,
-    "pnl_24h": null,
-    "pnl_7d": 41760,
-    "pnl_30d": 23377,
-    "pnl_all": null,
-    "windows": [
-      "7d",
-      "30d"
-    ]
-  },
-  {
     "handle": "Tekkerrss",
     "displayName": "Tekkerrss",
     "userId": "93b8c6e5-9795-59e7-8c79-77b227f78fdf",
     "solana": "7UBjMaYsE3tKcanfgGrtso6aHAMhVNSVHkkX5j3t7f5y",
     "evm": "0xe2aa5249955645acd0cdcfc2b3c22fb73666b473",
-    "followers": 23249,
-    "pnl_24h": 6601.0,
-    "pnl_7d": 39775.0,
-    "pnl_30d": null,
-    "pnl_all": 319790.0,
+    "followers": 23300,
+    "pnl_24h": 20814.0,
+    "pnl_7d": 16742.0,
+    "pnl_30d": 33935.0,
+    "pnl_all": 330726.0,
     "windows": [
       "24h",
       "all",
-      "7d"
-    ]
+      "7d",
+      "30d",
+      "slotshark"
+    ],
+    "balance_usd": 345387.0,
+    "fomo_verified": true,
+    "rank_24h": 55,
+    "rank_7d": 149,
+    "rank_30d": 108,
+    "rank_all": 83
   },
   {
     "handle": "WaterySimpleBobolink",
@@ -2129,8 +2650,55 @@
     "pnl_30d": null,
     "pnl_all": 466280.0,
     "windows": [
-      "all"
-    ]
+      "all",
+      "slotshark"
+    ],
+    "balance_usd": 0.0,
+    "fomo_verified": true,
+    "rank_all": 55
+  },
+  {
+    "handle": "trencHog8",
+    "displayName": "trencHog8",
+    "userId": "45fe53a7-2e20-5cc5-a887-347fb8325f45",
+    "solana": "9QuHMjmYXxhqCPmNYnrjviD5SPNbFnXCt8SYDcZnhq8q",
+    "evm": "0xd0e3bd0123b0fd1d67d4795c032d44f5ca045be2",
+    "followers": 22900,
+    "pnl_24h": 50198.0,
+    "pnl_7d": 79902.0,
+    "pnl_30d": null,
+    "pnl_all": null,
+    "windows": [
+      "csv_aug",
+      "24h",
+      "7d",
+      "slotshark"
+    ],
+    "balance_usd": 183069.0,
+    "fomo_verified": true,
+    "rank_24h": 9,
+    "rank_7d": 16
+  },
+  {
+    "handle": "midmighty",
+    "displayName": "midmighty",
+    "userId": "82bbce68-6fb4-5095-b153-19adc2b6e86b",
+    "solana": "J2iegTG1JetVeYjpCmdeh2tTCMANB1ZDRiGCf24SmgHH",
+    "evm": "0x1e5042eaed14b97072e4c08d09ff21e041a84dc6",
+    "followers": 22800,
+    "pnl_24h": 19269.0,
+    "pnl_7d": 55630.0,
+    "pnl_30d": 56787.0,
+    "pnl_all": null,
+    "windows": [
+      "24h",
+      "7d",
+      "30d",
+      "slotshark"
+    ],
+    "balance_usd": 673562.0,
+    "fomo_verified": true,
+    "rank_30d": 56
   },
   {
     "handle": "trencHog8",
@@ -2170,14 +2738,18 @@
     "userId": "681c6d8c-e914-537a-bc15-7c1c164f2b21",
     "solana": "25e2rBhTaV6N9zMtzD6bKD7bqNpnk7cYAdBjWVufAQ7Q",
     "evm": "0xfc77861dc8c78ecf60f7f7a8368adcd49f8cb158",
-    "followers": 22396,
+    "followers": 22400,
     "pnl_24h": null,
     "pnl_7d": null,
     "pnl_30d": null,
-    "pnl_all": 380105.0,
+    "pnl_all": 380099.0,
     "windows": [
-      "all"
-    ]
+      "all",
+      "slotshark"
+    ],
+    "balance_usd": 559.0,
+    "fomo_verified": true,
+    "rank_all": 70
   },
   {
     "handle": "shootingguard",
@@ -2188,27 +2760,36 @@
     "followers": 22224,
     "pnl_24h": null,
     "pnl_7d": null,
-    "pnl_30d": 80938.0,
+    "pnl_30d": 60561.0,
     "pnl_all": null,
     "windows": [
-      "30d"
-    ]
+      "30d",
+      "slotshark"
+    ],
+    "balance_usd": 389916.0,
+    "fomo_verified": true,
+    "rank_30d": 52
   },
   {
-    "handle": "midmighty",
-    "displayName": "midmighty",
-    "userId": "82bbce68-6fb4-5095-b153-19adc2b6e86b",
-    "solana": "J2iegTG1JetVeYjpCmdeh2tTCMANB1ZDRiGCf24SmgHH",
-    "evm": "0x1e5042eaed14b97072e4c08d09ff21e041a84dc6",
-    "followers": 22069,
-    "pnl_24h": 19269.0,
-    "pnl_7d": 55630.0,
+    "handle": "pain",
+    "displayName": "pain",
+    "userId": "e02a938a-65b0-5b94-9334-4b054bbd6336",
+    "solana": "ACH2FrSxncfLKyMWnFcn2BaoRDo5kfjq6NYHZ3xzBoUE",
+    "evm": "0x1af1a8bb1dfe4c2cb73ba12cf54f10d8dcc0dbfe",
+    "followers": 21900,
+    "pnl_24h": 23895.0,
+    "pnl_7d": 30824.0,
     "pnl_30d": null,
     "pnl_all": null,
     "windows": [
       "24h",
-      "7d"
-    ]
+      "7d",
+      "slotshark"
+    ],
+    "balance_usd": 271747.0,
+    "fomo_verified": true,
+    "rank_24h": 40,
+    "rank_7d": 63
   },
   {
     "handle": "Mirro7777",
@@ -2266,11 +2847,16 @@
     "followers": 20856,
     "pnl_24h": null,
     "pnl_7d": 14252.0,
-    "pnl_30d": null,
+    "pnl_30d": 49103.0,
     "pnl_all": null,
     "windows": [
-      "7d"
-    ]
+      "7d",
+      "30d",
+      "slotshark"
+    ],
+    "balance_usd": 72831.0,
+    "fomo_verified": true,
+    "rank_30d": 71
   },
   {
     "handle": "RZDxbt",
@@ -2281,13 +2867,19 @@
     "followers": 20712,
     "pnl_24h": 25125.0,
     "pnl_7d": 19781.0,
-    "pnl_30d": null,
-    "pnl_all": 406874.0,
+    "pnl_30d": 47969.0,
+    "pnl_all": 395065.0,
     "windows": [
       "24h",
       "all",
-      "7d"
-    ]
+      "7d",
+      "30d",
+      "slotshark"
+    ],
+    "balance_usd": 187689.0,
+    "fomo_verified": true,
+    "rank_30d": 72,
+    "rank_all": 65
   },
   {
     "handle": "ocrxa",
@@ -2408,15 +3000,19 @@
     "userId": "eac458ea-afc5-56ea-9399-f95ab5e850f2",
     "solana": "5C4mCFTP6dfNEbEvPaQNhmhHsVxK9YXaJyqm632jGWVq",
     "evm": "0xce9bbaf71b7246f089eb0d07ca79edcd139d6cc2",
-    "followers": 19363,
+    "followers": 19400,
     "pnl_24h": 17345.0,
     "pnl_7d": 29839.0,
-    "pnl_30d": 30026.0,
+    "pnl_30d": 58428.0,
     "pnl_all": null,
     "windows": [
       "30d",
-      "7d"
-    ]
+      "7d",
+      "slotshark"
+    ],
+    "balance_usd": 179294.0,
+    "fomo_verified": true,
+    "rank_30d": 54
   },
   {
     "handle": "carlwheezor",
@@ -2440,16 +3036,20 @@
     "userId": "8a82be12-e775-5144-bae8-c97548733bf7",
     "solana": "DHnrkgve2u4nGAmzSXdWoZSib8ksFea2xxz7N4asSrvR",
     "evm": "0x172695ac783cc308fc3699e0a5d161494eb5ad58",
-    "followers": 19247,
+    "followers": 19300,
     "pnl_24h": 16693.0,
     "pnl_7d": 22640.0,
     "pnl_30d": null,
-    "pnl_all": 464289.0,
+    "pnl_all": 457341.0,
     "windows": [
       "all",
       "24h",
-      "7d"
-    ]
+      "7d",
+      "slotshark"
+    ],
+    "balance_usd": 37969.0,
+    "fomo_verified": true,
+    "rank_all": 58
   },
   {
     "handle": "vydamo_",
@@ -2477,7 +3077,7 @@
     "pnl_24h": 5522.0,
     "pnl_7d": null,
     "pnl_30d": null,
-    "pnl_all": 666280.0,
+    "pnl_all": 677843.0,
     "windows": [
       "all",
       "24h"
@@ -2532,6 +3132,49 @@
     ]
   },
   {
+    "handle": "coldest",
+    "displayName": "Cold",
+    "userId": "84a9e1e2-e978-50e2-ae60-f0b721981d13",
+    "solana": "9AXbXk4BziUHPEDdhxhzBnrtXYdd86b55F6zunHKxQZn",
+    "evm": "0xabb0d66ec158a47a5bb0a4439bf1f148bd2d3aa6",
+    "followers": 18500,
+    "pnl_24h": 14600.0,
+    "pnl_7d": 31456,
+    "pnl_30d": null,
+    "pnl_all": null,
+    "windows": [
+      "24h",
+      "7d",
+      "slotshark"
+    ],
+    "balance_usd": 381859.0,
+    "fomo_verified": true,
+    "rank_24h": 87
+  },
+  {
+    "handle": "Ed_x0101",
+    "displayName": "Ed_x0101",
+    "userId": null,
+    "fomo_verified": true,
+    "solana": "7DWxMck6FvHWbsAZBiKXfP4r5V7ebbD4hkL8pdf8dSvE",
+    "evm": "0x9f47f346d573127a7eb6268be83571544a88d1ea",
+    "followers": 18400,
+    "balance_usd": 28045.0,
+    "pnl_24h": 24865.0,
+    "pnl_7d": 26429.0,
+    "pnl_30d": null,
+    "pnl_all": null,
+    "rank_24h": 39,
+    "rank_7d": 91,
+    "rank_30d": null,
+    "rank_all": null,
+    "windows": [
+      "24h",
+      "7d",
+      "slotshark"
+    ]
+  },
+  {
     "handle": "0xLingard",
     "displayName": "Lingard",
     "userId": "b3a9a5b7-c3c5-5e46-a89c-a787e369629d",
@@ -2541,10 +3184,14 @@
     "pnl_24h": null,
     "pnl_7d": null,
     "pnl_30d": null,
-    "pnl_all": 792179.0,
+    "pnl_all": 792188.0,
     "windows": [
-      "all"
-    ]
+      "all",
+      "slotshark"
+    ],
+    "balance_usd": 53850.0,
+    "fomo_verified": true,
+    "rank_all": 21
   },
   {
     "handle": "Eagle_0X",
@@ -2575,9 +3222,15 @@
     "pnl_30d": null,
     "pnl_all": null,
     "windows": [
-      "24h",
-      "7d"
-    ]
+      "csv_aug",
+      "7d",
+      "30d",
+      "slotshark"
+    ],
+    "balance_usd": 36933.0,
+    "fomo_verified": true,
+    "rank_7d": 47,
+    "rank_30d": 114
   },
   {
     "handle": "attnmarkets",
@@ -2620,7 +3273,7 @@
     "followers": 17263,
     "pnl_24h": null,
     "pnl_7d": null,
-    "pnl_30d": 103353.0,
+    "pnl_30d": 97079.0,
     "pnl_all": null,
     "windows": [
       "30d"
@@ -2719,6 +3372,25 @@
     ]
   },
   {
+    "handle": "404flipped",
+    "displayName": "eq",
+    "userId": "d9c66752-ff91-587a-bd9f-4c02fd788c4a",
+    "solana": "CrCAvyQ78362N7ar7frofog2zyTphdMrUUXZerACnKtT",
+    "evm": "0xb5a0448d1ff740186ff625ff96a27ceabe85511e",
+    "followers": 16100,
+    "pnl_24h": null,
+    "pnl_7d": 38552.0,
+    "pnl_30d": null,
+    "pnl_all": null,
+    "windows": [
+      "7d",
+      "slotshark"
+    ],
+    "balance_usd": 131420.0,
+    "fomo_verified": true,
+    "rank_7d": 42
+  },
+  {
     "handle": "realred",
     "displayName": "Red",
     "userId": "9bba84ff-0f33-54c2-bbfe-efb975a70343",
@@ -2770,14 +3442,18 @@
     "userId": "716957e5-6177-5bb1-94e7-92364bb327b7",
     "solana": "ELHXdUXQJjJ6cLWb4NizKnkmg21DHxHsgqj4D7BAMdyb",
     "evm": "0x59ec6c71dcf0a41f54ba065839062cc30df9492a",
-    "followers": 15753,
+    "followers": 15800,
     "pnl_24h": null,
     "pnl_7d": null,
-    "pnl_30d": 143373.0,
+    "pnl_30d": 153465.0,
     "pnl_all": null,
     "windows": [
-      "30d"
-    ]
+      "30d",
+      "slotshark"
+    ],
+    "balance_usd": 51331.0,
+    "fomo_verified": true,
+    "rank_30d": 17
   },
   {
     "handle": "0xdedrater",
@@ -2850,15 +3526,19 @@
     "userId": "34926d3d-4a99-51cd-b631-7247c14daaa8",
     "solana": "3zufTvMinxWrAgupp28TeeAdw3bJFBMXN32VneWPhd9f",
     "evm": "0x63560bb57a52d1db655685e7ac372de5ba7b8542",
-    "followers": 14787,
+    "followers": 14900,
     "pnl_24h": 33253.0,
     "pnl_7d": 22396.0,
-    "pnl_30d": 147040.0,
+    "pnl_30d": 115615.0,
     "pnl_all": null,
     "windows": [
       "30d",
-      "7d"
-    ]
+      "7d",
+      "slotshark"
+    ],
+    "balance_usd": 207987.0,
+    "fomo_verified": true,
+    "rank_30d": 23
   },
   {
     "handle": "figaro",
@@ -2866,16 +3546,20 @@
     "userId": "b0f31426-5721-5b65-82f9-652c49c3cd74",
     "solana": "5VRgqb2qbVqaWVGsM2k1b2bnPJk7up2xYbn4ziEjFgNt",
     "evm": "0x4403fe42816a98278fb801489c51b47cc1587c1d",
-    "followers": 14657,
+    "followers": 14700,
     "pnl_24h": 9119.0,
-    "pnl_7d": 15019.0,
+    "pnl_7d": 19255.0,
     "pnl_30d": null,
     "pnl_all": null,
     "windows": [
       "csv_aug",
       "24h",
-      "7d"
-    ]
+      "7d",
+      "slotshark"
+    ],
+    "balance_usd": 142594.0,
+    "fomo_verified": true,
+    "rank_7d": 133
   },
   {
     "handle": "naP0Liano",
@@ -2883,14 +3567,18 @@
     "userId": "5cbfee3a-e935-5cbc-b420-5cd2ff97fa2e",
     "solana": "7c7FTgNbtq6Scy8Zp5HZULn7ovV3zHQG2gSKHKUhDgT6",
     "evm": "0xae91bb08fda02cf7f097d2d90b4230dbd7abf8be",
-    "followers": 14596,
+    "followers": 14600,
     "pnl_24h": null,
     "pnl_7d": null,
     "pnl_30d": null,
-    "pnl_all": 329419.0,
+    "pnl_all": 325362.0,
     "windows": [
-      "all"
-    ]
+      "all",
+      "slotshark"
+    ],
+    "balance_usd": 44153.0,
+    "fomo_verified": true,
+    "rank_all": 84
   },
   {
     "handle": "redemptionjizzy",
@@ -2982,10 +3670,14 @@
     "pnl_24h": null,
     "pnl_7d": null,
     "pnl_30d": null,
-    "pnl_all": 571887.0,
+    "pnl_all": 571845.0,
     "windows": [
-      "all"
-    ]
+      "all",
+      "slotshark"
+    ],
+    "balance_usd": 695.0,
+    "fomo_verified": true,
+    "rank_all": 35
   },
   {
     "handle": "midas",
@@ -3012,10 +3704,14 @@
     "pnl_24h": null,
     "pnl_7d": null,
     "pnl_30d": null,
-    "pnl_all": 598479.0,
+    "pnl_all": 598476.0,
     "windows": [
-      "all"
-    ]
+      "all",
+      "slotshark"
+    ],
+    "balance_usd": 50.0,
+    "fomo_verified": true,
+    "rank_all": 31
   },
   {
     "handle": "mrfernando88",
@@ -3023,14 +3719,18 @@
     "userId": "940497ec-34cd-5d21-8048-e708ae58b8cc",
     "solana": "AUYLj5kLGUadmhn8kM91KnTJYfHiXGzcQ7TViP8uLLQv",
     "evm": "0xdfa06f8e659b75894691bd5726b571728ade835c",
-    "followers": 13437,
+    "followers": 13500,
     "pnl_24h": null,
     "pnl_7d": null,
     "pnl_30d": null,
-    "pnl_all": 613927.0,
+    "pnl_all": 607964.0,
     "windows": [
-      "all"
-    ]
+      "all",
+      "slotshark"
+    ],
+    "balance_usd": 50.0,
+    "fomo_verified": true,
+    "rank_all": 29
   },
   {
     "handle": "LehmanFarters",
@@ -3042,10 +3742,14 @@
     "pnl_24h": null,
     "pnl_7d": null,
     "pnl_30d": null,
-    "pnl_all": 537337.0,
+    "pnl_all": 537336.0,
     "windows": [
-      "all"
-    ]
+      "all",
+      "slotshark"
+    ],
+    "balance_usd": 5.0,
+    "fomo_verified": true,
+    "rank_all": 42
   },
   {
     "handle": "cheekssss",
@@ -3063,6 +3767,50 @@
     ]
   },
   {
+    "handle": "cefuli",
+    "displayName": "cefuli",
+    "userId": null,
+    "fomo_verified": true,
+    "solana": "DDppFHmDSdtAotQzkwqU2iE8ieXXmYACpb4dUnJD4vhq",
+    "evm": "0x3bcb117ee6392080db77f95422a4bc8313961963",
+    "followers": 13200,
+    "balance_usd": 6244.0,
+    "pnl_24h": 14878.0,
+    "pnl_7d": null,
+    "pnl_30d": null,
+    "pnl_all": null,
+    "rank_24h": 85,
+    "rank_7d": null,
+    "rank_30d": null,
+    "rank_all": null,
+    "windows": [
+      "24h",
+      "slotshark"
+    ]
+  },
+  {
+    "handle": "profitmaxxing",
+    "displayName": "profitmaxxing",
+    "userId": null,
+    "fomo_verified": true,
+    "solana": "zMAwm917LbJofdmGT3szxtGnj3bZCB6eGRR8kEtrf6v",
+    "evm": "0x30c6aefadaf76d5b7f398f093fdb5473741e5784",
+    "followers": 13100,
+    "balance_usd": 0.0,
+    "pnl_24h": 12458.0,
+    "pnl_7d": null,
+    "pnl_30d": null,
+    "pnl_all": null,
+    "rank_24h": 107,
+    "rank_7d": null,
+    "rank_30d": null,
+    "rank_all": null,
+    "windows": [
+      "24h",
+      "slotshark"
+    ]
+  },
+  {
     "handle": "shillcapital",
     "displayName": "Shill Cap",
     "userId": "6acf5dac-d8a6-5afd-af20-60eff628116e",
@@ -3071,8 +3819,8 @@
     "followers": 12962,
     "pnl_24h": 9487.0,
     "pnl_7d": 50120.0,
-    "pnl_30d": 62211.0,
-    "pnl_all": 526204.0,
+    "pnl_30d": 76150.0,
+    "pnl_all": 532078.0,
     "windows": [
       "30d",
       "all",
@@ -3149,15 +3897,19 @@
     "userId": "828cfbc5-6166-5ebc-b944-ccf6f3e0e95d",
     "solana": "6K3KqNrWrfCnZJPhn143QhfKBvwiWejpsDesF2p7aNjY",
     "evm": "0xacb1d388357ae2167cc03f8752ca5ad02775d2db",
-    "followers": 12012,
+    "followers": 12100,
     "pnl_24h": null,
     "pnl_7d": 47049,
-    "pnl_30d": 39707.0,
+    "pnl_30d": 38936.0,
     "pnl_all": null,
     "windows": [
       "7d",
-      "30d"
-    ]
+      "30d",
+      "slotshark"
+    ],
+    "balance_usd": 21139.0,
+    "fomo_verified": true,
+    "rank_30d": 91
   },
   {
     "handle": "threem",
@@ -3185,10 +3937,37 @@
     "pnl_24h": null,
     "pnl_7d": null,
     "pnl_30d": null,
-    "pnl_all": 281424.0,
+    "pnl_all": 278878.0,
     "windows": [
-      "all"
-    ]
+      "all",
+      "slotshark"
+    ],
+    "balance_usd": 74.0,
+    "fomo_verified": true,
+    "rank_all": 99
+  },
+  {
+    "handle": "moom123",
+    "displayName": "moom123",
+    "userId": "b79d2997-49a4-5e32-9653-ab62cd43a07f",
+    "solana": "A6HYqFdq6LE2Y9iW7mUXNt7WNXt7JMmzgPtHqBE4XJ7N",
+    "evm": "0x36198bb6408037141f0e7a628116a3badf54940c",
+    "followers": 11400,
+    "pnl_24h": 14992.0,
+    "pnl_7d": 69518.0,
+    "pnl_30d": 125713.0,
+    "pnl_all": null,
+    "windows": [
+      "30d",
+      "24h",
+      "7d",
+      "slotshark"
+    ],
+    "balance_usd": 306212.0,
+    "fomo_verified": true,
+    "rank_24h": 84,
+    "rank_7d": 21,
+    "rank_30d": 21
   },
   {
     "handle": "moom123",
@@ -3213,15 +3992,19 @@
     "userId": "bea12657-3a93-5c13-a068-2ebe1f89e1a2",
     "solana": "9ab9J1hMmkgvNUpNHfNh85qrtYHAiEujyfYb2xSJhiFr",
     "evm": "0xf255da6d46df77d428d7b1383d9b8be24acb3f25",
-    "followers": 11242,
+    "followers": 11300,
     "pnl_24h": 27024.0,
     "pnl_7d": 18556.0,
-    "pnl_30d": 111950.0,
+    "pnl_30d": 93185.0,
     "pnl_all": null,
     "windows": [
       "30d",
-      "7d"
-    ]
+      "7d",
+      "slotshark"
+    ],
+    "balance_usd": 130008.0,
+    "fomo_verified": true,
+    "rank_30d": 33
   },
   {
     "handle": "neetguy",
@@ -3236,8 +4019,12 @@
     "pnl_all": null,
     "windows": [
       "24h",
-      "7d"
-    ]
+      "7d",
+      "slotshark"
+    ],
+    "balance_usd": 204729.0,
+    "fomo_verified": true,
+    "rank_24h": 56
   },
   {
     "handle": "jxnwa",
@@ -3371,10 +4158,14 @@
     "pnl_24h": null,
     "pnl_7d": null,
     "pnl_30d": null,
-    "pnl_all": 454348.0,
+    "pnl_all": 454527.0,
     "windows": [
-      "all"
-    ]
+      "all",
+      "slotshark"
+    ],
+    "balance_usd": 120258.0,
+    "fomo_verified": true,
+    "rank_all": 60
   },
   {
     "handle": "frizzaud",
@@ -3416,10 +4207,14 @@
     "pnl_24h": null,
     "pnl_7d": null,
     "pnl_30d": null,
-    "pnl_all": 283365.0,
+    "pnl_all": 283350.0,
     "windows": [
-      "all"
-    ]
+      "all",
+      "slotshark"
+    ],
+    "balance_usd": 908.0,
+    "fomo_verified": true,
+    "rank_all": 97
   },
   {
     "handle": "clewguo",
@@ -3451,8 +4246,12 @@
     "pnl_all": null,
     "windows": [
       "24h",
-      "7d"
-    ]
+      "7d",
+      "slotshark"
+    ],
+    "balance_usd": 2085.0,
+    "fomo_verified": true,
+    "rank_7d": 142
   },
   {
     "handle": "ashitaka",
@@ -3483,6 +4282,28 @@
     "windows": [
       "24h"
     ]
+  },
+  {
+    "handle": "RedCorvette",
+    "displayName": "pigres",
+    "userId": "b334e140-cf1a-527a-95d6-94d79a64c4b1",
+    "solana": "FchhBNr14ih7rZrzr2QDSTKmxbiNoW9aX8gbXC4CcyM5",
+    "evm": "0x27f59c00b835c452bbe9daf2dcb376d3e27e49b7",
+    "followers": 9000,
+    "pnl_24h": 43798.0,
+    "pnl_7d": 61692.0,
+    "pnl_30d": 43719.0,
+    "pnl_all": null,
+    "windows": [
+      "24h",
+      "7d",
+      "30d",
+      "slotshark"
+    ],
+    "balance_usd": 74603.0,
+    "fomo_verified": true,
+    "rank_7d": 25,
+    "rank_30d": 80
   },
   {
     "handle": "butlers",
@@ -3580,6 +4401,68 @@
     ]
   },
   {
+    "handle": "its_phobia",
+    "displayName": "Phobia 🅿️",
+    "userId": "23f302aa-b0a4-5b62-b3f2-bdf5fe1047c5",
+    "solana": "5S8izhtVDvrr25hHWWnrhQNDBJscmUhXfH1K2xUSMF6G",
+    "evm": "0x94a385e8966a2cdd20c8f160b884ccee0040b5b6",
+    "followers": 8400,
+    "pnl_24h": null,
+    "pnl_7d": 15586.0,
+    "pnl_30d": 44754.0,
+    "pnl_all": null,
+    "windows": [
+      "7d",
+      "30d",
+      "slotshark"
+    ],
+    "balance_usd": 83297.0,
+    "fomo_verified": true,
+    "rank_30d": 79
+  },
+  {
+    "handle": "smoothietrades",
+    "displayName": "smoothie",
+    "userId": "d7d9f3f0-898d-5341-84d7-6e0e07ba4045",
+    "solana": "78QUH7TPpzEVDts7jNf6Hjx3r3JQHF6qXaUxt3s74dcn",
+    "evm": "0x70213dbe01939f98b469e863d2e9c3f99eee2b5d",
+    "followers": 8400,
+    "pnl_24h": 7655.0,
+    "pnl_7d": 18248.0,
+    "pnl_30d": null,
+    "pnl_all": null,
+    "windows": [
+      "24h",
+      "7d",
+      "slotshark"
+    ],
+    "balance_usd": 417233.0,
+    "fomo_verified": true,
+    "rank_7d": 140
+  },
+  {
+    "handle": "IceSlayerMan",
+    "displayName": "IceSlayerMan",
+    "userId": "06bd0490-eedc-556e-accc-2f7d855a3b6a",
+    "solana": "By8zwafzmri5DjpfgAMHcsHPBnknDTqVBdig8Sq7ZEVS",
+    "evm": "0xd1e4308fd3f2322332e1f41454cfedfffeb1eb4d",
+    "followers": 8400,
+    "pnl_24h": 15555.0,
+    "pnl_7d": 29125.0,
+    "pnl_30d": 66405.0,
+    "pnl_all": null,
+    "windows": [
+      "24h",
+      "7d",
+      "30d",
+      "slotshark"
+    ],
+    "balance_usd": 63.0,
+    "fomo_verified": true,
+    "rank_7d": 71,
+    "rank_30d": 47
+  },
+  {
     "handle": "kcpx7",
     "displayName": "kcpx7",
     "userId": "6aae8f2b-0659-5c44-880a-b54a34eee75a",
@@ -3638,9 +4521,18 @@
     "pnl_30d": null,
     "pnl_all": null,
     "windows": [
+      "all",
       "24h",
-      "7d"
-    ]
+      "7d",
+      "30d",
+      "slotshark"
+    ],
+    "balance_usd": 4.0,
+    "fomo_verified": true,
+    "rank_24h": 3,
+    "rank_7d": 9,
+    "rank_30d": 24,
+    "rank_all": 53
   },
   {
     "handle": "0xWives",
@@ -3665,25 +4557,30 @@
     "evm": "0x5cf75ba541dd51e656e8d66498d351ee02a396a7",
     "followers": 8175,
     "pnl_24h": 18152.0,
-    "pnl_7d": 37611.0,
-    "pnl_30d": 48574.0,
+    "pnl_7d": 21861.0,
+    "pnl_30d": 52033.0,
     "pnl_all": null,
     "windows": [
       "30d",
-      "7d"
-    ]
+      "7d",
+      "slotshark"
+    ],
+    "balance_usd": 190821.0,
+    "fomo_verified": true,
+    "rank_7d": 112,
+    "rank_30d": 61
   },
   {
-    "handle": "cryptoolin",
-    "displayName": "zenor",
-    "userId": "0c2b3aa0-d6b2-55a8-92e9-32c0ff3ddc63",
-    "solana": "6b5JivZqr5G8SCjgDQxqm8DgtiN4PufJRFS8yCWSFxRk",
-    "evm": "0x1cc0da97c11bccfdabdc05a81f4dcb814e64b008",
-    "followers": 8032,
+    "handle": "khomenei",
+    "displayName": "khomenei",
+    "userId": "35e7568d-b866-5cac-9372-3455ee4568fb",
+    "solana": "9j6L2rrNhDJab6Gd1RME7izQdFtsWb49mbZHLM6UBS5V",
+    "evm": "0xc08d911508c91246b48408e5b5f7ea65ffb15b6a",
+    "followers": 7900,
     "pnl_24h": null,
     "pnl_7d": null,
     "pnl_30d": null,
-    "pnl_all": 360897.0,
+    "pnl_all": 274560.0,
     "windows": [
       "all"
     ]
@@ -3697,28 +4594,17 @@
     "followers": 7881,
     "pnl_24h": 58503,
     "pnl_7d": 25592.0,
-    "pnl_30d": 30401.0,
+    "pnl_30d": 52033.0,
     "pnl_all": null,
     "windows": [
       "24h",
       "30d",
-      "7d"
-    ]
-  },
-  {
-    "handle": "khomenei",
-    "displayName": "khomenei",
-    "userId": "35e7568d-b866-5cac-9372-3455ee4568fb",
-    "solana": "9j6L2rrNhDJab6Gd1RME7izQdFtsWb49mbZHLM6UBS5V",
-    "evm": "0xc08d911508c91246b48408e5b5f7ea65ffb15b6a",
-    "followers": 7879,
-    "pnl_24h": null,
-    "pnl_7d": null,
-    "pnl_30d": null,
-    "pnl_all": 274560.0,
-    "windows": [
-      "all"
-    ]
+      "7d",
+      "slotshark"
+    ],
+    "balance_usd": 5305.0,
+    "fomo_verified": true,
+    "rank_30d": 62
   },
   {
     "handle": "_veigarcrypto_xd",
@@ -3745,11 +4631,15 @@
     "pnl_24h": null,
     "pnl_7d": null,
     "pnl_30d": 32397,
-    "pnl_all": 403774.0,
+    "pnl_all": 403657.0,
     "windows": [
       "30d",
-      "all"
-    ]
+      "all",
+      "slotshark"
+    ],
+    "balance_usd": 10116.0,
+    "fomo_verified": true,
+    "rank_all": 64
   },
   {
     "handle": "kingofgotham",
@@ -3764,8 +4654,33 @@
     "pnl_all": null,
     "windows": [
       "7d",
-      "24h"
-    ]
+      "24h",
+      "slotshark"
+    ],
+    "balance_usd": 217170.0,
+    "fomo_verified": true,
+    "rank_7d": 81
+  },
+  {
+    "handle": "brokeSzn",
+    "displayName": "brokeSzn",
+    "userId": "455fd700-c2be-50c0-8b0e-0522644da0f9",
+    "solana": "DeXdQ9HhUyaVQ3UaYeHXTtmHCMbw5B6fhGLHXudRGwji",
+    "evm": "0x6b860e56a2bffdeead327bb4e6cc88f09415d6cd",
+    "followers": 7700,
+    "pnl_24h": 12034.0,
+    "pnl_7d": 42076.0,
+    "pnl_30d": 69124.0,
+    "pnl_all": null,
+    "windows": [
+      "24h",
+      "7d",
+      "30d",
+      "slotshark"
+    ],
+    "balance_usd": 99639.0,
+    "fomo_verified": true,
+    "rank_30d": 44
   },
   {
     "handle": "bombocapital",
@@ -3811,23 +4726,6 @@
     "pnl_all": null,
     "windows": [
       "24h"
-    ]
-  },
-  {
-    "handle": "brokeSzn",
-    "displayName": "brokeSzn",
-    "userId": "455fd700-c2be-50c0-8b0e-0522644da0f9",
-    "solana": "DeXdQ9HhUyaVQ3UaYeHXTtmHCMbw5B6fhGLHXudRGwji",
-    "evm": "0x6b860e56a2bffdeead327bb4e6cc88f09415d6cd",
-    "followers": 7567,
-    "pnl_24h": 12034.0,
-    "pnl_7d": 42076.0,
-    "pnl_30d": 50720.0,
-    "pnl_all": null,
-    "windows": [
-      "24h",
-      "7d",
-      "30d"
     ]
   },
   {
@@ -3880,19 +4778,84 @@
     ]
   },
   {
+    "handle": "NicheQuantElsa",
+    "displayName": "Playmaking Shot Creator",
+    "userId": "a6351c6a-377e-5bf9-a969-f079f373a72c",
+    "solana": "CJ7yAUC3Tf52WGrH8LvHzcnib6hGfmU9XDgGni7RDKZu",
+    "evm": "0xf7142c2b1e52308c354564a3f3a5cc420947a266",
+    "followers": 7500,
+    "pnl_24h": null,
+    "pnl_7d": null,
+    "pnl_30d": 36814.0,
+    "pnl_all": 502269.0,
+    "windows": [
+      "30d",
+      "all",
+      "slotshark"
+    ],
+    "balance_usd": 21822.0,
+    "fomo_verified": true,
+    "rank_all": 51
+  },
+  {
     "handle": "_keephungry",
     "displayName": "gula",
     "userId": "9a395210-2928-5664-816a-ab7f639b849c",
-    "solana": null,
+    "solana": "GAAbv5UkYa8BN6tdKrjyra32jecSHd5kt4jieDkUBiVi",
     "evm": "0x18b8cc321d0a0b2f18e8db845676476e714a1cf3",
-    "followers": 7374,
+    "followers": 7400,
     "pnl_24h": null,
     "pnl_7d": null,
     "pnl_30d": null,
-    "pnl_all": 330043.0,
+    "pnl_all": 342481.0,
     "windows": [
-      "all"
-    ]
+      "all",
+      "slotshark"
+    ],
+    "balance_usd": 57.0,
+    "fomo_verified": true,
+    "rank_all": 81
+  },
+  {
+    "handle": "sky_link",
+    "displayName": "SkyLink",
+    "userId": "3269904d-2732-568d-8a13-bc18d8378545",
+    "solana": "2BjWbyCSd1hs4hycrP2DYfULQ4q4dDMVuKwW9ogSDHYv",
+    "evm": "0x785f963bf553f49af3932884078f41ab96df8533",
+    "followers": 7400,
+    "pnl_24h": 14609.0,
+    "pnl_7d": 86790.0,
+    "pnl_30d": 118708.0,
+    "pnl_all": null,
+    "windows": [
+      "24h",
+      "7d",
+      "30d",
+      "slotshark"
+    ],
+    "balance_usd": 177566.0,
+    "fomo_verified": true,
+    "rank_30d": 22
+  },
+  {
+    "handle": "teepanddestroy",
+    "displayName": "teep",
+    "userId": "5833934f-bc55-52b3-bbdd-c9ba77ca0ab3",
+    "solana": "8QcfLoVEgrjGA7iHAKxRbryoRRCQwDaUyZDjVwW2UkXz",
+    "evm": "0x2d89671b6a79b9b542cfeb289bf0ad52f7be3676",
+    "followers": 7400,
+    "pnl_24h": 12365.0,
+    "pnl_7d": 28819.0,
+    "pnl_30d": null,
+    "pnl_all": null,
+    "windows": [
+      "24h",
+      "7d",
+      "slotshark"
+    ],
+    "balance_usd": 82065.0,
+    "fomo_verified": true,
+    "rank_7d": 76
   },
   {
     "handle": "Yogchill",
@@ -3986,11 +4949,15 @@
     "pnl_24h": 18336,
     "pnl_7d": null,
     "pnl_30d": null,
-    "pnl_all": 391380.0,
+    "pnl_all": 384866.0,
     "windows": [
       "24h",
-      "all"
-    ]
+      "all",
+      "slotshark"
+    ],
+    "balance_usd": 83176.0,
+    "fomo_verified": true,
+    "rank_all": 68
   },
   {
     "handle": "bizzxbt",
@@ -4001,8 +4968,8 @@
     "followers": 7000,
     "pnl_24h": null,
     "pnl_7d": null,
-    "pnl_30d": null,
-    "pnl_all": null,
+    "pnl_30d": 27987.0,
+    "pnl_all": 311794.0,
     "windows": [
       "elysium_holders"
     ]
@@ -4029,11 +4996,11 @@
     "userId": "cbabe9f6-4581-5e9b-a717-c245767f50da",
     "solana": "AEWUYPTkrDjWKRgJsH99D7CuUTwBoa7Ff3UqgRN9QxtN",
     "evm": "0x46bbaf0bee078fa14e81406830dc1573a153206f",
-    "followers": 6781,
+    "followers": 6800,
     "pnl_24h": null,
     "pnl_7d": null,
     "pnl_30d": 30240.0,
-    "pnl_all": 321015.0,
+    "pnl_all": 319369.0,
     "windows": [
       "30d",
       "all"
@@ -4081,10 +5048,54 @@
     "pnl_24h": null,
     "pnl_7d": null,
     "pnl_30d": null,
-    "pnl_all": 504826.0,
+    "pnl_all": 504815.0,
     "windows": [
-      "all"
-    ]
+      "all",
+      "slotshark"
+    ],
+    "balance_usd": 36830.0,
+    "fomo_verified": true,
+    "rank_all": 49
+  },
+  {
+    "handle": "Jols",
+    "displayName": "Jols",
+    "userId": "e8a13767-5e2b-57a1-8be7-90f0b0d67bb2",
+    "solana": "AsVnRavmxdTHYEKdVygY8wz6kVGrUZzUyKYvSiDr8iBr",
+    "evm": "0x0bac76d5ed4274df7c7b7ce628151a922445639d",
+    "followers": 6500,
+    "pnl_24h": 36608,
+    "pnl_7d": 53820,
+    "pnl_30d": null,
+    "pnl_all": 285097.0,
+    "windows": [
+      "24h",
+      "7d",
+      "all",
+      "slotshark"
+    ],
+    "balance_usd": 4081.0,
+    "fomo_verified": true,
+    "rank_all": 96
+  },
+  {
+    "handle": "CryptoGerla",
+    "displayName": "CryptoGerla",
+    "userId": "a9a79334-b43a-5c9b-8188-17b905790efa",
+    "solana": "E7TCcs7SYQQ5KKtK6nJQfr4WMisDhoTZEP5H5y8zP1om",
+    "evm": "0x182d54733509d4e43b401eea45fb2c195b981c5a",
+    "followers": 6500,
+    "pnl_24h": null,
+    "pnl_7d": null,
+    "pnl_30d": 28219.0,
+    "pnl_all": null,
+    "windows": [
+      "30d",
+      "slotshark"
+    ],
+    "balance_usd": 151910.0,
+    "fomo_verified": true,
+    "rank_30d": 146
   },
   {
     "handle": "nadomac",
@@ -4154,13 +5165,63 @@
     "userId": "71d85c2d-c358-5188-834e-2f5906a3a791",
     "solana": "Hn5gVKAApv69t5HX7Q77uX7o5ayhEwArgYx7kukMLVGn",
     "evm": "0x4f05fb287f1e977b7215a6617cc203ac909ce4b1",
-    "followers": 6243,
-    "pnl_24h": 15748.0,
-    "pnl_7d": null,
+    "followers": 6300,
+    "pnl_24h": 14607.0,
+    "pnl_7d": 16759.0,
     "pnl_30d": null,
     "pnl_all": null,
     "windows": [
-      "24h"
+      "24h",
+      "7d",
+      "slotshark"
+    ],
+    "balance_usd": 48676.0,
+    "fomo_verified": true,
+    "rank_24h": 86,
+    "rank_7d": 148
+  },
+  {
+    "handle": "mimskitty",
+    "displayName": "mims",
+    "userId": "c211252d-78b2-5b6a-8605-33a9375ae629",
+    "solana": "htwyds3b4toepHVP4iVLeFn1TZqaR8KEo7BtA3zh5SZ",
+    "evm": "0x142b82fba52c4d6079222cdf32741154c20627e2",
+    "followers": 6200,
+    "pnl_24h": 52553.0,
+    "pnl_7d": 76197.0,
+    "pnl_30d": 75178.0,
+    "pnl_all": null,
+    "windows": [
+      "24h",
+      "7d",
+      "30d",
+      "slotshark"
+    ],
+    "balance_usd": 66481.0,
+    "fomo_verified": true,
+    "rank_7d": 17,
+    "rank_30d": 41
+  },
+  {
+    "handle": "idkwhatimdoingman",
+    "displayName": "idkwhatimdoingman",
+    "userId": null,
+    "fomo_verified": true,
+    "solana": "8omxC22s8T42oJ7gB56i3kFUzT1651uf6QopE2scKTWG",
+    "evm": "0xbe8b06102bc471a1acadbe06490e76e654fb6cf5",
+    "followers": 6200,
+    "balance_usd": 70326.0,
+    "pnl_24h": 12444.0,
+    "pnl_7d": null,
+    "pnl_30d": null,
+    "pnl_all": null,
+    "rank_24h": 109,
+    "rank_7d": null,
+    "rank_30d": null,
+    "rank_all": null,
+    "windows": [
+      "24h",
+      "slotshark"
     ]
   },
   {
@@ -4256,6 +5317,26 @@
     ]
   },
   {
+    "handle": "Evan_ss6",
+    "displayName": "Evanss6",
+    "userId": "dfb1811d-8f69-5f2c-b7d3-5aa08349c61c",
+    "solana": "959oeRTZCLdVrRxJr8sJ1eGPww6g4YjdwRTE84rmdwmG",
+    "evm": "0x50d1c8edd56f38a8eb23d1701d553c12bc7019fe",
+    "followers": 6100,
+    "pnl_24h": 21067.0,
+    "pnl_7d": 31992.0,
+    "pnl_30d": 58639.0,
+    "pnl_all": null,
+    "windows": [
+      "7d",
+      "30d",
+      "slotshark"
+    ],
+    "balance_usd": 116297.0,
+    "fomo_verified": true,
+    "rank_30d": 53
+  },
+  {
     "handle": "vascodicaprio",
     "displayName": "Vasco",
     "userId": "921107ae-b3e0-5d1a-9077-872158119c14",
@@ -4334,6 +5415,41 @@
     ]
   },
   {
+    "handle": "portelongcatstanks",
+    "displayName": "portedlongcatstanks",
+    "userId": null,
+    "solana": "BLvwUkZWoBmXM7zqUnjDGVFtyDo67WhCCyXj4itVENG5",
+    "evm": "0x0ed6085aae27e1cc34fc2db73009c6ff5d45a7e5",
+    "followers": 5964,
+    "pnl_24h": null,
+    "pnl_7d": null,
+    "pnl_30d": null,
+    "pnl_all": null,
+    "windows": [
+      "elysium_holders"
+    ]
+  },
+  {
+    "handle": "potatmayne",
+    "displayName": "GooseMasterFlex :: NWO",
+    "userId": "57c67a5c-5893-5194-8210-73edc4215762",
+    "solana": "4vZ66F2Rv7y9o97ebS1opSmUBYKGgjcuFU58Z1f5jdMt",
+    "evm": "0xbae102b0c3409b80d089895766af27621ba6f3be",
+    "followers": 5900,
+    "pnl_24h": 20347.0,
+    "pnl_7d": 17607.0,
+    "pnl_30d": null,
+    "pnl_all": null,
+    "windows": [
+      "24h",
+      "7d",
+      "slotshark"
+    ],
+    "balance_usd": 188394.0,
+    "fomo_verified": true,
+    "rank_24h": 58
+  },
+  {
     "handle": "ethersole",
     "displayName": "ethersole",
     "userId": "8908601f-40d0-5665-846c-c0ebb6ac6938",
@@ -4343,10 +5459,14 @@
     "pnl_24h": null,
     "pnl_7d": null,
     "pnl_30d": null,
-    "pnl_all": 394878.0,
+    "pnl_all": 394875.0,
     "windows": [
-      "all"
-    ]
+      "all",
+      "slotshark"
+    ],
+    "balance_usd": 76.0,
+    "fomo_verified": true,
+    "rank_all": 66
   },
   {
     "handle": "sats69",
@@ -4374,7 +5494,7 @@
     "pnl_24h": 11578.0,
     "pnl_7d": 31015.0,
     "pnl_30d": null,
-    "pnl_all": 310709.0,
+    "pnl_all": 294377.0,
     "windows": [
       "all",
       "24h",
@@ -4417,15 +5537,20 @@
     "userId": "27247a02-9f1f-5f96-81bf-e1cad2a5b146",
     "solana": "82waJRyAcxDDJJnDGbd24pLwr9Z1BbwdGANaUkGu832G",
     "evm": "0x31caa6199d3fb1e193e968789aea8b7df4ba50af",
-    "followers": 5674,
+    "followers": 5700,
     "pnl_24h": 17729.0,
     "pnl_7d": 15387.0,
-    "pnl_30d": null,
+    "pnl_30d": 49207.0,
     "pnl_all": null,
     "windows": [
       "24h",
-      "7d"
-    ]
+      "7d",
+      "30d",
+      "slotshark"
+    ],
+    "balance_usd": 109248.0,
+    "fomo_verified": true,
+    "rank_30d": 69
   },
   {
     "handle": "spartee",
@@ -4433,14 +5558,18 @@
     "userId": "d44b0cee-15c5-5c74-95c8-1de414b689e2",
     "solana": "HPZJPCpMKEY1mBfvLE7RrwcpiQDncLY575dBgc6S9sJ1",
     "evm": "0xe68a514e5580c0551cdb0e772794f5a7881b8d7c",
-    "followers": 5653,
+    "followers": 5700,
     "pnl_24h": null,
     "pnl_7d": null,
     "pnl_30d": null,
-    "pnl_all": 582464.0,
+    "pnl_all": 577373.0,
     "windows": [
-      "all"
-    ]
+      "all",
+      "slotshark"
+    ],
+    "balance_usd": 23517.0,
+    "fomo_verified": true,
+    "rank_all": 33
   },
   {
     "handle": "Retirement",
@@ -4455,6 +5584,50 @@
     "pnl_all": null,
     "windows": [
       "24h"
+    ]
+  },
+  {
+    "handle": "trenches_eth",
+    "displayName": "trenches.eth",
+    "userId": "a79a6fb7-f8f3-5d82-b8e0-e5b6893bfcb7",
+    "solana": "SoREJz7BSYAjMjcmyU2FUhaREkBmYMKW41N2eHk5GpD",
+    "evm": "0xd16eea85921f10b6bfb7b1e6550503310d420b55",
+    "followers": 5500,
+    "pnl_24h": 12439.0,
+    "pnl_7d": 46945,
+    "pnl_30d": 73095.0,
+    "pnl_all": null,
+    "windows": [
+      "24h",
+      "7d",
+      "30d",
+      "slotshark"
+    ],
+    "balance_usd": 2.0,
+    "fomo_verified": true,
+    "rank_24h": 130
+  },
+  {
+    "handle": "cookerbruski",
+    "displayName": "cookerbruski",
+    "userId": null,
+    "fomo_verified": true,
+    "solana": "Eg5XdDQZKTYTJ11iXWpXLKsy4WVZFAhZDUae4ecbUUFq",
+    "evm": "0x4388b5a61fc0aca261aa7fa4af00f734058d3725",
+    "followers": 5500,
+    "balance_usd": 73376.0,
+    "pnl_24h": 28251.0,
+    "pnl_7d": 39654.0,
+    "pnl_30d": null,
+    "pnl_all": null,
+    "rank_24h": 31,
+    "rank_7d": 41,
+    "rank_30d": null,
+    "rank_all": null,
+    "windows": [
+      "24h",
+      "7d",
+      "slotshark"
     ]
   },
   {
@@ -4487,8 +5660,13 @@
     "windows": [
       "24h",
       "7d",
-      "30d"
-    ]
+      "30d",
+      "all",
+      "slotshark"
+    ],
+    "balance_usd": 375954.0,
+    "fomo_verified": true,
+    "rank_all": 90
   },
   {
     "handle": "GrifterFgt",
@@ -4552,6 +5730,29 @@
     ]
   },
   {
+    "handle": "crypto1000x179",
+    "displayName": "crypto1000x179",
+    "userId": null,
+    "fomo_verified": true,
+    "solana": "GwXp9ZsnxBZzSzTmwMQVxSn65ETyRnQHA36tWT6jSLey",
+    "evm": "0xd84a95fde810032054fa1ad75f48780e947c8622",
+    "followers": 5300,
+    "balance_usd": 7992.0,
+    "pnl_24h": 18267.0,
+    "pnl_7d": 31304.0,
+    "pnl_30d": null,
+    "pnl_all": null,
+    "rank_24h": 62,
+    "rank_7d": 61,
+    "rank_30d": null,
+    "rank_all": null,
+    "windows": [
+      "24h",
+      "7d",
+      "slotshark"
+    ]
+  },
+  {
     "handle": "KillerTrading",
     "displayName": "KillerTrading",
     "userId": "7fec7296-8781-54c1-b13d-6e676b64496d",
@@ -4592,11 +5793,15 @@
     "followers": 5275,
     "pnl_24h": null,
     "pnl_7d": null,
-    "pnl_30d": 34517.0,
+    "pnl_30d": 36380.0,
     "pnl_all": null,
     "windows": [
-      "30d"
-    ]
+      "30d",
+      "slotshark"
+    ],
+    "balance_usd": 49480.0,
+    "fomo_verified": true,
+    "rank_30d": 98
   },
   {
     "handle": "koosah",
@@ -4615,20 +5820,25 @@
     ]
   },
   {
-    "handle": "GenerationalFumbler",
-    "displayName": "generational fumble",
-    "userId": "c3772422-819a-5f6c-8fce-96376139ef69",
-    "solana": "Gxir4qAwqMh96gUskLkAct3fmWpdDDuwFHfwThPLofoV",
-    "evm": "0x3821c23b51515086e0aa91400b5fe00199b47e4a",
-    "followers": 5119,
+    "handle": "cherryfairy",
+    "displayName": "cherryfairy",
+    "userId": null,
+    "fomo_verified": true,
+    "solana": "CuvLFmg1rR4XZ7TCh9t33DwMAnzkJFam59hg79UTbwYY",
+    "evm": null,
+    "followers": 5100,
+    "balance_usd": 5.0,
     "pnl_24h": null,
-    "pnl_7d": 45806.0,
-    "pnl_30d": 63283.0,
-    "pnl_all": 330438.0,
+    "pnl_7d": null,
+    "pnl_30d": 38118.0,
+    "pnl_all": null,
+    "rank_24h": null,
+    "rank_7d": null,
+    "rank_30d": 95,
+    "rank_all": null,
     "windows": [
-      "7d",
       "30d",
-      "all"
+      "slotshark"
     ]
   },
   {
@@ -4705,8 +5915,31 @@
     "pnl_30d": null,
     "pnl_all": 574359.0,
     "windows": [
-      "all"
-    ]
+      "all",
+      "slotshark"
+    ],
+    "balance_usd": 7.0,
+    "fomo_verified": true,
+    "rank_all": 34
+  },
+  {
+    "handle": "Lysda_eth",
+    "displayName": "YZ",
+    "userId": "353e34e5-6f1b-5a1b-ae0b-f28ff97733d8",
+    "solana": null,
+    "evm": "0x89c3f959182b5cb3ebc60aa7a2b38462b8a7bb17",
+    "followers": 4900,
+    "pnl_24h": 21898.0,
+    "pnl_7d": 8881.0,
+    "pnl_30d": null,
+    "pnl_all": null,
+    "windows": [
+      "24h",
+      "slotshark"
+    ],
+    "balance_usd": 166637.0,
+    "fomo_verified": true,
+    "rank_24h": 46
   },
   {
     "handle": "soldev",
@@ -4737,6 +5970,27 @@
     "windows": [
       "csv_aug"
     ]
+  },
+  {
+    "handle": "ScalpingPerps",
+    "displayName": "Waverider",
+    "userId": "b392e863-6cf8-52d9-a607-81c098d7f79b",
+    "solana": "DzRzrPgobJheztrk4kwGQZXDRStPqpdKyWPaQB2VWCRG",
+    "evm": "0xa26968e0b711f3716db59648b60a663e5e9901dc",
+    "followers": 4700,
+    "pnl_24h": 13505.0,
+    "pnl_7d": 85207.0,
+    "pnl_30d": null,
+    "pnl_all": null,
+    "windows": [
+      "24h",
+      "7d",
+      "slotshark"
+    ],
+    "balance_usd": 635776.0,
+    "fomo_verified": true,
+    "rank_24h": 94,
+    "rank_7d": 14
   },
   {
     "handle": "exitliqexe",
@@ -4793,10 +6047,14 @@
     "pnl_24h": null,
     "pnl_7d": null,
     "pnl_30d": null,
-    "pnl_all": 434804.0,
+    "pnl_all": 434800.0,
     "windows": [
-      "all"
-    ]
+      "all",
+      "slotshark"
+    ],
+    "balance_usd": 72.0,
+    "fomo_verified": true,
+    "rank_all": 62
   },
   {
     "handle": "v22nik",
@@ -4896,16 +6154,61 @@
     "userId": "beed3cea-f991-572a-af95-d5fe70996960",
     "solana": "HgQifHz2u43RgVuHw2ycatBxvqbcxpMhjx6MbXYVFVn3",
     "evm": "0x7041bff783bd081e62fccb6b0073e980550e5d4d",
-    "followers": 4284,
+    "followers": 4300,
     "pnl_24h": 5980.0,
     "pnl_7d": 23492.0,
-    "pnl_30d": null,
+    "pnl_30d": 30222.0,
     "pnl_all": null,
     "windows": [
       "csv_aug",
       "7d",
-      "24h"
-    ]
+      "24h",
+      "30d",
+      "slotshark"
+    ],
+    "balance_usd": 54164.0,
+    "fomo_verified": true,
+    "rank_30d": 125
+  },
+  {
+    "handle": "0xSporadic",
+    "displayName": "Sporadic",
+    "userId": "fef29868-4d89-5a89-b721-ff1ad3bd7a9d",
+    "solana": "bhMTLsPCE8J8kbSgJeWYhSDEDbPYWxb8HepgMgsdSo3",
+    "evm": "0xa1be71b903206120fa2b2245e145a5d7be09d8f7",
+    "followers": 4300,
+    "pnl_24h": null,
+    "pnl_7d": null,
+    "pnl_30d": null,
+    "pnl_all": 509117.0,
+    "windows": [
+      "all",
+      "slotshark"
+    ],
+    "balance_usd": 2436.0,
+    "fomo_verified": true,
+    "rank_all": 48
+  },
+  {
+    "handle": "almonte",
+    "displayName": "blur",
+    "userId": "845e78fd-4c25-55b9-9f40-d0c6599fcd7e",
+    "solana": "8i3j6R4A4d7aNep9q6ZWsLhyNGU2YzU9GqgjrASxeLw9",
+    "evm": "0x3098d7588bfffe46ea62f8a51fc86487669a1ae3",
+    "followers": 4300,
+    "pnl_24h": 19138.0,
+    "pnl_7d": 62316.0,
+    "pnl_30d": null,
+    "pnl_all": null,
+    "windows": [
+      "24h",
+      "7d",
+      "slotshark"
+    ],
+    "balance_usd": 244088.0,
+    "fomo_verified": true,
+    "rank_24h": 61,
+    "rank_7d": 24
   },
   {
     "handle": "sockzt",
@@ -4924,21 +6227,6 @@
     ]
   },
   {
-    "handle": "0xSporadic",
-    "displayName": "Sporadic",
-    "userId": "fef29868-4d89-5a89-b721-ff1ad3bd7a9d",
-    "solana": "bhMTLsPCE8J8kbSgJeWYhSDEDbPYWxb8HepgMgsdSo3",
-    "evm": "0xa1be71b903206120fa2b2245e145a5d7be09d8f7",
-    "followers": 4271,
-    "pnl_24h": null,
-    "pnl_7d": null,
-    "pnl_30d": null,
-    "pnl_all": 508950.0,
-    "windows": [
-      "all"
-    ]
-  },
-  {
     "handle": "buggyllama",
     "displayName": "buggy",
     "userId": "d68b1b61-8e84-5b06-953e-918ff700638f",
@@ -4954,6 +6242,26 @@
     ]
   },
   {
+    "handle": "Jeff___86",
+    "displayName": "MetaJeff_86 🇧🇪 |",
+    "userId": "4bd490f1-a7e1-5e22-92a6-b0a784669c28",
+    "solana": "GNK5wwYHzBUUpJPzPbZJ8owZVgEy6pmtfkd2QwM27PG6",
+    "evm": "0x863a00abe4231caa31a7f44d919f1c7233767524",
+    "followers": 4200,
+    "pnl_24h": 8385.0,
+    "pnl_7d": 17668.0,
+    "pnl_30d": 42670.0,
+    "pnl_all": null,
+    "windows": [
+      "30d",
+      "7d",
+      "slotshark"
+    ],
+    "balance_usd": 106600.0,
+    "fomo_verified": true,
+    "rank_30d": 82
+  },
+  {
     "handle": "3ethtomoon",
     "displayName": "0xLeaf🍃",
     "userId": "897c1154-d5ca-56c9-99ce-a7507057ee80",
@@ -4962,12 +6270,17 @@
     "followers": 4191,
     "pnl_24h": 31614.0,
     "pnl_7d": 32427.0,
-    "pnl_30d": null,
+    "pnl_30d": 33498.0,
     "pnl_all": null,
     "windows": [
       "24h",
-      "7d"
-    ]
+      "7d",
+      "30d",
+      "slotshark"
+    ],
+    "balance_usd": 16845.0,
+    "fomo_verified": true,
+    "rank_30d": 110
   },
   {
     "handle": "RustyR",
@@ -4998,9 +6311,13 @@
     "pnl_30d": null,
     "pnl_all": null,
     "windows": [
+      "7d",
       "24h",
-      "7d"
-    ]
+      "slotshark"
+    ],
+    "balance_usd": 232522.0,
+    "fomo_verified": true,
+    "rank_7d": 58
   },
   {
     "handle": "cissy",
@@ -5192,6 +6509,27 @@
     ]
   },
   {
+    "handle": "diddyoil",
+    "displayName": "diddyoil",
+    "userId": "1884cdca-7e5b-5596-98ce-aebe77e4bc1a",
+    "solana": "HhPMYdQfFHcVsPqdazEHpKb6tMbHahow7MRgLF5K8jq1",
+    "evm": "0x9563cefc253b87773786f439589cf96b333526e8",
+    "followers": 3900,
+    "pnl_24h": 20764,
+    "pnl_7d": 48978,
+    "pnl_30d": 32228.0,
+    "pnl_all": null,
+    "windows": [
+      "24h",
+      "7d",
+      "30d",
+      "slotshark"
+    ],
+    "balance_usd": 116485.0,
+    "fomo_verified": true,
+    "rank_30d": 116
+  },
+  {
     "handle": "painkillerbill",
     "displayName": "Pain",
     "userId": "72bfe070-d34a-5c2d-ae50-657a42460270",
@@ -5220,8 +6558,12 @@
     "windows": [
       "24h",
       "7d",
-      "30d"
-    ]
+      "slotshark"
+    ],
+    "balance_usd": 239414.0,
+    "fomo_verified": true,
+    "rank_24h": 63,
+    "rank_7d": 54
   },
   {
     "handle": "raretyvm",
@@ -5254,22 +6596,6 @@
     ]
   },
   {
-    "handle": "Jeff___86",
-    "displayName": "MetaJeff_86 🇧🇪 |",
-    "userId": "4bd490f1-a7e1-5e22-92a6-b0a784669c28",
-    "solana": "GNK5wwYHzBUUpJPzPbZJ8owZVgEy6pmtfkd2QwM27PG6",
-    "evm": "0x863a00abe4231caa31a7f44d919f1c7233767524",
-    "followers": 3741,
-    "pnl_24h": 8385.0,
-    "pnl_7d": 17668.0,
-    "pnl_30d": 63509.0,
-    "pnl_all": null,
-    "windows": [
-      "30d",
-      "7d"
-    ]
-  },
-  {
     "handle": "xbox360npc",
     "displayName": "xbox",
     "userId": "324da6aa-b45e-58e1-98db-25a40e31e8a2",
@@ -5291,12 +6617,40 @@
     "solana": "HG6uFJwC64tirS4pFRxDqkvsA2u8n9nbtMMcHPmmAVSw",
     "evm": "0x64ddc89b15e41cbd5c8693bc21518b69275fffea",
     "followers": 3713,
-    "pnl_24h": 2925.0,
+    "pnl_24h": 13240.0,
     "pnl_7d": null,
-    "pnl_30d": 25894.0,
+    "pnl_30d": 49163.0,
     "pnl_all": null,
     "windows": [
-      "30d"
+      "30d",
+      "24h",
+      "slotshark"
+    ],
+    "balance_usd": 31951.0,
+    "fomo_verified": true,
+    "rank_24h": 98,
+    "rank_30d": 70
+  },
+  {
+    "handle": "SYNmaximalist",
+    "displayName": "SYNmaximalist",
+    "userId": null,
+    "fomo_verified": true,
+    "solana": "HSjLfAx4w5cAoowQtp8qg7CWkmVZVevwx3ydYVGj8TmJ",
+    "evm": null,
+    "followers": 3700,
+    "balance_usd": 257492.0,
+    "pnl_24h": null,
+    "pnl_7d": 26825.0,
+    "pnl_30d": null,
+    "pnl_all": null,
+    "rank_24h": null,
+    "rank_7d": 85,
+    "rank_30d": null,
+    "rank_all": null,
+    "windows": [
+      "7d",
+      "slotshark"
     ]
   },
   {
@@ -5341,12 +6695,16 @@
     "followers": 3607,
     "pnl_24h": 18343.0,
     "pnl_7d": 12664.0,
-    "pnl_30d": 81512.0,
+    "pnl_30d": 63715.0,
     "pnl_all": null,
     "windows": [
       "30d",
-      "7d"
-    ]
+      "7d",
+      "slotshark"
+    ],
+    "balance_usd": 88730.0,
+    "fomo_verified": true,
+    "rank_30d": 48
   },
   {
     "handle": "GrandSafeAnt",
@@ -5412,6 +6770,27 @@
     ]
   },
   {
+    "handle": "CropLord",
+    "displayName": "CropLord",
+    "userId": "518696c2-4ffb-5c5c-96d1-23a1b050524b",
+    "solana": "B4NsiEHo9gGM5BCWYHHyaCVAKwdyqMkuYWN5gG9fiyua",
+    "evm": "0x98d52c6c299498405327a0e28dd532a7cf8e55f3",
+    "followers": 3500,
+    "pnl_24h": 15519.0,
+    "pnl_7d": 69464.0,
+    "pnl_30d": 96038.0,
+    "pnl_all": null,
+    "windows": [
+      "24h",
+      "7d",
+      "30d",
+      "slotshark"
+    ],
+    "balance_usd": 158674.0,
+    "fomo_verified": true,
+    "rank_30d": 31
+  },
+  {
     "handle": "heeshilio",
     "displayName": "heeshilio",
     "userId": "594d91e5-832a-51e6-a851-dbad0d7998de",
@@ -5439,6 +6818,30 @@
     "pnl_all": null,
     "windows": [
       "7d"
+    ]
+  },
+  {
+    "handle": "muchpoor",
+    "displayName": "muchpoor",
+    "userId": null,
+    "fomo_verified": true,
+    "solana": "H4Akjc8hUNaqQXFsFVru6Q6XHXLq9sTBqteuBuhuzJ6J",
+    "evm": "0x53bd489024a7e96c3d350b2d4e5acbfdc2095150",
+    "followers": 3400,
+    "balance_usd": 65405.0,
+    "pnl_24h": 37775.0,
+    "pnl_7d": 46874.0,
+    "pnl_30d": 46378.0,
+    "pnl_all": null,
+    "rank_24h": 15,
+    "rank_7d": 37,
+    "rank_30d": 74,
+    "rank_all": null,
+    "windows": [
+      "24h",
+      "7d",
+      "30d",
+      "slotshark"
     ]
   },
   {
@@ -5593,9 +6996,13 @@
     "pnl_30d": 72152.0,
     "pnl_all": null,
     "windows": [
-      "7d",
-      "30d"
-    ]
+      "elysium_holders",
+      "24h",
+      "slotshark"
+    ],
+    "balance_usd": 99993.0,
+    "fomo_verified": true,
+    "rank_24h": 70
   },
   {
     "handle": "FastX",
@@ -5643,6 +7050,70 @@
     "windows": [
       "30d"
     ]
+  },
+  {
+    "handle": "tb2figs",
+    "displayName": "tb2",
+    "userId": "697570c2-b209-5151-ad0a-b2ebc2a49421",
+    "solana": "858mUYBxTJcFxGjCzo4Tt3pkaJfYBXRyXsuykj2C1LsZ",
+    "evm": "0x11ad51b3f660366a21a651d3f885d232efccbab1",
+    "followers": 3000,
+    "pnl_24h": 11331.0,
+    "pnl_7d": 42186.0,
+    "pnl_30d": 70033.0,
+    "pnl_all": null,
+    "windows": [
+      "24h",
+      "7d",
+      "30d",
+      "slotshark"
+    ],
+    "balance_usd": 196950.0,
+    "fomo_verified": true,
+    "rank_7d": 39,
+    "rank_30d": 43
+  },
+  {
+    "handle": "aurah",
+    "displayName": "aurah",
+    "userId": null,
+    "fomo_verified": true,
+    "solana": "DS4AyjLQ7x5qcgnQpHmWhzG5GevWV9f1quuvAjdfPFbn",
+    "evm": "0x2fc93d79b86fb4484cf304d77a1dc7d9a8453702",
+    "followers": 3000,
+    "balance_usd": 1363.0,
+    "pnl_24h": 14034.0,
+    "pnl_7d": null,
+    "pnl_30d": null,
+    "pnl_all": null,
+    "rank_24h": 89,
+    "rank_7d": null,
+    "rank_30d": null,
+    "rank_all": null,
+    "windows": [
+      "24h",
+      "slotshark"
+    ]
+  },
+  {
+    "handle": "672672",
+    "displayName": "672672",
+    "userId": "a4e9a425-2bf9-5b6c-9733-a5eb0ab6d05b",
+    "solana": "BT9BSFGMsHuovNnmLQXsHbhkywiKGHgjBeNZ3skkw7mX",
+    "evm": "0xf766c15d65c396d6f9edc20d263381a378ac52fb",
+    "followers": 2900,
+    "pnl_24h": 17483.0,
+    "pnl_7d": 12064.0,
+    "pnl_30d": 60728.0,
+    "pnl_all": null,
+    "windows": [
+      "30d",
+      "7d",
+      "slotshark"
+    ],
+    "balance_usd": 84793.0,
+    "fomo_verified": true,
+    "rank_30d": 51
   },
   {
     "handle": "SaddamHodlssein",
@@ -5745,16 +7216,41 @@
     "userId": "3a3a8c1d-4e0f-5421-9d7d-d1c6f5ff5ea0",
     "solana": "ELrgo4H1iaA9QPWiJybkr5GiSSqg93VeDqZ1mrV3Vr6H",
     "evm": "0x8c51c3c2f4435fcbce8a193985eee1e5a2c60e52",
-    "followers": 2793,
+    "followers": 2800,
     "pnl_24h": 6025.0,
     "pnl_7d": 36926.0,
-    "pnl_30d": 76316.0,
+    "pnl_30d": 94234.0,
     "pnl_all": null,
     "windows": [
       "30d",
       "7d",
-      "24h"
-    ]
+      "24h",
+      "slotshark"
+    ],
+    "balance_usd": 117908.0,
+    "fomo_verified": true,
+    "rank_30d": 32
+  },
+  {
+    "handle": "enci",
+    "displayName": "enci",
+    "userId": "7b829794-5226-5565-924a-b23ea046be02",
+    "solana": "CM9cJ6EK65YreZ4tJC8pW4MQjQ3JX9MZDstmwPBN2CtZ",
+    "evm": "0xe55b5829a06eb333118eaacc66edfc4796cf181b",
+    "followers": 2800,
+    "pnl_24h": 11614.0,
+    "pnl_7d": 20886.0,
+    "pnl_30d": null,
+    "pnl_all": null,
+    "windows": [
+      "csv_aug",
+      "24h",
+      "7d",
+      "slotshark"
+    ],
+    "balance_usd": 119409.0,
+    "fomo_verified": true,
+    "rank_7d": 124
   },
   {
     "handle": "clipzfnf",
@@ -5797,12 +7293,16 @@
     "followers": 2747,
     "pnl_24h": 9356.0,
     "pnl_7d": 29647.0,
-    "pnl_30d": 24553.0,
+    "pnl_30d": 29297.0,
     "pnl_all": null,
     "windows": [
       "7d",
-      "30d"
-    ]
+      "30d",
+      "slotshark"
+    ],
+    "balance_usd": 142899.0,
+    "fomo_verified": true,
+    "rank_30d": 134
   },
   {
     "handle": "omarsaleh66",
@@ -5833,6 +7333,28 @@
     "windows": [
       "7d"
     ]
+  },
+  {
+    "handle": "salvino",
+    "displayName": "salvino",
+    "userId": "662bd55e-a8ac-56ca-8f24-1adb2a15a725",
+    "solana": "BD4WKWKRkBieAb72HifWDJe7kk4DnZ4zbh1fcmJJWpW",
+    "evm": "0x1b3961d47a7c6e2ad96b22dec6caa745e2aceacc",
+    "followers": 2700,
+    "pnl_24h": 17108,
+    "pnl_7d": 22181.0,
+    "pnl_30d": 50176.0,
+    "pnl_all": null,
+    "windows": [
+      "24h",
+      "7d",
+      "30d",
+      "slotshark"
+    ],
+    "balance_usd": 493462.0,
+    "fomo_verified": true,
+    "rank_7d": 109,
+    "rank_30d": 67
   },
   {
     "handle": "hypnobuys",
@@ -5960,21 +7482,46 @@
     ]
   },
   {
-    "handle": "LowJointGoose",
-    "displayName": "LowJointGoose",
-    "userId": "ae94fca6-6ee0-5b5f-9714-26210a33377d",
-    "solana": "Hko1jnxn82c7fFt31JcNGunp8LeHJfEFEKQ7psyeHWJz",
-    "evm": "0x99918921ce9e1a586d22c71a8ba46e7151f56d0e",
-    "followers": 2572,
-    "pnl_24h": 17273,
-    "pnl_7d": 123504,
-    "pnl_30d": 118424,
+    "handle": "wenmoonler",
+    "displayName": "Lereal - wif",
+    "userId": "3f71b45c-7937-5aea-8c85-d601334a1014",
+    "solana": "Bw7kfo8A4zBGk3eHgtGftggwD3rt7VZcYCqLPf1jcKzt",
+    "evm": "0xcafc8c3c5a04e7411a3ef17f7abc0f3c9ba0e4f1",
+    "followers": 2600,
+    "pnl_24h": 21068.0,
+    "pnl_7d": 24459.0,
+    "pnl_30d": 31954.0,
     "pnl_all": null,
     "windows": [
       "24h",
       "7d",
-      "30d"
-    ]
+      "30d",
+      "slotshark"
+    ],
+    "balance_usd": 58900.0,
+    "fomo_verified": true,
+    "rank_7d": 102,
+    "rank_30d": 117
+  },
+  {
+    "handle": "gwbush",
+    "displayName": "GWB",
+    "userId": "eab99539-f20f-54ee-8e39-3fb82560e4c4",
+    "solana": "A5vj6xWxcnh7QDMn5xEGDgd4mkTV3mewEuVHEZxUTaU5",
+    "evm": "0x9f2f16f475af03619e2bec1ff4938ed605c1360b",
+    "followers": 2600,
+    "pnl_24h": 17724.0,
+    "pnl_7d": 34473.0,
+    "pnl_30d": null,
+    "pnl_all": null,
+    "windows": [
+      "7d",
+      "24h",
+      "slotshark"
+    ],
+    "balance_usd": 231181.0,
+    "fomo_verified": true,
+    "rank_7d": 50
   },
   {
     "handle": "qwerty888",
@@ -5986,27 +7533,14 @@
     "pnl_24h": null,
     "pnl_7d": null,
     "pnl_30d": null,
-    "pnl_all": 381576.0,
+    "pnl_all": 381121.0,
     "windows": [
-      "all"
-    ]
-  },
-  {
-    "handle": "SilkyAcuteStork",
-    "displayName": "SilkyAcuteStork",
-    "userId": "7213d1a5-08b0-5459-bae8-16c53cb6deac",
-    "solana": "4EZ5d2WwdM3eDeS7rVSr3Mn8PaixYuBiNFwq6nKFJcZg",
-    "evm": "0x6b1caf9f05271f607c0cd7538924f16e17fb7b26",
-    "followers": 2535,
-    "pnl_24h": 11936.0,
-    "pnl_7d": 56473.0,
-    "pnl_30d": 68996.0,
-    "pnl_all": null,
-    "windows": [
-      "24h",
-      "7d",
-      "30d"
-    ]
+      "all",
+      "slotshark"
+    ],
+    "balance_usd": 45259.0,
+    "fomo_verified": true,
+    "rank_all": 69
   },
   {
     "handle": "QuickZippyFlea",
@@ -6021,6 +7555,108 @@
     "pnl_all": null,
     "windows": [
       "24h"
+    ]
+  },
+  {
+    "handle": "justadisturbedguy",
+    "displayName": "justadisturbedguy",
+    "userId": "a3f206ed-5316-5c7a-bf5d-c2f8791a0b6d",
+    "solana": "4maMmvdkoWxGHrs44gtzfq1fTUfUXb6g2giMfsWtNquD",
+    "evm": "0xad221c6e2cc1104ed1df900e7ab49033f418c168",
+    "followers": 2500,
+    "pnl_24h": 6450.0,
+    "pnl_7d": 19355.0,
+    "pnl_30d": null,
+    "pnl_all": null,
+    "windows": [
+      "7d",
+      "24h",
+      "slotshark"
+    ],
+    "balance_usd": 4.0,
+    "fomo_verified": true,
+    "rank_7d": 132
+  },
+  {
+    "handle": "relaxsir",
+    "displayName": "relax",
+    "userId": "c2f4f0c9-6a81-5ed5-bcc7-7043390dd8df",
+    "solana": "7DrCZkVEqy6a2cJMmYoZANWL6GMBmJ99KwpTimWnhpgC",
+    "evm": "0xd8004febc24866592c8d2e5ea8ea04a7819fcb84",
+    "followers": 2500,
+    "pnl_24h": 21388.0,
+    "pnl_7d": null,
+    "pnl_30d": 28317.0,
+    "pnl_all": null,
+    "windows": [
+      "30d",
+      "24h",
+      "slotshark"
+    ],
+    "balance_usd": 3147.0,
+    "fomo_verified": true,
+    "rank_24h": 53,
+    "rank_30d": 145
+  },
+  {
+    "handle": "IdealPlumToad",
+    "displayName": "IdealPlumToad",
+    "userId": "5035bc84-c8f0-5c54-a649-a99282d852ce",
+    "solana": "5fkAwNVpT8A1UHEnY62VEFpqgagdoP8FYrv5ideiQp5c",
+    "evm": "0xdfa705fa2db5044e672d597e5eddcc11a9f2815c",
+    "followers": 2500,
+    "pnl_24h": null,
+    "pnl_7d": null,
+    "pnl_30d": null,
+    "pnl_all": 824692.0,
+    "windows": [
+      "all",
+      "slotshark"
+    ],
+    "balance_usd": 356.0,
+    "fomo_verified": true,
+    "rank_all": 16
+  },
+  {
+    "handle": "trueteller88",
+    "displayName": "trueteller",
+    "userId": "14096f35-da33-52f7-a552-449ebbcf3533",
+    "solana": "FgEmGdq7DFYUHvXMBRGwanHyCGb4FzoCWwPiyTYYvdud",
+    "evm": "0x086fa8cec3f3b93431706e75b0af933efa5eeb10",
+    "followers": 2500,
+    "pnl_24h": 13679.0,
+    "pnl_7d": 22258.0,
+    "pnl_30d": 49821.0,
+    "pnl_all": null,
+    "windows": [
+      "7d",
+      "30d",
+      "slotshark"
+    ],
+    "balance_usd": 51.0,
+    "fomo_verified": true,
+    "rank_30d": 68
+  },
+  {
+    "handle": "0xfaneto",
+    "displayName": "0xfaneto",
+    "userId": null,
+    "fomo_verified": true,
+    "solana": "5bKMWdowKKgNViVG7yi9ZZEZpPRQdFmS71ETtDZFsTod",
+    "evm": "0x6c08c2eb5fabb4600c6498c9537b10019a39e726",
+    "followers": 2500,
+    "balance_usd": 55.0,
+    "pnl_24h": 12439.0,
+    "pnl_7d": null,
+    "pnl_30d": null,
+    "pnl_all": null,
+    "rank_24h": 113,
+    "rank_7d": null,
+    "rank_30d": null,
+    "rank_all": null,
+    "windows": [
+      "24h",
+      "slotshark"
     ]
   },
   {
@@ -6152,14 +7788,18 @@
     "userId": "8a18e49d-60d4-5406-83f7-be2248137f28",
     "solana": "QKmzCtedsemC6Xwx3jndZv51TP2tSHQgwSYwDHjZ86x",
     "evm": "0xfdea46fc1096da8929f5f1aff54682f4ece545d3",
-    "followers": 2379,
+    "followers": 2400,
     "pnl_24h": null,
     "pnl_7d": null,
     "pnl_30d": null,
     "pnl_all": 536495.0,
     "windows": [
-      "all"
-    ]
+      "all",
+      "slotshark"
+    ],
+    "balance_usd": 2.0,
+    "fomo_verified": true,
+    "rank_all": 44
   },
   {
     "handle": "PhoenixPlays",
@@ -6271,19 +7911,26 @@
     ]
   },
   {
-    "handle": "unkownwallet",
-    "displayName": "unkownwallet",
-    "userId": "3a6715eb-492b-529f-ac92-8ce75aff8899",
-    "solana": "9BP6AiyZf1KyXgo9L6wMsrjaWFNSY9kTBuXswZQKN2Jd",
-    "evm": "0x2906bb18ba0c9d828c1fe1d46182a6a8c7b98fe5",
-    "followers": 2197,
-    "pnl_24h": 8890.0,
-    "pnl_7d": null,
-    "pnl_30d": null,
+    "handle": "SantyGzzSol",
+    "displayName": "Santy",
+    "userId": "4526336f-a672-5e09-b67d-9c2bf6ee41b7",
+    "solana": "2bnLuHiNUpiPqvcBsyKtc69Sos8tpDFDMxw74c88XHon",
+    "evm": "0x46db5cc6c7a446ba30ac930a3bc854e2b6c5687f",
+    "followers": 2200,
+    "pnl_24h": 19634.0,
+    "pnl_7d": 27045.0,
+    "pnl_30d": 67472.0,
     "pnl_all": null,
     "windows": [
-      "24h"
-    ]
+      "24h",
+      "7d",
+      "30d",
+      "slotshark"
+    ],
+    "balance_usd": 62411.0,
+    "fomo_verified": true,
+    "rank_7d": 84,
+    "rank_30d": 46
   },
   {
     "handle": "Paul250889",
@@ -6318,7 +7965,7 @@
   {
     "handle": "chimpcap1tal",
     "displayName": "chimp",
-    "userId": "fomo_chimpcap1tal",
+    "userId": null,
     "solana": "FHZn88enTPRmou21qbnLYmWw3LUM1zrE6PPcAAnwB5e2",
     "evm": "0x35c1336f6ad5fc55d4400733f964073a34d5269b",
     "followers": 2168,
@@ -6614,6 +8261,52 @@
     ]
   },
   {
+    "handle": "Boltz",
+    "displayName": "Boltz",
+    "userId": null,
+    "fomo_verified": true,
+    "solana": null,
+    "evm": "0xed1f0227093e81671a8db3ca4f83ad54ef27b37a",
+    "followers": 2000,
+    "balance_usd": 1070.0,
+    "pnl_24h": 12439.0,
+    "pnl_7d": null,
+    "pnl_30d": 38220.0,
+    "pnl_all": null,
+    "rank_24h": 131,
+    "rank_7d": null,
+    "rank_30d": 94,
+    "rank_all": null,
+    "windows": [
+      "24h",
+      "30d",
+      "slotshark"
+    ]
+  },
+  {
+    "handle": "lifemaxing",
+    "displayName": "lifemaxing",
+    "userId": null,
+    "fomo_verified": true,
+    "solana": null,
+    "evm": null,
+    "followers": 2000,
+    "balance_usd": 210554.0,
+    "pnl_24h": null,
+    "pnl_7d": 21272.0,
+    "pnl_30d": 86416.0,
+    "pnl_all": null,
+    "rank_24h": null,
+    "rank_7d": 122,
+    "rank_30d": 35,
+    "rank_all": null,
+    "windows": [
+      "7d",
+      "30d",
+      "slotshark"
+    ]
+  },
+  {
     "handle": "0xLemmmon",
     "displayName": "Lemon",
     "userId": "b266efbe-7bb8-5702-b400-a5009d7882e2",
@@ -6627,22 +8320,6 @@
     "windows": [
       "7d",
       "24h"
-    ]
-  },
-  {
-    "handle": "trueteller88",
-    "displayName": "trueteller",
-    "userId": "14096f35-da33-52f7-a552-449ebbcf3533",
-    "solana": "FgEmGdq7DFYUHvXMBRGwanHyCGb4FzoCWwPiyTYYvdud",
-    "evm": "0x086fa8cec3f3b93431706e75b0af933efa5eeb10",
-    "followers": 1971,
-    "pnl_24h": 13679.0,
-    "pnl_7d": 22258.0,
-    "pnl_30d": 46315.0,
-    "pnl_all": null,
-    "windows": [
-      "7d",
-      "30d"
     ]
   },
   {
@@ -6685,12 +8362,17 @@
     "followers": 1964,
     "pnl_24h": 26237.0,
     "pnl_7d": 21581.0,
-    "pnl_30d": null,
+    "pnl_30d": 63478.0,
     "pnl_all": null,
     "windows": [
       "24h",
-      "7d"
-    ]
+      "7d",
+      "30d",
+      "slotshark"
+    ],
+    "balance_usd": 203922.0,
+    "fomo_verified": true,
+    "rank_30d": 49
   },
   {
     "handle": "LikePoorMacaw",
@@ -6721,8 +8403,12 @@
     "pnl_all": null,
     "windows": [
       "7d",
-      "24h"
-    ]
+      "24h",
+      "slotshark"
+    ],
+    "balance_usd": 184859.0,
+    "fomo_verified": true,
+    "rank_7d": 105
   },
   {
     "handle": "a1lon9parody",
@@ -6740,6 +8426,26 @@
     ]
   },
   {
+    "handle": "Mxngoo__",
+    "displayName": "Mango",
+    "userId": "69ef455f-fec8-5252-96a8-89b6869d9dc0",
+    "solana": "2jdxT9DCVFg9rHysevcyTThHGb7yj2vHmnC9VQTnYoX6",
+    "evm": "0xc9367279c2aa875d2e6495f5aee102004ec876c9",
+    "followers": 1900,
+    "pnl_24h": 5782.0,
+    "pnl_7d": 19994.0,
+    "pnl_30d": null,
+    "pnl_all": null,
+    "windows": [
+      "24h",
+      "7d",
+      "slotshark"
+    ],
+    "balance_usd": 46776.0,
+    "fomo_verified": true,
+    "rank_7d": 127
+  },
+  {
     "handle": "icoroots",
     "displayName": "👷",
     "userId": "b0507eda-13f3-5301-970b-b4bc008745be",
@@ -6752,8 +8458,14 @@
     "pnl_all": null,
     "windows": [
       "24h",
-      "7d"
-    ]
+      "7d",
+      "30d",
+      "slotshark"
+    ],
+    "balance_usd": 4268.0,
+    "fomo_verified": true,
+    "rank_7d": 92,
+    "rank_30d": 124
   },
   {
     "handle": "Astrogenerate",
@@ -6814,7 +8526,57 @@
     "pnl_30d": null,
     "pnl_all": null,
     "windows": [
-      "24h"
+      "24h",
+      "30d",
+      "7d",
+      "slotshark"
+    ],
+    "balance_usd": 7207.0,
+    "fomo_verified": true,
+    "rank_30d": 36
+  },
+  {
+    "handle": "notEezzy",
+    "displayName": "notEezzy",
+    "userId": null,
+    "fomo_verified": true,
+    "solana": null,
+    "evm": "0x900f21906e735fd61864dd62decc643300e733f1",
+    "followers": 1800,
+    "balance_usd": 4722.0,
+    "pnl_24h": 12439.0,
+    "pnl_7d": null,
+    "pnl_30d": null,
+    "pnl_all": null,
+    "rank_24h": 123,
+    "rank_7d": null,
+    "rank_30d": null,
+    "rank_all": null,
+    "windows": [
+      "24h",
+      "slotshark"
+    ]
+  },
+  {
+    "handle": "googoo22",
+    "displayName": "googoo22",
+    "userId": null,
+    "fomo_verified": true,
+    "solana": "5G7Uqj81rWqwARJgrqCkLgN7gTQ9akBSintVv2xwWeBu",
+    "evm": "0x3fd93132266df4a27557c2958108478e71e5df52",
+    "followers": 1800,
+    "balance_usd": 27326.0,
+    "pnl_24h": null,
+    "pnl_7d": 28970.0,
+    "pnl_30d": null,
+    "pnl_all": null,
+    "rank_24h": null,
+    "rank_7d": 75,
+    "rank_30d": null,
+    "rank_all": null,
+    "windows": [
+      "7d",
+      "slotshark"
     ]
   },
   {
@@ -6955,10 +8717,14 @@
     "pnl_24h": null,
     "pnl_7d": null,
     "pnl_30d": null,
-    "pnl_all": 593109.0,
+    "pnl_all": 593107.0,
     "windows": [
-      "all"
-    ]
+      "all",
+      "slotshark"
+    ],
+    "balance_usd": 10.0,
+    "fomo_verified": true,
+    "rank_all": 32
   },
   {
     "handle": "SuperSaiyanMode",
@@ -6984,12 +8750,16 @@
     "followers": 1701,
     "pnl_24h": 12410.0,
     "pnl_7d": 18257.0,
-    "pnl_30d": 17459.0,
+    "pnl_30d": 30215.0,
     "pnl_all": null,
     "windows": [
       "7d",
-      "30d"
-    ]
+      "30d",
+      "slotshark"
+    ],
+    "balance_usd": 985.0,
+    "fomo_verified": true,
+    "rank_30d": 126
   },
   {
     "handle": "Libre",
@@ -6997,14 +8767,61 @@
     "userId": "75e0262a-b01e-508b-aac1-48297460e43a",
     "solana": "G2AB5HuTUkqRupqWKYfyzMhJHqxaE3TzRC7uHzMg4cDD",
     "evm": "0x30d2ebfc06e86c05ce3270f116a25aa0603d27c5",
-    "followers": 1694,
+    "followers": 1700,
     "pnl_24h": 3627.0,
     "pnl_7d": 27227.0,
-    "pnl_30d": 70941.0,
+    "pnl_30d": 56741.0,
     "pnl_all": null,
     "windows": [
       "7d",
-      "30d"
+      "30d",
+      "slotshark"
+    ],
+    "balance_usd": 73041.0,
+    "fomo_verified": true,
+    "rank_30d": 57
+  },
+  {
+    "handle": "GreasyPencilChewer",
+    "displayName": "GreasyPencilChewer",
+    "userId": "072a0bb7-cd08-5840-9cbb-ab02a17b0be1",
+    "solana": "5W6eJ2bgpBFemArsDdcJamQ4jqYSpFWUJoYw5gyHFGmE",
+    "evm": "0xf2665eef966cb318a38e5569b09b87e4058df230",
+    "followers": 1700,
+    "pnl_24h": 14992.0,
+    "pnl_7d": 17509.0,
+    "pnl_30d": 34355.0,
+    "pnl_all": null,
+    "windows": [
+      "24h",
+      "7d",
+      "30d",
+      "slotshark"
+    ],
+    "balance_usd": 89254.0,
+    "fomo_verified": true,
+    "rank_30d": 106
+  },
+  {
+    "handle": "aix_888",
+    "displayName": "aix_888",
+    "userId": null,
+    "fomo_verified": true,
+    "solana": "BHEcVx8xW9DxkcH5pqCNddBGhnTLdgst6KYDP7Swcgtf",
+    "evm": "0x717088bb9ea8795dfb782beb8a53f6f7488de13e",
+    "followers": 1700,
+    "balance_usd": 6.0,
+    "pnl_24h": 12439.0,
+    "pnl_7d": null,
+    "pnl_30d": null,
+    "pnl_all": null,
+    "rank_24h": 120,
+    "rank_7d": null,
+    "rank_30d": null,
+    "rank_all": null,
+    "windows": [
+      "24h",
+      "slotshark"
     ]
   },
   {
@@ -7219,10 +9036,14 @@
     "pnl_24h": null,
     "pnl_7d": null,
     "pnl_30d": null,
-    "pnl_all": 349679.0,
+    "pnl_all": 349676.0,
     "windows": [
-      "all"
-    ]
+      "all",
+      "slotshark"
+    ],
+    "balance_usd": 479589.0,
+    "fomo_verified": true,
+    "rank_all": 80
   },
   {
     "handle": "blob",
@@ -7340,11 +9161,59 @@
     "followers": 1504,
     "pnl_24h": 14214.0,
     "pnl_7d": 10285.0,
-    "pnl_30d": 22057.0,
+    "pnl_30d": 42084.0,
     "pnl_all": null,
     "windows": [
       "7d",
-      "30d"
+      "30d",
+      "slotshark"
+    ],
+    "balance_usd": 77784.0,
+    "fomo_verified": true,
+    "rank_30d": 84
+  },
+  {
+    "handle": "JustARandomUser",
+    "displayName": "JustARandomUser",
+    "userId": null,
+    "fomo_verified": true,
+    "solana": null,
+    "evm": null,
+    "followers": 1500,
+    "balance_usd": 4.0,
+    "pnl_24h": 12439.0,
+    "pnl_7d": null,
+    "pnl_30d": null,
+    "pnl_all": null,
+    "rank_24h": 136,
+    "rank_7d": null,
+    "rank_30d": null,
+    "rank_all": null,
+    "windows": [
+      "24h",
+      "slotshark"
+    ]
+  },
+  {
+    "handle": "abelnavarro",
+    "displayName": "abelnavarro",
+    "userId": null,
+    "fomo_verified": true,
+    "solana": "71WPtWm383iQvRuqoHMgqvinB1iU9pf2dmK2Y4FMGCLf",
+    "evm": null,
+    "followers": 1500,
+    "balance_usd": 1.0,
+    "pnl_24h": 12439.0,
+    "pnl_7d": null,
+    "pnl_30d": null,
+    "pnl_all": null,
+    "rank_24h": 139,
+    "rank_7d": null,
+    "rank_30d": null,
+    "rank_all": null,
+    "windows": [
+      "24h",
+      "slotshark"
     ]
   },
   {
@@ -7386,11 +9255,15 @@
     "followers": 1466,
     "pnl_24h": null,
     "pnl_7d": null,
-    "pnl_30d": 44589.0,
+    "pnl_30d": 39331.0,
     "pnl_all": null,
     "windows": [
-      "30d"
-    ]
+      "30d",
+      "slotshark"
+    ],
+    "balance_usd": 39.0,
+    "fomo_verified": true,
+    "rank_30d": 90
   },
   {
     "handle": "The_Bogfather",
@@ -7500,6 +9373,91 @@
     ]
   },
   {
+    "handle": "MosesMali",
+    "displayName": "MosesMali",
+    "userId": "0aabe885-3fb7-5f39-a0b5-f4982f173352",
+    "solana": "5EMxXQLdGuXEwuStgYcKsk7JAJpFiP9Xg3ZLkK4ooXCL",
+    "evm": "0x979e5a4f228bca19add8a306acb4ded5287c452f",
+    "followers": 1400,
+    "pnl_24h": 13594.0,
+    "pnl_7d": 40764.0,
+    "pnl_30d": 31100.0,
+    "pnl_all": null,
+    "windows": [
+      "7d",
+      "24h",
+      "30d",
+      "slotshark"
+    ],
+    "balance_usd": 95397.0,
+    "fomo_verified": true,
+    "rank_30d": 120
+  },
+  {
+    "handle": "retardedegen",
+    "displayName": "retardedegen",
+    "userId": "25972e39-5fc3-5b63-8621-06fd42cb396c",
+    "solana": "DSNUvQ58CJyEYpMEcgo92oKD4Sca9VcY68GMDacNqzFU",
+    "evm": "0xb8e238fe0cd6388f61a034b89e1cde6bc54017ea",
+    "followers": 1400,
+    "pnl_24h": 12666.0,
+    "pnl_7d": 21687.0,
+    "pnl_30d": null,
+    "pnl_all": null,
+    "windows": [
+      "24h",
+      "7d",
+      "slotshark"
+    ],
+    "balance_usd": 111919.0,
+    "fomo_verified": true,
+    "rank_7d": 114
+  },
+  {
+    "handle": "alterig",
+    "displayName": "🍀",
+    "userId": "8c0818d1-69e2-5912-bfd2-2f0eb5b1b31a",
+    "solana": "7o32popQQZGVTcBx63cmDiYCu9Jveqtw5yFBuUcHFkxg",
+    "evm": "0x98c56fe349d276c818393f3a78acbdb74bb930b3",
+    "followers": 1400,
+    "pnl_24h": 35300.0,
+    "pnl_7d": 33886.0,
+    "pnl_30d": null,
+    "pnl_all": null,
+    "windows": [
+      "24h",
+      "7d",
+      "slotshark"
+    ],
+    "balance_usd": 39669.0,
+    "fomo_verified": true,
+    "rank_24h": 18,
+    "rank_7d": 56
+  },
+  {
+    "handle": "DueCyanAsp",
+    "displayName": "DueCyanAsp",
+    "userId": null,
+    "fomo_verified": true,
+    "solana": null,
+    "evm": "0x2cae5c1a8b8a2da51aedc4d790c04cf7456e2c4b",
+    "followers": 1400,
+    "balance_usd": 120081.0,
+    "pnl_24h": 36795.0,
+    "pnl_7d": 53135.0,
+    "pnl_30d": null,
+    "pnl_all": null,
+    "rank_24h": 16,
+    "rank_7d": 34,
+    "rank_30d": null,
+    "rank_all": null,
+    "windows": [
+      "24h",
+      "7d",
+      "slotshark"
+    ]
+  },
+  {
     "handle": "Frankthebot",
     "displayName": "Frankthebot",
     "userId": "e35d4c7d-a36c-5b7c-b6f2-386fcfc44278",
@@ -7547,7 +9505,7 @@
   {
     "handle": "onlytrifiz",
     "displayName": "only",
-    "userId": "fomo_onlytrifiz",
+    "userId": null,
     "solana": "HFjTVsPT8jbqcRZFfGKJMZ5JiSdtm4nXPTKykju6wAXJ",
     "evm": "0x174c2a6113e38cd74ddd98b307bbaf493ccfb251",
     "followers": 1346,
@@ -7675,12 +9633,16 @@
     "followers": 1301,
     "pnl_24h": null,
     "pnl_7d": 22456.0,
-    "pnl_30d": 49564.0,
+    "pnl_30d": 28024.0,
     "pnl_all": null,
     "windows": [
       "30d",
-      "7d"
-    ]
+      "7d",
+      "slotshark"
+    ],
+    "balance_usd": 204594.0,
+    "fomo_verified": true,
+    "rank_30d": 149
   },
   {
     "handle": "iamchinese",
@@ -7698,6 +9660,45 @@
       "7d",
       "30d"
     ]
+  },
+  {
+    "handle": "Mochicapital08",
+    "displayName": "Mochicapital08",
+    "userId": "c250754b-2f86-5b00-a034-ffbe04b75f2a",
+    "solana": "FgJXjntZVVc78KdHkrsFFYZvXj7PhrHZrH9pqjQT92ix",
+    "evm": "0x4e4c73d4d73219aa3c3a9d1e8eecc87cde3ac826",
+    "followers": 1300,
+    "pnl_24h": null,
+    "pnl_7d": 32582.0,
+    "pnl_30d": 38573.0,
+    "pnl_all": null,
+    "windows": [
+      "7d",
+      "30d",
+      "slotshark"
+    ],
+    "balance_usd": 166623.0,
+    "fomo_verified": true,
+    "rank_30d": 92
+  },
+  {
+    "handle": "LongLiveLumina",
+    "displayName": "LongLiveLumina",
+    "userId": "4327decb-06f4-5a26-8f00-da9d82669c8a",
+    "solana": null,
+    "evm": null,
+    "followers": 1300,
+    "pnl_24h": 13108.0,
+    "pnl_7d": null,
+    "pnl_30d": null,
+    "pnl_all": null,
+    "windows": [
+      "24h",
+      "slotshark"
+    ],
+    "balance_usd": 654917.0,
+    "fomo_verified": true,
+    "rank_24h": 99
   },
   {
     "handle": "skigod",
@@ -7849,12 +9850,16 @@
     "followers": 1219,
     "pnl_24h": null,
     "pnl_7d": 23768.0,
-    "pnl_30d": 25611.0,
+    "pnl_30d": 34600.0,
     "pnl_all": null,
     "windows": [
       "7d",
-      "30d"
-    ]
+      "30d",
+      "slotshark"
+    ],
+    "balance_usd": 60480.0,
+    "fomo_verified": true,
+    "rank_30d": 104
   },
   {
     "handle": "DueCyanAsp",
@@ -7888,20 +9893,93 @@
     ]
   },
   {
-    "handle": "MosesMali",
-    "displayName": "MosesMali",
-    "userId": "0aabe885-3fb7-5f39-a0b5-f4982f173352",
-    "solana": "5EMxXQLdGuXEwuStgYcKsk7JAJpFiP9Xg3ZLkK4ooXCL",
-    "evm": "0x979e5a4f228bca19add8a306acb4ded5287c452f",
-    "followers": 1198,
-    "pnl_24h": 13594.0,
-    "pnl_7d": 40764.0,
-    "pnl_30d": 27044.0,
+    "handle": "AliAbbas110",
+    "displayName": "AliAbbas110",
+    "userId": "c47f4459-f61d-5b22-a894-8cd8b734ece2",
+    "solana": "6afcYYJD3nuSSR4tRYyb97sCGTD6Z8TMCboh7bJnmmo8",
+    "evm": "0xe30393a274253397c00f63b5bd926977e677765d",
+    "followers": 1200,
+    "pnl_24h": 10499.0,
+    "pnl_7d": 18007.0,
+    "pnl_30d": null,
     "pnl_all": null,
     "windows": [
-      "7d",
       "24h",
-      "30d"
+      "7d",
+      "slotshark"
+    ],
+    "balance_usd": 127319.0,
+    "fomo_verified": true,
+    "rank_7d": 143
+  },
+  {
+    "handle": "1bihbih",
+    "displayName": "1bihbih",
+    "userId": null,
+    "fomo_verified": true,
+    "solana": null,
+    "evm": null,
+    "followers": 1200,
+    "balance_usd": 55801.0,
+    "pnl_24h": 33258.0,
+    "pnl_7d": 43745.0,
+    "pnl_30d": 41753.0,
+    "pnl_all": null,
+    "rank_24h": 23,
+    "rank_7d": 38,
+    "rank_30d": 86,
+    "rank_all": null,
+    "windows": [
+      "24h",
+      "7d",
+      "30d",
+      "slotshark"
+    ]
+  },
+  {
+    "handle": "blackmamba1923",
+    "displayName": "blackmamba1923",
+    "userId": null,
+    "fomo_verified": true,
+    "solana": "EBMmM9reY1mVsrGMSDMjpTqVu8iXWFmMAzbRQMyP1wvQ",
+    "evm": "0x75cc18e96a4344dd92aced0ee3a67207f55ef1a8",
+    "followers": 1200,
+    "balance_usd": 7986.0,
+    "pnl_24h": 21505.0,
+    "pnl_7d": 21588.0,
+    "pnl_30d": null,
+    "pnl_all": null,
+    "rank_24h": 49,
+    "rank_7d": 115,
+    "rank_30d": null,
+    "rank_all": null,
+    "windows": [
+      "24h",
+      "7d",
+      "slotshark"
+    ]
+  },
+  {
+    "handle": "King_Memento",
+    "displayName": "King_Memento",
+    "userId": null,
+    "fomo_verified": true,
+    "solana": null,
+    "evm": "0x86c5a8abfb7129ac84136be4e86a9b97fe151d44",
+    "followers": 1200,
+    "balance_usd": 76108.0,
+    "pnl_24h": 17929.0,
+    "pnl_7d": 25625.0,
+    "pnl_30d": null,
+    "pnl_all": null,
+    "rank_24h": 64,
+    "rank_7d": 95,
+    "rank_30d": null,
+    "rank_all": null,
+    "windows": [
+      "24h",
+      "7d",
+      "slotshark"
     ]
   },
   {
@@ -8068,7 +10146,7 @@
     "pnl_24h": null,
     "pnl_7d": null,
     "pnl_30d": null,
-    "pnl_all": 293741.0,
+    "pnl_all": 292410.0,
     "windows": [
       "all"
     ]
@@ -8094,15 +10172,163 @@
     "userId": "f0ffdd9a-3ece-5edf-9182-cc19a906be4b",
     "solana": "4zFEFU8gtZ2uQVn3pkWLaD829a7gdxTsexGY89KePW3j",
     "evm": "0x1cfbe3af88266ccca29372661f45261c7d19be09",
-    "followers": 1097,
+    "followers": 1100,
     "pnl_24h": 7731.0,
     "pnl_7d": 19041.0,
+    "pnl_30d": 28965.0,
+    "pnl_all": null,
+    "windows": [
+      "24h",
+      "7d",
+      "30d",
+      "slotshark"
+    ],
+    "balance_usd": 50203.0,
+    "fomo_verified": true,
+    "rank_30d": 139
+  },
+  {
+    "handle": "lkigai",
+    "displayName": "Ikigai",
+    "userId": "67169f5f-4108-55af-a060-2060a4b53aad",
+    "solana": "HTSyHEdWtVE223KDE8wJbocMAQmoPmBtKZpy77VVL8KB",
+    "evm": "0x3f84b661db55a5a648b98ad2201e7f290601e3fc",
+    "followers": 1100,
+    "pnl_24h": null,
+    "pnl_7d": null,
+    "pnl_30d": 30141.0,
+    "pnl_all": null,
+    "windows": [
+      "30d",
+      "slotshark"
+    ],
+    "balance_usd": 47415.0,
+    "fomo_verified": true,
+    "rank_30d": 128
+  },
+  {
+    "handle": "ASH1ERz",
+    "displayName": "ASH1ERz",
+    "userId": "4e1851bc-4bdd-540e-8ccd-4f2f909959d2",
+    "solana": "1qvJNDd9fHmySiLotv9e8RvoGo1mw1DAhqkHiVxXcbd",
+    "evm": "0xc9f44a58560c3ebe56dccbfa4531b63481041474",
+    "followers": 1100,
+    "pnl_24h": null,
+    "pnl_7d": 21740.0,
+    "pnl_30d": null,
+    "pnl_all": null,
+    "windows": [
+      "7d",
+      "slotshark"
+    ],
+    "balance_usd": 12783.0,
+    "fomo_verified": true,
+    "rank_7d": 113
+  },
+  {
+    "handle": "whitearab",
+    "displayName": "Sheikh of Fumbling",
+    "userId": "d49ee6d7-caba-5637-8efb-e9fb392e1c7f",
+    "solana": "3Sj3tgZf6thYESakjhxVCgM4wKYawMMxpyvrmpYY5d1M",
+    "evm": "0xb8c5df96bd5cc32613b3d2e0f9790d49507e9b4c",
+    "followers": 1100,
+    "pnl_24h": null,
+    "pnl_7d": 29393.0,
+    "pnl_30d": 35767.0,
+    "pnl_all": null,
+    "windows": [
+      "7d",
+      "30d",
+      "slotshark"
+    ],
+    "balance_usd": 55587.0,
+    "fomo_verified": true,
+    "rank_30d": 101
+  },
+  {
+    "handle": "0xAMIIGO",
+    "displayName": "AMIIGO",
+    "userId": "3aaa401c-f931-54e7-a138-952e3c25d46c",
+    "solana": "j6a3udbqH1zg119J3NVeqV1oLu7gGNQVLgtKjgNjx8G",
+    "evm": "0x211f3da693e041ee465ff1f8bfc0954ae80dece0",
+    "followers": 1100,
+    "pnl_24h": null,
+    "pnl_7d": 28915.0,
+    "pnl_30d": 32573.0,
+    "pnl_all": null,
+    "windows": [
+      "30d",
+      "7d",
+      "slotshark"
+    ],
+    "balance_usd": 41622.0,
+    "fomo_verified": true,
+    "rank_30d": 115
+  },
+  {
+    "handle": "Sus_Ape",
+    "displayName": "Sus Ape |",
+    "userId": "4d2d0788-3a68-561a-ada9-7b1008f00523",
+    "solana": "ATYg6EcuwUxJUJYnFGkmhLt1WyR5xhMdjEQs428b1CgQ",
+    "evm": "0xf85aefbe611a757daf03b4459d5dde99c19d74e6",
+    "followers": 1100,
+    "pnl_24h": 13460.0,
+    "pnl_7d": 21448.0,
     "pnl_30d": null,
     "pnl_all": null,
     "windows": [
       "24h",
-      "7d"
-    ]
+      "7d",
+      "slotshark"
+    ],
+    "balance_usd": 182063.0,
+    "fomo_verified": true,
+    "rank_24h": 95,
+    "rank_7d": 120
+  },
+  {
+    "handle": "pablogamer2013",
+    "displayName": "pg13",
+    "userId": "e4b250d5-50b1-59a1-aa75-28898ad8c57b",
+    "solana": null,
+    "evm": "0xba69cee9c2566fc3af14a3d909813c95093add93",
+    "followers": 1100,
+    "pnl_24h": 6365.0,
+    "pnl_7d": 56146.0,
+    "pnl_30d": 56145.0,
+    "pnl_all": null,
+    "windows": [
+      "24h",
+      "7d",
+      "30d",
+      "slotshark"
+    ],
+    "balance_usd": 130320.0,
+    "fomo_verified": true,
+    "rank_7d": 30,
+    "rank_30d": 58
+  },
+  {
+    "handle": "octacomm",
+    "displayName": "Ili",
+    "userId": null,
+    "solana": "erZZbYUnZGpJTKVXfBL9kG1CtBWT5v91YWQqq7uAjXe",
+    "evm": "0xbf18935a6ae2823082fa45094b0ce92896b11540",
+    "followers": 1100,
+    "pnl_24h": 20298.0,
+    "pnl_7d": 34265.0,
+    "pnl_30d": null,
+    "pnl_all": null,
+    "windows": [
+      "elysium_holders",
+      "24h",
+      "7d",
+      "slotshark"
+    ],
+    "balance_usd": 30395.0,
+    "fomo_verified": true,
+    "rank_24h": 59,
+    "rank_7d": 53
   },
   {
     "handle": "trustmebroski",
@@ -8260,21 +10486,6 @@
     ]
   },
   {
-    "handle": "LongLiveLumina",
-    "displayName": "LongLiveLumina",
-    "userId": "4327decb-06f4-5a26-8f00-da9d82669c8a",
-    "solana": null,
-    "evm": null,
-    "followers": 1051,
-    "pnl_24h": 86128.0,
-    "pnl_7d": null,
-    "pnl_30d": null,
-    "pnl_all": null,
-    "windows": [
-      "24h"
-    ]
-  },
-  {
     "handle": "chrizhuuReal",
     "displayName": "Chrizhuu",
     "userId": "37ef2ed8-cf4d-5dd8-a236-618a822bd7e9",
@@ -8393,10 +10604,14 @@
     "pnl_24h": null,
     "pnl_7d": null,
     "pnl_30d": null,
-    "pnl_all": 541847.0,
+    "pnl_all": 541846.0,
     "windows": [
-      "all"
-    ]
+      "all",
+      "slotshark"
+    ],
+    "balance_usd": 5.0,
+    "fomo_verified": true,
+    "rank_all": 40
   },
   {
     "handle": "octacomm",
@@ -8424,11 +10639,16 @@
     "followers": 1021,
     "pnl_24h": null,
     "pnl_7d": 13873.0,
-    "pnl_30d": null,
+    "pnl_30d": 32956.0,
     "pnl_all": null,
     "windows": [
-      "7d"
-    ]
+      "7d",
+      "30d",
+      "slotshark"
+    ],
+    "balance_usd": 290024.0,
+    "fomo_verified": true,
+    "rank_30d": 113
   },
   {
     "handle": "00MACXBT",
@@ -8524,6 +10744,45 @@
     ]
   },
   {
+    "handle": "onchainvacation",
+    "displayName": "OCV",
+    "userId": "7e7f5f11-62a7-58f0-94fb-85a1aa9fc19a",
+    "solana": "AyfZsidLC6rhWnA8NQJ5eYNbAJp53Ts3Kr4PTSeowf8K",
+    "evm": "0xa572bfbc564c7c1dfc46618bd80d3f9783a68d41",
+    "followers": 992,
+    "pnl_24h": null,
+    "pnl_7d": null,
+    "pnl_30d": 34942.0,
+    "pnl_all": null,
+    "windows": [
+      "30d",
+      "slotshark"
+    ],
+    "balance_usd": 35133.0,
+    "fomo_verified": true,
+    "rank_30d": 102
+  },
+  {
+    "handle": "ApBagz",
+    "displayName": "AP Bagz",
+    "userId": "5f57754e-4156-5546-a2a8-3b381733454d",
+    "solana": "Dei5A9JuPVXPyDFepywnymusJ2f56vUYCydYCmHRxa4Y",
+    "evm": "0x77d22a8d3be5456ca67b63d6fa15ae50c24e4751",
+    "followers": 981,
+    "pnl_24h": 23307.0,
+    "pnl_7d": 25280.0,
+    "pnl_30d": null,
+    "pnl_all": null,
+    "windows": [
+      "24h",
+      "7d",
+      "slotshark"
+    ],
+    "fomo_verified": true,
+    "rank_24h": 43,
+    "rank_7d": 100
+  },
+  {
     "handle": "SmartCrayonMaker",
     "displayName": "SmartCrayonMaker",
     "userId": "755151f7-f868-5fe9-a3d4-3fd2552cd66b",
@@ -8589,14 +10848,101 @@
     "userId": "ecb772ee-9d48-56d4-be55-e2d7967b86ae",
     "solana": "Agt534WQKGXuVt9UFamcgqH9djySF9PmxqNS5caiMCAV",
     "evm": "0xae97104fde93a82797afec819ac0e09b8d544907",
-    "followers": 942,
+    "followers": 954,
     "pnl_24h": null,
     "pnl_7d": 17061.0,
+    "pnl_30d": 31797.0,
+    "pnl_all": null,
+    "windows": [
+      "7d",
+      "30d",
+      "slotshark"
+    ],
+    "balance_usd": 89552.0,
+    "fomo_verified": true,
+    "rank_30d": 119
+  },
+  {
+    "handle": "BullzCalls1",
+    "displayName": "BULLZ 🐂",
+    "userId": "823e8dd3-b2fd-5824-9cb3-e514bad73dec",
+    "solana": "4FKvuz5aPkgAFxv5nyn74BjDtDAVcXTtz4hQXvfwsAT6",
+    "evm": null,
+    "followers": 932,
+    "pnl_24h": 19210.0,
+    "pnl_7d": 17544.0,
     "pnl_30d": null,
     "pnl_all": null,
     "windows": [
-      "7d"
-    ]
+      "24h",
+      "7d",
+      "slotshark"
+    ],
+    "balance_usd": 29350.0,
+    "fomo_verified": true,
+    "rank_7d": 145
+  },
+  {
+    "handle": "andyfolio",
+    "displayName": "Andy Folio",
+    "userId": "91894095-f854-5109-afba-2dbe9fda20a4",
+    "solana": "2V4hbeEZLd55bL4m1cqEmZagyUFL3JJDQXwhVvit9sQf",
+    "evm": "0x61de339a78319f02a06e01ba508de31c0f667eee",
+    "followers": 929,
+    "pnl_24h": 17582.0,
+    "pnl_7d": 29272.0,
+    "pnl_30d": 34491.0,
+    "pnl_all": null,
+    "windows": [
+      "24h",
+      "7d",
+      "30d",
+      "slotshark"
+    ],
+    "balance_usd": 0.0,
+    "fomo_verified": true,
+    "rank_30d": 105
+  },
+  {
+    "handle": "MKSXBT",
+    "displayName": "MKS",
+    "userId": "84cf6bdd-01b0-5378-a5d9-15274b1dcc97",
+    "solana": "Djc8GBQ6BacVdRyRurGoMryKmCxDZRCY7jnTuWcJYiY4",
+    "evm": "0x943b56a893706e8cb7c49512d0b58f1a0ec7890d",
+    "followers": 927,
+    "pnl_24h": 5956.0,
+    "pnl_7d": 18941.0,
+    "pnl_30d": null,
+    "pnl_all": null,
+    "windows": [
+      "24h",
+      "7d",
+      "slotshark"
+    ],
+    "balance_usd": 30602.0,
+    "fomo_verified": true,
+    "rank_7d": 136
+  },
+  {
+    "handle": "0xbagamemnon",
+    "displayName": "0xBagamemnon",
+    "userId": "43bcfe78-4d58-5df5-bed0-79f749f921f3",
+    "solana": "68rTD7Lwoaz2CETpCqubfjtdC81UyPQwAZRxvDDfnZA5",
+    "evm": "0x4a263e5c9278b9fb0379b64010285085edbb6803",
+    "followers": 927,
+    "pnl_24h": 24261.0,
+    "pnl_7d": 30418.0,
+    "pnl_30d": 41952.0,
+    "pnl_all": null,
+    "windows": [
+      "7d",
+      "30d",
+      "slotshark"
+    ],
+    "balance_usd": 94262.0,
+    "fomo_verified": true,
+    "rank_7d": 64,
+    "rank_30d": 85
   },
   {
     "handle": "MKSXBT",
@@ -8818,20 +11164,23 @@
     ]
   },
   {
-    "handle": "LookingForward",
-    "displayName": "LookingForward",
-    "userId": "e0b56496-3af0-5635-b8de-c17b364bf90a",
-    "solana": "3uySfvaLzfp2w7zD47BGmoWXaU5GRCEpJLTPnzVsosak",
-    "evm": "0xef3e5c0b065702bce6072912d017eefbcf5524f1",
-    "followers": 887,
-    "pnl_24h": 14060.0,
-    "pnl_7d": 22200.0,
+    "handle": "FancyGrandSkink",
+    "displayName": "FancyGrandSkink",
+    "userId": "c4174ff3-b3a4-5b6b-9569-6400c93df2b1",
+    "solana": "2GHFFN5dNa7fApfqxNW5MFq4diC4DZHHgkdwP46LfmDg",
+    "evm": "0xceb9e08d194585207daf7747bf112085aa9b7dcf",
+    "followers": 879,
+    "pnl_24h": null,
+    "pnl_7d": null,
     "pnl_30d": null,
-    "pnl_all": null,
+    "pnl_all": 441179.0,
     "windows": [
-      "24h",
-      "7d"
-    ]
+      "all",
+      "slotshark"
+    ],
+    "balance_usd": 78.0,
+    "fomo_verified": true,
+    "rank_all": 61
   },
   {
     "handle": "apepunk_",
@@ -8880,19 +11229,24 @@
     ]
   },
   {
-    "handle": "FancyGrandSkink",
-    "displayName": "FancyGrandSkink",
-    "userId": "c4174ff3-b3a4-5b6b-9569-6400c93df2b1",
-    "solana": "2GHFFN5dNa7fApfqxNW5MFq4diC4DZHHgkdwP46LfmDg",
-    "evm": "0xceb9e08d194585207daf7747bf112085aa9b7dcf",
+    "handle": "neverforever",
+    "displayName": "888",
+    "userId": "9c338bae-d7b5-50d7-a5fc-c58c5624ba6c",
+    "solana": null,
+    "evm": "0x7dc57efd0937188a375abdf2cb20fa18105ace8b",
     "followers": 858,
-    "pnl_24h": null,
-    "pnl_7d": null,
+    "pnl_24h": 6328.0,
+    "pnl_7d": 19007.0,
     "pnl_30d": null,
-    "pnl_all": 441182.0,
+    "pnl_all": null,
     "windows": [
-      "all"
-    ]
+      "24h",
+      "7d",
+      "slotshark"
+    ],
+    "balance_usd": 200651.0,
+    "fomo_verified": true,
+    "rank_7d": 135
   },
   {
     "handle": "SHIBZERO",
@@ -8973,23 +11327,6 @@
     ]
   },
   {
-    "handle": "andyfolio",
-    "displayName": "Andy Folio",
-    "userId": "91894095-f854-5109-afba-2dbe9fda20a4",
-    "solana": "2V4hbeEZLd55bL4m1cqEmZagyUFL3JJDQXwhVvit9sQf",
-    "evm": "0x61de339a78319f02a06e01ba508de31c0f667eee",
-    "followers": 826,
-    "pnl_24h": 17582.0,
-    "pnl_7d": 29272.0,
-    "pnl_30d": 44724.0,
-    "pnl_all": null,
-    "windows": [
-      "24h",
-      "7d",
-      "30d"
-    ]
-  },
-  {
     "handle": "hhhhhhhm",
     "displayName": "hhhhhhhm",
     "userId": "cfebb384-1f02-5801-9ab3-5c6006a624cf",
@@ -9005,6 +11342,49 @@
     ]
   },
   {
+    "handle": "copiumdealer",
+    "displayName": "copiumdealer",
+    "userId": null,
+    "fomo_verified": true,
+    "solana": null,
+    "evm": null,
+    "followers": 825,
+    "balance_usd": 9.0,
+    "pnl_24h": 12439.0,
+    "pnl_7d": null,
+    "pnl_30d": null,
+    "pnl_all": null,
+    "rank_24h": 135,
+    "rank_7d": null,
+    "rank_30d": null,
+    "rank_all": null,
+    "windows": [
+      "24h",
+      "slotshark"
+    ]
+  },
+  {
+    "handle": "Lumminax",
+    "displayName": "Victor.hl",
+    "userId": "dc52569c-b81a-5cf9-b775-b30446b7fa1f",
+    "solana": "9BZ9KH2sQSMSSRGuhJa8Ds2zhPDgEqUajPjodrPN6aZe",
+    "evm": "0xa2c40dd863dc0ee8b2ab12b583397a53fd26ce8c",
+    "followers": 823,
+    "pnl_24h": null,
+    "pnl_7d": 25325.0,
+    "pnl_30d": 28031.0,
+    "pnl_all": null,
+    "windows": [
+      "30d",
+      "7d",
+      "slotshark"
+    ],
+    "balance_usd": 5700.0,
+    "fomo_verified": true,
+    "rank_7d": 99,
+    "rank_30d": 148
+  },
+  {
     "handle": "somatose_",
     "displayName": "emocoin",
     "userId": "3c33f33f-ecc4-5b56-9075-77b2cfd5ef74",
@@ -9018,6 +11398,50 @@
     "windows": [
       "all"
     ]
+  },
+  {
+    "handle": "ProofOfLean",
+    "displayName": "ProofOfLean",
+    "userId": null,
+    "fomo_verified": true,
+    "solana": "GV6yEra2akAeKCA2VUJqG5WYeqeUzPJQPhSVEvQUAjRF",
+    "evm": null,
+    "followers": 822,
+    "balance_usd": 32681.0,
+    "pnl_24h": 13986.0,
+    "pnl_7d": null,
+    "pnl_30d": null,
+    "pnl_all": null,
+    "rank_24h": 90,
+    "rank_7d": null,
+    "rank_30d": null,
+    "rank_all": null,
+    "windows": [
+      "24h",
+      "slotshark"
+    ]
+  },
+  {
+    "handle": "NamOpus",
+    "displayName": "namopus",
+    "userId": "91434be5-467e-5462-af4c-75385a4a78d2",
+    "solana": "77u3Dvtgjn9uqgc2AkUj4MSKwSwhMUqmDjkkbDQaMiU3",
+    "evm": null,
+    "followers": 820,
+    "pnl_24h": 5868.0,
+    "pnl_7d": 40379.0,
+    "pnl_30d": 46379.0,
+    "pnl_all": null,
+    "windows": [
+      "24h",
+      "7d",
+      "30d",
+      "slotshark"
+    ],
+    "balance_usd": 62085.0,
+    "fomo_verified": true,
+    "rank_7d": 40,
+    "rank_30d": 73
   },
   {
     "handle": "sebbie369",
@@ -9060,9 +11484,13 @@
     "pnl_7d": 25269.0,
     "pnl_30d": 22096,
     "pnl_all": null,
+    "rank_24h": 121,
+    "rank_7d": null,
+    "rank_30d": null,
+    "rank_all": null,
     "windows": [
-      "30d",
-      "7d"
+      "24h",
+      "slotshark"
     ]
   },
   {
@@ -9094,6 +11522,28 @@
     "windows": [
       "7d"
     ]
+  },
+  {
+    "handle": "Thinkwell",
+    "displayName": "Thinkwell",
+    "userId": "4a5bf1b4-1fb5-52e4-a5b0-286dc5c45c7a",
+    "solana": "9UbMLGqyx3FyJK5Srcz3ApwRAptCoKswkpqYEmm1dznZ",
+    "evm": "0x780ba85c4bdf818433c36d544df8b45dbe7ea7a5",
+    "followers": 798,
+    "pnl_24h": 23906.0,
+    "pnl_7d": 34620.0,
+    "pnl_30d": 34166.0,
+    "pnl_all": null,
+    "windows": [
+      "24h",
+      "7d",
+      "30d",
+      "slotshark"
+    ],
+    "balance_usd": 40481.0,
+    "fomo_verified": true,
+    "rank_7d": 49,
+    "rank_30d": 107
   },
   {
     "handle": "jshock9",
@@ -9313,6 +11763,25 @@
     ]
   },
   {
+    "handle": "peezystartedwit10kwhynotu",
+    "displayName": "peezystartedwit10kwhynotu",
+    "userId": "de78ed1d-e507-5244-b5a8-374db340b4f2",
+    "solana": "2gYjUN2S3xkb2JUrUL4ExMy4NmMfyodRM4t96PiSJm2Q",
+    "evm": "0x9efa3425b8b8f817549cfacd820a07a3a975427d",
+    "followers": 748,
+    "pnl_24h": null,
+    "pnl_7d": 9935.0,
+    "pnl_30d": 36158.0,
+    "pnl_all": null,
+    "windows": [
+      "30d",
+      "slotshark"
+    ],
+    "balance_usd": 16893.0,
+    "fomo_verified": true,
+    "rank_30d": 100
+  },
+  {
     "handle": "AchillesOg",
     "displayName": "Achilles",
     "userId": "a3fe353e-dcdc-5604-ac45-ba0561af1b8e",
@@ -9326,6 +11795,25 @@
     "windows": [
       "24h"
     ]
+  },
+  {
+    "handle": "OOO0O",
+    "displayName": "OOO",
+    "userId": "065fcbaf-c579-53e6-86ef-b1271eed7397",
+    "solana": "2jPxsKkZ6fg66YA3XSAaP6E2KT1ED4KpNQFpZy4UYEb1",
+    "evm": "0x7ce4f6e8c043a7ffa3bedd92800b6cdd1b8695c5",
+    "followers": 741,
+    "pnl_24h": null,
+    "pnl_7d": null,
+    "pnl_30d": null,
+    "pnl_all": 279799.0,
+    "windows": [
+      "all",
+      "slotshark"
+    ],
+    "balance_usd": 0.0,
+    "fomo_verified": true,
+    "rank_all": 98
   },
   {
     "handle": "Cryptobud",
@@ -9348,14 +11836,82 @@
     "userId": "a21d698c-b233-549c-b3a4-3e3d44f612d1",
     "solana": "HvkKCEUWFYK1ZdzoshDYFddLHoVyECwFReo9qxi6ioD7",
     "evm": "0x709874171eb69207327da50026dd5e3457f92edc",
-    "followers": 717,
+    "followers": 734,
     "pnl_24h": null,
     "pnl_7d": null,
     "pnl_30d": null,
-    "pnl_all": 416122.0,
+    "pnl_all": 416120.0,
     "windows": [
-      "all"
+      "all",
+      "slotshark"
+    ],
+    "balance_usd": 14.0,
+    "fomo_verified": true,
+    "rank_all": 63
+  },
+  {
+    "handle": "Mandalo",
+    "displayName": "Mandalo",
+    "userId": "d35fda3c-dedb-5939-85e4-105dce1ef258",
+    "solana": "FFQsipo3e3Zc7e8uF7WTVwiCPi9joTmtb6siqpNqixWq",
+    "evm": "0xdd668250d1f7bbeac5667b828fddd3f871f878ea",
+    "followers": 726,
+    "pnl_24h": 6943.0,
+    "pnl_7d": 10478.0,
+    "pnl_30d": 29217.0,
+    "pnl_all": null,
+    "windows": [
+      "24h",
+      "7d",
+      "30d",
+      "slotshark"
+    ],
+    "balance_usd": 33397.0,
+    "fomo_verified": true,
+    "rank_30d": 135
+  },
+  {
+    "handle": "spaghetti",
+    "displayName": "spaghetti",
+    "userId": null,
+    "fomo_verified": true,
+    "solana": "AtGgRFukgxeFgqQdTXHP6VUkhmWErhQWjuE3EfFLDwfu",
+    "evm": null,
+    "followers": 724,
+    "balance_usd": 56009.0,
+    "pnl_24h": null,
+    "pnl_7d": null,
+    "pnl_30d": 28699.0,
+    "pnl_all": null,
+    "rank_24h": null,
+    "rank_7d": null,
+    "rank_30d": 141,
+    "rank_all": null,
+    "windows": [
+      "30d",
+      "slotshark"
     ]
+  },
+  {
+    "handle": "rulencil",
+    "displayName": "Rulencil",
+    "userId": "0d7ce520-794f-59df-afe2-7089b8b96495",
+    "solana": "36ewoA5mauNM1Mqo3A2RKxRHZubvgHzgpgwVGHoCuEfS",
+    "evm": "0xffb8f8bb9f61816be71d330d33b0276de54230d3",
+    "followers": 719,
+    "pnl_24h": 12642.0,
+    "pnl_7d": 29014.0,
+    "pnl_30d": null,
+    "pnl_all": null,
+    "windows": [
+      "7d",
+      "24h",
+      "slotshark"
+    ],
+    "balance_usd": 22303.0,
+    "fomo_verified": true,
+    "rank_24h": 102,
+    "rank_7d": 74
   },
   {
     "handle": "WhatTheAir",
@@ -9513,6 +12069,30 @@
     ]
   },
   {
+    "handle": "RoberthBernardo",
+    "displayName": "RoberthBernardo",
+    "userId": null,
+    "fomo_verified": true,
+    "solana": null,
+    "evm": null,
+    "followers": 692,
+    "balance_usd": 1.0,
+    "pnl_24h": 147463.0,
+    "pnl_7d": 147462.0,
+    "pnl_30d": 147463.0,
+    "pnl_all": null,
+    "rank_24h": 2,
+    "rank_7d": 5,
+    "rank_30d": 18,
+    "rank_all": null,
+    "windows": [
+      "24h",
+      "7d",
+      "30d",
+      "slotshark"
+    ]
+  },
+  {
     "handle": "unemployed401k",
     "displayName": "unemployed",
     "userId": "1542c1c9-b0a2-5533-814b-418f6c85dcda",
@@ -9652,23 +12232,6 @@
     ]
   },
   {
-    "handle": "Mandalo",
-    "displayName": "Mandalo",
-    "userId": "d35fda3c-dedb-5939-85e4-105dce1ef258",
-    "solana": "FFQsipo3e3Zc7e8uF7WTVwiCPi9joTmtb6siqpNqixWq",
-    "evm": "0xdd668250d1f7bbeac5667b828fddd3f871f878ea",
-    "followers": 660,
-    "pnl_24h": 6943.0,
-    "pnl_7d": 10478.0,
-    "pnl_30d": 23756.0,
-    "pnl_all": null,
-    "windows": [
-      "24h",
-      "7d",
-      "30d"
-    ]
-  },
-  {
     "handle": "poopface69420",
     "displayName": "Lou",
     "userId": "cf22903d-818b-5aba-a8bf-dc0da9d854d6",
@@ -9681,6 +12244,30 @@
     "pnl_all": null,
     "windows": [
       "30d"
+    ]
+  },
+  {
+    "handle": "memobinali",
+    "displayName": "memobinali",
+    "userId": null,
+    "fomo_verified": true,
+    "solana": null,
+    "evm": null,
+    "followers": 654,
+    "balance_usd": 17358.0,
+    "pnl_24h": 16954.0,
+    "pnl_7d": 29051.0,
+    "pnl_30d": 29051.0,
+    "pnl_all": null,
+    "rank_24h": 71,
+    "rank_7d": 72,
+    "rank_30d": 137,
+    "rank_all": null,
+    "windows": [
+      "24h",
+      "7d",
+      "30d",
+      "slotshark"
     ]
   },
   {
@@ -9711,6 +12298,30 @@
     "pnl_all": null,
     "windows": [
       "7d"
+    ]
+  },
+  {
+    "handle": "cocoleenftw",
+    "displayName": "cocoleenftw",
+    "userId": null,
+    "fomo_verified": true,
+    "solana": null,
+    "evm": null,
+    "followers": 634,
+    "balance_usd": 42381.0,
+    "pnl_24h": 23593.0,
+    "pnl_7d": 31749.0,
+    "pnl_30d": 28921.0,
+    "pnl_all": null,
+    "rank_24h": 41,
+    "rank_7d": 59,
+    "rank_30d": 140,
+    "rank_all": null,
+    "windows": [
+      "24h",
+      "7d",
+      "30d",
+      "slotshark"
     ]
   },
   {
@@ -9817,6 +12428,49 @@
     "pnl_all": null,
     "windows": [
       "30d"
+    ]
+  },
+  {
+    "handle": "kingCC",
+    "displayName": "kingCC",
+    "userId": "28babb38-193b-5f68-afdf-fc4d63615f32",
+    "solana": "JBpS66DuYkeuriwg2ajuD2cLyZCecUFmLb9EPDyos4RD",
+    "evm": "0xd05c87e23f4e2a13f39b5176100667c394af8fbd",
+    "followers": 599,
+    "pnl_24h": 11813.0,
+    "pnl_7d": 18183.0,
+    "pnl_30d": null,
+    "pnl_all": null,
+    "windows": [
+      "24h",
+      "7d",
+      "slotshark"
+    ],
+    "balance_usd": 50901.0,
+    "fomo_verified": true,
+    "rank_7d": 141
+  },
+  {
+    "handle": "WetHotAmericanG",
+    "displayName": "WetHotAmericanG",
+    "userId": null,
+    "fomo_verified": true,
+    "solana": "AwMS75KXoFoQYGaD2nXPMqbVxK72kifdazMNKBJEs1GD",
+    "evm": "0xf87b3615b8a40252cd110b8c12bb7e6f37dd48c7",
+    "followers": 598,
+    "balance_usd": 19.0,
+    "pnl_24h": 21502.0,
+    "pnl_7d": 21502.0,
+    "pnl_30d": null,
+    "pnl_all": null,
+    "rank_24h": 51,
+    "rank_7d": 117,
+    "rank_30d": null,
+    "rank_all": null,
+    "windows": [
+      "24h",
+      "7d",
+      "slotshark"
     ]
   },
   {
@@ -9928,6 +12582,26 @@
       "24h",
       "7d"
     ]
+  },
+  {
+    "handle": "DonLongs",
+    "displayName": "DonLongs",
+    "userId": "03e563b4-cdc4-5caf-b082-06cc5a652b69",
+    "solana": "FWBAGGxoNCSdNfGciZqVtNYw8KpQEoP1n4Dd2fGYW5KK",
+    "evm": "0xb548bc9be88409015562af5e0dce855caed9887c",
+    "followers": 563,
+    "pnl_24h": null,
+    "pnl_7d": 21099.0,
+    "pnl_30d": 33147.0,
+    "pnl_all": null,
+    "windows": [
+      "7d",
+      "30d",
+      "slotshark"
+    ],
+    "balance_usd": 51927.0,
+    "fomo_verified": true,
+    "rank_30d": 112
   },
   {
     "handle": "unipap",
@@ -10053,6 +12727,52 @@
     ]
   },
   {
+    "handle": "philly",
+    "displayName": "philly",
+    "userId": null,
+    "fomo_verified": true,
+    "solana": "GGaFejMUG4QtUadCSprfCUockdCRfTkStRb13Gx5aG9Q",
+    "evm": "0xd1c94c813ac633df1d17764fdf419e56f55797d7",
+    "followers": 519,
+    "balance_usd": 27105.0,
+    "pnl_24h": 15315.0,
+    "pnl_7d": 21939.0,
+    "pnl_30d": null,
+    "pnl_all": null,
+    "rank_24h": 80,
+    "rank_7d": 110,
+    "rank_30d": null,
+    "rank_all": null,
+    "windows": [
+      "24h",
+      "7d",
+      "slotshark"
+    ]
+  },
+  {
+    "handle": "high_resk",
+    "displayName": "high_resk",
+    "userId": null,
+    "fomo_verified": true,
+    "solana": null,
+    "evm": null,
+    "followers": 517,
+    "balance_usd": 7247.0,
+    "pnl_24h": 20498.0,
+    "pnl_7d": 19593.0,
+    "pnl_30d": null,
+    "pnl_all": null,
+    "rank_24h": 57,
+    "rank_7d": 131,
+    "rank_30d": null,
+    "rank_all": null,
+    "windows": [
+      "24h",
+      "7d",
+      "slotshark"
+    ]
+  },
+  {
     "handle": "MDTrad3s",
     "displayName": "MonkeyDTrades",
     "userId": "80af8d4a-4bbb-5bb4-85f5-d2377ac870e3",
@@ -10099,6 +12819,25 @@
     ]
   },
   {
+    "handle": "Favel",
+    "displayName": "Favel",
+    "userId": "9108db79-bbf2-57e0-a086-59442a084021",
+    "solana": "GdEZQDsaNdoy2vQev9qbJjmTfPh2Br8UvGh3bhpyUENv",
+    "evm": "0x8e5f1390b79cd90d447f92b612b74c7a6756e104",
+    "followers": 511,
+    "pnl_24h": null,
+    "pnl_7d": null,
+    "pnl_30d": null,
+    "pnl_all": 537300.0,
+    "windows": [
+      "all",
+      "slotshark"
+    ],
+    "balance_usd": 4.0,
+    "fomo_verified": true,
+    "rank_all": 43
+  },
+  {
     "handle": "izzyloses",
     "displayName": "izzyloses",
     "userId": "6e22e694-2bcb-54a7-a408-748f50d1340b",
@@ -10141,22 +12880,6 @@
     "pnl_all": null,
     "windows": [
       "30d"
-    ]
-  },
-  {
-    "handle": "5nvest",
-    "displayName": "5nvest",
-    "userId": "f99a9784-0605-5a8f-9852-ea3b7133473e",
-    "solana": "BCfZjL31fzNDmtx9JZ48HNbrdjfWoXRAxmqgDQsrojtW",
-    "evm": "0x2713b668ffe2e3df3fedbead0d09f5b4da56899e",
-    "followers": 499,
-    "pnl_24h": 16009.0,
-    "pnl_7d": 30763.0,
-    "pnl_30d": null,
-    "pnl_all": null,
-    "windows": [
-      "24h",
-      "7d"
     ]
   },
   {
@@ -10515,6 +13238,27 @@
     ]
   },
   {
+    "handle": "GrandHurtBovid",
+    "displayName": "GrandHurtBovid",
+    "userId": "39c1e912-acc6-57d2-9e6f-1cd0c903e573",
+    "solana": "Gw2bDdHs62MWcK2JiXdTFYfkh9qvht8uG2oSVyUA1jRY",
+    "evm": "0x7ed27e41c6ff5a7ff4ed225ae481e779393944ba",
+    "followers": 444,
+    "pnl_24h": null,
+    "pnl_7d": 29042.0,
+    "pnl_30d": 31873.0,
+    "pnl_all": null,
+    "windows": [
+      "7d",
+      "30d",
+      "slotshark"
+    ],
+    "balance_usd": 21250.0,
+    "fomo_verified": true,
+    "rank_7d": 73,
+    "rank_30d": 118
+  },
+  {
     "handle": "uselesscg",
     "displayName": "useless",
     "userId": "7ae30885-3f4f-544c-953f-4384781ac038",
@@ -10528,6 +13272,28 @@
     "windows": [
       "24h",
       "7d"
+    ]
+  },
+  {
+    "handle": "chasethegains",
+    "displayName": "chasethegains",
+    "userId": null,
+    "fomo_verified": true,
+    "solana": "Fu1G6autwM9Y3Dgt8RJVqieCfwyW8iumcP74SjBnZMuh",
+    "evm": "0xb12baa3f81919404f8a7d06a0949f9412829dba2",
+    "followers": 441,
+    "balance_usd": 2656.0,
+    "pnl_24h": 12535.0,
+    "pnl_7d": null,
+    "pnl_30d": null,
+    "pnl_all": null,
+    "rank_24h": 105,
+    "rank_7d": null,
+    "rank_30d": null,
+    "rank_all": null,
+    "windows": [
+      "24h",
+      "slotshark"
     ]
   },
   {
@@ -10606,6 +13372,28 @@
     ]
   },
   {
+    "handle": "GreenCaller",
+    "displayName": "GreenCaller",
+    "userId": null,
+    "fomo_verified": true,
+    "solana": null,
+    "evm": null,
+    "followers": 427,
+    "balance_usd": 15426.0,
+    "pnl_24h": 17604.0,
+    "pnl_7d": null,
+    "pnl_30d": null,
+    "pnl_all": null,
+    "rank_24h": 65,
+    "rank_7d": null,
+    "rank_30d": null,
+    "rank_all": null,
+    "windows": [
+      "24h",
+      "slotshark"
+    ]
+  },
+  {
     "handle": "_Crazy4Crypto",
     "displayName": "S◎L Maverick",
     "userId": "728d939b-7c4a-59fd-a14c-df4fcb07b36b",
@@ -10619,6 +13407,49 @@
     "windows": [
       "7d"
     ]
+  },
+  {
+    "handle": "hiddenfoldergod",
+    "displayName": "hiddenfoldergod",
+    "userId": null,
+    "fomo_verified": true,
+    "solana": null,
+    "evm": null,
+    "followers": 426,
+    "balance_usd": 29366.0,
+    "pnl_24h": 28907.0,
+    "pnl_7d": 29243.0,
+    "pnl_30d": 29856.0,
+    "pnl_all": null,
+    "rank_24h": 29,
+    "rank_7d": 69,
+    "rank_30d": 131,
+    "rank_all": null,
+    "windows": [
+      "24h",
+      "7d",
+      "30d",
+      "slotshark"
+    ]
+  },
+  {
+    "handle": "NoisyThenTern",
+    "displayName": "NoisyThenTern",
+    "userId": "e55a4d6f-dd26-5b56-9ded-9296ca8f199d",
+    "solana": "CDL22EuTKoWeXpiStMWu9pLqLNSn5NkMG3nKoz1YRVUf",
+    "evm": "0xe6a5f7f6de90d5693fac766fca4d0d3214f95083",
+    "followers": 423,
+    "pnl_24h": null,
+    "pnl_7d": null,
+    "pnl_30d": null,
+    "pnl_all": 385122.0,
+    "windows": [
+      "all",
+      "slotshark"
+    ],
+    "balance_usd": 29.0,
+    "fomo_verified": true,
+    "rank_all": 67
   },
   {
     "handle": "0xAnilens",
@@ -10700,7 +13531,7 @@
   {
     "handle": "cavalloboomer",
     "displayName": "cavalloboomer",
-    "userId": "fomo_cavalloboomer",
+    "userId": null,
     "solana": "6TsLMp1hoHcfLGQT7S7wo2aoMNAatRVPyKgX8WHrnDtg",
     "evm": "0xf99d7a743d1b5b2ff28c22b2005cd98def3591de",
     "followers": 411,
@@ -10852,6 +13683,68 @@
     ]
   },
   {
+    "handle": "xesh",
+    "displayName": "xesh",
+    "userId": "0914e609-b633-546e-a21c-535d1537bdb4",
+    "solana": "FbgUf7upFijkzYp737gU6uQRuLaZDPikmArojuLiR5k2",
+    "evm": "0x85683e35a35be9120571ff7c9956e5536f4f7306",
+    "followers": 379,
+    "pnl_24h": null,
+    "pnl_7d": 17002.0,
+    "pnl_30d": 29911.0,
+    "pnl_all": null,
+    "windows": [
+      "7d",
+      "30d",
+      "slotshark"
+    ],
+    "balance_usd": 133741.0,
+    "fomo_verified": true,
+    "rank_30d": 130
+  },
+  {
+    "handle": "Gday",
+    "displayName": "Gday",
+    "userId": "2b33056a-a77e-5262-b22a-05937df73171",
+    "solana": "9pKMv8StVxQYbtHNPY7NLY4e34ZaxKWq3UCh5CUV5Fj2",
+    "evm": "0x5601aa0af2ff0634a7d7fe492dc44b096d1b5140",
+    "followers": 376,
+    "pnl_24h": 7873.0,
+    "pnl_7d": 26446.0,
+    "pnl_30d": null,
+    "pnl_all": null,
+    "windows": [
+      "24h",
+      "7d",
+      "slotshark"
+    ],
+    "balance_usd": 72902.0,
+    "fomo_verified": true,
+    "rank_7d": 90
+  },
+  {
+    "handle": "drrosenrosen",
+    "displayName": "drrosenrosen",
+    "userId": null,
+    "fomo_verified": true,
+    "solana": "91GCzTKDfdLwHZTfmLN9X2WwFWUC24kreC6aicUyjFA4",
+    "evm": null,
+    "followers": 374,
+    "balance_usd": 19.0,
+    "pnl_24h": 12439.0,
+    "pnl_7d": null,
+    "pnl_30d": null,
+    "pnl_all": null,
+    "rank_24h": 127,
+    "rank_7d": null,
+    "rank_30d": null,
+    "rank_all": null,
+    "windows": [
+      "24h",
+      "slotshark"
+    ]
+  },
+  {
     "handle": "Zcjq",
     "displayName": "Zcjq",
     "userId": "9c693429-e171-58ab-b259-bae05f210208",
@@ -10927,6 +13820,52 @@
     "pnl_all": null,
     "windows": [
       "7d"
+    ]
+  },
+  {
+    "handle": "GartGang25",
+    "displayName": "Gart",
+    "userId": "975b9f63-e613-51bc-8bdb-2e34dbc5f834",
+    "solana": null,
+    "evm": "0x54f49f768c902c8b569528986d574bd5bafcc262",
+    "followers": 365,
+    "pnl_24h": 15602.0,
+    "pnl_7d": 34271.0,
+    "pnl_30d": 29334.0,
+    "pnl_all": null,
+    "windows": [
+      "24h",
+      "7d",
+      "30d",
+      "slotshark"
+    ],
+    "balance_usd": 63356.0,
+    "fomo_verified": true,
+    "rank_24h": 79,
+    "rank_7d": 52,
+    "rank_30d": 133
+  },
+  {
+    "handle": "DoctorRotundo",
+    "displayName": "DoctorRotundo",
+    "userId": null,
+    "fomo_verified": true,
+    "solana": null,
+    "evm": null,
+    "followers": 359,
+    "balance_usd": 8589.0,
+    "pnl_24h": 22730.0,
+    "pnl_7d": 23377.0,
+    "pnl_30d": null,
+    "pnl_all": null,
+    "rank_24h": 45,
+    "rank_7d": 103,
+    "rank_30d": null,
+    "rank_all": null,
+    "windows": [
+      "24h",
+      "7d",
+      "slotshark"
     ]
   },
   {
@@ -11065,6 +14004,29 @@
     "pnl_all": null,
     "windows": [
       "7d"
+    ]
+  },
+  {
+    "handle": "plazma",
+    "displayName": "plazma",
+    "userId": null,
+    "fomo_verified": true,
+    "solana": null,
+    "evm": null,
+    "followers": 341,
+    "balance_usd": 37450.0,
+    "pnl_24h": 17177.0,
+    "pnl_7d": 22638.0,
+    "pnl_30d": null,
+    "pnl_all": null,
+    "rank_24h": 69,
+    "rank_7d": 107,
+    "rank_30d": null,
+    "rank_all": null,
+    "windows": [
+      "24h",
+      "7d",
+      "slotshark"
     ]
   },
   {
@@ -11268,6 +14230,29 @@
     ]
   },
   {
+    "handle": "juria",
+    "displayName": "juria",
+    "userId": null,
+    "fomo_verified": true,
+    "solana": null,
+    "evm": null,
+    "followers": 303,
+    "balance_usd": 23033.0,
+    "pnl_24h": 26381.0,
+    "pnl_7d": 26779.0,
+    "pnl_30d": null,
+    "pnl_all": null,
+    "rank_24h": 35,
+    "rank_7d": 86,
+    "rank_30d": null,
+    "rank_all": null,
+    "windows": [
+      "24h",
+      "7d",
+      "slotshark"
+    ]
+  },
+  {
     "handle": "bogocoin",
     "displayName": "Boho Bandana ON",
     "userId": "7a2753f6-e96f-569d-b462-5a519260fce9",
@@ -11296,6 +14281,30 @@
     "windows": [
       "7d",
       "30d"
+    ]
+  },
+  {
+    "handle": "adythedady",
+    "displayName": "adythedady",
+    "userId": null,
+    "fomo_verified": true,
+    "solana": "9FagUea3E9FeFU6WDr272dHiJMhiPH3w9BKsw2Nsj4dj",
+    "evm": "0x3b4105f3232b1a6ac4d5743eb0d8054c4f1ac037",
+    "followers": 301,
+    "balance_usd": 221.0,
+    "pnl_24h": 33940.0,
+    "pnl_7d": 33940.0,
+    "pnl_30d": 33674.0,
+    "pnl_all": null,
+    "rank_24h": 22,
+    "rank_7d": 55,
+    "rank_30d": 109,
+    "rank_all": null,
+    "windows": [
+      "24h",
+      "7d",
+      "30d",
+      "slotshark"
     ]
   },
   {
@@ -11419,6 +14428,28 @@
     "pnl_all": null,
     "windows": [
       "24h"
+    ]
+  },
+  {
+    "handle": "BFox_xx",
+    "displayName": "BFox_xx",
+    "userId": null,
+    "fomo_verified": true,
+    "solana": "GspMRcQYDqGDykZvFsvGjxM77qeYCFJzsfkvus1akQ2Z",
+    "evm": "0x2cf54dea77b7f99bc82492f56e2e57ece5fedf85",
+    "followers": 286,
+    "balance_usd": 0.0,
+    "pnl_24h": 12440.0,
+    "pnl_7d": null,
+    "pnl_30d": null,
+    "pnl_all": null,
+    "rank_24h": 111,
+    "rank_7d": null,
+    "rank_30d": null,
+    "rank_all": null,
+    "windows": [
+      "24h",
+      "slotshark"
     ]
   },
   {
@@ -11645,6 +14676,10 @@
     "pnl_7d": 27363.0,
     "pnl_30d": null,
     "pnl_all": null,
+    "rank_24h": 50,
+    "rank_7d": 121,
+    "rank_30d": null,
+    "rank_all": null,
     "windows": [
       "24h",
       "7d"
@@ -11726,6 +14761,28 @@
     "windows": [
       "24h",
       "7d"
+    ]
+  },
+  {
+    "handle": "Fudoshin",
+    "displayName": "Fudoshin",
+    "userId": null,
+    "fomo_verified": true,
+    "solana": null,
+    "evm": null,
+    "followers": 249,
+    "balance_usd": 5016.0,
+    "pnl_24h": 13522.0,
+    "pnl_7d": null,
+    "pnl_30d": null,
+    "pnl_all": null,
+    "rank_24h": 93,
+    "rank_7d": null,
+    "rank_30d": null,
+    "rank_all": null,
+    "windows": [
+      "24h",
+      "slotshark"
     ]
   },
   {
@@ -12203,6 +15260,10 @@
     "pnl_7d": 17863.0,
     "pnl_30d": null,
     "pnl_all": null,
+    "rank_24h": 150,
+    "rank_7d": null,
+    "rank_30d": null,
+    "rank_all": null,
     "windows": [
       "24h",
       "7d"
@@ -12451,6 +15512,52 @@
     ]
   },
   {
+    "handle": "RayReddington",
+    "displayName": "RayReddington",
+    "userId": null,
+    "fomo_verified": true,
+    "solana": null,
+    "evm": null,
+    "followers": 136,
+    "balance_usd": 0.0,
+    "pnl_24h": 27246.0,
+    "pnl_7d": 25811.0,
+    "pnl_30d": null,
+    "pnl_all": null,
+    "rank_24h": 32,
+    "rank_7d": 94,
+    "rank_30d": null,
+    "rank_all": null,
+    "windows": [
+      "24h",
+      "7d",
+      "slotshark"
+    ]
+  },
+  {
+    "handle": "quid_defi",
+    "displayName": "quid_defi",
+    "userId": null,
+    "fomo_verified": true,
+    "solana": null,
+    "evm": null,
+    "followers": 135,
+    "balance_usd": 455.0,
+    "pnl_24h": 21509.0,
+    "pnl_7d": 21530.0,
+    "pnl_30d": null,
+    "pnl_all": null,
+    "rank_24h": 48,
+    "rank_7d": 116,
+    "rank_30d": null,
+    "rank_all": null,
+    "windows": [
+      "24h",
+      "7d",
+      "slotshark"
+    ]
+  },
+  {
     "handle": "menalwaysregret",
     "displayName": "Tsukasa",
     "userId": "a2ad0cca-1485-5229-a322-e5a4099d1e92",
@@ -12527,6 +15634,25 @@
     ]
   },
   {
+    "handle": "RivalFarBoa",
+    "displayName": "RivalFarBoa",
+    "userId": "0b1fe334-978d-587e-9f7f-f0076ee66c7e",
+    "solana": "FF6vsaUcp4s95Q5NNm7VZ7deZU6gBU2vZmaiyQ36Ymrc",
+    "evm": "0xcb01c5f4697f555172bf1c2c5f52cde84a9480bb",
+    "followers": 127,
+    "pnl_24h": null,
+    "pnl_7d": null,
+    "pnl_30d": null,
+    "pnl_all": 351256.0,
+    "windows": [
+      "all",
+      "slotshark"
+    ],
+    "balance_usd": 0.0,
+    "fomo_verified": true,
+    "rank_all": 79
+  },
+  {
     "handle": "oliv2k",
     "displayName": "oliv2k",
     "userId": "3201995e-8fbf-5400-b241-799fd06a5d8e",
@@ -12567,6 +15693,10 @@
     "pnl_7d": null,
     "pnl_30d": null,
     "pnl_all": null,
+    "rank_24h": 128,
+    "rank_7d": null,
+    "rank_30d": null,
+    "rank_all": null,
     "windows": [
       "elysium_holders"
     ]
@@ -12827,6 +15957,28 @@
     ]
   },
   {
+    "handle": "driftmode_",
+    "displayName": "driftmode_",
+    "userId": null,
+    "fomo_verified": true,
+    "solana": null,
+    "evm": null,
+    "followers": 91,
+    "balance_usd": 6.0,
+    "pnl_24h": 12439.0,
+    "pnl_7d": null,
+    "pnl_30d": null,
+    "pnl_all": null,
+    "rank_24h": 117,
+    "rank_7d": null,
+    "rank_30d": null,
+    "rank_all": null,
+    "windows": [
+      "24h",
+      "slotshark"
+    ]
+  },
+  {
     "handle": "DT1378",
     "displayName": "DT",
     "userId": "c90e1e5f-8021-537a-9408-d7acce8d1530",
@@ -12902,6 +16054,28 @@
     ]
   },
   {
+    "handle": "Pension_ETH",
+    "displayName": "Pension_ETH",
+    "userId": null,
+    "fomo_verified": true,
+    "solana": null,
+    "evm": null,
+    "followers": 85,
+    "balance_usd": 5.0,
+    "pnl_24h": 13377.0,
+    "pnl_7d": null,
+    "pnl_30d": null,
+    "pnl_all": null,
+    "rank_24h": 96,
+    "rank_7d": null,
+    "rank_30d": null,
+    "rank_all": null,
+    "windows": [
+      "24h",
+      "slotshark"
+    ]
+  },
+  {
     "handle": "pimop",
     "displayName": "pimop",
     "userId": "16d4e545-cbc9-5f70-846f-7eafba4958b3",
@@ -12947,6 +16121,28 @@
     ]
   },
   {
+    "handle": "kijanhoe",
+    "displayName": "kijanhoe",
+    "userId": null,
+    "fomo_verified": true,
+    "solana": null,
+    "evm": null,
+    "followers": 76,
+    "balance_usd": 7.0,
+    "pnl_24h": 12439.0,
+    "pnl_7d": null,
+    "pnl_30d": null,
+    "pnl_all": null,
+    "rank_24h": 118,
+    "rank_7d": null,
+    "rank_30d": null,
+    "rank_all": null,
+    "windows": [
+      "24h",
+      "slotshark"
+    ]
+  },
+  {
     "handle": "ChipLeeBTC",
     "displayName": "ChipLeeBTC",
     "userId": "f3ea1418-6d96-57c7-8d5d-4f609009b216",
@@ -12962,6 +16158,52 @@
     ]
   },
   {
+    "handle": "CryptoJunior22",
+    "displayName": "CryptoJunior22",
+    "userId": null,
+    "fomo_verified": true,
+    "solana": null,
+    "evm": null,
+    "followers": 71,
+    "balance_usd": 6.0,
+    "pnl_24h": 12439.0,
+    "pnl_7d": null,
+    "pnl_30d": null,
+    "pnl_all": null,
+    "rank_24h": 126,
+    "rank_7d": null,
+    "rank_30d": null,
+    "rank_all": null,
+    "windows": [
+      "24h",
+      "slotshark"
+    ]
+  },
+  {
+    "handle": "taufikjf",
+    "displayName": "taufikjf",
+    "userId": null,
+    "fomo_verified": true,
+    "solana": null,
+    "evm": null,
+    "followers": 70,
+    "balance_usd": 0.0,
+    "pnl_24h": 38366.0,
+    "pnl_7d": 38366.0,
+    "pnl_30d": 38366.0,
+    "pnl_all": null,
+    "rank_24h": 14,
+    "rank_7d": 43,
+    "rank_30d": 93,
+    "rank_all": null,
+    "windows": [
+      "24h",
+      "7d",
+      "30d",
+      "slotshark"
+    ]
+  },
+  {
     "handle": "FastedHiitHero",
     "displayName": "Brandon Shields",
     "userId": "dc44bcb8-136b-5cff-b9a7-6a4e21ee6626",
@@ -12974,6 +16216,28 @@
     "pnl_all": null,
     "windows": [
       "24h"
+    ]
+  },
+  {
+    "handle": "tooterxbt",
+    "displayName": "tooterxbt",
+    "userId": null,
+    "fomo_verified": true,
+    "solana": "DNaYMsYjWiKX83v3KMjFuVbRctWMvgFEjqeeqxByisS",
+    "evm": "0x1655d62be131bd489411668cb1c6c79567238f69",
+    "followers": 66,
+    "balance_usd": 1367.0,
+    "pnl_24h": 12439.0,
+    "pnl_7d": null,
+    "pnl_30d": null,
+    "pnl_all": null,
+    "rank_24h": 133,
+    "rank_7d": null,
+    "rank_30d": null,
+    "rank_all": null,
+    "windows": [
+      "24h",
+      "slotshark"
     ]
   },
   {
@@ -13112,6 +16376,28 @@
     ]
   },
   {
+    "handle": "bnuuy",
+    "displayName": "bnuuy",
+    "userId": null,
+    "fomo_verified": true,
+    "solana": null,
+    "evm": null,
+    "followers": 51,
+    "balance_usd": 6.0,
+    "pnl_24h": 12439.0,
+    "pnl_7d": null,
+    "pnl_30d": null,
+    "pnl_all": null,
+    "rank_24h": 114,
+    "rank_7d": null,
+    "rank_30d": null,
+    "rank_all": null,
+    "windows": [
+      "24h",
+      "slotshark"
+    ]
+  },
+  {
     "handle": "islandceo",
     "displayName": "islandceo",
     "userId": "45c925e4-9edb-56ef-a051-ce68ef97fdaa",
@@ -13184,6 +16470,28 @@
     "pnl_all": null,
     "windows": [
       "24h"
+    ]
+  },
+  {
+    "handle": "BTC2Maxxi",
+    "displayName": "BTC2Maxxi",
+    "userId": null,
+    "fomo_verified": true,
+    "solana": "FJsAEXJ8MxznSZJTfvCjRfttkPy7h46DVFMKoMT9uQXK",
+    "evm": "0x3238377d8601504d793a3851474e5ebb1f723836",
+    "followers": 42,
+    "balance_usd": 0.0,
+    "pnl_24h": 12438.0,
+    "pnl_7d": null,
+    "pnl_30d": null,
+    "pnl_all": null,
+    "rank_24h": 149,
+    "rank_7d": null,
+    "rank_30d": null,
+    "rank_all": null,
+    "windows": [
+      "24h",
+      "slotshark"
     ]
   },
   {
@@ -13309,7 +16617,7 @@
   {
     "handle": "mysteryfreemason",
     "displayName": "mysteryfreemason",
-    "userId": "fomo_mysteryfreemason",
+    "userId": null,
     "solana": null,
     "evm": "0xdceb65eed19b6460b26f9ee89a7bbdddfe1cd6f0",
     "followers": 19,
@@ -13337,18 +16645,48 @@
     ]
   },
   {
-    "handle": "theveeman",
-    "displayName": "theveeman",
+    "handle": "BoCrypto",
+    "displayName": "BoCrypto",
     "userId": null,
+    "fomo_verified": true,
     "solana": null,
-    "evm": "0xa0670863bd5cd0d60022bab2eed78e81e1a06bce",
+    "evm": null,
     "followers": 0,
+    "balance_usd": null,
     "pnl_24h": null,
-    "pnl_7d": null,
+    "pnl_7d": 16992.0,
     "pnl_30d": null,
     "pnl_all": null,
+    "rank_24h": null,
+    "rank_7d": 147,
+    "rank_30d": null,
+    "rank_all": null,
     "windows": [
-      "csv_aug"
+      "7d",
+      "slotshark"
+    ]
+  },
+  {
+    "handle": "CanIReallyDoIt",
+    "displayName": "CanIReallyDoIt",
+    "userId": null,
+    "fomo_verified": true,
+    "solana": null,
+    "evm": null,
+    "followers": 0,
+    "balance_usd": null,
+    "pnl_24h": 12639.0,
+    "pnl_7d": 22441.0,
+    "pnl_30d": null,
+    "pnl_all": null,
+    "rank_24h": 103,
+    "rank_7d": 108,
+    "rank_30d": null,
+    "rank_all": null,
+    "windows": [
+      "24h",
+      "7d",
+      "slotshark"
     ]
   },
   {
@@ -13522,21 +16860,6 @@
     "userId": null,
     "solana": null,
     "evm": "0x273e09118ff7da9f032e322613c9d83bf480ac3b",
-    "followers": 0,
-    "pnl_24h": null,
-    "pnl_7d": null,
-    "pnl_30d": null,
-    "pnl_all": null,
-    "windows": [
-      "csv_aug"
-    ]
-  },
-  {
-    "handle": "Conviction",
-    "displayName": "Conviction",
-    "userId": null,
-    "solana": null,
-    "evm": "0x96ca1d29c52693afe505ba9a4ce2303fa8c48e91",
     "followers": 0,
     "pnl_24h": null,
     "pnl_7d": null,

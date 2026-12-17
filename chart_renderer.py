@@ -182,6 +182,33 @@ def _parse_ohlcv_rows(raw_rows: Any) -> list[list[float]]:
     return out
 
 
+_GECKO_NETWORK_SLUGS = {
+    "ethereum": "eth",
+    "eth": "eth",
+    "base": "base",
+    "bsc": "bsc",
+    "bnb": "bsc",
+    "solana": "solana",
+    "sol": "solana",
+    "elysium": "elysium",
+}
+
+_CHART_NETWORK_LABELS = {
+    "solana": "SOLANA",
+    "sol": "SOLANA",
+    "base": "BASE",
+    "ethereum": "ETH",
+    "eth": "ETH",
+    "bsc": "BSC",
+    "bnb": "BSC",
+    "elysium": "ELYSIUM",
+}
+
+
+def _gecko_network_slug(network: str) -> str:
+    return _GECKO_NETWORK_SLUGS.get(str(network or "elysium").strip().lower(), "elysium")
+
+
 async def fetch_elysium_ohlcv(
     client: httpx.AsyncClient,
     pool_address: str,
@@ -189,11 +216,11 @@ async def fetch_elysium_ohlcv(
     network: str = "elysium",
 ) -> tuple[list[list[float]], str]:
     """
-    Загружает бесплатные реальные свечи OHLCV для пула (Elysium или Solana) с GeckoTerminal ($0, без ключа).
+    Загружает бесплатные реальные свечи OHLCV для пула (Elysium, Solana, Base, ETH, BSC) с GeckoTerminal ($0, без ключа).
     Автоматически выбирает таймфрейм по возрасту токена: <=0 или <2ч -> 1m, 2-24ч -> 5m, >24ч -> 15m.
     Возвращает (ohlcv_chronological, tf_label).
     """
-    net = (network or "elysium").strip().lower()
+    net = _gecko_network_slug(network)
     if net == "solana":
         pool = pool_address.strip()
         if len(pool) < 32 or pool.startswith("0x"):
@@ -350,7 +377,7 @@ def render_token_chart_png(
     sym_w = int(draw.textlength(sym_clean, font=f_title))
 
     # Подзаголовок слева — ужимаем пошагово, чтобы никогда не налезать на правую капу
-    net_lbl = "SOLANA" if str(network or "").strip().lower() in ("solana", "sol") else "ELYSIUM"
+    net_lbl = _CHART_NETWORK_LABELS.get(str(network or "").strip().lower(), "ELYSIUM")
     sub_x = 30 + sym_w + 18
     avail_sub_w = right_start - 16 - sub_x
     if avail_sub_w >= 40:
@@ -649,7 +676,7 @@ def render_token_splash_png(
     draw.text((30, 24), sym_clean, font=f_title, fill=TEXT_HI)
     sym_w = int(draw.textlength(sym_clean, font=f_title))
 
-    net_lbl = "SOLANA" if str(network or "").strip().lower() in ("solana", "sol") else "ELYSIUM"
+    net_lbl = _CHART_NETWORK_LABELS.get(str(network or "").strip().lower(), "ELYSIUM")
     age_part = ""
     if age_min is not None and math.isfinite(age_min) and age_min >= 0.0:
         if age_min < 60.0:

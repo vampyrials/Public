@@ -323,3 +323,39 @@ class GroupUIConfig:
             "• 📡 <b>Общий поток</b> — одиночные входы FOMO от $500+\n\n"
             "<i>Управление ботом (/pause, /addfomo, /chains, /setref, /setemoji, /digest) остаётся доступным тебе в личке.</i>",
         )
+
+    async def ensure_topic(
+        self,
+        client: httpx.AsyncClient,
+        bot_token: str,
+        key: str,
+        title: str,
+    ) -> int | None:
+        """Возвращает существующий thread_id для key или автоматически создаёт топик в группе."""
+        if not self.group_chat_id:
+            return None
+        existing = self.topics.get(key)
+        if existing:
+            return int(existing)
+        if not bot_token:
+            return None
+        base_tg = f"https://api.telegram.org/bot{bot_token}"
+        try:
+            resp = await client.post(
+                f"{base_tg}/createForumTopic",
+                json={"chat_id": self.group_chat_id, "name": title},
+                timeout=10.0,
+            )
+            data = resp.json()
+            if data.get("ok") and data.get("result", {}).get("message_thread_id"):
+                thread_id = int(data["result"]["message_thread_id"])
+                self.topics[key] = thread_id
+                self.save()
+                logger.info("💬 Создан топик %s (thread_id=%d)", title, thread_id)
+                return thread_id
+            desc = _redact_bot_token(str(data.get("description", resp.status_code)), bot_token)
+            logger.warning("Не удалось создать топик %s: %s", title, desc)
+        except Exception as exc:
+            safe_err = _redact_bot_token(f"{type(exc).__name__}: {exc}", bot_token)
+            logger.warning("Ошибка создания топика %s: %s", title, safe_err)
+        return None
