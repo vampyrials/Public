@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timezone
 import html
 import json
 import logging
@@ -23,17 +24,26 @@ PM_TOPIC_TITLE = "🎯 POLYMARKET"
 HL_INFO_URL = "https://api.hyperliquid.xyz/info"
 HL_LEADERBOARD_URL = "https://stats-data.hyperliquid.xyz/Mainnet/leaderboard"
 PM_MARKETS_URL = "https://gamma-api.polymarket.com/markets"
+PM_TRADES_URL = "https://data-api.polymarket.com/v2/trades"
+PM_LEADERBOARD_URL = "https://data-api.polymarket.com/v2/leaderboard"
+PM_ACTIVITY_URL = "https://data-api.polymarket.com/v2/activity"
+PM_CLOB_BOOK_URL = "https://clob.polymarket.com/book"
 
 HL_WHALES_INTERVAL_SEC = 90.0
 HL_MARKET_INTERVAL_SEC = 300.0
 PM_POLL_INTERVAL_SEC = 180.0
+PM_WHALES_INTERVAL_SEC = 90.0
 HL_LEADERBOARD_TTL_SEC = 12 * 3600.0
+PM_LEADERBOARD_TTL_SEC = 12 * 3600.0
 
 HL_WHALE_MIN_ACCOUNT_USD = 250_000.0
 HL_WHALE_MIN_MONTH_PNL_USD = 50_000.0
 HL_WHALE_MIN_MONTH_ROI = 0.05
 HL_WHALE_LIMIT = 25
 HL_POS_MIN_USD = 250_000.0
+HL_BIAS_MIN_POS_USD = 25_000.0
+HL_CLOSE_MIN_PREV_USD = 250_000.0
+HL_CLOSE_REMAIN_RATIO = 0.25
 HL_POS_COOLDOWN_SEC = 4 * 3600.0
 HL_CONFLUENCE_WINDOW_SEC = 2 * 3600.0
 
@@ -44,12 +54,18 @@ HL_FUNDING_COOLDOWN_SEC = 8 * 3600.0
 HL_OI_SURGE_RATIO = 1.25
 HL_OI_SURGE_MIN_DELTA_USD = 10_000_000.0
 HL_OI_COOLDOWN_SEC = 6 * 3600.0
+HL_PREMIUM_DISLOC_PCT = 0.35
+HL_PREMIUM_COOLDOWN_SEC = 6 * 3600.0
 
 PM_MIN_LIQ_USD = 25_000.0
 PM_MIN_VOL24_USD = 50_000.0
 PM_MIN_PROB_DELTA = 0.12
 PM_COOLDOWN_SEC = 4 * 3600.0
 PM_REFIRE_DELTA = 0.15
+PM_WHALE_MIN_USD = 25_000.0
+PM_SMART_OR_FRESH_MIN_USD = 15_000.0
+PM_PRICE_MIN = 0.04
+PM_PRICE_MAX = 0.96
 
 _VALID_EVM_RE = re.compile(r"^0x[0-9a-fA-F]{40}$")
 _SPORTS_SLUG_PREFIXES = (
@@ -73,6 +89,10 @@ _SPORTS_SLUG_PREFIXES = (
     "la-liga-",
     "bundesliga-",
     "ligue-1-",
+)
+_SPORTS_TITLE_RE = re.compile(
+    r"(?:\b(?:vs\.?|o/u|over/under|moneyline|nba|nfl|nhl|mlb|ufc|atp|wta|epl|ucl|cs2|ncaa|valorant)\b|\((?:bo3|bo5)\)|\bspread:|counter-strike|premier league|champions league|dota 2|league of legends)",
+    re.IGNORECASE,
 )
 
 SendAlertFn = Callable[..., Awaitable[Any]]
@@ -143,17 +163,23 @@ def _parse_json_list(val: Any) -> list[Any]:
     return []
 
 
-def _is_sports_market(market: dict[str, Any]) -> bool:
-    if market.get("sportsMarketType"):
+def _is_sports_market(item: dict[str, Any]) -> bool:
+    if item.get("sportsMarketType"):
         return True
-    slug = str(market.get("slug") or "").strip().lower()
+    slug = str(item.get("slug") or "").strip().lower()
     if slug.startswith(_SPORTS_SLUG_PREFIXES):
         return True
-    evs = market.get("events") or []
+    ev_slug_direct = str(item.get("event_slug") or "").strip().lower()
+    if ev_slug_direct.startswith(_SPORTS_SLUG_PREFIXES):
+        return True
+    evs = item.get("events") or []
     if isinstance(evs, list) and evs and isinstance(evs[0], dict):
         ev_slug = str(evs[0].get("slug") or "").strip().lower()
         if ev_slug.startswith(_SPORTS_SLUG_PREFIXES):
             return True
+    title = str(item.get("question") or item.get("title") or "").strip()
+    if title and _SPORTS_TITLE_RE.search(title):
+        return True
     return False
 
 
@@ -171,9 +197,122 @@ def _format_end_date(raw: Any) -> str:
     return s[:10] if len(s) >= 10 else s
 
 
+def _format_hours_to_end(raw: Any, now_ts: float | None = None) -> str:
+    s = str(raw or "").strip()
+    if not s:
+        return ""
+    try:
+        dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        now_val = time.time() if now_ts is None else now_ts
+        hours = (dt.timestamp() - now_val) / 3600.0
+        if 0.0 < hours <= 48.0:
+            h_int = max(1, int(round(hours)))
+            return f"⏳ {h_int}h left"
+    except Exception:
+        pass
+    return ""
+
+
+async def _fetch_clob_summary(client: httpx.AsyncClient, token_id: str) -> str:
+    tid = str(token_id or "").strip()
+    if not tid:
+        return ""
+    try:
+        resp = await client.get(PM_CLOB_BOOK_URL, params={"token_id": tid}, timeout=4.0)
+        if resp.status_code != 200:
+            return ""
+        data = resp.json() or {}
+        raw_bids = data.get("bids") or []
+        raw_asks = data.get("asks") or []
+        bids: list[tuple[float, float]] = []
+        asks: list[tuple[float, float]] = []
+        for row in raw_bids:
+            try:
+                px = float(row["price"])
+                sz = float(row["size"])
+                if px > 0 and sz > 0:
+                    bids.append((px, sz))
+            except (TypeError, ValueError, KeyError):
+                continue
+        for row in raw_asks:
+            try:
+                px = float(row["price"])
+                sz = float(row["size"])
+                if px > 0 and sz > 0:
+                    asks.append((px, sz))
+            except (TypeError, ValueError, KeyError):
+                continue
+        if not bids or not asks:
+            return ""
+        best_bid = max(px for px, _ in bids)
+        best_ask = min(px for px, _ in asks)
+        spread_c = max(0.0, (best_ask - best_bid) * 100.0)
+        bid_5c = sum(px * sz for px, sz in bids if (best_bid - px) <= 0.05)
+        ask_5c = sum(px * sz for px, sz in asks if (px - best_ask) <= 0.05)
+        total_5c = bid_5c + ask_5c
+        if total_5c <= 0.0:
+            return ""
+        bid_pct = int(round((bid_5c / total_5c) * 100.0))
+        ask_pct = 100 - bid_pct
+        return f"<b>Book (±5¢):</b> Spread {spread_c:.1f}¢ · {bid_pct}% Bid ({_fmt_usd(bid_5c)}) / {ask_pct}% Ask ({_fmt_usd(ask_5c)})"
+    except Exception:
+        return ""
+
+
+async def _fetch_hl_close_pnl(
+    client: httpx.AsyncClient,
+    addr: str,
+    coin: str,
+    now_ts: float,
+) -> tuple[float, float, bool]:
+    try:
+        start_ms = int((now_ts - 900.0) * 1000.0)
+        resp = await client.post(
+            HL_INFO_URL,
+            json={"type": "userFillsByTime", "user": addr, "startTime": start_ms},
+            timeout=6.0,
+        )
+        if resp.status_code != 200:
+            return 0.0, 0.0, False
+        fills = resp.json()
+        if not isinstance(fills, list):
+            return 0.0, 0.0, False
+        total_pnl = 0.0
+        weighted_px_num = 0.0
+        total_sz = 0.0
+        is_liq = False
+        target = coin.upper()
+        for f in fills:
+            if not isinstance(f, dict):
+                continue
+            if str(f.get("coin") or "").strip().upper() != target:
+                continue
+            dir_s = str(f.get("dir") or "")
+            try:
+                cpnl = float(f.get("closedPnl") or 0.0)
+                px = float(f.get("px") or 0.0)
+                sz = abs(float(f.get("sz") or 0.0))
+            except (TypeError, ValueError):
+                continue
+            has_liq = bool(f.get("liquidation"))
+            if "Close" in dir_s or cpnl != 0.0 or has_liq:
+                total_pnl += cpnl
+                if px > 0.0 and sz > 0.0:
+                    weighted_px_num += px * sz
+                    total_sz += sz
+                if has_liq:
+                    is_liq = True
+        exit_px = (weighted_px_num / total_sz) if total_sz > 0.0 else 0.0
+        return total_pnl, exit_px, is_liq
+    except Exception:
+        return 0.0, 0.0, False
+
+
 class MacroRadarsEngine:
     """
-    Autonomous $0-cost Hyperliquid Whale + Extremes Radar and Polymarket Odds Shock Radar.
+    Autonomous $0-cost Hyperliquid Whale + Extremes Radar and Polymarket Odds + Whale Tape Radar.
     Posts directly to dedicated HEX // 00 forum topics with zero cold-start spam.
     """
 
@@ -184,7 +323,13 @@ class MacroRadarsEngine:
         self.hl_whale_positions: dict[str, dict[str, dict[str, Any]]] = {}
         self.hl_recent_opens: dict[str, list[dict[str, Any]]] = {}
         self.hl_oi_snapshots: dict[str, dict[str, Any]] = {}
+        self.hl_known_perps: list[str] = []
+        self.hl_coin_bias: dict[str, dict[str, Any]] = {}
         self.pm_snapshots: dict[str, dict[str, Any]] = {}
+        self.pm_leaderboard: dict[str, dict[str, Any]] = {}
+        self.pm_leaderboard_ts: float = 0.0
+        self.pm_last_trade_ts: int = 0
+        self.pm_seen_txs: list[str] = []
         self.cooldowns: dict[str, float] = {}
         self.pm_last_alert_prob: dict[str, float] = {}
 
@@ -193,9 +338,12 @@ class MacroRadarsEngine:
         self._last_hl_whales_mono: float = 0.0
         self._last_hl_market_mono: float = 0.0
         self._last_pm_mono: float = 0.0
+        self._last_pm_whales_mono: float = 0.0
         self._busy_hl_whales: bool = False
         self._busy_hl_market: bool = False
         self._busy_pm: bool = False
+        self._busy_pm_whales: bool = False
+        self._hl_pred_fund_cache: tuple[float, dict[str, dict[str, dict[str, Any]]]] = (0.0, {})
 
         self.load()
 
@@ -214,8 +362,18 @@ class MacroRadarsEngine:
                 self.hl_recent_opens = raw["hl_recent_opens"]
             if isinstance(raw.get("hl_oi_snapshots"), dict):
                 self.hl_oi_snapshots = raw["hl_oi_snapshots"]
+            if isinstance(raw.get("hl_known_perps"), list):
+                self.hl_known_perps = [str(c).upper() for c in raw["hl_known_perps"] if c]
+            if isinstance(raw.get("hl_coin_bias"), dict):
+                self.hl_coin_bias = raw["hl_coin_bias"]
             if isinstance(raw.get("pm_snapshots"), dict):
                 self.pm_snapshots = raw["pm_snapshots"]
+            if isinstance(raw.get("pm_leaderboard"), dict):
+                self.pm_leaderboard = raw["pm_leaderboard"]
+            self.pm_leaderboard_ts = float(raw.get("pm_leaderboard_ts") or 0.0)
+            self.pm_last_trade_ts = int(raw.get("pm_last_trade_ts") or 0)
+            if isinstance(raw.get("pm_seen_txs"), list):
+                self.pm_seen_txs = [str(tx) for tx in raw["pm_seen_txs"] if tx][-300:]
             if isinstance(raw.get("cooldowns"), dict):
                 self.cooldowns = {str(k): float(v) for k, v in raw["cooldowns"].items()}
             if isinstance(raw.get("pm_last_alert_prob"), dict):
@@ -224,12 +382,10 @@ class MacroRadarsEngine:
             logger.warning("Не удалось загрузить %s: %s", self.state_path.name, exc)
 
     def _prune_state(self, now: float) -> None:
-        # Cooldowns >48h
         stale_cd = [k for k, ts in self.cooldowns.items() if (now - float(ts)) > 48 * 3600.0]
         for k in stale_cd:
             self.cooldowns.pop(k, None)
 
-        # Recent opens >2h
         for key in list(self.hl_recent_opens.keys()):
             entries = [e for e in (self.hl_recent_opens.get(key) or []) if (now - float(e.get("ts") or 0)) <= HL_CONFLUENCE_WINDOW_SEC]
             if entries:
@@ -237,7 +393,6 @@ class MacroRadarsEngine:
             else:
                 self.hl_recent_opens.pop(key, None)
 
-        # Prune old PM snapshots (>6h) and cap at 400
         stale_pm = [mid for mid, rec in self.pm_snapshots.items() if (now - float(rec.get("ts") or 0)) > 6 * 3600.0]
         for mid in stale_pm:
             self.pm_snapshots.pop(mid, None)
@@ -247,6 +402,9 @@ class MacroRadarsEngine:
             keep_ids = {k for k, _ in ordered[:400]}
             self.pm_snapshots = {k: v for k, v in ordered[:400]}
             self.pm_last_alert_prob = {k: v for k, v in self.pm_last_alert_prob.items() if k in keep_ids}
+
+        if len(self.pm_seen_txs) > 300:
+            self.pm_seen_txs = self.pm_seen_txs[-300:]
 
     def save(self, force: bool = False) -> None:
         now_m = time.monotonic()
@@ -262,7 +420,13 @@ class MacroRadarsEngine:
             "hl_whale_positions": self.hl_whale_positions,
             "hl_recent_opens": self.hl_recent_opens,
             "hl_oi_snapshots": self.hl_oi_snapshots,
+            "hl_known_perps": self.hl_known_perps,
+            "hl_coin_bias": self.hl_coin_bias,
             "pm_snapshots": self.pm_snapshots,
+            "pm_leaderboard": self.pm_leaderboard,
+            "pm_leaderboard_ts": self.pm_leaderboard_ts,
+            "pm_last_trade_ts": self.pm_last_trade_ts,
+            "pm_seen_txs": self.pm_seen_txs,
             "cooldowns": self.cooldowns,
             "pm_last_alert_prob": self.pm_last_alert_prob,
         }
@@ -306,6 +470,69 @@ class MacroRadarsEngine:
     async def ensure_topics(self, client: httpx.AsyncClient, cfg: Any, group_ui: Any) -> None:
         await self._ensure_slot_topic(client, cfg, group_ui, HL_TOPIC_SLOT, HL_TOPIC_TITLE)
         await self._ensure_slot_topic(client, cfg, group_ui, PM_TOPIC_SLOT, PM_TOPIC_TITLE)
+
+    def _format_hl_bias_line(self, coin: str) -> str:
+        rec = self.hl_coin_bias.get(coin.upper())
+        if not isinstance(rec, dict):
+            return ""
+        ln = int(rec.get("long_n") or 0)
+        sn = int(rec.get("short_n") or 0)
+        lu = float(rec.get("long_usd") or 0.0)
+        su = float(rec.get("short_usd") or 0.0)
+        tot = lu + su
+        if (ln + sn) <= 0 or tot <= 0.0:
+            return ""
+        if lu >= su:
+            dom = f"{int(round((lu / tot) * 100.0))}% Long"
+        else:
+            dom = f"{int(round((su / tot) * 100.0))}% Short"
+        return f"<b>Top-25 Bias:</b> {ln}L ({_fmt_usd(lu)}) vs {sn}S ({_fmt_usd(su)}) · {dom}"
+
+    async def _fetch_hl_cross_funding(self, client: httpx.AsyncClient, coin: str) -> str:
+        now_m = time.monotonic()
+        cached_ts, cached_map = self._hl_pred_fund_cache
+        if not cached_map or (now_m - cached_ts) >= 120.0:
+            try:
+                resp = await client.post(HL_INFO_URL, json={"type": "predictedFundings"}, timeout=6.0)
+                if resp.status_code == 200:
+                    raw = resp.json()
+                    new_map: dict[str, dict[str, dict[str, Any]]] = {}
+                    if isinstance(raw, list):
+                        for item in raw:
+                            if not (isinstance(item, list) and len(item) >= 2 and isinstance(item[1], list)):
+                                continue
+                            c_name = str(item[0] or "").strip().upper()
+                            venues: dict[str, dict[str, Any]] = {}
+                            for v_entry in item[1]:
+                                if isinstance(v_entry, list) and len(v_entry) >= 2 and isinstance(v_entry[1], dict):
+                                    venues[str(v_entry[0])] = v_entry[1]
+                            if c_name and venues:
+                                new_map[c_name] = venues
+                    if new_map:
+                        cached_map = new_map
+                        self._hl_pred_fund_cache = (now_m, new_map)
+            except Exception:
+                return ""
+        venues = cached_map.get(coin.upper())
+        if not venues:
+            return ""
+        parts: list[str] = []
+        for api_key, label in (("HlPerp", "HL"), ("BinPerp", "Bin"), ("BybitPerp", "Bybit")):
+            v_data = venues.get(api_key)
+            if not isinstance(v_data, dict):
+                continue
+            try:
+                rate = float(v_data.get("fundingRate") or 0.0)
+                interval_h = float(v_data.get("fundingIntervalHours") or 8.0)
+                if interval_h <= 0.0:
+                    interval_h = 8.0
+                apr = rate * (24.0 / interval_h) * 365.0 * 100.0
+                parts.append(f"{label} {apr:+.0f}%")
+            except (TypeError, ValueError):
+                continue
+        if not parts:
+            return ""
+        return f"<b>Cross-Venue APR:</b> {' · '.join(parts)}"
 
     async def _refresh_hl_leaderboard(self, client: httpx.AsyncClient) -> bool:
         try:
@@ -409,11 +636,27 @@ class MacroRadarsEngine:
             self.hl_whale_positions.pop(stale_addr, None)
             self._dirty = True
 
-        alerts_sent = 0
+        # Parse all responses first so Top-25 consensus bias is fresh for every alert below
+        parsed_whales: list[tuple[dict[str, Any], float, dict[str, dict[str, Any]]]] = []
+        new_bias: dict[str, dict[str, Any]] = {}
+
         for whale, st in results:
-            if not st:
-                continue
             addr = whale["addr"]
+            if not st:
+                fallback_pos = self.hl_whale_positions.get(addr) or {}
+                for coin, cur in fallback_pos.items():
+                    ntl = float(cur.get("notional") or 0.0)
+                    if ntl < HL_BIAS_MIN_POS_USD:
+                        continue
+                    b = new_bias.setdefault(coin, {"long_n": 0, "long_usd": 0.0, "short_n": 0, "short_usd": 0.0})
+                    if cur.get("side") == "LONG":
+                        b["long_n"] += 1
+                        b["long_usd"] = round(b["long_usd"] + ntl, 2)
+                    else:
+                        b["short_n"] += 1
+                        b["short_usd"] = round(b["short_usd"] + ntl, 2)
+                continue
+
             try:
                 margin_av = float((st.get("marginSummary") or {}).get("accountValue") or whale.get("account_value") or 0.0)
             except (TypeError, ValueError):
@@ -462,8 +705,24 @@ class MacroRadarsEngine:
                     "lev_type": lev_type,
                     "ts": now,
                 }
+                if notional >= HL_BIAS_MIN_POS_USD:
+                    b = new_bias.setdefault(coin, {"long_n": 0, "long_usd": 0.0, "short_n": 0, "short_usd": 0.0})
+                    if side == "LONG":
+                        b["long_n"] += 1
+                        b["long_usd"] = round(b["long_usd"] + notional, 2)
+                    else:
+                        b["short_n"] += 1
+                        b["short_usd"] = round(b["short_usd"] + notional, 2)
 
-            # Cold-start baseline: seed silently without blasting old positions
+            parsed_whales.append((whale, margin_av, curr_positions))
+
+        if new_bias != self.hl_coin_bias:
+            self.hl_coin_bias = new_bias
+            self._dirty = True
+
+        alerts_sent = 0
+        for whale, margin_av, curr_positions in parsed_whales:
+            addr = whale["addr"]
             if addr not in self.hl_whale_positions:
                 self.hl_whale_positions[addr] = curr_positions
                 self._dirty = True
@@ -472,7 +731,9 @@ class MacroRadarsEngine:
             prev_positions = self.hl_whale_positions.get(addr) or {}
             whale_label = whale.get("name") or _short_addr(addr)
             safe_whale = html.escape(whale_label)
+            scan_url = f"https://hypurrscan.io/address/{quote(addr, safe='')}"
 
+            # 1. Detect NEW / FLIP / ADD positions
             for coin, cur in curr_positions.items():
                 notional = float(cur["notional"])
                 if notional < HL_POS_MIN_USD:
@@ -492,7 +753,6 @@ class MacroRadarsEngine:
                 if not action_tag:
                     continue
 
-                # Record in 2h confluence buffer
                 conf_key = f"{coin}:{side}"
                 entries = [
                     e for e in (self.hl_recent_opens.get(conf_key) or [])
@@ -520,26 +780,28 @@ class MacroRadarsEngine:
 
                 safe_coin = html.escape(coin)
                 trade_url = f"https://app.hyperliquid.xyz/trade/{quote(coin, safe='')}"
-                scan_url = f"https://hypurrscan.io/address/{quote(addr, safe='')}"
+                bias_line = self._format_hl_bias_line(coin)
+                kb = {"inline_keyboard": [[{"text": f"Trade {coin} on HL", "url": trade_url}, {"text": "HypurrScan", "url": scan_url}]]}
 
-                # 2+ distinct whales same coin + same direction -> CONFLUENCE card
                 if len(entries) >= 2 and not self._on_cooldown(f"hl_conf:{conf_key}", HL_POS_COOLDOWN_SEC, now):
                     self.cooldowns[f"hl_conf:{conf_key}"] = now
                     total_ntl = sum(float(e.get("notional") or 0.0) for e in entries)
                     side_icon = "🟢" if side == "LONG" else "🔴"
-                    lines = [
-                        f"🔥 <b>HL WHALE CONFLUENCE · {side_icon} {side} ${safe_coin}</b>",
-                        "",
-                        "<blockquote>"
-                        f"<b>Whales (2h):</b> {len(entries)} wallets · Total <b>{_fmt_usd(total_ntl)}</b>\n"
-                        + "\n".join(
-                            f"• <b>{html.escape(str(e['name']))}</b>: {_fmt_usd(float(e['notional']))} @ {_fmt_price(float(e['entry_px']))}"
-                            for e in entries[-4:]
-                        )
-                        + "</blockquote>",
+                    whale_lines = "\n".join(
+                        f"• <b>{html.escape(str(e['name']))}</b>: {_fmt_usd(float(e['notional']))} @ {_fmt_price(float(e['entry_px']))}"
+                        for e in entries[-4:]
+                    )
+                    body_lines = [
+                        f"<b>Whales (2h):</b> {len(entries)} wallets · Total <b>{_fmt_usd(total_ntl)}</b>",
+                        whale_lines,
                     ]
-                    kb = {"inline_keyboard": [[{"text": f"Trade {coin} on HL", "url": trade_url}, {"text": "HypurrScan", "url": scan_url}]]}
-                    await send_fn(client, cfg, HL_TOPIC_SLOT, "\n".join(lines), reply_markup=kb)
+                    if bias_line:
+                        body_lines.append(bias_line)
+                    text = (
+                        f"🔥 <b>HL WHALE CONFLUENCE · {side_icon} {side} ${safe_coin}</b>\n\n"
+                        "<blockquote>" + "\n".join(body_lines) + "</blockquote>"
+                    )
+                    await send_fn(client, cfg, HL_TOPIC_SLOT, text, reply_markup=kb)
                     alerts_sent += 1
                     continue
 
@@ -556,15 +818,82 @@ class MacroRadarsEngine:
                 liq_str = _fmt_price(cur["liq_px"]) if cur["liq_px"] > 0 else "—"
                 roi_pct = float(whale.get("month_roi") or 0.0) * 100.0
 
-                text = (
-                    f"{side_icon} <b>HL WHALE {side}{tag_suffix} · ${safe_coin}</b>\n\n"
-                    "<blockquote>"
-                    f"<b>Size:</b> {_fmt_usd(notional)} ({lev_str})\n"
-                    f"<b>Entry:</b> {_fmt_price(cur['entry_px'])} · <b>Liq:</b> {liq_str}\n"
-                    f"<b>Whale:</b> <a href=\"{scan_url}\">{safe_whale}</a>\n"
-                    f"<b>30d PnL:</b> +{_fmt_usd(float(whale.get('month_pnl') or 0.0))} ({roi_pct:+.0f}% ROI) · <b>Acct:</b> {_fmt_usd(margin_av)}"
-                    "</blockquote>"
+                bq_lines = [
+                    f"<b>Size:</b> {_fmt_usd(notional)} ({lev_str})",
+                    f"<b>Entry:</b> {_fmt_price(cur['entry_px'])} · <b>Liq:</b> {liq_str}",
+                    f"<b>Whale:</b> <a href=\"{scan_url}\">{safe_whale}</a>",
+                    f"<b>30d PnL:</b> +{_fmt_usd(float(whale.get('month_pnl') or 0.0))} ({roi_pct:+.0f}% ROI) · <b>Acct:</b> {_fmt_usd(margin_av)}",
+                ]
+                if bias_line:
+                    bq_lines.append(bias_line)
+
+                text = f"{side_icon} <b>HL WHALE {side}{tag_suffix} · ${safe_coin}</b>\n\n<blockquote>" + "\n".join(bq_lines) + "</blockquote>"
+                await send_fn(client, cfg, HL_TOPIC_SLOT, text, reply_markup=kb)
+                alerts_sent += 1
+
+            # 2. Detect Exits / TP / SL / Liquidations on positions >= $250K
+            for coin, prev in prev_positions.items():
+                if alerts_sent >= 3:
+                    break
+                prev_ntl = float(prev.get("notional") or 0.0)
+                if prev_ntl < HL_CLOSE_MIN_PREV_USD:
+                    continue
+                prev_side = str(prev.get("side") or "")
+                cur = curr_positions.get(coin)
+                is_closed = cur is None
+                is_heavy_reduce = (
+                    cur is not None
+                    and str(cur.get("side") or "") == prev_side
+                    and float(cur.get("notional") or 0.0) <= prev_ntl * HL_CLOSE_REMAIN_RATIO
                 )
+                if not (is_closed or is_heavy_reduce):
+                    continue
+
+                close_cd_key = f"hl_close:{addr}:{coin}"
+                if self._on_cooldown(close_cd_key, HL_POS_COOLDOWN_SEC, now):
+                    continue
+
+                topic_ok = await self._ensure_slot_topic(client, cfg, group_ui, HL_TOPIC_SLOT, HL_TOPIC_TITLE)
+                if not topic_ok:
+                    continue
+
+                self.cooldowns[close_cd_key] = now
+                self._dirty = True
+                rem_ntl = 0.0 if cur is None else float(cur.get("notional") or 0.0)
+                closed_usd = max(0.0, prev_ntl - rem_ntl)
+                realized_pnl, exit_px, is_liq = await _fetch_hl_close_pnl(client, addr, coin, now)
+
+                safe_coin = html.escape(coin)
+                trade_url = f"https://app.hyperliquid.xyz/trade/{quote(coin, safe='')}"
+                if is_liq:
+                    hdr = f"💀 <b>HL WHALE LIQUIDATED · {prev_side} ${safe_coin}</b>"
+                elif realized_pnl > 0.0:
+                    hdr = f"💰 <b>HL WHALE EXIT (TP) · {prev_side} ${safe_coin}</b>"
+                elif realized_pnl < 0.0:
+                    hdr = f"✂️ <b>HL WHALE EXIT (SL) · {prev_side} ${safe_coin}</b>"
+                else:
+                    hdr = f"🏁 <b>HL WHALE CLOSED · {prev_side} ${safe_coin}</b>"
+
+                rem_label = "Flat" if rem_ntl < 1_000.0 else f"{_fmt_usd(rem_ntl)} left"
+                entry_px = float(prev.get("entry_px") or 0.0)
+                px_line = (
+                    f"<b>Entry → Exit:</b> {_fmt_price(entry_px)} → {_fmt_price(exit_px)}"
+                    if exit_px > 0.0
+                    else f"<b>Entry:</b> {_fmt_price(entry_px)}"
+                )
+                bq_lines = [
+                    f"<b>Closed:</b> {_fmt_usd(closed_usd)} ({rem_label})",
+                    px_line,
+                ]
+                if realized_pnl != 0.0:
+                    pnl_sign = "+" if realized_pnl > 0 else ""
+                    bq_lines.append(f"<b>Realized PnL:</b> {pnl_sign}{_fmt_usd(realized_pnl)}")
+                bq_lines.append(f"<b>Whale:</b> <a href=\"{scan_url}\">{safe_whale}</a> · <b>Acct:</b> {_fmt_usd(margin_av)}")
+                bias_line = self._format_hl_bias_line(coin)
+                if bias_line:
+                    bq_lines.append(bias_line)
+
+                text = f"{hdr}\n\n<blockquote>" + "\n".join(bq_lines) + "</blockquote>"
                 kb = {"inline_keyboard": [[{"text": f"Trade {coin} on HL", "url": trade_url}, {"text": "HypurrScan", "url": scan_url}]]}
                 await send_fn(client, cfg, HL_TOPIC_SLOT, text, reply_markup=kb)
                 alerts_sent += 1
@@ -599,18 +928,71 @@ class MacroRadarsEngine:
         now = time.time()
         alerts_sent = 0
 
+        # Active non-delisted coins + listing check
+        active_coins: list[str] = []
+        coin_ctx_map: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {}
         for u, ctx in zip(universe, ctxs):
             if not isinstance(u, dict) or not isinstance(ctx, dict):
+                continue
+            if u.get("isDelisted"):
+                continue
+            coin = str(u.get("name") or "").strip().upper()
+            if coin:
+                active_coins.append(coin)
+                coin_ctx_map[coin] = (u, ctx)
+
+        if not self.hl_known_perps:
+            self.hl_known_perps = sorted(set(active_coins))
+            self._dirty = True
+        else:
+            known_set = set(self.hl_known_perps)
+            new_coins = [c for c in active_coins if c not in known_set]
+            for coin in new_coins:
+                self.hl_known_perps.append(coin)
+                self._dirty = True
+                if alerts_sent >= 3:
+                    continue
+                u_rec, c_rec = coin_ctx_map[coin]
+                try:
+                    m_px = float(c_rec.get("markPx") or 0.0)
+                    v24 = float(c_rec.get("dayNtlVlm") or 0.0)
+                    oi_u = float(c_rec.get("openInterest") or 0.0) * m_px
+                    f_apr = float(c_rec.get("funding") or 0.0) * 24.0 * 365.0 * 100.0
+                    max_lev = int(u_rec.get("maxLeverage") or 0)
+                except (TypeError, ValueError):
+                    continue
+                topic_ok = await self._ensure_slot_topic(client, cfg, group_ui, HL_TOPIC_SLOT, HL_TOPIC_TITLE)
+                if not topic_ok:
+                    continue
+                safe_coin = html.escape(coin)
+                trade_url = f"https://app.hyperliquid.xyz/trade/{quote(coin, safe='')}"
+                lev_lbl = f"{max_lev}x" if max_lev > 0 else "—"
+                text = (
+                    f"🆕 <b>HL NEW PERP LISTING · ${safe_coin}</b>\n\n"
+                    "<blockquote>"
+                    f"<b>Mark:</b> {_fmt_price(m_px)} · <b>Max Lev:</b> {lev_lbl}\n"
+                    f"<b>OI:</b> {_fmt_usd(oi_u)} · <b>24h Vol:</b> {_fmt_usd(v24)}\n"
+                    f"<b>Funding:</b> {f_apr:+.0f}% APR"
+                    "</blockquote>"
+                )
+                kb = {"inline_keyboard": [[{"text": f"Trade {coin} on HL", "url": trade_url}]]}
+                await send_fn(client, cfg, HL_TOPIC_SLOT, text, reply_markup=kb)
+                alerts_sent += 1
+
+        for u, ctx in zip(universe, ctxs):
+            if not isinstance(u, dict) or not isinstance(ctx, dict) or u.get("isDelisted"):
                 continue
             coin = str(u.get("name") or "").strip().upper()
             if not coin:
                 continue
             try:
                 mark_px = float(ctx.get("markPx") or 0.0)
+                oracle_px = float(ctx.get("oraclePx") or 0.0)
                 prev_px = float(ctx.get("prevDayPx") or 0.0)
                 vol24 = float(ctx.get("dayNtlVlm") or 0.0)
                 oi_coins = float(ctx.get("openInterest") or 0.0)
                 funding_hr = float(ctx.get("funding") or 0.0)
+                prem_pct = float(ctx.get("premium") or 0.0) * 100.0
             except (TypeError, ValueError):
                 continue
 
@@ -623,8 +1005,9 @@ class MacroRadarsEngine:
             safe_coin = html.escape(coin)
             trade_url = f"https://app.hyperliquid.xyz/trade/{quote(coin, safe='')}"
             kb = {"inline_keyboard": [[{"text": f"Trade {coin} on HL", "url": trade_url}]]}
+            bias_line = self._format_hl_bias_line(coin)
 
-            # 1. Extreme Funding / Squeeze Radar
+            # 1. Extreme Funding / Squeeze Radar (with Cross-Venue APR)
             if abs(funding_apr) >= HL_EXTREME_FUNDING_APR and alerts_sent < 3:
                 f_dir = "pos" if funding_apr > 0 else "neg"
                 cd_key = f"hl_fund:{coin}:{f_dir}"
@@ -633,25 +1016,52 @@ class MacroRadarsEngine:
                     if topic_ok:
                         self.cooldowns[cd_key] = now
                         self._dirty = True
+                        cross_line = await self._fetch_hl_cross_funding(client, coin)
                         if funding_apr > 0:
                             hdr = f"⚡ <b>HL EXTREME FUNDING · ${safe_coin}</b>"
                             bias = "Crowded Longs · Flush Risk"
                         else:
                             hdr = f"🧲 <b>HL SQUEEZE SETUP · ${safe_coin}</b>"
                             bias = "Crowded Shorts · Squeeze Setup"
-                        text = (
-                            f"{hdr}\n\n"
-                            "<blockquote>"
-                            f"<b>Bias:</b> {bias}\n"
-                            f"<b>Funding:</b> {funding_hr * 100:+.4f}%/h (<b>{funding_apr:+.0f}% APR</b>)\n"
-                            f"<b>Price:</b> {_fmt_price(mark_px)} ({chg24:+.1f}% 24h) · <b>OI:</b> {_fmt_usd(oi_usd)}\n"
-                            f"<b>24h Vol:</b> {_fmt_usd(vol24)}"
-                            "</blockquote>"
-                        )
+                        bq = [
+                            f"<b>Bias:</b> {bias}",
+                            f"<b>Funding:</b> {funding_hr * 100:+.4f}%/h (<b>{funding_apr:+.0f}% APR</b>)",
+                            f"<b>Price:</b> {_fmt_price(mark_px)} ({chg24:+.1f}% 24h) · <b>OI:</b> {_fmt_usd(oi_usd)}",
+                            f"<b>24h Vol:</b> {_fmt_usd(vol24)}",
+                        ]
+                        if cross_line:
+                            bq.append(cross_line)
+                        if bias_line:
+                            bq.append(bias_line)
+                        text = f"{hdr}\n\n<blockquote>" + "\n".join(bq) + "</blockquote>"
                         await send_fn(client, cfg, HL_TOPIC_SLOT, text, reply_markup=kb)
                         alerts_sent += 1
 
-            # 2. OI Surge Radar (15m..90m window against snapshot anchor)
+            # 2. Mark-Oracle Basis / Premium Dislocation
+            if abs(prem_pct) >= HL_PREMIUM_DISLOC_PCT and alerts_sent < 3:
+                p_dir = "pos" if prem_pct > 0 else "neg"
+                cd_key = f"hl_prem:{coin}:{p_dir}"
+                if not self._on_cooldown(cd_key, HL_PREMIUM_COOLDOWN_SEC, now):
+                    topic_ok = await self._ensure_slot_topic(client, cfg, group_ui, HL_TOPIC_SLOT, HL_TOPIC_TITLE)
+                    if topic_ok:
+                        self.cooldowns[cd_key] = now
+                        self._dirty = True
+                        cross_line = await self._fetch_hl_cross_funding(client, coin)
+                        side_txt = "Mark Above Oracle" if prem_pct > 0 else "Mark Below Oracle"
+                        bq = [
+                            f"<b>Basis:</b> {side_txt} (<b>{prem_pct:+.2f}%</b>)",
+                            f"<b>Mark:</b> {_fmt_price(mark_px)} · <b>Oracle:</b> {_fmt_price(oracle_px)}",
+                            f"<b>Funding:</b> {funding_apr:+.0f}% APR · <b>OI:</b> {_fmt_usd(oi_usd)} · <b>Vol:</b> {_fmt_usd(vol24)}",
+                        ]
+                        if cross_line:
+                            bq.append(cross_line)
+                        if bias_line:
+                            bq.append(bias_line)
+                        text = f"⚖️ <b>HL BASIS DISLOCATION · ${safe_coin} ({prem_pct:+.2f}%)</b>\n\n<blockquote>" + "\n".join(bq) + "</blockquote>"
+                        await send_fn(client, cfg, HL_TOPIC_SLOT, text, reply_markup=kb)
+                        alerts_sent += 1
+
+            # 3. OI Surge Radar (15m..90m window against snapshot anchor)
             snap = self.hl_oi_snapshots.get(coin)
             if not snap:
                 self.hl_oi_snapshots[coin] = {"oi_usd": round(oi_usd, 2), "mark_px": mark_px, "ts": now}
@@ -673,17 +1083,16 @@ class MacroRadarsEngine:
                             mins = max(1, int(round(age / 60.0)))
                             snap_px = float(snap.get("mark_px") or 0.0)
                             px_move = ((mark_px - snap_px) / snap_px * 100.0) if snap_px > 0 else chg24
-                            text = (
-                                f"📈 <b>HL OI SURGE · ${safe_coin} (+{oi_pct:.0f}% / {mins}m)</b>\n\n"
-                                "<blockquote>"
-                                f"<b>OI:</b> {_fmt_usd(snap_oi)} → <b>{_fmt_usd(oi_usd)}</b> (+{_fmt_usd(oi_delta)})\n"
-                                f"<b>Price:</b> {_fmt_price(mark_px)} ({px_move:+.1f}%)\n"
-                                f"<b>Funding:</b> {funding_apr:+.0f}% APR · <b>24h Vol:</b> {_fmt_usd(vol24)}"
-                                "</blockquote>"
-                            )
+                            bq = [
+                                f"<b>OI:</b> {_fmt_usd(snap_oi)} → <b>{_fmt_usd(oi_usd)}</b> (+{_fmt_usd(oi_delta)})",
+                                f"<b>Price:</b> {_fmt_price(mark_px)} ({px_move:+.1f}%)",
+                                f"<b>Funding:</b> {funding_apr:+.0f}% APR · <b>24h Vol:</b> {_fmt_usd(vol24)}",
+                            ]
+                            if bias_line:
+                                bq.append(bias_line)
+                            text = f"📈 <b>HL OI SURGE · ${safe_coin} (+{oi_pct:.0f}% / {mins}m)</b>\n\n<blockquote>" + "\n".join(bq) + "</blockquote>"
                             await send_fn(client, cfg, HL_TOPIC_SLOT, text, reply_markup=kb)
                             alerts_sent += 1
-                            # Reset anchor right after alerting
                             self.hl_oi_snapshots[coin] = {"oi_usd": round(oi_usd, 2), "mark_px": mark_px, "ts": now}
                             self._dirty = True
                             continue
@@ -691,6 +1100,236 @@ class MacroRadarsEngine:
             if age >= 3600.0 or age < 0.0:
                 self.hl_oi_snapshots[coin] = {"oi_usd": round(oi_usd, 2), "mark_px": mark_px, "ts": now}
                 self._dirty = True
+
+        self.flush_if_dirty()
+
+    async def _refresh_pm_leaderboard(self, client: httpx.AsyncClient) -> bool:
+        try:
+            resp = await client.get(
+                PM_LEADERBOARD_URL,
+                params={"timePeriod": "MONTH", "orderBy": "PNL", "limit": 50},
+                timeout=12.0,
+            )
+            if resp.status_code != 200:
+                logger.warning("PM leaderboard HTTP %s", resp.status_code)
+                return False
+            rows = (resp.json() or {}).get("data") or []
+            parsed: dict[str, dict[str, Any]] = {}
+            for row in rows:
+                if not isinstance(row, dict):
+                    continue
+                wallet = str(row.get("user_id") or "").strip().lower()
+                if not _VALID_EVM_RE.match(wallet):
+                    continue
+                try:
+                    parsed[wallet] = {
+                        "rank": int(row.get("rank") or 0),
+                        "pnl": round(float(row.get("pnl") or 0.0), 2),
+                        "volume": round(float(row.get("volume") or 0.0), 2),
+                        "name": str(row.get("user_name") or "").strip()[:32],
+                    }
+                except (TypeError, ValueError):
+                    continue
+            if not parsed:
+                return False
+            self.pm_leaderboard = parsed
+            self.pm_leaderboard_ts = time.time()
+            self._dirty = True
+            self.save(force=True)
+            logger.info("🎯 PM Leaderboard обновлён: Top-%d акул", len(self.pm_leaderboard))
+            return True
+        except Exception as exc:
+            logger.warning("Ошибка обновления PM Leaderboard: %s", exc)
+            return False
+
+    async def _poll_pm_whales(
+        self,
+        client: httpx.AsyncClient,
+        cfg: Any,
+        group_ui: Any,
+        send_fn: SendAlertFn,
+    ) -> None:
+        now = time.time()
+        if not self.pm_leaderboard or (now - self.pm_leaderboard_ts) >= PM_LEADERBOARD_TTL_SEC:
+            await self._refresh_pm_leaderboard(client)
+
+        resp = await client.get(
+            PM_TRADES_URL,
+            params={"limit": 60, "filterType": "CASH", "filterAmount": int(PM_SMART_OR_FRESH_MIN_USD)},
+            timeout=12.0,
+        )
+        if resp.status_code != 200:
+            logger.warning("PM v2/trades HTTP %s", resp.status_code)
+            return
+        rows = (resp.json() or {}).get("data") or []
+        if not isinstance(rows, list):
+            return
+
+        # Cold-start safety watermark: record latest timestamps/txs and emit 0 alerts
+        if self.pm_last_trade_ts <= 0:
+            max_ts = max((int(r.get("timestamp") or 0) for r in rows if isinstance(r, dict)), default=0)
+            self.pm_last_trade_ts = max_ts if max_ts > 0 else int(now)
+            for r in rows:
+                if isinstance(r, dict) and r.get("transaction_hash"):
+                    txh = str(r["transaction_hash"]).lower()
+                    if txh not in self.pm_seen_txs:
+                        self.pm_seen_txs.append(txh)
+            self.pm_seen_txs = self.pm_seen_txs[-300:]
+            self._dirty = True
+            return
+
+        seen_set = set(self.pm_seen_txs)
+        cutoff_ts = self.pm_last_trade_ts - 60
+        max_seen_ts = self.pm_last_trade_ts
+        agg: dict[tuple[str, str, str, str], dict[str, Any]] = {}
+
+        for r in rows:
+            if not isinstance(r, dict):
+                continue
+            try:
+                ts = int(r.get("timestamp") or 0)
+                sz = float(r.get("size") or 0.0)
+                px = float(r.get("price") or 0.0)
+            except (TypeError, ValueError):
+                continue
+            if ts > max_seen_ts:
+                max_seen_ts = ts
+            txh = str(r.get("transaction_hash") or "").strip().lower()
+            if txh:
+                if txh in seen_set:
+                    continue
+                seen_set.add(txh)
+                self.pm_seen_txs.append(txh)
+            if ts < cutoff_ts or sz <= 0.0:
+                continue
+            if not (PM_PRICE_MIN <= px <= PM_PRICE_MAX):
+                continue
+            if _is_sports_market(r):
+                continue
+            wallet = str(r.get("proxy_wallet") or "").strip().lower()
+            cond_id = str(r.get("condition_id") or "").strip()
+            side = str(r.get("side") or "").strip().upper()
+            outcome = str(r.get("outcome") or "Yes").strip() or "Yes"
+            if not _VALID_EVM_RE.match(wallet) or not cond_id or side not in ("BUY", "SELL"):
+                continue
+
+            usd = sz * px
+            key = (wallet, cond_id, outcome, side)
+            rec = agg.get(key)
+            if rec is None:
+                agg[key] = {
+                    "wallet": wallet,
+                    "cond_id": cond_id,
+                    "outcome": outcome,
+                    "side": side,
+                    "usd": usd,
+                    "shares": sz,
+                    "fills": 1,
+                    "token_id": str(r.get("token_id") or "").strip(),
+                    "title": str(r.get("title") or r.get("slug") or cond_id).strip(),
+                    "event_slug": str(r.get("event_slug") or r.get("slug") or "").strip(),
+                    "name": str(r.get("name") or r.get("pseudonym") or "").strip(),
+                }
+            else:
+                rec["usd"] += usd
+                rec["shares"] += sz
+                rec["fills"] += 1
+
+        if max_seen_ts > self.pm_last_trade_ts:
+            self.pm_last_trade_ts = max_seen_ts
+        self.pm_seen_txs = self.pm_seen_txs[-300:]
+        self._dirty = True
+
+        if not agg:
+            return
+
+        sorted_trades = sorted(agg.values(), key=lambda x: x["usd"], reverse=True)
+        activity_lookups = 0
+        alerts_sent = 0
+
+        for item in sorted_trades:
+            if alerts_sent >= 3:
+                break
+            total_usd = float(item["usd"])
+            if total_usd < PM_SMART_OR_FRESH_MIN_USD:
+                continue
+
+            wallet = item["wallet"]
+            cond_id = item["cond_id"]
+            side = item["side"]
+            cd_key = f"pm_whale:{wallet}:{cond_id}:{side}"
+            if self._on_cooldown(cd_key, PM_COOLDOWN_SEC, now):
+                continue
+
+            shark = self.pm_leaderboard.get(wallet)
+            is_fresh = False
+            n_acts = 0
+            n_mkts = 0
+
+            if shark is None and activity_lookups < 4:
+                activity_lookups += 1
+                try:
+                    act_resp = await client.get(PM_ACTIVITY_URL, params={"user": wallet, "limit": 15}, timeout=6.0)
+                    if act_resp.status_code == 200:
+                        act_rows = (act_resp.json() or {}).get("data") or []
+                        if isinstance(act_rows, list) and act_rows:
+                            n_acts = len(act_rows)
+                            n_mkts = len({str(a.get("condition_id") or "") for a in act_rows if isinstance(a, dict) and a.get("condition_id")})
+                            is_fresh = (0 < n_acts <= 6) or (0 < n_mkts <= 2)
+                except Exception:
+                    pass
+
+            if total_usd < PM_WHALE_MIN_USD and shark is None and not is_fresh:
+                continue
+
+            ev_slug = item["event_slug"]
+            if not ev_slug:
+                continue
+
+            topic_ok = await self._ensure_slot_topic(client, cfg, group_ui, PM_TOPIC_SLOT, PM_TOPIC_TITLE)
+            if not topic_ok:
+                continue
+
+            self.cooldowns[cd_key] = now
+            self._dirty = True
+
+            avg_px = total_usd / max(1e-9, float(item["shares"]))
+            badge = _pm_category_badge(item["title"], ev_slug)
+            if is_fresh:
+                hdr = f"🕵️ <b>PM FRESH WALLET · {badge}</b>"
+            elif shark is not None:
+                rank_v = int(shark.get("rank") or 0)
+                hdr = f"🏆 <b>PM TOP-{rank_v} SHARK · {badge}</b>"
+            else:
+                hdr = f"🐋 <b>PM WHALE {side} · {badge}</b>"
+
+            pm_url = f"https://polymarket.com/event/{quote(ev_slug, safe='')}"
+            prof_url = f"https://polymarket.com/profile/{quote(wallet, safe='')}"
+            trader_name = item["name"] or (shark.get("name") if shark else "") or _short_addr(wallet)
+            safe_title = html.escape(item["title"][:180])
+            safe_out = html.escape(item["outcome"][:32])
+            safe_trader = html.escape(trader_name[:32])
+            fills_note = f" ({item['fills']} fills)" if item["fills"] > 1 else ""
+
+            extra_trader = ""
+            if shark is not None:
+                extra_trader = f" · 30d PnL +{_fmt_usd(float(shark.get('pnl') or 0.0))}"
+            elif is_fresh:
+                extra_trader = f" · Fresh: {n_acts} trades / {n_mkts} mkts"
+
+            bq_lines = [
+                f"<b>Action:</b> {side} <b>{safe_out}</b> @ {avg_px * 100.0:.1f}¢",
+                f"<b>Size:</b> <b>{_fmt_usd(total_usd)}</b>{fills_note}",
+                f"<b>Trader:</b> <a href=\"{prof_url}\">{safe_trader}</a>{extra_trader}",
+            ]
+            clob_line = await _fetch_clob_summary(client, item["token_id"])
+            if clob_line:
+                bq_lines.append(clob_line)
+
+            text = f"{hdr}\n<b>{safe_title}</b>\n\n<blockquote>" + "\n".join(bq_lines) + "</blockquote>"
+            kb = {"inline_keyboard": [[{"text": "Open Polymarket", "url": pm_url}, {"text": "Profile", "url": prof_url}]]}
+            await send_fn(client, cfg, PM_TOPIC_SLOT, text, reply_markup=kb)
+            alerts_sent += 1
 
         self.flush_if_dirty()
 
@@ -752,7 +1391,6 @@ class MacroRadarsEngine:
 
             prev_rec = self.pm_snapshots.get(mid)
             if prev_rec is None:
-                # Cold-start baseline: seed silently
                 self.pm_snapshots[mid] = {"p": round(p0, 4), "ts": now, "hist": [[round(now, 1), round(p0, 4)]]}
                 self._dirty = True
                 continue
@@ -770,7 +1408,6 @@ class MacroRadarsEngine:
             self.pm_snapshots[mid] = {"p": round(p0, 4), "ts": now, "hist": hist}
             self._dirty = True
 
-            # Find strongest shift within <= 65 min
             best_delta = 0.0
             best_ref_p = p0
             best_age = 0.0
@@ -826,16 +1463,25 @@ class MacroRadarsEngine:
 
             safe_q = html.escape(question[:180])
             safe_out = html.escape(outcome_label[:32])
-            safe_end = html.escape(_format_end_date(m.get("endDate")))
+            raw_end = m.get("endDate")
+            near_tag = _format_hours_to_end(raw_end, now_ts=now)
+            end_str = near_tag if near_tag else html.escape(_format_end_date(raw_end))
+
+            clob_ids = _parse_json_list(m.get("clobTokenIds"))
+            clob_line = await _fetch_clob_summary(client, str(clob_ids[0])) if clob_ids else ""
+
+            bq_lines = [
+                f"<b>{safe_out}:</b> {old_pct:.0f}% → <b>{new_pct:.0f}%</b>",
+                f"<b>Vol 24h:</b> {_fmt_usd(vol24)} · <b>Liq:</b> {_fmt_usd(liq)} · <b>Ends:</b> {end_str}",
+            ]
+            if clob_line:
+                bq_lines.append(clob_line)
 
             text = (
                 f"{arrow} <b>POLYMARKET SHOCK · {badge}</b>\n"
                 f"<b>{safe_q}</b>\n\n"
                 f"{bar} <b>{new_pct:.0f}%</b> ({diff_pp:+.0f}pp / {mins}m)\n\n"
-                "<blockquote>"
-                f"<b>{safe_out}:</b> {old_pct:.0f}% → <b>{new_pct:.0f}%</b>\n"
-                f"<b>Vol 24h:</b> {_fmt_usd(vol24)} · <b>Liq:</b> {_fmt_usd(liq)} · <b>Ends:</b> {safe_end}"
-                "</blockquote>"
+                "<blockquote>" + "\n".join(bq_lines) + "</blockquote>"
             )
             kb = {"inline_keyboard": [[{"text": "Open Polymarket", "url": pm_url}]]}
             await send_fn(client, cfg, PM_TOPIC_SLOT, text, reply_markup=kb)
@@ -871,6 +1517,16 @@ class MacroRadarsEngine:
                 logger.warning("Ошибка HL Market Radar: %s", exc)
             finally:
                 self._busy_hl_market = False
+
+        if not self._busy_pm_whales and (now_m - self._last_pm_whales_mono) >= PM_WHALES_INTERVAL_SEC:
+            self._busy_pm_whales = True
+            self._last_pm_whales_mono = now_m
+            try:
+                await self._poll_pm_whales(client, cfg, group_ui, send_fn)
+            except Exception as exc:
+                logger.warning("Ошибка PM Whale Radar: %s", exc)
+            finally:
+                self._busy_pm_whales = False
 
         if not self._busy_pm and (now_m - self._last_pm_mono) >= PM_POLL_INTERVAL_SEC:
             self._busy_pm = True
