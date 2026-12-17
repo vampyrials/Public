@@ -260,7 +260,13 @@ async function handleTelegramWebhook(request, env, ctx) {
         await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: "Tab removed" });
         return jsonResp({ ok: true });
       }
-      const digestState = await getKvJson(env, "digest_latest", null);
+      let digestState = msgId ? await getKvJson(env, `digest_msg:${msgId}`, null) : null;
+      if (!digestState?.tabs?.[tab]) {
+        const latest = await getKvJson(env, "digest_latest", null);
+        if (latest?.tabs?.[tab] && Array.isArray(latest.msg_ids) && latest.msg_ids.includes(msgId)) {
+          digestState = latest;
+        }
+      }
       const tabHtml = digestState?.tabs?.[tab];
       if (tabHtml && msgId) {
         const specs = [["coins", "Coins"], ["traders", "Traders"]];

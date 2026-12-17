@@ -583,6 +583,8 @@ class TraderStatsEngine:
                     chain_l = str(p.get("chainId") or "").lower()
                     liq = _safe_positive_float((p.get("liquidity") or {}).get("usd"))
                     mc = _safe_positive_float(p.get("marketCap") or p.get("fdv"))
+                    if mc > MAX_VALID_MCAP_USD or (mc > 0.0 and liq > 0.0 and (mc / liq) > 2000.0):
+                        continue
                     ck = (chain_l, base_addr)
                     if liq > live_best.get(ck, (-1.0, 0.0))[0]:
                         live_best[ck] = (liq, mc)

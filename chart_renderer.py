@@ -95,9 +95,13 @@ def _get_font(kind: str, size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageF
 
 
 def _clean_symbol_text(text: str, max_len: int) -> str:
-    """Убирает non-BMP эмодзи (тофу □ в FreeType) и управляющие символы."""
-    cleaned = "".join(ch for ch in str(text or "") if 32 <= ord(ch) <= 0xFFFF)
-    cleaned = " ".join(cleaned.split()).strip().lstrip("$")
+    """Оставляет только символы, поддерживаемые DejaVu Sans (убирает CJK/эмодзи-тофу □ и управляющие символы)."""
+    out_chars: list[str] = []
+    for ch in str(text or ""):
+        cp = ord(ch)
+        if (0x0020 <= cp <= 0x007E) or (0x00A0 <= cp <= 0x052F) or (0x2000 <= cp <= 0x22FF):
+            out_chars.append(ch)
+    cleaned = " ".join("".join(out_chars).split()).strip().lstrip("$")
     if not cleaned:
         return "TOKEN"
     return cleaned[:max_len]
@@ -345,6 +349,9 @@ def render_token_chart_png(
         if all(math.isfinite(x) for x in (o, h, l, c)) and h > 0.0 and l > 0.0:
             mc_candles.append((ts_raw, o, h, l, c, v))
     if len(mc_candles) < 4:
+        return None
+    last_c_mc = mc_candles[-1][4]
+    if last_c_mc <= 0.0 or (cur_mcap / last_c_mc) > 10.0 or (last_c_mc / cur_mcap) > 10.0:
         return None
 
     W, H = 960, 480

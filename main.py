@@ -818,7 +818,7 @@ async def fetch_twitter_info(
             tweet_ts_ms = (int(tweet_id_str) >> 22) + 1288834974657
             tweet_dt = datetime.fromtimestamp(tweet_ts_ms / 1000.0, tz=timezone.utc)
             age_h = max(0.0, (datetime.now(timezone.utc) - tweet_dt).total_seconds() / 3600.0)
-            age_str = f"{age_h:.1f}ч назад" if age_h < 48 else f"{age_h / 24.0:.0f}д назад"
+            age_str = f"{age_h:.1f}h ago" if age_h < 48 else f"{age_h / 24.0:.0f}d ago"
         except Exception:
             pass
 
@@ -874,12 +874,13 @@ async def fetch_twitter_info(
                 tweets_cnt = format_compact_num(u.get("tweets"))
                 bio = re.sub(r"\s+", " ", str(u.get("description") or "")).strip()
                 has_ca_in_bio = token_address.lower() in bio.lower()
-                ca_badge = f" · {_ui_emoji('ok')} CA в био" if has_ca_in_bio else ""
+                ca_badge = f" · {_ui_emoji('ok')} CA in bio" if has_ca_in_bio else ""
 
+                posts_en = f"{tweets_cnt} post" if str(tweets_cnt) == "1" else f"{tweets_cnt} posts"
                 posts_lbl = _ru_plural(tweets_cnt, "пост", "поста", "постов")
                 tg_line = (
                     f'{_ui_emoji("fomo")} <b>X:</b> <a href="{html.escape(twitter_url, quote=True)}">@{html.escape(str(screen_name))}</a> '
-                    f"({followers} sub · {posts_lbl}{ca_badge})"
+                    f"({followers} sub · {posts_en}{ca_badge})"
                 )
                 ai_info = (
                     f"Профиль X @{screen_name}: {followers} подписчиков, {posts_lbl}. "
@@ -2843,17 +2844,22 @@ async def handle_callback_query(
                     if (msg_id and hasattr(_FOMO_RADAR, "get_digest_snapshot"))
                     else None
                 )
+                pinned_id = int(getattr(_GROUP_UI, "last_digest_pin_msg_id", 0) or 0)
                 if isinstance(snap_by_id, dict) and snap_by_id:
                     digest_data = dict(snap_by_id)
-                elif _FOMO_RADAR.last_digest_snapshot:
+                elif (not msg_id or (pinned_id and msg_id == pinned_id)) and _FOMO_RADAR.last_digest_snapshot:
                     digest_data = dict(_FOMO_RADAR.last_digest_snapshot)
-            if not digest_data and _TRADER_STATS is not None:
-                alerted_set = (
-                    {k for k, v in _FOMO_RADAR.alerted_milestones.items() if v}
-                    if _FOMO_RADAR is not None
-                    else None
-                )
-                digest_data = _TRADER_STATS.get_daily_digest_data(24.0, alerted_addrs=alerted_set)
+            if not digest_data:
+                if msg_id:
+                    await answer_callback_query(client, cfg, cb_id, "Digest expired — see latest pinned report")
+                    return
+                if _TRADER_STATS is not None:
+                    alerted_set = (
+                        {k for k, v in _FOMO_RADAR.alerted_milestones.items() if v}
+                        if _FOMO_RADAR is not None
+                        else None
+                    )
+                    digest_data = _TRADER_STATS.get_daily_digest_data(24.0, alerted_addrs=alerted_set)
             new_cap = format_digest_tab_caption(tab, digest_data, _ALPHA_HUNTER)
             new_mk = build_digest_keyboard(tab)
             if msg_id:
@@ -3530,7 +3536,13 @@ async def post_and_pin_digest(
             "coins": format_digest_tab_caption("coins", snap, _ALPHA_HUNTER),
             "traders": format_digest_tab_caption("traders", snap, _ALPHA_HUNTER),
         }
-        _spawn_bg(_CLOUD_BRIDGE.push_sync(client, kv={"digest_latest": {"date_str": date_str, "tabs": digest_tabs}}))
+        msg_ids = [int(m) for _, m, _ in sent if m]
+        kv_updates: dict[str, Any] = {
+            "digest_latest": {"date_str": date_str, "msg_ids": msg_ids, "tabs": digest_tabs}
+        }
+        for mid in msg_ids:
+            kv_updates[f"digest_msg:{mid}"] = {"date_str": date_str, "tabs": digest_tabs}
+        _spawn_bg(_CLOUD_BRIDGE.push_sync(client, kv=kv_updates))
     if sent and _GROUP_UI is not None and _GROUP_UI.group_chat_id:
         for t_chat, t_msg_id, _ in sent:
             if t_chat == _GROUP_UI.group_chat_id:
@@ -4892,7 +4904,7 @@ async def process_fomo_radar_exits(
             text = (
                 f"{_ui_emoji('alert')} <b>TP · ${sym}</b>  "
                 f'<a href="{html.escape(prof_url, quote=True)}"><b>{actor_label}</b></a> '
-                f"<code>-{sold_pct:.0f}% (-{format_usd(sell_usd)})</code>\n"
+                f"<code>-{sold_pct:.0f}% · {format_usd(sell_usd)}</code>\n"
                 f"<blockquote>"
                 f"{rem_part}<b>MC</b> <code>{format_usd(cur_mcap)}</code>{mult_str} · "
                 f"<b>Exited</b> <code>{exited_cnt}/{total_buyers}</code> · "
@@ -5862,12 +5874,19 @@ async def _handle_solana_ws_event(
             exited_set.add(h_low)
             rec.setdefault("exited_usd", {})[handle] = usd_val
             now_ts = time.time()
-            ex_ts = [float(t) for t in (rec.get("exit_events_ts") or []) if (now_ts - float(t)) <= 900.0]
-            ex_ts.append(now_ts)
-            rec["exit_events_ts"] = ex_ts[-20:]
+            raw_ex_ts = rec.get("exit_events_ts") or []
+            ex_wave: list[list[Any]] = []
+            for it in raw_ex_ts:
+                if isinstance(it, list) and len(it) >= 3:
+                    if (now_ts - float(it[0])) <= 900.0:
+                        ex_wave.append(it)
+                elif isinstance(it, (int, float)) and (now_ts - float(it)) <= 900.0:
+                    ex_wave.append([float(it), "", 0.0])
+            ex_wave.append([now_ts, handle, round(usd_val, 1)])
+            rec["exit_events_ts"] = ex_wave[-20:]
 
             is_mass = (
-                len(ex_ts) >= 2
+                len(ex_wave) >= 2
                 and (now_ts - float(rec.get("mass_exit_alerted_at") or 0.0)) >= 900.0
             )
             if not is_mass:
@@ -5896,12 +5915,23 @@ async def _handle_solana_ws_event(
             )
 
             rec["mass_exit_alerted_at"] = now_ts
-            ex_list = list(rec.get("exited_usd", {}).items())[-4:]
+            wave_by_h: dict[str, float] = {}
+            for it in ex_wave:
+                wh = str(it[1] or "").strip()
+                wu = float(it[2] or 0.0)
+                if wh:
+                    wave_by_h[wh] = wave_by_h.get(wh, 0.0) + wu
+            if len(wave_by_h) >= 2:
+                ex_list = list(wave_by_h.items())[-4:]
+                shown_cnt = len(wave_by_h)
+            else:
+                ex_list = list(rec.get("exited_usd", {}).items())[-max(2, min(4, len(ex_wave))):]
+                shown_cnt = len(ex_list)
             ex_parts = [f"@{html.escape(h)} {format_usd(float(u))}" for h, u in ex_list]
             sum_ex_u = sum(float(u) for _, u in ex_list)
             exit_txt = (
                 f"{_ui_emoji('alert')} <b>MASS EXIT · ${sym_esc}</b>  "
-                f"<code>{_ru_whales(len(ex_ts))} · -{format_usd(sum_ex_u)}</code>\n"
+                f"<code>{_ru_whales(shown_cnt)} · -{format_usd(sum_ex_u)}</code>\n"
                 f"<blockquote>"
                 f"{' · '.join(ex_parts)} · <b>Exited</b> <code>{len(exited_set)}/{total_b_s}</code>\n"
                 f"{mc_row}"
@@ -6202,7 +6232,7 @@ async def _handle_solana_ws_event(
             title_line = f"{_ui_emoji('vip')} <b>SOL VIP COMBO · ${symbol}</b>  <i>{' · '.join(tags)} · {speed_lbl}</i>"
         elif trigger_kind == "early2":
             if ultra_buyers:
-                tags.append("👑 ULTRA+" + _ru_whales(len(non_muted_buyers) - len(ultra_buyers)))
+                tags.append("👑 ULTRA + " + _ru_whales(max(1, len(non_muted_buyers) - len(ultra_buyers))))
             else:
                 tags.append(f"{_ru_whales(len(non_muted_buyers))}")
             title_line = f"{_ui_emoji('combo')} <b>EARLY SOL COMBO · ${symbol}</b>  <i>{' · '.join(tags)} · {speed_lbl}</i>"
@@ -6449,12 +6479,19 @@ async def _handle_multichain_evm_ws_event(
             exited_set.add(h_low)
             rec.setdefault("exited_usd", {})[handle] = usd_val
             now_ts = time.time()
-            ex_ts = [float(t) for t in (rec.get("exit_events_ts") or []) if (now_ts - float(t)) <= 900.0]
-            ex_ts.append(now_ts)
-            rec["exit_events_ts"] = ex_ts[-20:]
+            raw_ex_ts = rec.get("exit_events_ts") or []
+            ex_wave: list[list[Any]] = []
+            for it in raw_ex_ts:
+                if isinstance(it, list) and len(it) >= 3:
+                    if (now_ts - float(it[0])) <= 900.0:
+                        ex_wave.append(it)
+                elif isinstance(it, (int, float)) and (now_ts - float(it)) <= 900.0:
+                    ex_wave.append([float(it), "", 0.0])
+            ex_wave.append([now_ts, handle, round(usd_val, 1)])
+            rec["exit_events_ts"] = ex_wave[-20:]
 
             is_mass = (
-                len(ex_ts) >= 2
+                len(ex_wave) >= 2
                 and (now_ts - float(rec.get("mass_exit_alerted_at") or 0.0)) >= 900.0
             )
             if not is_mass:
@@ -6483,12 +6520,23 @@ async def _handle_multichain_evm_ws_event(
             )
 
             rec["mass_exit_alerted_at"] = now_ts
-            ex_list = list(rec.get("exited_usd", {}).items())[-4:]
+            wave_by_h: dict[str, float] = {}
+            for it in ex_wave:
+                wh = str(it[1] or "").strip()
+                wu = float(it[2] or 0.0)
+                if wh:
+                    wave_by_h[wh] = wave_by_h.get(wh, 0.0) + wu
+            if len(wave_by_h) >= 2:
+                ex_list = list(wave_by_h.items())[-4:]
+                shown_cnt = len(wave_by_h)
+            else:
+                ex_list = list(rec.get("exited_usd", {}).items())[-max(2, min(4, len(ex_wave))):]
+                shown_cnt = len(ex_list)
             ex_parts = [f"@{html.escape(h)} {format_usd(float(u))}" for h, u in ex_list]
             sum_ex_u = sum(float(u) for _, u in ex_list)
             exit_txt = (
                 f"{_ui_emoji('alert')} <b>MASS EXIT · ${sym_esc}</b>  "
-                f"<code>{_ru_whales(len(ex_ts))} · -{format_usd(sum_ex_u)}</code>\n"
+                f"<code>{_ru_whales(shown_cnt)} · -{format_usd(sum_ex_u)}</code>\n"
                 f"<blockquote>"
                 f"{' · '.join(ex_parts)} · <b>Exited</b> <code>{len(exited_set)}/{total_b_s}</code>\n"
                 f"{mc_row}"
