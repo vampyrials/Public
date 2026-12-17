@@ -86,6 +86,8 @@ class Config:
     cloud_bridge_url: str = ""
     cloud_bridge_secret: str = ""
     helius_api_key: str = ""
+    macro_radar_state_file: Path = Path("macro_radar_state.json")
+    enable_macro_radars: bool = True
 
     @classmethod
     def from_env(cls) -> Config:
@@ -129,6 +131,11 @@ class Config:
         if not alpha_path.is_absolute():
             alpha_path = base_dir / alpha_path
 
+        macro_state_raw = os.getenv("MACRO_RADAR_STATE_FILE", "macro_radar_state.json").strip()
+        macro_state_path = Path(macro_state_raw)
+        if not macro_state_path.is_absolute():
+            macro_state_path = base_dir / macro_state_path
+
         return cls(
             telegram_bot_token=os.getenv("TELEGRAM_BOT_TOKEN", "").strip(),
             telegram_chat_id=os.getenv("TELEGRAM_CHAT_ID", "").strip(),
@@ -167,6 +174,8 @@ class Config:
             cloud_bridge_url=os.getenv("CLOUD_BRIDGE_URL", "").strip().rstrip("/"),
             cloud_bridge_secret=os.getenv("CLOUD_BRIDGE_SECRET", "").strip(),
             helius_api_key=os.getenv("HELIUS_API_KEY", "").strip(),
+            macro_radar_state_file=macro_state_path,
+            enable_macro_radars=_get_bool("ENABLE_MACRO_RADARS", True),
         )
 
     def validate(self) -> None:

@@ -46,6 +46,7 @@ from fomo_tracker import (
 )
 from fomo_ws import run_fomo_ws_loop
 from group_ui import DEFAULT_EMOJI_FALLBACKS, GroupUIConfig
+from macro_radars import MacroRadarsEngine
 from solana_explorer import (
     check_solana_creator_balance_pct,
     check_solana_dex_paid,
@@ -105,6 +106,7 @@ _ALPHA_HUNTER: AlphaHunter | None = None
 _TRADER_STATS: TraderStatsEngine | None = None
 _GROUP_UI: GroupUIConfig | None = None
 _CLOUD_BRIDGE: CloudBridge | None = None
+_MACRO_RADARS: MacroRadarsEngine | None = None
 
 # Адаптивные Telegram Android Icons (t.me/addemoji/TgAndroidIcons) для кнопок Telegram Bot API 9.4
 BTN_ICON_REFRESH = "5845943483382110702"
@@ -3479,10 +3481,10 @@ async def broadcast_alert(
             targets.append((cfg.telegram_chat_id, dm_id, None))
 
     if has_group and _GROUP_UI is not None:
-        if topic_slot == "multichain":
-            thread_id = _GROUP_UI.topics.get("multichain")
+        if topic_slot in ("multichain", "hyperliquid", "polymarket"):
+            thread_id = _GROUP_UI.topics.get(topic_slot)
             if not thread_id:
-                logger.warning("Пропуск group-алерта для multichain: топик не создан")
+                logger.warning("Пропуск group-алерта для %s: топик не создан", topic_slot)
                 return targets
         else:
             thread_id = _GROUP_UI.topics.get(topic_slot) or _GROUP_UI.topics.get("feed")
@@ -7758,10 +7760,18 @@ async def poll_once(
             )
             _spawn_bg(_CLOUD_BRIDGE.push_sync(client, **sync_payload))
 
+    if cfg.enable_macro_radars and _MACRO_RADARS is not None:
+        try:
+            await _MACRO_RADARS.poll_once(client, cfg, _GROUP_UI, broadcast_alert)
+        except Exception as exc:
+            logger.warning("Ошибка в цикле Macro-радаров: %s", _redact_secrets(exc))
+
     if fomo_radar is not None:
         fomo_radar.flush_state_if_dirty()
     if _TRADER_STATS is not None:
         _TRADER_STATS.flush_if_dirty()
+    if _MACRO_RADARS is not None:
+        _MACRO_RADARS.flush_if_dirty()
 
 
 async def telegram_commands_loop(
@@ -7932,7 +7942,7 @@ async def start_health_server(port: int, stats: BotRuntimeStats) -> asyncio.Abst
 
 
 async def main() -> None:
-    global _FOMO_DIR, _FOMO_RADAR, _ALPHA_HUNTER, _TRADER_STATS, _GROUP_UI, _CLOUD_BRIDGE
+    global _FOMO_DIR, _FOMO_RADAR, _ALPHA_HUNTER, _TRADER_STATS, _GROUP_UI, _CLOUD_BRIDGE, _MACRO_RADARS
     try:
         cfg = Config.from_env()
         cfg.validate()
@@ -7945,6 +7955,7 @@ async def main() -> None:
     _TRADER_STATS = TraderStatsEngine(cfg.trader_stats_file)
     _GROUP_UI = GroupUIConfig(cfg.group_config_file)
     _ALPHA_HUNTER = AlphaHunter(cfg.alpha_wallets_file)
+    _MACRO_RADARS = MacroRadarsEngine(cfg.macro_radar_state_file)
     _CLOUD_BRIDGE = CloudBridge(cfg.cloud_bridge_url, cfg.cloud_bridge_secret) if (cfg.cloud_bridge_url and cfg.cloud_bridge_secret) else None
     fomo_radar = ElysiumFomoRadar(
         _FOMO_DIR,
@@ -7984,6 +7995,8 @@ async def main() -> None:
         limits=limits,
         headers={"Accept": "application/json", "User-Agent": "DexScreenerElysiumBot/2.0"},
     ) as client:
+        if cfg.enable_macro_radars and _MACRO_RADARS is not None and _GROUP_UI is not None and _GROUP_UI.group_chat_id:
+            await _MACRO_RADARS.ensure_topics(client, cfg, _GROUP_UI)
         if _CLOUD_BRIDGE is not None and _CLOUD_BRIDGE.is_enabled:
             logger.info("☁️ Cloudflare Edge + D1 Bridge активен (%s) — Webhook-очередь включена", _CLOUD_BRIDGE.base_url)
             await _CLOUD_BRIDGE.sync_edge_mutes_into_local(client, fomo_radar, _GROUP_UI)
@@ -8051,6 +8064,8 @@ async def main() -> None:
                     _TRADER_STATS.save(force=True)
                 if _ALPHA_HUNTER is not None:
                     _ALPHA_HUNTER.save()
+                if _MACRO_RADARS is not None:
+                    _MACRO_RADARS.save(force=True)
             except Exception:
                 pass
             tg_task.cancel()
