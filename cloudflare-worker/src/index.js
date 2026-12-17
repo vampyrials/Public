@@ -388,10 +388,12 @@ async function handleTelegramWebhook(request, env, ctx) {
     const msg = update.message;
     const chatId = String(msg.chat?.id || "");
     const fromId = String(msg.from?.id || "");
-    // Все slash-команды удалены: в личке владельца пропускаем только голый адрес 0x... для авто-чека
+    // Все slash-команды удалены: в личке владельца пропускаем голый EVM 0x... или Solana mint для авто-чека
     if (chatId !== ownerId || fromId !== ownerId) return jsonResp({ ok: true });
     const txt = String(msg.text || "").trim();
-    if (txt && !txt.startsWith("/") && /\b0x[0-9a-fA-F]{40}\b/.test(txt)) {
+    const isEvmAddr = /\b0x[0-9a-fA-F]{40}\b/.test(txt);
+    const isSolMint = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(txt);
+    if (txt && !txt.startsWith("/") && (isEvmAddr || isSolMint)) {
       await enqueueCommand(env, "message", update);
     }
     return jsonResp({ ok: true });

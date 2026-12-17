@@ -38,6 +38,7 @@ from fomo_tracker import (
     MUTED_SOLO_TRADERS,
     VIP_FOMO_TRADERS,
     check_elysium_v4_lp_trap,
+    check_evm_multichain_security,
     check_solana_rugcheck,
     explorer_address_url,
     explorer_tx_url,
@@ -1585,6 +1586,229 @@ async def run_and_reply_launch_check(
             _LAUNCH_CHECK_IN_FLIGHT.pop(cache_key, None)
 
 
+def _build_multichain_holders_blockquote(
+    chain: str,
+    ca: str,
+    sec_data: dict[str, Any] | None = None,
+    fomo_h_data: dict[str, Any] | None = None,
+) -> str:
+    """Строит компактный 3–4-строчный [Holders] блок для Base / ETH / BSC (GoPlus + FOMO holders)."""
+    exp_label, exp_tpl = _MULTICHAIN_EXPLORERS.get(chain, ("Expl", "https://dexscreener.com/" + chain + "/{ca}"))
+    exp_url = html.escape(exp_tpl.format(ca=ca), quote=True)
+    dex_url = html.escape(f"https://dexscreener.com/{chain}/{ca}", quote=True)
+    h_lines = [f"<b>HOLDERS · {html.escape(chain.upper())}</b>"]
+    if isinstance(sec_data, dict) and sec_data.get("ok"):
+        flags: list[str] = []
+        if sec_data.get("is_honeypot"):
+            flags.append("HONEYPOT")
+        bt = float(sec_data.get("buy_tax_pct") or 0.0)
+        st = float(sec_data.get("sell_tax_pct") or 0.0)
+        if bt >= 2.0 or st >= 2.0:
+            flags.append(f"Tax {bt:.0f}/{st:.0f}%")
+        if sec_data.get("is_mintable"):
+            flags.append("Mintable")
+        if sec_data.get("can_reclaim"):
+            flags.append("Reclaim")
+        if sec_data.get("is_proxy"):
+            flags.append("Proxy")
+        if flags:
+            h_lines.append("⚠️ <b>Risks:</b> <code>" + html.escape(" · ".join(flags[:4])) + "</code>")
+
+        dev_p = float(sec_data.get("dev_pct") or 0.0)
+        t1_p = float(sec_data.get("top1_pct") or 0.0)
+        t10_p = float(sec_data.get("top10_pct") or 0.0)
+        h_cnt = int(sec_data.get("holder_count") or 0)
+        lp_lock = sec_data.get("lp_locked_pct")
+        stat_parts = [f"<b>Dev</b> <code>{dev_p:.1f}%</code>", f"<b>Top-1</b> <code>{t1_p:.1f}%</code>", f"<b>Top-10</b> <code>{t10_p:.1f}%</code>"]
+        if h_cnt > 0:
+            stat_parts.append(f"<b>Holders</b> <code>{format_compact_num(h_cnt)}</code>")
+        if lp_lock is not None:
+            stat_parts.append(f"<b>LP lock</b> <code>{float(lp_lock):.0f}%</code>")
+        h_lines.append(" · ".join(stat_parts[:3]))
+        if len(stat_parts) > 3:
+            h_lines.append(" · ".join(stat_parts[3:]))
+
+    f_list = (fomo_h_data or {}).get("holders") or []
+    f_tot = int((fomo_h_data or {}).get("total_holders") or len(f_list))
+    if f_list:
+        top_parts: list[str] = []
+        for fh in f_list[:4]:
+            fh_name = str(fh.get("handle") or "").strip().lstrip("@")
+            fh_usd = float(fh.get("value_usd") or fh.get("usd_value") or 0.0)
+            if fh_name:
+                top_parts.append(
+                    f'<a href="{html.escape(_fomo_profile_url(fh_name), quote=True)}">@{html.escape(fh_name)}</a> {format_usd(fh_usd)}'
+                )
+        if top_parts:
+            h_lines.append(f"<b>FOMO ({f_tot}):</b> " + " · ".join(top_parts))
+    h_lines.append(f'<a href="{exp_url}">{exp_label} Holders</a> · <a href="{dex_url}">DexScreener</a>')
+    return "<blockquote>" + "\n".join(h_lines) + "</blockquote>"
+
+
+async def run_and_reply_solana_dm_check(
+    client: httpx.AsyncClient,
+    cfg: Config,
+    mint: str,
+    *,
+    reply_to_message_id: int | None = None,
+    chat_id: str | None = None,
+    message_thread_id: int | None = None,
+) -> None:
+    """Мгновенный Pro-Terminal чек Solana-минта по голому адресу в личке владельца."""
+    clean_mint = str(mint or "").strip()
+    target_chat = str(chat_id or cfg.telegram_chat_id)
+    if not _VALID_SOL_MINT_RE.fullmatch(clean_mint):
+        return
+    tdata = await request_json_safe(
+        client, "GET", DEX_TOKENS_URL.format(address=clean_mint), timeout=8.0, max_retries=1
+    )
+    pairs = (tdata or {}).get("pairs") if isinstance(tdata, dict) else None
+    bp = select_best_pair(pairs, "solana", clean_mint) if isinstance(pairs, list) and pairs else None
+    if not bp:
+        await send_telegram_message(
+            client,
+            cfg,
+            f"⚠️ Solana-пул для <code>{html.escape(clean_mint)}</code> на DexScreener не найден.",
+            chat_id=target_chat,
+            reply_to_message_id=reply_to_message_id,
+            message_thread_id=message_thread_id,
+        )
+        return
+
+    p_addrs = {
+        str(p.get("pairAddress") or "").strip()
+        for p in (pairs or [])
+        if isinstance(p, dict) and p.get("pairAddress")
+    }
+    links = extract_links({}, bp)
+    snap, paid_info, tw_res = await asyncio.gather(
+        fetch_solana_deep_snapshot(
+            client,
+            clean_mint,
+            p_addrs,
+            cfg.helius_api_key,
+            _FOMO_DIR,
+            sol_shadow_wallets=(_ALPHA_HUNTER.sol_shadow_wallets if _ALPHA_HUNTER is not None else None),
+        ),
+        check_solana_dex_paid(client, clean_mint, _FOMO_RADAR.sol_dex_paid_cache if _FOMO_RADAR else None),
+        fetch_twitter_info(client, links.get("twitter", ""), clean_mint) if links.get("twitter") else asyncio.sleep(0, result=(None, "")),
+        return_exceptions=True,
+    )
+    if not isinstance(snap, dict):
+        snap = {"ok": False}
+    if not isinstance(paid_info, dict):
+        paid_info = {}
+    tw_line = tw_res[0] if isinstance(tw_res, tuple) and len(tw_res) >= 1 else None
+
+    cr_ms = bp.get("pairCreatedAt")
+    age_min = max(0.0, (time.time() * 1000.0 - float(cr_ms)) / 60_000.0) if cr_ms else None
+    if snap.get("ok") and cfg.helius_api_key:
+        try:
+            snap["bundle"] = await detect_solana_bundles(client, clean_mint, snap, cfg.helius_api_key, cr_ms)
+        except Exception:
+            pass
+
+    sym_raw = str((bp.get("baseToken") or {}).get("symbol") or "TOKEN")
+    mcap = bp.get("marketCap") or bp.get("fdv")
+    mcap_val = float(mcap or 0.0)
+    liq_usd = float((bp.get("liquidity") or {}).get("usd") or 0.0)
+    vol_h1 = (bp.get("volume") or {}).get("h1")
+    pc_m5 = (bp.get("priceChange") or {}).get("m5")
+    pc_h1 = (bp.get("priceChange") or {}).get("h1")
+    buys, sells, buys_pct = extract_buys_sells(bp, age_min)
+    sec_line = format_sec_compact(snap) if snap.get("ok") else ""
+
+    tags = ["SOL"]
+    early_b = _early_badge(mcap_val)
+    if early_b:
+        tags.append(early_b)
+    if paid_info.get("is_paid"):
+        tags.append("💎 DEX PAID")
+    lines = [
+        f"{_ui_emoji('check')} <b>CHECK · ${html.escape(sym_raw)}</b>  <i>{' · '.join(tags)}</i>",
+        build_metrics_blockquote(
+            mcap, liq_usd, vol_h1, pc_m5, pc_h1, age_min, sec_text=sec_line, buys=buys, sells=sells, buys_pct=buys_pct
+        ),
+    ]
+    soc_s = format_socials_inline(links, tw_line)
+    if soc_s:
+        lines.append(soc_s)
+    lines.append(f"<code>{html.escape(clean_mint)}</code>")
+    full_html = "\n".join(lines)
+
+    dex_url = str(bp.get("url") or f"https://dexscreener.com/solana/{clean_mint}")
+    sol_url = f"https://solscan.io/token/{clean_mint}"
+    markup = build_pro_keyboard(
+        cfg=cfg,
+        token_address=clean_mint,
+        dex_url=dex_url,
+        tx_url=sol_url,
+        cur_mcap=mcap,
+        entry_mcap=mcap_val,
+        topic_slot="solana",
+        tx_label="Solscan",
+        chain="solana",
+    )
+    chart_png = await _render_live_chart_for_pair(
+        client, bp, age_min, entry_mcap=mcap_val, buys_pct=buys_pct, network="solana"
+    )
+    msg_id: int | None = None
+    is_photo = False
+    if chart_png:
+        msg_id = await send_telegram_photo(
+            client,
+            cfg,
+            chart_png,
+            full_html,
+            reply_markup=markup,
+            chat_id=target_chat,
+            message_thread_id=message_thread_id,
+        )
+        is_photo = bool(msg_id)
+    if not msg_id:
+        msg_id = await send_telegram_message(
+            client,
+            cfg,
+            full_html,
+            reply_markup=markup,
+            chat_id=target_chat,
+            reply_to_message_id=reply_to_message_id,
+            message_thread_id=message_thread_id,
+        )
+    if msg_id:
+        _cache_alert_html(
+            target_chat,
+            msg_id,
+            full_html,
+            markup,
+            is_photo=is_photo,
+            active_tab="overview",
+            meta={"entry_mcap": mcap_val, "ca": clean_mint.lower()},
+        )
+        if snap.get("ok"):
+            _SNAP_CACHE[clean_mint.lower()] = (time.monotonic(), snap)
+            _prune_lru(_SNAP_CACHE, max_size=300, drop=80)
+        if _CLOUD_BRIDGE is not None and _CLOUD_BRIDGE.is_enabled:
+            card_item = {
+                "card_key": f"{target_chat}:{int(msg_id)}",
+                "ca": clean_mint.lower(),
+                "chat_id": target_chat,
+                "msg_id": int(msg_id),
+                "thread_id": message_thread_id,
+                "is_photo": is_photo,
+                "entry_mcap": mcap_val,
+                "overview_html": full_html,
+                "markup": markup,
+                "active_tab": "overview",
+            }
+            snaps_payload = (
+                [{"ca": clean_mint.lower(), "holders_html": build_holders_blockquote(snap, clean_mint, chain="solana")}]
+                if snap.get("ok")
+                else None
+            )
+            _spawn_bg(_CLOUD_BRIDGE.push_sync(client, cards=[card_item], snapshots=snaps_payload))
+
+
 async def send_telegram_message(
     client: httpx.AsyncClient,
     cfg: Config,
@@ -2962,34 +3186,25 @@ async def handle_callback_query(
                 return
             if chain_id in ("base", "ethereum", "bsc"):
                 await answer_callback_query(client, cfg, cb_id, "Loading holders…")
-                fomo_h_data = (
-                    await _FOMO_DIR.fetch_token_fomo_holders(
+                fomo_h_task_mc = (
+                    _FOMO_DIR.fetch_token_fomo_holders(
                         client, ca_key, cfg.fomo_api_key, limit=10, is_auto=False, radar=_FOMO_RADAR
                     )
                     if (_FOMO_DIR is not None and cfg.fomo_api_key)
-                    else None
+                    else asyncio.sleep(0, result=None)
                 )
-                exp_label, exp_tpl = _MULTICHAIN_EXPLORERS[chain_id]
-                exp_url = html.escape(exp_tpl.format(ca=ca_key), quote=True)
-                dex_url = html.escape(f"https://dexscreener.com/{chain_id}/{ca_key}", quote=True)
-                h_lines = [f"<b>HOLDERS · {chain_id.upper()}</b>"]
-                f_list = (fomo_h_data or {}).get("holders") or []
-                f_tot = int((fomo_h_data or {}).get("total_holders") or len(f_list))
-                if f_list:
-                    top_parts: list[str] = []
-                    for fh in f_list[:5]:
-                        fh_name = str(fh.get("handle") or "").strip().lstrip("@")
-                        fh_usd = float(fh.get("value_usd") or fh.get("usd_value") or 0.0)
-                        if fh_name:
-                            top_parts.append(
-                                f'<a href="{html.escape(_fomo_profile_url(fh_name), quote=True)}">@{html.escape(fh_name)}</a> {format_usd(fh_usd)}'
-                            )
-                    if top_parts:
-                        h_lines.append(f"<b>FOMO ({f_tot}):</b> " + " · ".join(top_parts))
-                else:
-                    h_lines.append("<i>Live FOMO holders unavailable — check explorer</i>")
-                h_lines.append(f'<a href="{exp_url}">{exp_label} Holders</a> · <a href="{dex_url}">DexScreener</a>')
-                hld_bq = "<blockquote>" + "\n".join(h_lines) + "</blockquote>"
+                sec_data_mc, fomo_h_data = await asyncio.gather(
+                    check_evm_multichain_security(client, chain_id, ca_key),
+                    fomo_h_task_mc,
+                    return_exceptions=True,
+                )
+                if not isinstance(sec_data_mc, dict):
+                    sec_data_mc = None
+                if not isinstance(fomo_h_data, dict):
+                    fomo_h_data = None
+                hld_bq = _build_multichain_holders_blockquote(chain_id, ca_key, sec_data=sec_data_mc, fomo_h_data=fomo_h_data)
+                if _CLOUD_BRIDGE is not None and _CLOUD_BRIDGE.is_enabled:
+                    _spawn_bg(_CLOUD_BRIDGE.push_sync(client, snapshots=[{"ca": ca_key, "holders_html": hld_bq}]))
                 updated_html = _replace_metrics_blockquote(cached_html, hld_bq)
                 cur_mk = msg.get("reply_markup") or _get_cached_alert_markup(chat_id, msg_id)
                 new_mk = _patch_keyboard_action_row(cur_mk, raw_ca, tab="holders")
@@ -3411,6 +3626,26 @@ def format_digest_tab_caption(
             if sol_muted:
                 sm_str = ", ".join(f'@{html.escape(str(t.get("handle") or ""))}' for t in sol_muted)
                 lines.append(f"🔇 <b>SOL muted:</b> {sm_str}")
+        multi_d = digest.get("multichain") if isinstance(digest.get("multichain"), dict) else None
+        multi_snipers = (multi_d.get("top_snipers") or [])[:3] if multi_d else []
+        if multi_snipers:
+            lines.append("")
+            lines.append("<b>EVM Snipers:</b>")
+            for i, t in enumerate(multi_snipers, 1):
+                h = str(t.get("handle") or "")
+                h_lbl = (h[:12] + "…") if len(h) > 13 else h
+                p_url = html.escape(_fomo_profile_url(h), quote=True)
+                rugs_t = int(t.get("rugs") or 0)
+                rug_s = f" ({rugs_t}r)" if rugs_t else ""
+                lines.append(
+                    f'{i}. <a href="{p_url}"><b>@{html.escape(h_lbl)}</b></a> · '
+                    f'<code>×{float(t.get("avg_mult") or 0.0):.1f}</code> · '
+                    f'{int(t.get("n") or 0)} calls{rug_s}'
+                )
+            multi_muted = (multi_d.get("auto_muted") or [])[:2]
+            if multi_muted:
+                mm_str = ", ".join(f'@{html.escape(str(t.get("handle") or ""))}' for t in multi_muted)
+                lines.append(f"🔇 <b>EVM muted:</b> {mm_str}")
         return _trim_caption_html("\n".join(lines), limit=1000)
 
     # tab == "coins" (default)
@@ -3464,6 +3699,29 @@ def format_digest_tab_caption(
             d_url = html.escape(f"https://dexscreener.com/solana/{addr}", quote=True)
             lines.append(
                 f'• <a href="{d_url}"><b>${sym}</b></a> <code>×{pm:.1f}</code> ({format_usd(em)}→{format_usd(pk)})'
+            )
+
+    multi_d = digest.get("multichain") if isinstance(digest.get("multichain"), dict) else None
+    if multi_d and int(multi_d.get("total_tokens") or 0) > 0:
+        m_tot = int(multi_d.get("total_tokens") or 0)
+        m_grn = int(multi_d.get("green_count") or 0)
+        m_rug = int(multi_d.get("rugs") or 0)
+        m_avg = float(multi_d.get("avg_peak_mult") or 0.0)
+        lines.append("")
+        lines.append(
+            f"<b>EVM 24h:</b> <code>{m_tot} sig.</code> · Green/Rug <code>{m_grn}/{m_rug}</code> · peak <code>×{m_avg:.1f}</code>"
+        )
+        for item in (multi_d.get("top_runners") or [])[:2]:
+            sym = html.escape(str(item.get("symbol") or "TOKEN")[:12])
+            ch_m = str(item.get("chain_id") or "base").lower()
+            ch_lbl = "ETH" if ch_m == "ethereum" else ch_m.upper()
+            addr = str(item.get("raw_address") or item.get("token_address") or "")
+            pm = float(item.get("peak_mult") or 0.0)
+            em = float(item.get("entry_mcap") or 0.0)
+            pk = float(item.get("peak_mcap") or 0.0)
+            d_url = html.escape(f"https://dexscreener.com/{ch_m}/{addr}", quote=True)
+            lines.append(
+                f'• <a href="{d_url}"><b>${sym}</b></a> <i>{ch_lbl}</i> <code>×{pm:.1f}</code> ({format_usd(em)}→{format_usd(pk)})'
             )
 
     # On Sundays append compact 7d learning summary from Cloudflare D1
@@ -6648,6 +6906,12 @@ async def _handle_multichain_evm_ws_event(
                 logger.info("🔥 Multichain SCALE-IN (%s): $%s (%s)", chain, sym_raw, _ru_whales(combo_count))
             return
 
+        mc_sec = await check_evm_multichain_security(client, chain, ca)
+        if mc_sec.get("blocked"):
+            logger.info("🛡 Multichain GoPlus blocked (%s) $%s: %s", chain, sym_raw, mc_sec.get("reason"))
+            return
+        mc_sec_text = str(mc_sec.get("sec_text") or "")
+
         symbol = html.escape(sym_raw)
         chain_tag = "ETH" if chain == "ethereum" else chain.upper()
         elapsed_s = max(0.0, now_ts - float(fomo_radar.token_first_buy_ts.get(ca) or now_ts))
@@ -6704,7 +6968,7 @@ async def _handle_multichain_evm_ws_event(
         head_lines.append(
             ("\n" if not head_lines[-1].endswith("</blockquote>") else "")
             + build_metrics_blockquote(
-                mcap, liq_usd, vol_h1, pc_m5, pc_h1, age_min, buys=buys, sells=sells, buys_pct=buys_pct
+                mcap, liq_usd, vol_h1, pc_m5, pc_h1, age_min, sec_text=mc_sec_text, buys=buys, sells=sells, buys_pct=buys_pct
             )
         )
         soc_s = format_socials_inline(links)
@@ -6757,6 +7021,13 @@ async def _handle_multichain_evm_ws_event(
             )
             if _TRADER_STATS is not None and mcap_val > 0:
                 _TRADER_STATS.mark_alerted(chain, ca, sym_raw, mcap_val, alert_liq=liq_usd)
+            rec_mc = fomo_radar.tracked_alerts.get(ca)
+            if rec_mc is not None and mc_sec_text:
+                rec_mc["sec_text"] = mc_sec_text
+                fomo_radar.save_state()
+            if _CLOUD_BRIDGE is not None and _CLOUD_BRIDGE.is_enabled:
+                hld_bq_mc = _build_multichain_holders_blockquote(chain, ca, sec_data=mc_sec)
+                _spawn_bg(_CLOUD_BRIDGE.push_sync(client, snapshots=[{"ca": ca, "holders_html": hld_bq_mc}]))
             logger.info("🔥 Multichain %s (%s): $%s (MC %s, Liq %s)", trigger_kind.upper(), chain, sym_raw, format_usd(mcap_val), format_usd(liq_usd))
 
 
@@ -7585,12 +7856,12 @@ async def telegram_commands_loop(
                 from_user_id = str((msg.get("from") or {}).get("id") or "")
                 text = str(msg.get("text") or "").strip()
                 if text and not text.startswith("/") and from_user_id == cfg.telegram_chat_id and chat_id == cfg.telegram_chat_id:
+                    msg_id = int(msg.get("message_id") or 0) or None
+                    thread_id_raw = msg.get("message_thread_id")
+                    thread_id = int(thread_id_raw) if thread_id_raw else None
                     ca_match = re.search(r"\b(0x[0-9a-fA-F]{40})\b", text)
                     if ca_match:
                         target_ca = ca_match.group(1)
-                        msg_id = int(msg.get("message_id") or 0) or None
-                        thread_id_raw = msg.get("message_thread_id")
-                        thread_id = int(thread_id_raw) if thread_id_raw else None
                         lc_coro = run_and_reply_launch_check(
                             client=client,
                             cfg=cfg,
@@ -7603,6 +7874,17 @@ async def telegram_commands_loop(
                             deep=False,
                         )
                         _spawn_bg(_exec_edge_cmd_and_ack(cid, lc_coro) if cid else lc_coro)
+                        continue
+                    if _VALID_SOL_MINT_RE.fullmatch(text):
+                        sol_coro = run_and_reply_solana_dm_check(
+                            client=client,
+                            cfg=cfg,
+                            mint=text,
+                            reply_to_message_id=msg_id,
+                            chat_id=chat_id,
+                            message_thread_id=thread_id,
+                        )
+                        _spawn_bg(_exec_edge_cmd_and_ack(cid, sol_coro) if cid else sol_coro)
                         continue
                 if cid:
                     ack_noop_ids.append(cid)

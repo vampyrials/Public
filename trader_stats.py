@@ -1104,6 +1104,11 @@ class TraderStatsEngine:
         raw_all_items = list(items_by_key.values())
         all_items = [x for x in raw_all_items if str(x.get("chain_id") or "elysium").lower() == "elysium"]
         sol_items = [x for x in raw_all_items if str(x.get("chain_id") or "").lower() == "solana"]
+        multi_items = [
+            x
+            for x in raw_all_items
+            if str(x.get("chain_id") or "").lower() in ("base", "ethereum", "bsc")
+        ]
 
         top_runners = sorted(all_items, key=lambda x: float(x.get("peak_mult") or 0.0), reverse=True)[:7]
         rugs_cnt = sum(1 for x in all_items if x.get("is_rug"))
@@ -1127,6 +1132,18 @@ class TraderStatsEngine:
             else 0.0
         )
         sol_top_snipers, sol_auto_muted = self.get_leaderboard(min_calls=5, chain_id="solana")
+
+        multi_top_runners = sorted(multi_items, key=lambda x: float(x.get("peak_mult") or 0.0), reverse=True)[:2]
+        multi_rugs_cnt = sum(1 for x in multi_items if x.get("is_rug"))
+        multi_green_cnt = sum(
+            1 for x in multi_items if (not x.get("is_rug")) and float(x.get("peak_mult") or 0.0) >= 1.30
+        )
+        multi_avg_peak = (
+            sum(float(x.get("peak_mult") or 0.0) for x in multi_items) / len(multi_items)
+            if multi_items
+            else 0.0
+        )
+        multi_top_snipers, multi_auto_muted = self.get_leaderboard(min_calls=5, chain_id="base")
 
         # Пульс рынка Elysium за полные 24ч: учитываем И активные, И закрытые сделки без двойного счёта
         fomo_flow_24h = 0.0
@@ -1183,5 +1200,14 @@ class TraderStatsEngine:
                 "top_runners": sol_top_runners,
                 "top_snipers": sol_top_snipers[:3],
                 "auto_muted": sol_auto_muted[:2],
+            },
+            "multichain": {
+                "total_tokens": len(multi_items),
+                "green_count": multi_green_cnt,
+                "rugs": multi_rugs_cnt,
+                "avg_peak_mult": round(multi_avg_peak, 2),
+                "top_runners": multi_top_runners,
+                "top_snipers": multi_top_snipers[:3],
+                "auto_muted": multi_auto_muted[:2],
             },
         }

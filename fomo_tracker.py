@@ -351,6 +351,149 @@ async def check_solana_rugcheck(
     return res
 
 
+_GOPLUS_CHAIN_IDS: dict[str, str] = {
+    "ethereum": "1",
+    "bsc": "56",
+    "base": "8453",
+}
+_EVM_ADDR_RE = re.compile(r"^0x[0-9a-fA-F]{40}$")
+
+
+async def check_evm_multichain_security(
+    client: httpx.AsyncClient,
+    chain: str,
+    token_address: str,
+    timeout: float = 3.0,
+) -> dict[str, Any]:
+    """
+    Бесплатная ($0) GoPlus проверка безопасности для Base / Ethereum / BSC:
+    ловит honeypot, высокие налоги (>=25%), mintable, proxy, reclaim ownership и Top-1/Top-10 холдеров.
+    Fail-open при таймауте или сбое API.
+    """
+    res: dict[str, Any] = {
+        "ok": False,
+        "blocked": False,
+        "reason": "",
+        "is_honeypot": False,
+        "buy_tax_pct": 0.0,
+        "sell_tax_pct": 0.0,
+        "is_mintable": False,
+        "is_proxy": False,
+        "can_reclaim": False,
+        "dev_pct": 0.0,
+        "top1_pct": 0.0,
+        "top10_pct": 0.0,
+        "holder_count": 0,
+        "lp_locked_pct": None,
+        "sec_text": "",
+    }
+    chain_num = _GOPLUS_CHAIN_IDS.get(str(chain or "").strip().lower())
+    ca = str(token_address or "").strip().lower()
+    if not chain_num or not _EVM_ADDR_RE.match(ca):
+        return res
+    try:
+        r = await client.get(
+            f"https://api.gopluslabs.io/api/v1/token_security/{chain_num}",
+            params={"contract_addresses": ca},
+            headers={"User-Agent": "hex-oracle/1.0", "Accept": "application/json"},
+            timeout=timeout,
+        )
+        if r.status_code != 200:
+            return res
+        payload = r.json()
+        if not isinstance(payload, dict) or payload.get("code") != 1:
+            return res
+        raw_res = payload.get("result")
+        if not isinstance(raw_res, dict) or not raw_res:
+            return res
+        d = raw_res.get(ca)
+        if not isinstance(d, dict):
+            d = next((v for v in raw_res.values() if isinstance(v, dict)), None)
+        if not isinstance(d, dict):
+            return res
+
+        res["ok"] = True
+        is_honeypot = str(d.get("is_honeypot") or "0") == "1"
+        buy_tax = round(_safe_float(d.get("buy_tax"), 0.0) * 100.0, 1)
+        sell_tax = round(_safe_float(d.get("sell_tax"), 0.0) * 100.0, 1)
+        is_mintable = str(d.get("is_mintable") or "0") == "1"
+        is_proxy = str(d.get("is_proxy") or "0") == "1"
+        can_reclaim = str(d.get("can_take_back_ownership") or "0") == "1"
+        dev_pct = round(_safe_float(d.get("creator_percent"), 0.0) * 100.0, 1)
+        holder_count = _safe_int(d.get("holder_count"), 0)
+
+        people_pcts: list[float] = []
+        for h in d.get("holders") or []:
+            if not isinstance(h, dict):
+                continue
+            h_addr = str(h.get("address") or "").strip().lower()
+            if h_addr in BURN_AND_ZERO_ADDRS or str(h.get("is_contract") or "0") == "1":
+                continue
+            pct = max(0.0, _safe_float(h.get("percent"), 0.0) * 100.0)
+            if pct > 0.0:
+                people_pcts.append(pct)
+        people_pcts.sort(reverse=True)
+        top1_pct = round(min(100.0, people_pcts[0]), 1) if people_pcts else 0.0
+        top10_pct = round(min(100.0, sum(people_pcts[:10])), 1) if people_pcts else 0.0
+
+        lp_holders = d.get("lp_holders")
+        lp_locked_pct: float | None = None
+        if isinstance(lp_holders, list) and lp_holders:
+            locked_sum = 0.0
+            for lh in lp_holders:
+                if not isinstance(lh, dict):
+                    continue
+                l_addr = str(lh.get("address") or "").strip().lower()
+                if str(lh.get("is_locked") or "0") == "1" or l_addr in BURN_AND_ZERO_ADDRS:
+                    locked_sum += max(0.0, _safe_float(lh.get("percent"), 0.0) * 100.0)
+            lp_locked_pct = round(min(100.0, locked_sum), 1)
+
+        res["is_honeypot"] = is_honeypot
+        res["buy_tax_pct"] = buy_tax
+        res["sell_tax_pct"] = sell_tax
+        res["is_mintable"] = is_mintable
+        res["is_proxy"] = is_proxy
+        res["can_reclaim"] = can_reclaim
+        res["dev_pct"] = dev_pct
+        res["top1_pct"] = top1_pct
+        res["top10_pct"] = top10_pct
+        res["holder_count"] = holder_count
+        res["lp_locked_pct"] = lp_locked_pct
+
+        if is_honeypot:
+            res["blocked"] = True
+            res["reason"] = "Honeypot"
+        elif sell_tax >= 25.0:
+            res["blocked"] = True
+            res["reason"] = f"Sell tax {sell_tax:.0f}%"
+        elif buy_tax >= 25.0:
+            res["blocked"] = True
+            res["reason"] = f"Buy tax {buy_tax:.0f}%"
+
+        flags: list[str] = []
+        if buy_tax >= 2.0 or sell_tax >= 2.0:
+            flags.append(f"Tax {buy_tax:.0f}/{sell_tax:.0f}%")
+        if is_mintable:
+            flags.append("Mint")
+        if can_reclaim:
+            flags.append("Reclaim")
+        if is_proxy:
+            flags.append("Proxy")
+        if top1_pct >= 6.0:
+            flags.append(f"Top-1 {top1_pct:.0f}%")
+
+        if flags:
+            t10_tail = f" · Top-10 {top10_pct:.0f}%" if top10_pct > 0.0 else ""
+            res["sec_text"] = "⚠️ " + " · ".join(flags[:3]) + t10_tail
+        elif dev_pct > 0.0 or top10_pct > 0.0:
+            res["sec_text"] = f"Dev {dev_pct:.0f}% · Top-10 {top10_pct:.0f}%"
+        else:
+            res["sec_text"] = "Clean"
+    except Exception as exc:
+        logger.debug("GoPlus недоступен для %s (%s): %s", ca[:10], chain, exc)
+    return res
+
+
 # Сигнатуры реальных DEX Swap событий (Uniswap v2, v3, v4, PancakeSwap v3),
 # чтобы на 100% отсекать скамерские рассылки фейк-аирдропов на кошельки топов
 DEX_SWAP_TOPICS = {
