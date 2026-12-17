@@ -140,13 +140,6 @@ class AlphaHunter:
         try:
             raw = json.loads(self.state_path.read_text(encoding="utf-8"))
             if isinstance(raw, dict):
-                self.winner_devs = {
-                    str(k).lower(): dict(v)
-                    for k, v in (raw.get("winner_devs") or {}).items()
-                    if isinstance(v, dict)
-                    and str(k).lower() not in IGNORED_PROTOCOL_DEPLOYERS
-                    and not is_ignored_token(str(v.get("token_address") or ""), str(v.get("symbol") or ""))
-                }
                 loaded_ruggers: dict[str, dict[str, Any]] = {}
                 for k, v in (raw.get("rugger_devs") or {}).items():
                     if not isinstance(v, dict):
@@ -164,6 +157,26 @@ class AlphaHunter:
                     if is_evm_r or is_sol_r:
                         loaded_ruggers[k_low] = dict(v)
                 self.rugger_devs = loaded_ruggers
+                raw_winners = raw.get("winner_devs") or {}
+                cleaned_winners: dict[str, dict[str, Any]] = {}
+                pruned_winners = 0
+                for k, v in raw_winners.items():
+                    if not isinstance(v, dict):
+                        continue
+                    k_low = str(k).lower()
+                    if (
+                        k_low in IGNORED_PROTOCOL_DEPLOYERS
+                        or is_ignored_token(str(v.get("token_address") or ""), str(v.get("symbol") or ""))
+                        or k_low in self.rugger_devs
+                    ):
+                        pruned_winners += 1
+                        continue
+                    pm = float(v.get("peak_mult") or 0.0)
+                    if 0.0 < pm < 2.0:
+                        pruned_winners += 1
+                        continue
+                    cleaned_winners[k_low] = dict(v)
+                self.winner_devs = cleaned_winners
                 self.known_factories = {
                     str(x).lower()
                     for x in (raw.get("known_factories") or [])
@@ -208,6 +221,9 @@ class AlphaHunter:
                     len(self.winner_devs),
                     len(self.early_candidates) + len(self.sol_early_candidates),
                 )
+                if pruned_winners > 0:
+                    logger.info("🧹 AlphaHunter самоочистка: удалено %d устаревших/рагер записей из winner_devs", pruned_winners)
+                    self.save()
         except Exception as exc:
             logger.warning("Не удалось прочитать %s: %s", self.state_path, exc)
 

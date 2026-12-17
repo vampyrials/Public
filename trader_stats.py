@@ -124,15 +124,35 @@ class TraderStatsEngine:
         self.path = path
         self.traders: dict[str, dict[str, Any]] = {}
         self.sol_traders: dict[str, dict[str, Any]] = {}
+        self.multi_traders: dict[str, dict[str, Any]] = {}
         self.active_trades: dict[str, dict[str, Any]] = {}
         self.recent_closed: list[dict[str, Any]] = []
         self.pair_stats: dict[str, dict[str, int]] = {}
         self.sol_pair_stats: dict[str, dict[str, int]] = {}
+        self.multi_pair_stats: dict[str, dict[str, int]] = {}
         self.last_digest_day: str = ""
         self._last_eval_monotonic: float = 0.0
+        self._last_save_mono: float = 0.0
+        self._dirty: bool = False
         self._sync_lock: asyncio.Lock | None = None
         self._sync_lock_loop_id: int | None = None
         self.load()
+
+    def _traders_map_for(self, chain_id: str) -> dict[str, dict[str, Any]]:
+        c = str(chain_id or "").lower()
+        if c == "solana":
+            return self.sol_traders
+        if c in ("base", "ethereum", "bsc"):
+            return self.multi_traders
+        return self.traders
+
+    def _pair_map_for(self, chain_id: str) -> dict[str, dict[str, int]]:
+        c = str(chain_id or "").lower()
+        if c == "solana":
+            return self.sol_pair_stats
+        if c in ("base", "ethereum", "bsc"):
+            return self.multi_pair_stats
+        return self.pair_stats
 
     def load(self) -> None:
         if not self.path.exists():
@@ -142,10 +162,12 @@ class TraderStatsEngine:
             if isinstance(raw, dict):
                 self.traders = raw.get("traders") or {}
                 self.sol_traders = raw.get("sol_traders") or {}
+                self.multi_traders = raw.get("multi_traders") or {}
                 self.active_trades = raw.get("active_trades") or {}
                 self.recent_closed = raw.get("recent_closed") or []
                 self.pair_stats = raw.get("pair_stats") or {}
                 self.sol_pair_stats = raw.get("sol_pair_stats") or {}
+                self.multi_pair_stats = raw.get("multi_pair_stats") or {}
                 self.last_digest_day = str(raw.get("last_digest_day") or "")
                 # Одноразовый бутстрап связок китов из существующего recent_closed, если оба pair_stats пусты
                 if not self.pair_stats and not self.sol_pair_stats and self.recent_closed:
@@ -175,31 +197,32 @@ class TraderStatsEngine:
         except Exception as exc:
             logger.warning("Не удалось прочитать %s: %s", self.path, exc)
 
-    def save(self) -> None:
+    def save(self, force: bool = False) -> None:
+        now_m = time.monotonic()
+        if not force and self._last_save_mono > 0.0 and (now_m - self._last_save_mono) < 4.0:
+            self._dirty = True
+            return
         try:
-            # Ограничиваем pair_stats и sol_pair_stats топ-400 самых частых пар
-            if len(self.pair_stats) > 400:
-                top_p = sorted(
-                    self.pair_stats.items(),
-                    key=lambda kv: (int((kv[1] or {}).get("n") or 0), int((kv[1] or {}).get("w2") or 0)),
-                    reverse=True,
-                )[:400]
-                self.pair_stats = dict(top_p)
-            if len(self.sol_pair_stats) > 400:
-                top_sp = sorted(
-                    self.sol_pair_stats.items(),
-                    key=lambda kv: (int((kv[1] or {}).get("n") or 0), int((kv[1] or {}).get("w2") or 0)),
-                    reverse=True,
-                )[:400]
-                self.sol_pair_stats = dict(top_sp)
+            # Ограничиваем pair_stats, sol_pair_stats и multi_pair_stats топ-400 самых частых пар
+            for p_attr in ("pair_stats", "sol_pair_stats", "multi_pair_stats"):
+                pmap = getattr(self, p_attr)
+                if len(pmap) > 400:
+                    top_p = sorted(
+                        pmap.items(),
+                        key=lambda kv: (int((kv[1] or {}).get("n") or 0), int((kv[1] or {}).get("w2") or 0)),
+                        reverse=True,
+                    )[:400]
+                    setattr(self, p_attr, dict(top_p))
             tmp = self.path.with_suffix(".tmp")
             payload = {
                 "traders": self.traders,
                 "sol_traders": self.sol_traders,
+                "multi_traders": self.multi_traders,
                 "active_trades": self.active_trades,
                 "recent_closed": self.recent_closed[-600:],
                 "pair_stats": self.pair_stats,
                 "sol_pair_stats": self.sol_pair_stats,
+                "multi_pair_stats": self.multi_pair_stats,
                 "last_digest_day": self.last_digest_day,
                 "updated_at": int(time.time()),
             }
@@ -208,8 +231,14 @@ class TraderStatsEngine:
                 encoding="utf-8",
             )
             tmp.replace(self.path)
+            self._last_save_mono = time.monotonic()
+            self._dirty = False
         except Exception as exc:
             logger.error("Ошибка сохранения %s: %s", self.path, exc)
+
+    def flush_if_dirty(self) -> None:
+        if self._dirty:
+            self.save(force=True)
 
     def record_entry(
         self,
@@ -382,7 +411,7 @@ class TraderStatsEngine:
 
         eff_peak = max(entry_mcap, _safe_positive_float(peak_mcap))
         mult = max(0.0, eff_peak / entry_mcap)
-        traders_map = self.sol_traders if str(chain_id or "").lower() == "solana" else self.traders
+        traders_map = self._traders_map_for(chain_id)
         rec = traders_map.setdefault(
             h_key,
             {
@@ -424,7 +453,7 @@ class TraderStatsEngine:
         uniq = sorted({str(b).strip().lower().lstrip("@") for b in buyers if b and not str(b).lower().startswith("shadow ")})[:8]
         if len(uniq) < 2:
             return
-        pair_map = self.sol_pair_stats if str(chain_id or "").lower() == "solana" else self.pair_stats
+        pair_map = self._pair_map_for(chain_id)
         for i in range(len(uniq)):
             for j in range(i + 1, len(uniq)):
                 pk = f"{uniq[i]}|{uniq[j]}"
@@ -449,7 +478,7 @@ class TraderStatsEngine:
         keys = sorted(clean.keys())
         if len(keys) < 2:
             return None
-        pair_map = self.sol_pair_stats if str(chain_id or "").lower() == "solana" else self.pair_stats
+        pair_map = self._pair_map_for(chain_id)
         best: tuple[float, int, str, str, int, int] | None = None
         for i in range(len(keys)):
             for j in range(i + 1, len(keys)):
@@ -731,7 +760,7 @@ class TraderStatsEngine:
         return finalized_count
 
     def get_stats(self, handle: str, chain_id: str = "elysium") -> dict[str, Any] | None:
-        traders_map = self.sol_traders if str(chain_id or "").lower() == "solana" else self.traders
+        traders_map = self._traders_map_for(chain_id)
         return traders_map.get(handle.strip().lower().lstrip("@"))
 
     @staticmethod
@@ -779,7 +808,7 @@ class TraderStatsEngine:
         is_multi_evm = c_low in ("base", "ethereum", "bsc")
         is_ultra_chain = is_sol or is_multi_evm
         h = handle.strip().lower().lstrip("@")
-        traders_map = self.sol_traders if is_sol else self.traders
+        traders_map = self._traders_map_for(c_low)
         eff_vips = set() if is_ultra_chain else static_vips
         eff_muted = set() if is_ultra_chain else static_muted
         rec = traders_map.get(h)
@@ -878,7 +907,7 @@ class TraderStatsEngine:
         chain_id: str = "elysium",
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         """Возвращает (топ-10 снайперов, топ-5 авто-мута) для дайджеста и рейтинга."""
-        traders_map = self.sol_traders if str(chain_id or "").lower() == "solana" else self.traders
+        traders_map = self._traders_map_for(chain_id)
         eligible: list[dict[str, Any]] = []
         for rec in traders_map.values():
             n = int(rec.get("total_calls") or 0)
@@ -922,7 +951,7 @@ class TraderStatsEngine:
 
     def mark_digest_sent(self) -> None:
         self.last_digest_day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-        self.save()
+        self.save(force=True)
 
     def _repo_rel_path(self) -> str:
         base_dir = Path(__file__).resolve().parent
@@ -933,6 +962,7 @@ class TraderStatsEngine:
 
     async def sync_to_github(self, client: httpx.AsyncClient) -> bool:
         """Мгновенно сохраняет trader_stats.json в GitHub с защитой от гонок (Lock + retry на 409)."""
+        self.flush_if_dirty()
         token = (os.getenv("GH_PAT") or os.getenv("GITHUB_TOKEN") or "").strip()
         repo = os.getenv("GITHUB_REPOSITORY", "vampyrials/Public").strip()
         if not token or not repo or not self.path.exists():
@@ -1070,7 +1100,7 @@ class TraderStatsEngine:
             )
 
         raw_all_items = list(items_by_key.values())
-        all_items = [x for x in raw_all_items if str(x.get("chain_id") or "elysium").lower() != "solana"]
+        all_items = [x for x in raw_all_items if str(x.get("chain_id") or "elysium").lower() == "elysium"]
         sol_items = [x for x in raw_all_items if str(x.get("chain_id") or "").lower() == "solana"]
 
         top_runners = sorted(all_items, key=lambda x: float(x.get("peak_mult") or 0.0), reverse=True)[:7]
@@ -1100,7 +1130,7 @@ class TraderStatsEngine:
         fomo_flow_24h = 0.0
         whales_24h: set[str] = set()
         for tr in self.active_trades.values():
-            if str(tr.get("chain_id") or "elysium").lower() == "solana":
+            if str(tr.get("chain_id") or "elysium").lower() != "elysium":
                 continue
             tr_addr = str(tr.get("token_address") or "").lower()
             tr_sym = str(tr.get("symbol") or "")
@@ -1114,7 +1144,7 @@ class TraderStatsEngine:
                     if h_n:
                         whales_24h.add(h_n)
         for item in self.recent_closed:
-            if str(item.get("chain_id") or "elysium").lower() == "solana":
+            if str(item.get("chain_id") or "elysium").lower() != "elysium":
                 continue
             item_ts = float(item.get("alert_ts") or item.get("closed_at") or 0.0)
             if item_ts < cutoff:

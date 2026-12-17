@@ -1144,6 +1144,8 @@ class ElysiumFomoRadar:
         self.last_rpc_ok_mono: float = time.monotonic()
         self.rpc_consecutive_errors: int = 0
         self.rpc_alert_sent: bool = False
+        self._last_save_mono: float = 0.0
+        self._dirty: bool = False
         self.load_state()
 
     @property
@@ -1292,6 +1294,11 @@ class ElysiumFomoRadar:
                         "second_wave_buyers": list(rec.get("second_wave_buyers") or [])[-20:],
                         "second_wave_alerted_at": float(rec.get("second_wave_alerted_at") or 0.0),
                         "dev_dump_alerted_txs": list(rec.get("dev_dump_alerted_txs") or [])[-40:],
+                        "dev_dump_buf": [
+                            list(x)
+                            for x in (rec.get("dev_dump_buf") or [])
+                            if isinstance(x, list) and len(x) >= 4
+                        ][-15:],
                         "lp_alerted_txs": list(rec.get("lp_alerted_txs") or [])[-40:],
                         "lp_last_alert_ts": float(rec.get("lp_last_alert_ts") or 0.0),
                         "auto_refreshed_marks": {int(m) for m in (rec.get("auto_refreshed_marks") or [])},
@@ -1389,6 +1396,15 @@ class ElysiumFomoRadar:
                     self.sol_dex_paid_cache = {
                         str(k).lower(): float(v) for k, v in loaded_sdp.items()
                     }
+                if raw.get("helius_day"):
+                    try:
+                        from solana_explorer import restore_helius_usage
+                        restore_helius_usage(
+                            str(raw.get("helius_day") or ""),
+                            _safe_int(raw.get("helius_credits_today"), 0),
+                        )
+                    except Exception:
+                        pass
                 self._prune_state()
                 logger.info(
                     "Загружен кэш FOMO-радара: %d активных токенов, %d трекинг-алертов, %d в муте, last_block=%s",
@@ -1400,12 +1416,22 @@ class ElysiumFomoRadar:
         except Exception as exc:
             logger.warning("Не удалось прочитать %s: %s", self.state_path, exc)
 
-    def save_state(self) -> None:
+    def save_state(self, force: bool = False) -> None:
         if not self.state_path:
+            return
+        now_m = time.monotonic()
+        if not force and self._last_save_mono > 0.0 and (now_m - self._last_save_mono) < 4.0:
+            self._dirty = True
             return
         try:
             self._prune_state()
             tmp = self.state_path.with_suffix(".tmp")
+            helius_day, helius_used = "", 0
+            try:
+                from solana_explorer import get_helius_usage
+                helius_day, helius_used = get_helius_usage()
+            except Exception:
+                pass
             serialized_tracked: dict[str, dict[str, Any]] = {}
             for k, rec in self.tracked_alerts.items():
                 serialized_tracked[k] = {
@@ -1430,6 +1456,11 @@ class ElysiumFomoRadar:
                     "second_wave_buyers": list(rec.get("second_wave_buyers") or [])[-20:],
                     "second_wave_alerted_at": float(rec.get("second_wave_alerted_at") or 0.0),
                     "dev_dump_alerted_txs": list(rec.get("dev_dump_alerted_txs") or [])[-40:],
+                    "dev_dump_buf": [
+                        list(x)
+                        for x in (rec.get("dev_dump_buf") or [])
+                        if isinstance(x, list) and len(x) >= 4
+                    ][-15:],
                     "lp_alerted_txs": list(rec.get("lp_alerted_txs") or [])[-40:],
                     "lp_last_alert_ts": float(rec.get("lp_last_alert_ts") or 0.0),
                     "auto_refreshed_marks": sorted(rec.get("auto_refreshed_marks") or set()),
@@ -1467,12 +1498,20 @@ class ElysiumFomoRadar:
                 "dex_paid_seen": self.dex_paid_seen,
                 "recent_sol_migrations": self.recent_sol_migrations,
                 "sol_dex_paid_cache": self.sol_dex_paid_cache,
+                "helius_day": helius_day,
+                "helius_credits_today": helius_used,
                 "saved_at": int(time.time()),
             }
             tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
             tmp.replace(self.state_path)
+            self._last_save_mono = time.monotonic()
+            self._dirty = False
         except Exception as exc:
             logger.debug("Ошибка сохранения %s: %s", self.state_path, exc)
+
+    def flush_state_if_dirty(self) -> None:
+        if self._dirty:
+            self.save_state(force=True)
 
     def _roll_credit_windows(self) -> None:
         now_utc = datetime.now(timezone.utc)

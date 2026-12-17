@@ -83,6 +83,21 @@ _HELIUS_CREDITS_TODAY: int = 0
 _DEX_PAID_LOCAL_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
 
 
+def get_helius_usage() -> tuple[str, int]:
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    return today, (_HELIUS_CREDITS_TODAY if _HELIUS_DAY == today else 0)
+
+
+def restore_helius_usage(day: str, used: int) -> None:
+    global _HELIUS_DAY, _HELIUS_CREDITS_TODAY
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    if str(day or "").strip() == today and int(used or 0) > 0:
+        if _HELIUS_DAY != today:
+            _HELIUS_DAY = today
+            _HELIUS_CREDITS_TODAY = 0
+        _HELIUS_CREDITS_TODAY = max(_HELIUS_CREDITS_TODAY, int(used))
+
+
 def has_helius_budget(cost: int = 1) -> bool:
     """Только чтение остатка дневного лимита Helius без списания."""
     today = datetime.now(timezone.utc).strftime("%Y-%m-%d")

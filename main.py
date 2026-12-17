@@ -4777,6 +4777,7 @@ async def process_fomo_radar_exits(
             cum_pct = sum(float(x[3]) for x in buf)
             is_cum = len(buf) > 1
             if cum_usd < 300.0 and cum_pct < 1.0:
+                fomo_radar.save_state()
                 continue
 
             dev_w = str(ev.get("wallet") or "")
@@ -7438,6 +7439,11 @@ async def poll_once(
             )
             _spawn_bg(_CLOUD_BRIDGE.push_sync(client, **sync_payload))
 
+    if fomo_radar is not None:
+        fomo_radar.flush_state_if_dirty()
+    if _TRADER_STATS is not None:
+        _TRADER_STATS.flush_if_dirty()
+
 
 async def telegram_commands_loop(
     client: httpx.AsyncClient,
@@ -7467,25 +7473,35 @@ async def telegram_commands_loop(
             json_body=scope_body,
         )
 
+    async def _exec_edge_cmd_and_ack(cid: int, coro: Any) -> None:
+        try:
+            await coro
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.debug("Ошибка выполнения Edge-команды #%d: %s", cid, _redact_secrets(exc))
+        if cid and _CLOUD_BRIDGE is not None and _CLOUD_BRIDGE.is_enabled:
+            await _CLOUD_BRIDGE.ack_commands(client, [cid])
+
     while not stop_event.is_set():
         try:
-            updates_batch: list[dict[str, Any]] = []
+            updates_batch: list[tuple[int, dict[str, Any]]] = []
             if _CLOUD_BRIDGE is not None and _CLOUD_BRIDGE.is_enabled:
                 # Edge Webhook режим (Cloudflare Worker принимает нажатия кнопок 24/7 без 409 Conflict)
                 cmds = await _CLOUD_BRIDGE.poll_commands(client)
-                ack_ids: list[int] = []
+                immediate_ack_ids: list[int] = []
                 for item in cmds:
                     cid = int(item.get("id") or 0)
                     kind = str(item.get("kind") or "")
                     payload = item.get("payload") if isinstance(item.get("payload"), dict) else {}
-                    if cid:
-                        ack_ids.append(cid)
                     if kind == "refresh_card":
-                        _spawn_bg(_handle_edge_refresh_card(client, cfg, payload))
+                        _spawn_bg(_exec_edge_cmd_and_ack(cid, _handle_edge_refresh_card(client, cfg, payload)))
                     elif kind in ("message", "callback_query") and payload:
-                        updates_batch.append(payload)
-                if ack_ids:
-                    await _CLOUD_BRIDGE.ack_commands(client, ack_ids)
+                        updates_batch.append((cid, payload))
+                    elif cid:
+                        immediate_ack_ids.append(cid)
+                if immediate_ack_ids:
+                    await _CLOUD_BRIDGE.ack_commands(client, immediate_ack_ids)
                 if not updates_batch:
                     await asyncio.sleep(2.5)
                     continue
@@ -7505,41 +7521,45 @@ async def telegram_commands_loop(
                     await asyncio.sleep(5.0)
                     continue
                 data = resp.json()
-                updates_batch = data.get("result") or []
+                updates_batch = [(0, u) for u in (data.get("result") or [])]
 
-            for upd in updates_batch:
+            ack_noop_ids: list[int] = []
+            for cid, upd in updates_batch:
                 if "update_id" in upd:
                     offset = max(offset, int(upd["update_id"]) + 1)
                 if upd.get("callback_query"):
-                    _spawn_bg(handle_callback_query(client, cfg, upd["callback_query"]))
+                    cb_coro = handle_callback_query(client, cfg, upd["callback_query"])
+                    _spawn_bg(_exec_edge_cmd_and_ack(cid, cb_coro) if cid else cb_coro)
                     continue
                 # Пассивная проверка голого адреса 0x... в личке владельца (без slash-команд)
                 msg = upd.get("message") or {}
                 chat_id = str((msg.get("chat") or {}).get("id") or "")
                 from_user_id = str((msg.get("from") or {}).get("id") or "")
                 text = str(msg.get("text") or "").strip()
-                if not text or text.startswith("/"):
-                    continue
-                if from_user_id == cfg.telegram_chat_id and chat_id == cfg.telegram_chat_id:
+                if text and not text.startswith("/") and from_user_id == cfg.telegram_chat_id and chat_id == cfg.telegram_chat_id:
                     ca_match = re.search(r"\b(0x[0-9a-fA-F]{40})\b", text)
                     if ca_match:
                         target_ca = ca_match.group(1)
                         msg_id = int(msg.get("message_id") or 0) or None
                         thread_id_raw = msg.get("message_thread_id")
                         thread_id = int(thread_id_raw) if thread_id_raw else None
-                        _spawn_bg(
-                            run_and_reply_launch_check(
-                                client=client,
-                                cfg=cfg,
-                                chain_id="",
-                                token_address=target_ca,
-                                reply_to_message_id=msg_id,
-                                chat_id=chat_id,
-                                message_thread_id=thread_id,
-                                manual=True,
-                                deep=False,
-                            )
+                        lc_coro = run_and_reply_launch_check(
+                            client=client,
+                            cfg=cfg,
+                            chain_id="",
+                            token_address=target_ca,
+                            reply_to_message_id=msg_id,
+                            chat_id=chat_id,
+                            message_thread_id=thread_id,
+                            manual=True,
+                            deep=False,
                         )
+                        _spawn_bg(_exec_edge_cmd_and_ack(cid, lc_coro) if cid else lc_coro)
+                        continue
+                if cid:
+                    ack_noop_ids.append(cid)
+            if ack_noop_ids and _CLOUD_BRIDGE is not None and _CLOUD_BRIDGE.is_enabled:
+                await _CLOUD_BRIDGE.ack_commands(client, ack_noop_ids)
 
         except asyncio.CancelledError:
             break
@@ -7696,7 +7716,9 @@ async def main() -> None:
         finally:
             stop_event.set()
             try:
-                fomo_radar.save_state()
+                fomo_radar.save_state(force=True)
+                if _TRADER_STATS is not None:
+                    _TRADER_STATS.save(force=True)
                 if _ALPHA_HUNTER is not None:
                     _ALPHA_HUNTER.save()
             except Exception:

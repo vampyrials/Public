@@ -173,14 +173,18 @@ async function toggleMuteTraderDb(env, handleRaw) {
 }
 
 async function handleTelegramWebhook(request, env, ctx) {
-  if (env.TG_WEBHOOK_SECRET) {
-    const hdr = request.headers.get("X-Telegram-Bot-Api-Secret-Token") || "";
-    if (!(await timingSafeEqualStr(hdr, env.TG_WEBHOOK_SECRET))) return jsonResp({ ok: false, error: "unauthorized" }, 403);
+  if (!env.TG_WEBHOOK_SECRET) {
+    return jsonResp({ ok: false, error: "webhook_not_configured" }, 503);
+  }
+  const hdr = request.headers.get("X-Telegram-Bot-Api-Secret-Token") || "";
+  if (!(await timingSafeEqualStr(hdr, env.TG_WEBHOOK_SECRET))) {
+    return jsonResp({ ok: false, error: "unauthorized" }, 403);
   }
   let update;
   try { update = await request.json(); } catch { return jsonResp({ ok: false }, 400); }
-  const ownerId = String(env.OWNER_CHAT_ID || "8057117424");
-  const groupId = String(env.GROUP_CHAT_ID || "-1006018703691");
+  const ownerId = String(env.OWNER_CHAT_ID || "");
+  const groupId = String(env.GROUP_CHAT_ID || "");
+  if (!ownerId && !groupId) return jsonResp({ ok: false, error: "ids_not_configured" }, 503);
 
   if (update.callback_query) {
     const cb = update.callback_query;
