@@ -702,7 +702,7 @@
     "userId": "0339343d-cb6c-5223-bfd7-721203a5f024",
     "solana": "CBKJmhjDp7mxBYGAFWxCaPjD2BSJWpb4nQqnLd7rhSaM",
     "evm": "0xefe9764acb00822338a80f907075c53f60a5781e",
-    "followers": 114436,
+    "followers": 114448,
     "pnl_24h": 113825.0,
     "pnl_7d": 718345,
     "pnl_30d": 232157.0,
@@ -1971,7 +1971,7 @@
     "userId": "8929f835-e3e7-5256-9a48-6bfca97cf997",
     "solana": "4JafciCHuforHqeWqBhK36DMCGbjbMMZRkvZKis74c4s",
     "evm": "0xa98fdae24104a6fbf0799a15069caf749112790c",
-    "followers": 35144,
+    "followers": 35165,
     "pnl_24h": null,
     "pnl_7d": 25692.0,
     "pnl_30d": null,
@@ -2126,7 +2126,7 @@
     "userId": "2868f386-903a-5a9d-b70f-0ce15714a99e",
     "solana": "2FhGQ8XSxoeM8PFGg14QdkWGwdukyEoXa36Qags2m5uw",
     "evm": "0x1fce5a5d5b00c8a8cd80e8bdc608ebf8eb17cd7e",
-    "followers": 31016,
+    "followers": 31020,
     "pnl_24h": null,
     "pnl_7d": null,
     "pnl_30d": null,
@@ -3027,7 +3027,7 @@
     "userId": null,
     "solana": "96UN2r4r1DCpB2r1uNb5kbThEoZP5Ru8HS71VJFSkjRB",
     "evm": "0xebf6391fff9d2745dcb8847e349d29a6cb1ba180",
-    "followers": 18563,
+    "followers": 18569,
     "pnl_24h": null,
     "pnl_7d": null,
     "pnl_30d": null,
@@ -5959,7 +5959,7 @@
     "userId": "d4980f04-830e-5036-af57-1b4a0033e139",
     "solana": "5c5kodgefAon3aXY2eNFtMZWC4Vc7ftgdveQoFn5mSLZ",
     "evm": "0xf83143c99163778a0021b35912b2fcd1006506c5",
-    "followers": 4245,
+    "followers": 4257,
     "pnl_24h": 60643.0,
     "pnl_7d": 43149.0,
     "pnl_30d": 88148.0,
@@ -7346,6 +7346,21 @@
     "pnl_all": null,
     "windows": [
       "24h"
+    ]
+  },
+  {
+    "handle": "gkisokay",
+    "displayName": "gkisokay",
+    "userId": null,
+    "solana": null,
+    "evm": "0xbe8ae5acb8ea453669c15178b7e23776f2379885",
+    "followers": 2251,
+    "pnl_24h": null,
+    "pnl_7d": null,
+    "pnl_30d": null,
+    "pnl_all": null,
+    "windows": [
+      "csv_aug"
     ]
   },
   {
@@ -10810,6 +10825,23 @@
     ]
   },
   {
+    "handle": "SaulBadman",
+    "displayName": "saul",
+    "userId": "26cec14c-3398-50ba-8b87-022d489e9604",
+    "solana": "Di1qh14j2uZzNY6HcPCGd1tLLbBZmfimvMUUBMQ4sbTj",
+    "evm": "0x6f7c8cd01a4d49c63e57649b6732162c429f56cc",
+    "followers": 772,
+    "pnl_24h": 17676,
+    "pnl_7d": 51752,
+    "pnl_30d": 33503.0,
+    "pnl_all": null,
+    "windows": [
+      "24h",
+      "7d",
+      "30d"
+    ]
+  },
+  {
     "handle": "Hiraethhh",
     "displayName": "hiraeth",
     "userId": "7be12871-5679-5355-a183-55e3cb2047dc",
@@ -10867,23 +10899,6 @@
     "pnl_30d": 20727.0,
     "pnl_all": null,
     "windows": [
-      "30d"
-    ]
-  },
-  {
-    "handle": "SaulBadman",
-    "displayName": "saul",
-    "userId": "26cec14c-3398-50ba-8b87-022d489e9604",
-    "solana": "Di1qh14j2uZzNY6HcPCGd1tLLbBZmfimvMUUBMQ4sbTj",
-    "evm": "0x6f7c8cd01a4d49c63e57649b6732162c429f56cc",
-    "followers": 763,
-    "pnl_24h": 17676,
-    "pnl_7d": 51752,
-    "pnl_30d": 33503.0,
-    "pnl_all": null,
-    "windows": [
-      "24h",
-      "7d",
       "30d"
     ]
   },
@@ -11100,6 +11115,21 @@
     "pnl_all": null,
     "windows": [
       "24h"
+    ]
+  },
+  {
+    "handle": "epic_bull",
+    "displayName": "I can make it",
+    "userId": "df62d046-22f9-5a4f-9624-fab88ff3085e",
+    "solana": "42erMfZKcZtRz1K2v7yxa5DJWoHEhLbreq7kboLGdT7o",
+    "evm": "0xa369692e203be3011fa7bca9fd0daf7498aeaed8",
+    "followers": 715,
+    "pnl_24h": null,
+    "pnl_7d": null,
+    "pnl_30d": 22966.0,
+    "pnl_all": null,
+    "windows": [
+      "30d"
     ]
   },
   {
@@ -11470,21 +11500,6 @@
     "pnl_all": null,
     "windows": [
       "7d"
-    ]
-  },
-  {
-    "handle": "epic_bull",
-    "displayName": "I can make it",
-    "userId": "df62d046-22f9-5a4f-9624-fab88ff3085e",
-    "solana": "42erMfZKcZtRz1K2v7yxa5DJWoHEhLbreq7kboLGdT7o",
-    "evm": "0xa369692e203be3011fa7bca9fd0daf7498aeaed8",
-    "followers": 631,
-    "pnl_24h": null,
-    "pnl_7d": null,
-    "pnl_30d": 22966.0,
-    "pnl_all": null,
-    "windows": [
-      "30d"
     ]
   },
   {
@@ -16334,21 +16349,6 @@
     "userId": null,
     "solana": null,
     "evm": "0x2a1a2a83ece78169a4c02f8a83c951bb7b82e75e",
-    "followers": 0,
-    "pnl_24h": null,
-    "pnl_7d": null,
-    "pnl_30d": null,
-    "pnl_all": null,
-    "windows": [
-      "csv_aug"
-    ]
-  },
-  {
-    "handle": "gkisokay",
-    "displayName": "gkisokay",
-    "userId": null,
-    "solana": null,
-    "evm": "0xbe8ae5acb8ea453669c15178b7e23776f2379885",
     "followers": 0,
     "pnl_24h": null,
     "pnl_7d": null,
