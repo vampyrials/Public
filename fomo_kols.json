@@ -293,7 +293,7 @@
     "userId": "e89522ff-73b5-52f3-b1e3-ef8f60e90775",
     "solana": "CzU8MaRcwvwUoNkwJFLbvtFWJugcEXAhDDQqNFE4ybb7",
     "evm": "0x03ba951f72e59899ac8dab30cb5624dbe5d52bb8",
-    "followers": 260200,
+    "followers": 260900,
     "pnl_24h": 252148.0,
     "pnl_7d": 180105.0,
     "pnl_30d": null,
@@ -498,7 +498,7 @@
     "userId": "97a2d1ab-5183-5915-b26f-f37996d7a73f",
     "solana": "BCrTEXmWutwPz8qv6w1S5gDbaLnSLpXKM5kSGVWyyfxu",
     "evm": "0x8ab8c0843d9738885d6273dfe3de86c56eea364c",
-    "followers": 151960,
+    "followers": 151972,
     "pnl_24h": 11327.0,
     "pnl_7d": 18876.0,
     "pnl_30d": null,
@@ -2160,7 +2160,7 @@
     "userId": null,
     "solana": "7XUAo3ugnHFtUgUamYB2rxhXPDCgz8zSbTausvriAs3p",
     "evm": "0x453f238a896538ca9560004500af1392c7889875",
-    "followers": 29373,
+    "followers": 29403,
     "pnl_24h": null,
     "pnl_7d": null,
     "pnl_30d": null,
@@ -6625,6 +6625,21 @@
     "fomo_verified": true
   },
   {
+    "handle": "omarsaleh66",
+    "displayName": "Omar Solana MD NFT",
+    "userId": "5046740c-90f8-5ee4-ab0b-fdf112170b31",
+    "solana": "7VVjSuCTiMFjYHSY2GrqryzqVR5ruCRjmTCsz4J4S6KP",
+    "evm": "0x5fbc62072701b34e9a2c272ba0f9275bdf5dde46",
+    "followers": 3016,
+    "pnl_24h": 31025,
+    "pnl_7d": null,
+    "pnl_30d": null,
+    "pnl_all": null,
+    "windows": [
+      "24h"
+    ]
+  },
+  {
     "handle": "reaper_aped",
     "displayName": "Reaper.kntq 🦇🔊",
     "userId": "70d10710-4c1a-56a0-a63c-0cd3b2ad6d96",
@@ -6717,21 +6732,6 @@
       "7d"
     ],
     "fomo_verified": true
-  },
-  {
-    "handle": "omarsaleh66",
-    "displayName": "Omar Solana MD NFT",
-    "userId": "5046740c-90f8-5ee4-ab0b-fdf112170b31",
-    "solana": "7VVjSuCTiMFjYHSY2GrqryzqVR5ruCRjmTCsz4J4S6KP",
-    "evm": "0x5fbc62072701b34e9a2c272ba0f9275bdf5dde46",
-    "followers": 2943,
-    "pnl_24h": 31025,
-    "pnl_7d": null,
-    "pnl_30d": null,
-    "pnl_all": null,
-    "windows": [
-      "24h"
-    ]
   },
   {
     "handle": "672672",
@@ -9139,7 +9139,7 @@
     "userId": "c250754b-2f86-5b00-a034-ffbe04b75f2a",
     "solana": "FgJXjntZVVc78KdHkrsFFYZvXj7PhrHZrH9pqjQT92ix",
     "evm": "0x4e4c73d4d73219aa3c3a9d1e8eecc87cde3ac826",
-    "followers": 1325,
+    "followers": 1327,
     "pnl_24h": null,
     "pnl_7d": 32582.0,
     "pnl_30d": 33198.0,
@@ -13418,6 +13418,22 @@
     "fomo_verified": true
   },
   {
+    "handle": "Js2112",
+    "displayName": "Js",
+    "userId": "6b6e6974-87da-5a21-bba2-8aea2b6e537c",
+    "solana": "97JV39crTPBb7MeFpxR3rrbUVXVJ7RNqN2YagJU1zZnh",
+    "evm": "0x7da0590767a8e76da8d572592dcb177b47897cc9",
+    "followers": 287,
+    "pnl_24h": 27493,
+    "pnl_7d": 32136,
+    "pnl_30d": null,
+    "pnl_all": null,
+    "windows": [
+      "24h",
+      "7d"
+    ]
+  },
+  {
     "handle": "BFox_xx",
     "displayName": "BFox_xx",
     "userId": null,
@@ -13437,22 +13453,6 @@
     "windows": [
       "24h",
       "slotshark"
-    ]
-  },
-  {
-    "handle": "Js2112",
-    "displayName": "Js",
-    "userId": "6b6e6974-87da-5a21-bba2-8aea2b6e537c",
-    "solana": "97JV39crTPBb7MeFpxR3rrbUVXVJ7RNqN2YagJU1zZnh",
-    "evm": "0x7da0590767a8e76da8d572592dcb177b47897cc9",
-    "followers": 286,
-    "pnl_24h": 27493,
-    "pnl_7d": 32136,
-    "pnl_30d": null,
-    "pnl_all": null,
-    "windows": [
-      "24h",
-      "7d"
     ]
   },
   {
