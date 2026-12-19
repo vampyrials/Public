@@ -702,7 +702,7 @@
     "userId": "0339343d-cb6c-5223-bfd7-721203a5f024",
     "solana": "CBKJmhjDp7mxBYGAFWxCaPjD2BSJWpb4nQqnLd7rhSaM",
     "evm": "0xefe9764acb00822338a80f907075c53f60a5781e",
-    "followers": 114461,
+    "followers": 114478,
     "pnl_24h": 113825.0,
     "pnl_7d": 718345,
     "pnl_30d": 232157.0,
@@ -5919,6 +5919,24 @@
     "rank_30d": 125
   },
   {
+    "handle": "deloochs",
+    "displayName": "deloochs",
+    "userId": "d4980f04-830e-5036-af57-1b4a0033e139",
+    "solana": "5c5kodgefAon3aXY2eNFtMZWC4Vc7ftgdveQoFn5mSLZ",
+    "evm": "0xf83143c99163778a0021b35912b2fcd1006506c5",
+    "followers": 4303,
+    "pnl_24h": 60643.0,
+    "pnl_7d": 43149.0,
+    "pnl_30d": 88148.0,
+    "pnl_all": null,
+    "windows": [
+      "24h",
+      "7d",
+      "30d"
+    ],
+    "fomo_verified": true
+  },
+  {
     "handle": "0xSporadic",
     "displayName": "Sporadic",
     "userId": "fef29868-4d89-5a89-b721-ff1ad3bd7a9d",
@@ -5936,24 +5954,6 @@
     "balance_usd": 2436.0,
     "fomo_verified": true,
     "rank_all": 48
-  },
-  {
-    "handle": "deloochs",
-    "displayName": "deloochs",
-    "userId": "d4980f04-830e-5036-af57-1b4a0033e139",
-    "solana": "5c5kodgefAon3aXY2eNFtMZWC4Vc7ftgdveQoFn5mSLZ",
-    "evm": "0xf83143c99163778a0021b35912b2fcd1006506c5",
-    "followers": 4291,
-    "pnl_24h": 60643.0,
-    "pnl_7d": 43149.0,
-    "pnl_30d": 88148.0,
-    "pnl_all": null,
-    "windows": [
-      "24h",
-      "7d",
-      "30d"
-    ],
-    "fomo_verified": true
   },
   {
     "handle": "sockzt",
@@ -7354,7 +7354,7 @@
     "userId": null,
     "solana": null,
     "evm": "0xbe8ae5acb8ea453669c15178b7e23776f2379885",
-    "followers": 2253,
+    "followers": 2256,
     "pnl_24h": null,
     "pnl_7d": null,
     "pnl_30d": null,
