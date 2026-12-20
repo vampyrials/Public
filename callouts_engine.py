@@ -978,6 +978,9 @@ class CalloutsEngine:
         self._exposed_flippers: set[tuple[str, str, str]] = set()
         # Dedup of reconciled outcome keys
         self._reconciled_outcomes: set[str] = set()
+        # CROWD TOP / EXIT-LIQ tracking: (chain, ca_low) -> { handle_low: { handle, ts, mcap } }
+        self.late_kol_entries: dict[tuple[str, str], dict[str, dict[str, Any]]] = {}
+        self._crowd_top_alerted: dict[tuple[str, str], float] = {}
 
         self._last_board_mono: float = 0.0
         self._last_reprice_mono: float = 0.0
@@ -1189,6 +1192,7 @@ class CalloutsEngine:
         is_muted: bool,
         thesis_text: str = "",
         mcap_usd: float = 0.0,
+        trader_class: str = "normal",
     ) -> tuple[bool, bool, str, int]:
         """
         Insider scoring & anti-spam filter: returns (should_fire, sound_on, trigger_reason, co_buyers_count).
@@ -1197,6 +1201,13 @@ class CalloutsEngine:
         if not h_low or is_muted or self.is_auto_kicked(h_low):
             return (False, False, "", 0)
         is_vip = h_low in self.pinned_vips
+        # Core vs Archive: late_kol never spams solo CALLOUTS cards (kept strictly for CROWD TOP + PrivateInsiderHunter)
+        if trader_class == "late_kol" and not is_vip:
+            key = (str(chain or "").lower(), _norm_ca(ca).lower())
+            buyers = self.recent_buys.get(key) or {}
+            now = time.time()
+            fresh_buyers = {k: v for k, v in buyers.items() if (now - float(v.get("ts") or 0.0)) <= self.CONSENSUS_WINDOW_SEC}
+            return (False, False, "", len(fresh_buyers))
         key = (str(chain or "").lower(), _norm_ca(ca).lower())
         buyers = self.recent_buys.get(key) or {}
         now = time.time()
@@ -1225,6 +1236,66 @@ class CalloutsEngine:
             ):
                 return (True, False, "lp_impact", max(1, co_cnt))
         return (False, False, "", co_cnt)
+
+    def check_crowd_top(
+        self,
+        *,
+        chain: str,
+        ca: str,
+        handle: str,
+        trader_class: str,
+        mcap_val: float,
+        symbol: str,
+        existing_entry_mcap: float = 0.0,
+        now_ts: float | None = None,
+    ) -> dict[str, Any] | None:
+        """
+        Weaponizes late 1M+ KOLs as a free exit-liquidity / local top indicator:
+        fires when >= 2 distinct late_kol traders pile in or post thesis within 60m
+        on a coin already alerted/tracked by Core or Insiders.
+        """
+        if trader_class != "late_kol":
+            return None
+        now = float(now_ts or time.time())
+        ch = str(chain or "").lower()
+        ca_key = _norm_ca(ca).lower()
+        pair_k = (ch, ca_key)
+        last_ct = float(self._crowd_top_alerted.get(pair_k) or 0.0)
+        if last_ct > 0.0 and (now - last_ct) < 6 * 3600.0:
+            return None
+
+        h_clean = str(handle or "").strip().lstrip("@")
+        h_low = _norm_handle(h_clean)
+        if not h_low:
+            return None
+        bucket = self.late_kol_entries.setdefault(pair_k, {})
+        bucket = {k: v for k, v in bucket.items() if (now - float(v.get("ts") or 0.0)) <= 3600.0}
+        bucket[h_low] = {"handle": h_clean, "ts": now, "mcap": float(mcap_val or 0.0)}
+        self.late_kol_entries[pair_k] = bucket
+        if len(self.late_kol_entries) > 500:
+            old_k = next(iter(self.late_kol_entries))
+            self.late_kol_entries.pop(old_k, None)
+
+        active = self.active_callouts.get(pair_k)
+        ref_entry_mc = float((active or {}).get("entry_mcap") or existing_entry_mcap or 0.0)
+        if len(bucket) < 2 or ref_entry_mc <= 0.0:
+            return None
+
+        self._crowd_top_alerted[pair_k] = now
+        late_mcaps = [float(v.get("mcap") or 0.0) for v in bucket.values() if float(v.get("mcap") or 0.0) > 0.0]
+        avg_late_mc = (sum(late_mcaps) / len(late_mcaps)) if late_mcaps else float(mcap_val or 0.0)
+        mult_vs_entry = (avg_late_mc / ref_entry_mc) if (ref_entry_mc > 0.0 and avg_late_mc > 0.0) else 0.0
+        return {
+            "chain": ch,
+            "ca": _norm_ca(ca),
+            "symbol": str(symbol or (active or {}).get("symbol") or "TOKEN"),
+            "late_handles": [str(v["handle"]) for v in bucket.values()],
+            "late_count": len(bucket),
+            "avg_late_mcap": avg_late_mc,
+            "entry_mcap": ref_entry_mc,
+            "mult_vs_entry": mult_vs_entry,
+            "card_msg_id": int((active or {}).get("msg_id") or 0),
+        }
 
     def check_flipper_on_sell(
         self,
@@ -1314,6 +1385,9 @@ class CalloutsEngine:
         sparkline_prices: list[float] | None = None,
         candlestick_png: bytes | None = None,
         dev_tag: str = "",
+        trader_class: str = "normal",
+        existing_tracked_mcap: float = 0.0,
+        existing_reply_target: tuple[str, int, int | None] | None = None,
     ) -> dict[str, Any] | None:
         ch = str(chain or "elysium").lower()
         ca_norm = _norm_ca(ca)
@@ -1406,6 +1480,98 @@ class CalloutsEngine:
             old_k = next(iter(self.recent_buys))
             self.recent_buys.pop(old_k, None)
 
+        # CROWD TOP / EXIT-LIQ check (late 1M+ KOLs piling into our Core/Insider token)
+        ct_res = self.check_crowd_top(
+            chain=ch,
+            ca=ca_norm,
+            handle=h_clean,
+            trader_class=trader_class,
+            mcap_val=mcap_val,
+            symbol=symbol,
+            existing_entry_mcap=existing_tracked_mcap,
+            now_ts=now,
+        )
+        if ct_res and group_ui and getattr(group_ui, "group_chat_id", ""):
+            t_chat_ct = str(group_ui.group_chat_id)
+            t_tid_ct = self._target_thread_id(group_ui)
+            t_reply_ct = ct_res["card_msg_id"] or None
+            if not t_reply_ct and existing_reply_target:
+                t_chat_ct, t_reply_ct, t_tid_ct = existing_reply_target
+            if t_tid_ct:
+                handles_s = " · ".join(f"@{html.escape(x)}" for x in ct_res["late_handles"][:4])
+                mult_s = f" (<b>×{ct_res['mult_vs_entry']:.1f}</b> from entry)" if ct_res["mult_vs_entry"] > 0 else ""
+                ct_txt = (
+                    f"🚨 <b>CROWD TOP · EXIT-LIQ WARNING · ${html.escape(ct_res['symbol'])}</b>\n"
+                    f"<blockquote><b>{ct_res['late_count']} late KOLs</b> entered in 60m: {handles_s}\n"
+                    f"<b>Entry</b> <code>{_fmt_usd(ct_res['entry_mcap'])}</code> → <b>Late avg</b> <code>{_fmt_usd(ct_res['avg_late_mcap'])}</code>{mult_s}</blockquote>\n"
+                    "<i>Late KOLs piling in — smart money exit zone.</i>"
+                )
+                await send_text_fn(
+                    client,
+                    cfg,
+                    ct_txt,
+                    chat_id=t_chat_ct,
+                    message_thread_id=t_tid_ct,
+                    reply_to_message_id=t_reply_ct,
+                    disable_notification=False,
+                )
+                return {
+                    "action": "crowd_top",
+                    "crowd_top": True,
+                    "symbol": ct_res["symbol"],
+                    "ca": ca_norm,
+                    "chain": ch,
+                    "late_count": ct_res["late_count"],
+                    "entry_mcap": ct_res["entry_mcap"],
+                    "avg_late_mcap": ct_res["avg_late_mcap"],
+                    "mult_vs_entry": ct_res["mult_vs_entry"],
+                }
+
+        # GROWING INTEREST ($50K / $100K / $250K+ cumulative whale load on active callout)
+        if active and int(active.get("msg_id") or 0) > 0 and alert_type == "buy" and usd_val >= 100.0:
+            b_usd_map = active.setdefault("buyers_usd", {})
+            b_usd_map[h_low] = max(float(b_usd_map.get(h_low) or 0.0), float(usd_val))
+            total_loaded = sum(float(v or 0.0) for v in b_usd_map.values())
+            g_marks = active.setdefault("growing_marks", set())
+            crossed = [m for m in (50_000, 100_000, 250_000) if total_loaded >= m and m not in g_marks]
+            if crossed and group_ui and getattr(group_ui, "group_chat_id", ""):
+                top_ms = max(crossed)
+                for cm in crossed:
+                    g_marks.add(cm)
+                tid_gi = self._target_thread_id(group_ui)
+                if tid_gi:
+                    em_gi = float(active.get("entry_mcap") or 0.0)
+                    now_mc_gi = mcap_val if mcap_val > 0.0 else em_gi
+                    ms_lbl = f"${int(top_ms // 1000)}K LOADED"
+                    top_b = sorted(b_usd_map.items(), key=lambda kv: kv[1], reverse=True)[:4]
+                    b_str = " · ".join(f"@{html.escape(bh)} {_fmt_usd(bu)}" for bh, bu in top_b)
+                    gi_txt = (
+                        f"🔥 <b>GROWING INTEREST · ${html.escape(symbol)} · {ms_lbl}</b>\n"
+                        f"<blockquote><b>Total:</b> <code>{_fmt_usd(total_loaded)}</code> ({len(b_usd_map)} whales)\n"
+                        f"{b_str}\n"
+                        f"<b>MC:</b> <code>{_fmt_usd(em_gi)} → {_fmt_usd(now_mc_gi)}</code></blockquote>"
+                    )
+                    await send_text_fn(
+                        client,
+                        cfg,
+                        gi_txt,
+                        chat_id=group_ui.group_chat_id,
+                        message_thread_id=tid_gi,
+                        reply_to_message_id=int(active["msg_id"]),
+                        disable_notification=False,
+                    )
+                    return {
+                        "action": "growing_interest",
+                        "growing_milestone": top_ms,
+                        "total_loaded": total_loaded,
+                        "symbol": symbol,
+                        "ca": ca_norm,
+                        "chain": ch,
+                        "whales_count": len(b_usd_map),
+                        "entry_mcap": em_gi,
+                        "cur_mcap": now_mc_gi,
+                    }
+
         should_fire, sound_on, reason, co_cnt = self.evaluate_trigger(
             chain=ch,
             ca=ca_norm,
@@ -1416,6 +1582,7 @@ class CalloutsEngine:
             is_muted=is_muted,
             thesis_text=thesis_text,
             mcap_usd=mcap_val,
+            trader_class=trader_class,
         )
         if not should_fire or not group_ui or not getattr(group_ui, "group_chat_id", ""):
             return None
@@ -1645,6 +1812,8 @@ class CalloutsEngine:
                 "calls_c": calls_c,
                 "tx_hash": tx_hash,
                 "buyers": {h_low},
+                "buyers_usd": ({h_low: float(usd_val)} if usd_val >= 100.0 else {}),
+                "growing_marks": set(),
             }
             self._dossiers_cache[h_low] = self.build_dossier_html(h_clean, trader_stats=trader_stats, chain=ch)
             return {

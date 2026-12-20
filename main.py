@@ -115,6 +115,39 @@ from web_intel import (
     _translate_thesis_to_ru,
 )
 from market_pulse import maybe_send_market_pulse
+from telegram_io import (
+    _ALERT_HTML_CACHE,
+    _ALERT_RENDERED_TEXT_CACHE,
+    _ALERT_TAB_CACHE,
+    _ALERT_MARKUP_CACHE,
+    _ALERT_IS_PHOTO_CACHE,
+    _ALERT_META_CACHE,
+    _MSG_LOCKS,
+    _TOKEN_LOCKS,
+    bind_fomo_radar,
+    is_quiet_hours_msk,
+    _get_msg_lock,
+    _get_token_lock,
+    _prune_lru,
+    _cache_alert_html,
+    _get_cached_alert_html,
+    _get_cached_alert_markup,
+    _is_cached_alert_photo,
+    _get_active_tab,
+    send_telegram_message,
+    pin_telegram_message,
+    unpin_telegram_message,
+    send_telegram_photo,
+    send_telegram_document,
+    edit_telegram_caption,
+    _edit_telegram_media_photo_ex,
+    edit_alert_smart,
+    edit_telegram_message,
+    answer_callback_query,
+    edit_telegram_reply_markup,
+)
+from digest_ui import bind_digest_ui_providers, format_digest_tab_caption
+
 
 from solana_explorer import (
     check_chain_dex_paid,
@@ -161,14 +194,6 @@ _LAST_MILESTONE_CHECK_MONO: float = 0.0
 _LAST_ALPHA_SCAN_MONO: float = 0.0
 _LAST_SOL_DEV_DUMP_MONO: float = 0.0
 _INFLIGHT_SOL_MIGRATIONS: set[str] = set()
-_ALERT_HTML_CACHE: dict[tuple[str, int], str] = {}
-_ALERT_RENDERED_TEXT_CACHE: dict[tuple[str, int], str] = {}
-_ALERT_TAB_CACHE: dict[tuple[str, int], str] = {}
-_ALERT_MARKUP_CACHE: dict[tuple[str, int], dict[str, Any]] = {}
-_ALERT_IS_PHOTO_CACHE: dict[tuple[str, int], bool] = {}
-_ALERT_META_CACHE: dict[tuple[str, int], dict[str, Any]] = {}
-_MSG_LOCKS: dict[tuple[str, int], asyncio.Lock] = {}
-_TOKEN_LOCKS: dict[str, asyncio.Lock] = {}
 _BACKGROUND_TASKS: set[asyncio.Task[Any]] = set()
 _SNAP_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
 _FOMO_DIR: FomoDirectory | None = None
@@ -235,154 +260,20 @@ def _spawn_bg(coro: Any) -> asyncio.Task[Any]:
     return task
 
 
-def _get_msg_lock(chat_id: str, message_id: int) -> asyncio.Lock:
-    """Возвращает per-message Lock для сериализации правок и нажатий кнопок."""
-    key = (str(chat_id), int(message_id))
-    lock = _MSG_LOCKS.get(key)
-    if lock is None:
-        if len(_MSG_LOCKS) > 500:
-            for old_k in list(_MSG_LOCKS.keys())[:200]:
-                old_l = _MSG_LOCKS.get(old_k)
-                if old_l and not old_l.locked():
-                    _MSG_LOCKS.pop(old_k, None)
-        lock = asyncio.Lock()
-        _MSG_LOCKS[key] = lock
-    return lock
 
 
-def _get_token_lock(token_key: str) -> asyncio.Lock:
-    """Returns a per-token asyncio.Lock to prevent concurrent WS burst duplicates."""
-    k = str(token_key or "").lower()
-    lock = _TOKEN_LOCKS.get(k)
-    if lock is None:
-        if len(_TOKEN_LOCKS) > 600:
-            for old_k in list(_TOKEN_LOCKS.keys())[:250]:
-                old_l = _TOKEN_LOCKS.get(old_k)
-                if old_l and not old_l.locked():
-                    _TOKEN_LOCKS.pop(old_k, None)
-        lock = asyncio.Lock()
-        _TOKEN_LOCKS[k] = lock
-    return lock
 
 
-def _prune_lru(d: dict[Any, Any], max_size: int = 400, drop: int = 100) -> None:
-    if len(d) > max_size:
-        for old_key in list(d.keys())[:drop]:
-            d.pop(old_key, None)
 
 
-def _cache_alert_html(
-    chat_id: str,
-    message_id: int,
-    html_text: str | None = None,
-    reply_markup: dict[str, Any] | None = None,
-    is_photo: bool | None = None,
-    rendered_text: str | None = None,
-    active_tab: str | None = None,
-    meta: dict[str, Any] | None = None,
-) -> None:
-    """
-    Хранит канонический необрезанный HTML вкладки [Обзор] отдельно от временного рендера [Холдеры]/[Поток],
-    чтобы переключение вкладок никогда не стирало ИИ-сводку, CA и кнопки.
-    """
-    key = (str(chat_id), int(message_id))
-    if html_text is not None:
-        _ALERT_HTML_CACHE.pop(key, None)
-        _ALERT_HTML_CACHE[key] = html_text
-        _prune_lru(_ALERT_HTML_CACHE)
-    if rendered_text is not None:
-        _ALERT_RENDERED_TEXT_CACHE.pop(key, None)
-        _ALERT_RENDERED_TEXT_CACHE[key] = rendered_text
-        _prune_lru(_ALERT_RENDERED_TEXT_CACHE)
-    if active_tab is not None:
-        _ALERT_TAB_CACHE.pop(key, None)
-        _ALERT_TAB_CACHE[key] = active_tab
-        _prune_lru(_ALERT_TAB_CACHE)
-    if isinstance(reply_markup, dict):
-        _ALERT_MARKUP_CACHE.pop(key, None)
-        _ALERT_MARKUP_CACHE[key] = reply_markup
-        _prune_lru(_ALERT_MARKUP_CACHE)
-    if is_photo is not None:
-        _ALERT_IS_PHOTO_CACHE.pop(key, None)
-        _ALERT_IS_PHOTO_CACHE[key] = bool(is_photo)
-        _prune_lru(_ALERT_IS_PHOTO_CACHE)
-    if isinstance(meta, dict):
-        cur_meta = dict(_ALERT_META_CACHE.get(key) or {})
-        cur_meta.update(meta)
-        _ALERT_META_CACHE.pop(key, None)
-        _ALERT_META_CACHE[key] = cur_meta
-        _prune_lru(_ALERT_META_CACHE)
-    if _FOMO_RADAR is not None:
-        persist_html = html_text if html_text is not None else _ALERT_HTML_CACHE.get(key)
-        if persist_html is not None:
-            _FOMO_RADAR.cache_alert_html(
-                str(chat_id),
-                int(message_id),
-                persist_html,
-                reply_markup if isinstance(reply_markup, dict) else _ALERT_MARKUP_CACHE.get(key),
-                is_photo=is_photo if is_photo is not None else _ALERT_IS_PHOTO_CACHE.get(key),
-            )
 
 
-def _get_cached_alert_html(chat_id: str, message_id: int) -> str | None:
-    key = (str(chat_id), int(message_id))
-    cached = _ALERT_HTML_CACHE.get(key)
-    if cached:
-        return cached
-    if _FOMO_RADAR is not None:
-        persisted = _FOMO_RADAR.get_cached_alert_html(str(chat_id), int(message_id))
-        if persisted:
-            _ALERT_HTML_CACHE[key] = persisted
-            return persisted
-    return None
 
 
-def _get_cached_alert_markup(chat_id: str, message_id: int) -> dict[str, Any] | None:
-    key = (str(chat_id), int(message_id))
-    cached = _ALERT_MARKUP_CACHE.get(key)
-    if cached:
-        return cached
-    if _FOMO_RADAR is not None:
-        persisted = _FOMO_RADAR.get_cached_alert_markup(str(chat_id), int(message_id))
-        if persisted:
-            _ALERT_MARKUP_CACHE[key] = persisted
-            return persisted
-    return None
 
 
-def _is_cached_alert_photo(chat_id: str, message_id: int) -> bool:
-    key = (str(chat_id), int(message_id))
-    if key in _ALERT_IS_PHOTO_CACHE:
-        return _ALERT_IS_PHOTO_CACHE[key]
-    if _FOMO_RADAR is not None:
-        return _FOMO_RADAR.is_cached_alert_photo(str(chat_id), int(message_id))
-    return False
 
 
-def _get_active_tab(
-    chat_id: str,
-    message_id: int,
-    markup: dict[str, Any] | None = None,
-    html_text: str | None = None,
-) -> str:
-    """Определяет текущую открытую вкладку карточки: 'overview' | 'holders'."""
-    key = (str(chat_id), int(message_id))
-    cached_tab = _ALERT_TAB_CACHE.get(key)
-    if cached_tab in ("overview", "holders"):
-        return cached_tab
-    mk = markup if isinstance(markup, dict) else _get_cached_alert_markup(chat_id, message_id)
-    if isinstance(mk, dict):
-        kb = mk.get("inline_keyboard") or []
-        if len(kb) >= 2 and len(kb[1]) >= 2:
-            cb1 = str((kb[1][1] or {}).get("callback_data") or "")
-            if cb1.startswith("ref:") or cb1.startswith("flw:"):
-                return "holders"
-            if cb1.startswith("hld:"):
-                return "overview"
-    h = html_text if html_text is not None else (_get_cached_alert_html(chat_id, message_id) or "")
-    if "<b>ХОЛДЕРЫ" in h or "<b>HOLDERS" in h:
-        return "holders"
-    return "overview"
 
 
 def _ui_emoji(slot: str) -> str:
@@ -1210,83 +1101,10 @@ async def run_and_reply_solana_dm_check(
             _spawn_bg(_CLOUD_BRIDGE.push_sync(client, cards=[card_item], snapshots=snaps_payload))
 
 
-async def send_telegram_message(
-    client: httpx.AsyncClient,
-    cfg: Config,
-    text: str,
-    reply_markup: dict[str, Any] | None = None,
-    chat_id: str | None = None,
-    reply_to_message_id: int | None = None,
-    message_thread_id: int | None = None,
-    disable_notification: bool = False,
-) -> int | None:
-    """Отправляет HTML-сообщение в Telegram (поддерживает Topics и <tg-emoji>). Возвращает message_id при успехе."""
-    url = f"https://api.telegram.org/bot{cfg.telegram_bot_token}/sendMessage"
-    safe_text = _trim_caption_html(text, limit=4050) if _visible_html_len(text) > 4090 else text
-    payload: dict[str, Any] = {
-        "chat_id": chat_id or cfg.telegram_chat_id,
-        "text": safe_text,
-        "parse_mode": "HTML",
-        "disable_web_page_preview": True,
-    }
-    if disable_notification:
-        payload["disable_notification"] = True
-    if reply_markup:
-        payload["reply_markup"] = reply_markup
-    if reply_to_message_id:
-        payload["reply_to_message_id"] = reply_to_message_id
-        payload["allow_sending_without_reply"] = True
-    if message_thread_id:
-        payload["message_thread_id"] = message_thread_id
-
-    resp = await request_json_safe(
-        client, "POST", url, json_body=payload, timeout=10.0, max_retries=2
-    )
-    if resp and resp.get("ok"):
-        return int((resp.get("result") or {}).get("message_id") or 1)
-    return None
 
 
-async def pin_telegram_message(
-    client: httpx.AsyncClient,
-    cfg: Config,
-    chat_id: str,
-    message_id: int,
-) -> bool:
-    """Тихо закрепляет сообщение в чате без уведомления."""
-    url = f"https://api.telegram.org/bot{cfg.telegram_bot_token}/pinChatMessage"
-    resp = await request_json_safe(
-        client,
-        "POST",
-        url,
-        json_body={
-            "chat_id": chat_id,
-            "message_id": int(message_id),
-            "disable_notification": True,
-        },
-        timeout=8.0,
-        max_retries=1,
-    )
-    return bool(resp and resp.get("ok"))
 
 
-async def unpin_telegram_message(
-    client: httpx.AsyncClient,
-    cfg: Config,
-    chat_id: str,
-    message_id: int,
-) -> bool:
-    """Снимает закреп с прошлого дайджеста."""
-    url = f"https://api.telegram.org/bot{cfg.telegram_bot_token}/unpinChatMessage"
-    resp = await request_json_safe(
-        client,
-        "POST",
-        url,
-        json_body={"chat_id": chat_id, "message_id": int(message_id)},
-        timeout=8.0,
-        max_retries=1,
-    )
-    return bool(resp and resp.get("ok"))
 
 
 def format_sec_compact(snap: dict[str, Any] | None) -> str:
@@ -1892,6 +1710,7 @@ async def _mirror_apex_signal(
         chat_id=_GROUP_UI.group_chat_id,
         message_thread_id=int(combo_tid),
         disable_notification=False,
+        priority_sound=True,
     )
     return bool(msg_id)
 
@@ -1985,396 +1804,20 @@ async def _render_live_chart_for_pair(
         return None
 
 
-async def send_telegram_photo(
-    client: httpx.AsyncClient,
-    cfg: Config,
-    photo_bytes: bytes,
-    caption: str,
-    reply_markup: dict[str, Any] | None = None,
-    chat_id: str | None = None,
-    message_thread_id: int | None = None,
-    disable_notification: bool = False,
-) -> int | None:
-    """Отправляет PNG-график/инфографику с HTML-подписью и инлайн-кнопками (с ретраями 429/5xx)."""
-    url = f"https://api.telegram.org/bot{cfg.telegram_bot_token}/sendPhoto"
-    safe_cap = _trim_caption_html(caption)
-    data: dict[str, Any] = {
-        "chat_id": str(chat_id or cfg.telegram_chat_id),
-        "caption": safe_cap,
-        "parse_mode": "HTML",
-    }
-    if disable_notification:
-        data["disable_notification"] = "true"
-    if message_thread_id:
-        data["message_thread_id"] = str(message_thread_id)
-    if reply_markup:
-        data["reply_markup"] = json.dumps(reply_markup, ensure_ascii=False)
-    for attempt in range(1, 4):
-        try:
-            r = await client.post(
-                url,
-                data=data,
-                files={"photo": ("chart.png", photo_bytes, "image/png")},
-                timeout=15.0,
-            )
-            if r.status_code == 429:
-                retry_after = _parse_retry_after(r.headers.get("Retry-After"), 3.0 * attempt, 25.0)
-                logger.warning("sendPhoto 429 rate-limit, пауза %.1fс (попытка %d/3)", retry_after, attempt)
-                await asyncio.sleep(retry_after)
-                continue
-            if r.status_code >= 500:
-                logger.warning("sendPhoto HTTP %d (попытка %d/3)", r.status_code, attempt)
-                await asyncio.sleep(2.0 * attempt)
-                continue
-            res = r.json() if r.status_code == 200 else None
-            if isinstance(res, dict) and res.get("ok"):
-                return int((res.get("result") or {}).get("message_id") or 1)
-            logger.warning("sendPhoto HTTP %s: %s", r.status_code, _redact_secrets(r.text[:200]))
-            return None
-        except httpx.TimeoutException:
-            logger.warning("sendPhoto timeout (попытка %d/3)", attempt)
-        except Exception as exc:
-            logger.warning("sendPhoto error: %s", _redact_secrets(exc))
-            return None
-        if attempt < 3:
-            await asyncio.sleep(1.5 * attempt)
-    return None
 
 
-async def send_telegram_document(
-    client: httpx.AsyncClient,
-    cfg: Config,
-    doc_bytes: bytes,
-    filename: str,
-    caption: str = "",
-    chat_id: str | None = None,
-    disable_notification: bool = True,
-) -> int | None:
-    """Отправляет файл из памяти (bytes) в Telegram sendDocument — для приватного CSV строго в DM владельца."""
-    url = f"https://api.telegram.org/bot{cfg.telegram_bot_token}/sendDocument"
-    data: dict[str, Any] = {"chat_id": str(chat_id or cfg.telegram_chat_id), "parse_mode": "HTML"}
-    if caption:
-        data["caption"] = _trim_caption_html(caption)
-    if disable_notification:
-        data["disable_notification"] = "true"
-    for attempt in range(1, 4):
-        try:
-            r = await client.post(
-                url,
-                data=data,
-                files={"document": (filename, doc_bytes, "text/csv")},
-                timeout=20.0,
-            )
-            if r.status_code == 429:
-                retry_after = _parse_retry_after(r.headers.get("Retry-After"), 3.0 * attempt, 25.0)
-                await asyncio.sleep(retry_after)
-                continue
-            if r.status_code >= 500:
-                await asyncio.sleep(2.0 * attempt)
-                continue
-            res = r.json() if r.status_code == 200 else None
-            if isinstance(res, dict) and res.get("ok"):
-                return int((res.get("result") or {}).get("message_id") or 1)
-            logger.warning("sendDocument HTTP %s: %s", r.status_code, _redact_secrets(r.text[:200]))
-            return None
-        except httpx.TimeoutException:
-            if attempt < 3:
-                await asyncio.sleep(1.5 * attempt)
-        except Exception as exc:
-            logger.warning("sendDocument error: %s", _redact_secrets(exc))
-            return None
-    return None
 
 
-async def edit_telegram_caption(
-    client: httpx.AsyncClient,
-    cfg: Config,
-    chat_id: str,
-    message_id: int,
-    caption: str,
-    reply_markup: dict[str, Any] | None = None,
-    *,
-    update_canonical: bool = True,
-    active_tab: str | None = None,
-) -> bool:
-    """Мгновенно обновляет подпись и кнопки у фото-карточки (без перезагрузки картинки)."""
-    key = (str(chat_id), int(message_id))
-    safe_cap = _trim_caption_html(caption)
-    if safe_cap == _ALERT_RENDERED_TEXT_CACHE.get(key) and (
-        reply_markup is None or reply_markup == _ALERT_MARKUP_CACHE.get(key)
-    ):
-        if update_canonical:
-            _cache_alert_html(
-                chat_id, message_id, caption, reply_markup, is_photo=True, rendered_text=safe_cap, active_tab=active_tab
-            )
-        return True
-    url = f"https://api.telegram.org/bot{cfg.telegram_bot_token}/editMessageCaption"
-    payload: dict[str, Any] = {
-        "chat_id": chat_id,
-        "message_id": int(message_id),
-        "caption": safe_cap,
-        "parse_mode": "HTML",
-    }
-    if reply_markup:
-        payload["reply_markup"] = reply_markup
-    resp = await request_json_safe(
-        client, "POST", url, json_body=payload, timeout=10.0, max_retries=1, ignore_not_modified=True
-    )
-    ok = bool(resp and resp.get("ok"))
-    if ok:
-        _cache_alert_html(
-            chat_id,
-            message_id,
-            caption if update_canonical else None,
-            reply_markup,
-            is_photo=True,
-            rendered_text=safe_cap,
-            active_tab=active_tab,
-        )
-    return ok
 
 
-async def _edit_telegram_media_photo_ex(
-    client: httpx.AsyncClient,
-    cfg: Config,
-    chat_id: str,
-    message_id: int,
-    photo_bytes: bytes,
-    caption: str,
-    reply_markup: dict[str, Any] | None = None,
-    *,
-    update_canonical: bool = True,
-    active_tab: str | None = None,
-) -> str:
-    """Возвращает 'ok' | 'not_modified' | 'abort' (фатальный 400 — не дублировать) | 'fallback'."""
-    url = f"https://api.telegram.org/bot{cfg.telegram_bot_token}/editMessageMedia"
-    safe_cap = _trim_caption_html(caption)
-    media_obj = {
-        "type": "photo",
-        "media": "attach://chart",
-        "caption": safe_cap,
-        "parse_mode": "HTML",
-    }
-    data: dict[str, Any] = {
-        "chat_id": str(chat_id),
-        "message_id": str(int(message_id)),
-        "media": json.dumps(media_obj, ensure_ascii=False),
-    }
-    if reply_markup:
-        data["reply_markup"] = json.dumps(reply_markup, ensure_ascii=False)
-    for attempt in range(1, 3):
-        try:
-            r = await client.post(
-                url,
-                data=data,
-                files={"chart": ("chart.png", photo_bytes, "image/png")},
-                timeout=15.0,
-            )
-            if r.status_code == 429:
-                retry_after = _parse_retry_after(r.headers.get("Retry-After"), 3.0 * attempt, 20.0)
-                logger.warning("editMessageMedia 429, пауза %.1fс", retry_after)
-                await asyncio.sleep(retry_after)
-                continue
-            if r.status_code >= 500:
-                logger.warning("editMessageMedia HTTP %d (попытка %d/2)", r.status_code, attempt)
-                await asyncio.sleep(1.5 * attempt)
-                continue
-            if r.status_code == 400:
-                low_txt = (r.text or "").lower()
-                if "message is not modified" in low_txt:
-                    logger.debug("editMessageMedia 400 not modified (no-op)")
-                    _cache_alert_html(
-                        chat_id,
-                        message_id,
-                        caption if update_canonical else None,
-                        reply_markup,
-                        is_photo=True,
-                        rendered_text=safe_cap,
-                        active_tab=active_tab,
-                    )
-                    return "not_modified"
-                logger.warning("editMessageMedia HTTP 400: %s", _redact_secrets(r.text[:200]))
-                if any(k in low_txt for k in ("parse entities", "message to edit not found", "caption is too long")):
-                    return "abort"
-                return "fallback"
-            res = r.json() if r.status_code == 200 else None
-            if isinstance(res, dict) and res.get("ok"):
-                _cache_alert_html(
-                    chat_id,
-                    message_id,
-                    caption if update_canonical else None,
-                    reply_markup,
-                    is_photo=True,
-                    rendered_text=safe_cap,
-                    active_tab=active_tab,
-                )
-                return "ok"
-            logger.warning("editMessageMedia HTTP %s: %s", r.status_code, _redact_secrets(r.text[:200]))
-            return "fallback"
-        except httpx.TimeoutException:
-            logger.warning("editMessageMedia timeout (попытка %d/2)", attempt)
-        except Exception as exc:
-            logger.warning("editMessageMedia error: %s", _redact_secrets(exc))
-            return "fallback"
-    return "fallback"
 
 
-async def edit_alert_smart(
-    client: httpx.AsyncClient,
-    cfg: Config,
-    chat_id: str,
-    message_id: int,
-    text: str,
-    reply_markup: dict[str, Any] | None = None,
-    photo_bytes: bytes | None = None,
-    force_is_photo: bool | None = None,
-    *,
-    update_canonical: bool = True,
-    active_tab: str | None = None,
-    require_markup: bool = True,
-) -> bool:
-    """
-    Универсальный редактор карточки: выбирает editMessageMedia / editMessageCaption / editMessageText.
-    Гарантирует, что reply_markup=None никогда не сотрёт кнопки с алерта!
-    """
-    eff_markup = reply_markup if isinstance(reply_markup, dict) else _get_cached_alert_markup(chat_id, message_id)
-    if require_markup and not isinstance(eff_markup, dict):
-        logger.debug("edit_alert_smart пропущен для %s:%s — нет reply_markup в кэше (защита кнопок)", chat_id, message_id)
-        return False
-
-    is_ph = force_is_photo if force_is_photo is not None else _is_cached_alert_photo(chat_id, message_id)
-    if photo_bytes and (is_ph or force_is_photo is None):
-        # Bot API 7.11+ поддерживает editMessageMedia и на текстовых сообщениях —
-        # если на старте свечей ещё не было, при появлении PNG тихо превращаем текст в фото-график!
-        status = await _edit_telegram_media_photo_ex(
-            client,
-            cfg,
-            chat_id,
-            message_id,
-            photo_bytes,
-            text,
-            eff_markup,
-            update_canonical=update_canonical,
-            active_tab=active_tab,
-        )
-        if status in ("ok", "not_modified"):
-            return True
-        if status == "abort" and is_ph:
-            return False
-    if is_ph:
-        return await edit_telegram_caption(
-            client,
-            cfg,
-            chat_id,
-            message_id,
-            text,
-            eff_markup,
-            update_canonical=update_canonical,
-            active_tab=active_tab,
-        )
-    return await edit_telegram_message(
-        client,
-        cfg,
-        chat_id,
-        message_id,
-        text,
-        eff_markup,
-        update_canonical=update_canonical,
-        active_tab=active_tab,
-    )
 
 
-async def edit_telegram_message(
-    client: httpx.AsyncClient,
-    cfg: Config,
-    chat_id: str,
-    message_id: int,
-    text: str,
-    reply_markup: dict[str, Any] | None = None,
-    *,
-    update_canonical: bool = True,
-    active_tab: str | None = None,
-) -> bool:
-    """Тихо обновляет уже отправленное текстовое сообщение в Telegram (с pre-check и ignore_not_modified)."""
-    key = (str(chat_id), int(message_id))
-    if text == _ALERT_RENDERED_TEXT_CACHE.get(key) and (
-        reply_markup is None or reply_markup == _ALERT_MARKUP_CACHE.get(key)
-    ):
-        if update_canonical:
-            _cache_alert_html(
-                chat_id, message_id, text, reply_markup, is_photo=False, rendered_text=text, active_tab=active_tab
-            )
-        return True
-    url = f"https://api.telegram.org/bot{cfg.telegram_bot_token}/editMessageText"
-    payload: dict[str, Any] = {
-        "chat_id": chat_id,
-        "message_id": message_id,
-        "text": text,
-        "parse_mode": "HTML",
-        "disable_web_page_preview": True,
-    }
-    if reply_markup:
-        payload["reply_markup"] = reply_markup
-    resp = await request_json_safe(
-        client, "POST", url, json_body=payload, timeout=10.0, max_retries=1, ignore_not_modified=True
-    )
-    ok = bool(resp and resp.get("ok"))
-    if ok:
-        _cache_alert_html(
-            chat_id,
-            message_id,
-            text if update_canonical else None,
-            reply_markup,
-            is_photo=False,
-            rendered_text=text,
-            active_tab=active_tab,
-        )
-    return ok
 
 
-async def answer_callback_query(
-    client: httpx.AsyncClient,
-    cfg: Config,
-    callback_query_id: str,
-    text: str = "",
-    show_alert: bool = False,
-) -> bool:
-    url = f"https://api.telegram.org/bot{cfg.telegram_bot_token}/answerCallbackQuery"
-    payload: dict[str, Any] = {
-        "callback_query_id": callback_query_id,
-        "show_alert": show_alert,
-    }
-    if text:
-        payload["text"] = text[:195]
-    resp = await request_json_safe(
-        client, "POST", url, json_body=payload, timeout=8.0, max_retries=1
-    )
-    return bool(resp and resp.get("ok"))
 
 
-async def edit_telegram_reply_markup(
-    client: httpx.AsyncClient,
-    cfg: Config,
-    chat_id: str,
-    message_id: int,
-    reply_markup: dict[str, Any],
-) -> bool:
-    key = (str(chat_id), int(message_id))
-    if reply_markup == _ALERT_MARKUP_CACHE.get(key):
-        return True
-    url = f"https://api.telegram.org/bot{cfg.telegram_bot_token}/editMessageReplyMarkup"
-    payload: dict[str, Any] = {
-        "chat_id": chat_id,
-        "message_id": message_id,
-        "reply_markup": reply_markup,
-    }
-    resp = await request_json_safe(
-        client, "POST", url, json_body=payload, timeout=8.0, max_retries=1, ignore_not_modified=True
-    )
-    ok = bool(resp and resp.get("ok"))
-    if ok:
-        _cache_alert_html(chat_id, message_id, None, reply_markup)
-    return ok
 
 
 async def handle_callback_query(
@@ -2967,156 +2410,6 @@ async def broadcast_alert(
 
 
 
-def format_digest_tab_caption(
-    tab: str,
-    digest: dict[str, Any],
-    alpha_hunter: AlphaHunter | None = None,
-) -> str:
-    """Компактная объединённая HTML-подпись отчёта по ВСЕМ сетям (EVM + Elysium + Solana)."""
-    date_str = str(digest.get("date_str") or datetime.now(timezone.utc).strftime("%d.%m.%Y"))
-    total = int(digest.get("total_tokens") or 0)
-    green = int(digest.get("green_count") or 0)
-    rugs = int(digest.get("rugs") or 0)
-    avg_peak = float(digest.get("avg_peak_mult") or 0.0)
-
-    def _short_ch(ch_raw: str) -> str:
-        c = str(ch_raw or "elysium").lower()
-        return {"ethereum": "ETH", "eth": "ETH", "bsc": "BSC", "bnb": "BSC", "base": "BASE", "solana": "SOL", "sol": "SOL", "elysium": "ELYS"}.get(c, c.upper()[:4])
-
-    if tab == "traders":
-        lines = [
-            f"{_ui_emoji('vip')} <b>REPORT · TRADERS ({date_str})</b>",
-            "",
-        ]
-        multi_d = digest.get("multichain") if isinstance(digest.get("multichain"), dict) else None
-        evm_snipers = (multi_d.get("top_snipers") or [])[:5] if multi_d else (digest.get("top_snipers") or [])[:5]
-        if evm_snipers:
-            bq: list[str] = ["<b>🌐 EVM + Elysium:</b>"]
-            for i, t in enumerate(evm_snipers, 1):
-                h = str(t.get("handle") or "")
-                h_lbl = (h[:12] + "…") if len(h) > 13 else h
-                p_url = html.escape(_fomo_profile_url(h), quote=True)
-                rugs_t = int(t.get("rugs") or 0)
-                rug_s = f" ({rugs_t}r)" if rugs_t else ""
-                bq.append(
-                    f'{i}. <a href="{p_url}"><b>@{html.escape(h_lbl)}</b></a> · '
-                    f'<code>×{float(t.get("avg_mult") or 0.0):.1f}</code> · '
-                    f'{int(t.get("n") or 0)} calls{rug_s}'
-                )
-            lines.append("<blockquote>" + "\n".join(bq) + "</blockquote>")
-        else:
-            lines.append("<blockquote><i>Not enough closed trades for ranking yet.</i></blockquote>")
-
-        muted = (multi_d.get("auto_muted") or [])[:3] if multi_d else (digest.get("auto_muted") or [])[:3]
-        if muted:
-            m_str = ", ".join(f'@{html.escape(str(t.get("handle") or ""))}' for t in muted)
-            lines.append(f"{_ui_emoji('mute')} <b>Auto-Mute EVM:</b> {m_str}")
-
-        sol_d = digest.get("solana") if isinstance(digest.get("solana"), dict) else None
-        sol_snipers = (sol_d.get("top_snipers") or [])[:3] if sol_d else []
-        if sol_snipers:
-            lines.append("")
-            lines.append("<b>🟢 Solana:</b>")
-            for i, t in enumerate(sol_snipers, 1):
-                h = str(t.get("handle") or "")
-                h_lbl = (h[:12] + "…") if len(h) > 13 else h
-                p_url = html.escape(_fomo_profile_url(h), quote=True)
-                rugs_t = int(t.get("rugs") or 0)
-                rug_s = f" ({rugs_t}r)" if rugs_t else ""
-                lines.append(
-                    f'{i}. <a href="{p_url}"><b>@{html.escape(h_lbl)}</b></a> · '
-                    f'<code>×{float(t.get("avg_mult") or 0.0):.1f}</code> · '
-                    f'{int(t.get("n") or 0)} calls{rug_s}'
-                )
-            sol_muted = (sol_d.get("auto_muted") or [])[:2]
-            if sol_muted:
-                sm_str = ", ".join(f'@{html.escape(str(t.get("handle") or ""))}' for t in sol_muted)
-                lines.append(f"🔇 <b>Auto-Mute SOL:</b> {sm_str}")
-        return _trim_caption_html("\n".join(lines), limit=1000)
-
-    # tab == "coins" (default) — unified report across ALL chains
-    bq_lines = [
-        f"<b>All Chains 24h:</b> <code>{total} calls</code> · <b>Win/Rug:</b> <code>{green}/{rugs}</code>",
-        f"<b>Avg Peak:</b> <code>×{avg_peak:.1f}</code>" if total else "<b>Avg Peak:</b> <code>—</code>",
-    ]
-    lines = [
-        f"{_ui_emoji('combo')} <b>HEX // 00 REPORT · {date_str}</b>",
-        "",
-        "<blockquote>" + "\n".join(bq_lines) + "</blockquote>",
-    ]
-    runners = (digest.get("top_runners") or [])[:6]
-    if runners:
-        for i, item in enumerate(runners, 1):
-            sym = html.escape(str(item.get("symbol") or "TOKEN")[:12])
-            ch = str(item.get("chain_id") or "elysium").lower()
-            ch_lbl = _short_ch(ch)
-            addr = str(item.get("raw_address") or item.get("token_address") or "")
-            pm = float(item.get("peak_mult") or 0.0)
-            em = float(item.get("entry_mcap") or 0.0)
-            pk = float(item.get("peak_mcap") or 0.0)
-            lm = float(item.get("last_mcap") or 0.0)
-            is_rug = bool(item.get("is_rug"))
-            end_mc = lm if (is_rug and lm > 0) else pk
-            rug_tag = " ⚠️rug" if is_rug else ""
-            f_url = html.escape(_fomo_token_url(ch, addr), quote=True)
-            d_url = html.escape(f"https://dexscreener.com/{ch}/{addr}", quote=True)
-            lines.append(
-                f'{i}. <a href="{f_url}"><b>${sym}</b></a> <i>{ch_lbl}</i> <code>×{pm:.1f}</code> '
-                f'({format_usd(em)}→{format_usd(end_mc)}){rug_tag} · <a href="{d_url}">Dex</a>'
-            )
-    else:
-        lines.append("<i>No signals in the last 24h.</i>")
-
-    # Compact per-branch breakdown
-    multi_d = digest.get("multichain") if isinstance(digest.get("multichain"), dict) else None
-    sol_d = digest.get("solana") if isinstance(digest.get("solana"), dict) else None
-    breakdown_lines: list[str] = []
-    if multi_d and int(multi_d.get("total_tokens") or 0) > 0:
-        breakdown_lines.append(
-            f"🌐 <b>EVM:</b> <code>{int(multi_d.get('total_tokens') or 0)} calls</code> · "
-            f"<code>{int(multi_d.get('green_count') or 0)}/{int(multi_d.get('rugs') or 0)}</code> · "
-            f"peak <code>×{float(multi_d.get('avg_peak_mult') or 0.0):.1f}</code>"
-        )
-    if sol_d and int(sol_d.get("total_tokens") or 0) > 0:
-        breakdown_lines.append(
-            f"🟢 <b>SOL:</b> <code>{int(sol_d.get('total_tokens') or 0)} calls</code> · "
-            f"<code>{int(sol_d.get('green_count') or 0)}/{int(sol_d.get('rugs') or 0)}</code> · "
-            f"peak <code>×{float(sol_d.get('avg_peak_mult') or 0.0):.1f}</code>"
-        )
-    if breakdown_lines:
-        lines.append("")
-        lines.extend(breakdown_lines)
-
-    # Sunday 7d self-learning summary
-    learn = digest.get("learning_7d") if isinstance(digest.get("learning_7d"), dict) else None
-    if learn and int(learn.get("alerted_total") or 0) >= 3:
-        al_tot = int(learn.get("alerted_total") or 0)
-        al_2x = int(learn.get("alerted_2x") or 0)
-        al_wr = int(round(100.0 * al_2x / max(al_tot, 1)))
-        b_bk = str(learn.get("best_bucket") or "")
-        b_wr = int(learn.get("best_bucket_wr") or 0)
-        r_devs = int(learn.get("rugger_devs_count") or 0)
-        bits: list[str] = [f"calls <code>{al_tot}</code>", f"2x+ <b>{al_2x} ({al_wr}%)</b>"]
-        if b_bk:
-            bits.append(f"best MC <code>{html.escape(b_bk)}</code> ({b_wr}%)")
-        if r_devs > 0:
-            bits.append(f"ruggers <code>{r_devs}</code>")
-        lines.append("")
-        lines.append(f"{_ui_emoji('brain')} <b>7d Learning:</b> " + " · ".join(bits))
-
-    cal = digest.get("score_calibration") if isinstance(digest.get("score_calibration"), dict) else None
-    if cal:
-        hi_n = int(cal.get("hi_n") or 0)
-        hi_w2 = int(cal.get("hi_w2") or 0)
-        lo_n = int(cal.get("lo_n") or 0)
-        lo_w2 = int(cal.get("lo_w2") or 0)
-        if hi_n >= 3 and lo_n >= 3:
-            hi_wr = int(round(100.0 * hi_w2 / hi_n))
-            lo_wr = int(round(100.0 * lo_w2 / lo_n))
-            lines.append(
-                f"<i>Score 78+: {hi_wr}% 2x ({hi_w2}/{hi_n}) · &lt;78: {lo_wr}% ({lo_w2}/{lo_n})</i>"
-            )
-    return _trim_caption_html("\n".join(lines), limit=1000)
 
 
 async def post_and_pin_digest(
@@ -7714,6 +7007,23 @@ async def _dispatch_callout_ws_event(
                             client, bp, age_m, entry_mcap=mcap_v, buys_pct=bpct, network=ch, allow_fallback=True
                         )
 
+        trader_class = (
+            _TRADER_STATS.get_trader_entry_class(
+                handle,
+                pinned_vips=_CALLOUTS.pinned_vips,
+                fomo_profile=prof,
+            )
+            if _TRADER_STATS is not None
+            else "normal"
+        )
+        tracked_rec_co = fomo_radar.tracked_alerts.get(ca.lower())
+        existing_tracked_mcap = float((tracked_rec_co or {}).get("entry_mcap") or 0.0)
+        existing_reply_target: tuple[str, int, int | None] | None = None
+        if tracked_rec_co and tracked_rec_co.get("targets"):
+            r_targets = _reply_targets_for(fomo_radar, ca, tracked_rec_co.get("targets"))
+            if r_targets:
+                existing_reply_target = r_targets[0]
+
         res = await _CALLOUTS.process_event(
             client=client,
             cfg=cfg,
@@ -7738,7 +7048,40 @@ async def _dispatch_callout_ws_event(
             is_migration=(ch == "solana" and ca.lower() in fomo_radar.recent_sol_migrations),
             is_muted=is_muted,
             candlestick_png=candlestick_png,
+            trader_class=trader_class,
+            existing_tracked_mcap=existing_tracked_mcap,
+            existing_reply_target=existing_reply_target,
         )
+        if isinstance(res, dict) and res.get("crowd_top"):
+            mult_ct = float(res.get("mult_vs_entry") or 0.0)
+            m_lbl = f" (×{mult_ct:.1f})" if mult_ct > 0 else ""
+            _spawn_bg(
+                _mirror_apex_signal(
+                    client,
+                    cfg,
+                    source="CROWD TOP",
+                    dedup_key=f"ct:{ca.lower()}",
+                    title=f"🚨 ${html.escape(str(res.get('symbol') or sym_h))} · EXIT-LIQ WARNING",
+                    body_lines=[
+                        f"<b>{int(res.get('late_count') or 2)} late KOLs</b> piled in within 60m",
+                        f"<b>Entry</b> <code>{format_usd(res.get('entry_mcap') or 0)}</code> → <b>Late</b> <code>{format_usd(res.get('avg_late_mcap') or 0)}</code>{m_lbl}",
+                    ],
+                )
+            )
+        elif isinstance(res, dict) and int(res.get("growing_milestone") or 0) >= 250_000:
+            _spawn_bg(
+                _mirror_apex_signal(
+                    client,
+                    cfg,
+                    source="GROWING INTEREST",
+                    dedup_key=f"gi:{ca.lower()}:250k",
+                    title=f"🔥 ${html.escape(str(res.get('symbol') or sym_h))} · $250K+ LOADED",
+                    body_lines=[
+                        f"<b>Total:</b> <code>{format_usd(res.get('total_loaded') or 0)}</code> ({int(res.get('whales_count') or 0)} whales)",
+                        f"<b>MC:</b> <code>{format_usd(res.get('entry_mcap') or 0)} → {format_usd(res.get('cur_mcap') or 0)}</code>",
+                    ],
+                )
+            )
         if isinstance(res, dict) and res.get("action") == "card" and res.get("msg_id"):
             cid_s = str(res["chat_id"])
             mid_i = int(res["msg_id"])
@@ -8591,6 +7934,7 @@ async def main() -> None:
     _TRADER_STATS = TraderStatsEngine(cfg.trader_stats_file)
     _GROUP_UI = GroupUIConfig(cfg.group_config_file)
     set_emoji_provider(_ui_emoji)
+    bind_digest_ui_providers(_ui_emoji, _fomo_token_url, _fomo_profile_url)
     _ALPHA_HUNTER = AlphaHunter(cfg.alpha_wallets_file)
     _MACRO_RADARS = MacroRadarsEngine(cfg.macro_radar_state_file)
     _CALLOUTS = CalloutsEngine(pump_api_key=cfg.pump_api_key)
@@ -8601,6 +7945,7 @@ async def main() -> None:
         state_path=cfg.fomo_state_file,
     )
     _FOMO_RADAR = fomo_radar
+    bind_fomo_radar(fomo_radar)
 
     stop_event = asyncio.Event()
     loop = asyncio.get_running_loop()

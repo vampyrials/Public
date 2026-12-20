@@ -146,6 +146,7 @@ class TraderStatsEngine:
         self._dirty: bool = False
         self._sync_lock: asyncio.Lock | None = None
         self._sync_lock_loop_id: int | None = None
+        self._entry_class_cache: dict[str, tuple[float, str]] = {}
         self.load()
 
     def _traders_map_for(self, chain_id: str) -> dict[str, dict[str, Any]]:
@@ -822,6 +823,77 @@ class TraderStatsEngine:
         )
 
     _qualifies_sol_bootstrap_ultra = _qualifies_bootstrap_ultra
+
+    def get_trader_entry_class(
+        self,
+        handle: str,
+        *,
+        pinned_vips: set[str] | None = None,
+        fomo_profile: dict[str, Any] | None = None,
+    ) -> str:
+        """
+        Soft Core vs Archive classifier (keeps ALL wallets in memory for PrivateInsiderHunter!):
+        - 'core': pinned VIP, WR >= 30% on 5+ calls, median entry < $300K (2+ entries), or single entry < $150K;
+        - 'late_kol': >= 2 entries with median >= $300K, or dead/walletless profile (no EVM & no SOL);
+        - 'normal': insufficient history yet.
+        """
+        import statistics
+
+        h = str(handle or "").strip().lstrip("@").lower()
+        if not h:
+            return "late_kol"
+        if pinned_vips and h in {str(x).strip().lstrip("@").lower() for x in pinned_vips}:
+            return "core"
+
+        now_m = time.monotonic()
+        cached = self._entry_class_cache.get(h)
+        if cached and (now_m - cached[0]) < 300.0:
+            return cached[1]
+
+        def _store(val: str) -> str:
+            if len(self._entry_class_cache) > 1500:
+                self._entry_class_cache.clear()
+            self._entry_class_cache[h] = (now_m, val)
+            return val
+
+        # High WR across any tracked chain -> core
+        for ch_map in (self.traders, self.sol_traders, *(self.evm_chain_traders.values())):
+            rec = ch_map.get(h) if isinstance(ch_map, dict) else None
+            if isinstance(rec, dict):
+                n_calls = int(rec.get("total_calls") or rec.get("calls") or 0)
+                w2 = int(rec.get("wins_2x") or 0)
+                if n_calls >= 5 and (w2 / n_calls) >= 0.30:
+                    return _store("core")
+
+        mcaps: list[float] = []
+        for cl in self.recent_closed:
+            if not isinstance(cl, dict):
+                continue
+            buyers = [str(b).strip().lstrip("@").lower() for b in (cl.get("buyers") or [])]
+            if h in buyers:
+                em = float(cl.get("entry_mcap") or 0.0)
+                if em > 0.0:
+                    mcaps.append(em)
+        for tr in self.active_trades.values():
+            if not isinstance(tr, dict):
+                continue
+            entries = tr.get("entries") or {}
+            e_rec = entries.get(h) if isinstance(entries, dict) else None
+            if isinstance(e_rec, dict):
+                em = float(e_rec.get("entry_mcap") or tr.get("alert_mcap") or 0.0)
+                if em > 0.0:
+                    mcaps.append(em)
+
+        if len(mcaps) >= 2:
+            med = float(statistics.median(mcaps))
+            return _store("core" if med < 300_000.0 else "late_kol")
+        if len(mcaps) == 1 and mcaps[0] < 150_000.0:
+            return _store("core")
+
+        if isinstance(fomo_profile, dict) and not fomo_profile.get("evm") and not fomo_profile.get("solana"):
+            return _store("late_kol")
+
+        return _store("normal")
 
     def get_tier(
         self,
