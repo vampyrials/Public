@@ -39,6 +39,14 @@ function jsonResp(data, status = 200) {
   });
 }
 
+function escHtml(val) {
+  return String(val ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
 function fmtUsd(val) {
   const n = Number(val || 0);
   if (!Number.isFinite(n) || n <= 0) return "$0";
@@ -102,7 +110,7 @@ function patchActionRow(markup, ca, { newMcBtn = null, tab = null, dossierHandle
       if (isTabBtn && tab) {
         if (tab === "overview") {
           return dossierHandle
-            ? { text: "Досье", callback_data: `dos:${String(dossierHandle).toLowerCase().replace(/^@/, "")}` }
+            ? { text: "Dossier", callback_data: `dos:${String(dossierHandle).toLowerCase().replace(/^@/, "").slice(0, 56)}` }
             : { text: "Holders", callback_data: `hld:${caRaw}` };
         }
         return { text: "Overview", callback_data: `ref:${caRaw}` };
@@ -384,7 +392,19 @@ async function handleTelegramWebhook(request, env, ctx) {
         const entryMc = Number(card.entry_mcap || sig?.entry_mcap || 0);
         const newMcBtn = buildLiveMcBtn(caRaw, curMc, entryMc);
         const curMk = msg.reply_markup || (card.markup_json ? JSON.parse(card.markup_json) : null);
-        const newMk = patchActionRow(curMk, caRaw, { newMcBtn, tab: "overview" }) || curMk;
+        let storedDossierHandle = null;
+        try {
+          const origMk = card.markup_json ? JSON.parse(card.markup_json) : null;
+          for (const row of (origMk?.inline_keyboard || [])) {
+            for (const b of row) {
+              const bcb = String(b?.callback_data || "");
+              if (bcb.toLowerCase().startsWith("dos:")) {
+                storedDossierHandle = bcb.slice(4).trim().toLowerCase().replace(/^@/, "").slice(0, 56);
+              }
+            }
+          }
+        } catch {}
+        const newMk = patchActionRow(curMk, caRaw, { newMcBtn, tab: "overview", dossierHandle: storedDossierHandle }) || curMk;
         const [deltaS] = fmtMcDelta(curMc, entryMc);
         const toast = `⚡ MC ${fmtUsd(curMc)}${deltaS ? ` (${deltaS})` : ""} · Liq ${fmtUsd(liqUsd)}`;
         if (card.active_tab && card.active_tab !== "overview") {
@@ -413,6 +433,12 @@ async function handleTelegramWebhook(request, env, ctx) {
     if (data.startsWith("lt:")) {
       const tab = data.slice(3).trim().toLowerCase();
       if (tab === "refresh") {
+        const lastRefTs = Number((await getKvJson(env, "live_traders_refresh_ts", 0)) || 0);
+        if (!isOwner && (nowSec - lastRefTs) < 30) {
+          await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: `Wait ${30 - (nowSec - lastRefTs)}s before refreshing` });
+          return jsonResp({ ok: true });
+        }
+        await setKvJson(env, "live_traders_refresh_ts", nowSec);
         await enqueueCommand(env, "callback_query", update);
         await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: "⏳ Updating board..." });
         return jsonResp({ ok: true });
@@ -424,7 +450,7 @@ async function handleTelegramWebhook(request, env, ctx) {
       const board = await getKvJson(env, "live_traders_board", null);
       const tabHtml = board?.tabs?.[tab];
       if (tabHtml && msgId) {
-        const specs = [["top", "VIP & Топ"], ["flippers", "Флипперы"], ["pump", "Новые Pump"]];
+        const specs = [["top", "VIP & Top"], ["flippers", "Flippers"], ["pump", "New Pump"]];
         const row1 = specs.map(([k, lbl]) => {
           const b = { text: lbl, callback_data: `lt:${k}` };
           if (k === tab) b.style = "primary";
@@ -437,7 +463,7 @@ async function handleTelegramWebhook(request, env, ctx) {
           ? { chat_id: chatId, message_id: msgId, caption: tabHtml, parse_mode: "HTML", reply_markup: kb }
           : { chat_id: chatId, message_id: msgId, text: tabHtml, parse_mode: "HTML", disable_web_page_preview: true, reply_markup: kb };
         await tgCall(env, method, body);
-        const labelMap = { top: "VIP & Топ", flippers: "Флипперы", pump: "Новые Pump" };
+        const labelMap = { top: "VIP & Top", flippers: "Flippers", pump: "New Pump" };
         await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: labelMap[tab] || tab });
         return jsonResp({ ok: true });
       }
@@ -449,6 +475,10 @@ async function handleTelegramWebhook(request, env, ctx) {
     // 5c. Trader Dossier toggle inside CALLOUTS card: dos:<handle>
     if (data.startsWith("dos:")) {
       const handleLow = data.slice(4).trim().toLowerCase().replace(/^@/, "");
+      if (!/^[a-z0-9_.\-]{1,56}$/i.test(handleLow)) {
+        await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: "Invalid handle" });
+        return jsonResp({ ok: true });
+      }
       const [card, dossiers] = await Promise.all([
         env.DB.prepare("SELECT * FROM alert_cards WHERE card_key = ?").bind(cardKey).first(),
         getKvJson(env, "trader_dossiers", {}),
@@ -458,7 +488,7 @@ async function handleTelegramWebhook(request, env, ctx) {
         const tr = await env.DB.prepare("SELECT handle, tier, calls, wins_2x, avg_mult, avg_buy_usd, pnl_30d, is_muted FROM traders WHERE handle_lower = ?").bind(handleLow).first();
         if (tr) {
           const wr = tr.calls > 0 ? Math.round((Number(tr.wins_2x || 0) / Number(tr.calls)) * 100) : 0;
-          dosHtml = `<blockquote><b>@${tr.handle}</b>\nКолл: ${tr.calls || 0} · 2x+: ${tr.wins_2x || 0} (${wr}%) · avg ×${Number(tr.avg_mult || 0).toFixed(1)}\nСред. вход: ${fmtUsd(tr.avg_buy_usd)} · PnL 30д: ${fmtUsd(tr.pnl_30d)}</blockquote>`;
+          dosHtml = `<blockquote><b>@${escHtml(tr.handle)}</b>\nCalls: ${Number(tr.calls || 0)} · 2x+: ${Number(tr.wins_2x || 0)} (${wr}%) · avg ×${Number(tr.avg_mult || 0).toFixed(1)}\nAvg Entry: ${fmtUsd(tr.avg_buy_usd)} · 30d PnL: ${fmtUsd(tr.pnl_30d)}</blockquote>`;
         }
       }
       if (card?.overview_html && dosHtml && msgId) {
@@ -474,7 +504,7 @@ async function handleTelegramWebhook(request, env, ctx) {
           env.DB.prepare("UPDATE alert_cards SET active_tab = 'dossier', markup_json = ?, updated_at = ? WHERE card_key = ?")
             .bind(JSON.stringify(newMk), nowSec, cardKey).run()
         );
-        await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: `Досье @${handleLow}` });
+        await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: `Dossier @${handleLow}` });
         return jsonResp({ ok: true });
       }
       await enqueueCommand(env, "callback_query", update);

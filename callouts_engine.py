@@ -4,7 +4,10 @@ import asyncio
 import csv
 import html
 import io
+import json
 import logging
+import os
+import re
 import statistics
 import time
 from datetime import datetime, timezone
@@ -19,6 +22,47 @@ from chart_renderer import (
 )
 
 logger = logging.getLogger("dexscreener-bot")
+
+_BOT_TOKEN_RE = re.compile(r"bot\d+:[A-Za-z0-9_-]+")
+_KEY_QS_RE = re.compile(r"([?&](?:key|api_key|api-key|apikey|token)=)[^&\s'\"]+", re.IGNORECASE)
+_BEARER_RE = re.compile(r"(Bearer\s+)[A-Za-z0-9._\-]+", re.IGNORECASE)
+_CALLOUT_SHILL_SPAM_RE = re.compile(
+    r"(?:^(?:gm|gn|lfg|send it|aping|aped|wagmi|bullish|moon|huge|early|bought|in|we are so back|dont fade|don'?t fade|lets go|let'?s go|keep building|stay patient|generational|free money|easy \d+x|next \d+x|cook(?:ing)?|chad|banger|based)[\s!?.]*$|\bcan we see \d+(?:\.\d+)?[kmb]?\b|\bhappy (?:sunday|monday|tuesday|wednesday|thursday|friday|saturday|weekend)\b|#happy(?:sunday|monday|tuesday|wednesday|thursday|friday|saturday)\b|#keepbuilding\b|#gm\b)",
+    re.IGNORECASE,
+)
+
+
+def _redact_err(exc: Any, secret: str = "") -> str:
+    s = _BOT_TOKEN_RE.sub("bot<REDACTED>", str(exc or ""))
+    s = _KEY_QS_RE.sub(r"\1<REDACTED>", s)
+    s = _BEARER_RE.sub(r"\1<REDACTED>", s)
+    if secret and len(secret) >= 6:
+        s = s.replace(secret, "<REDACTED>")
+    for env_k in ("TELEGRAM_BOT_TOKEN", "PUMP_API_KEY", "FOMO_API_KEY", "HELIUS_API_KEY", "CLOUD_BRIDGE_SECRET"):
+        val = os.getenv(env_k, "").strip()
+        if len(val) >= 8 and val in s:
+            s = s.replace(val, "<REDACTED>")
+    return s
+
+
+def _is_low_effort_callout_thesis(text: str, is_vip: bool = False) -> bool:
+    raw = str(text or "").strip()
+    if not raw:
+        return True
+    if "x.com/i/chat/group_join" in raw.lower() or "twitter.com/i/chat/group_join" in raw.lower():
+        return True
+    cleaned = re.sub(r"https?://\S+", "", raw)
+    cleaned = re.sub(r"\$[A-Za-z0-9_.\-]{1,20}", "", cleaned)
+    cleaned = re.sub(r"#[A-Za-z0-9_]+", "", cleaned)
+    cleaned_alpha = re.sub(r"[^\w\sа-яА-ЯёЁ]", " ", cleaned)
+    cleaned_alpha = re.sub(r"\s+", " ", cleaned_alpha).strip()
+    min_len = 12 if is_vip else 22
+    if len(cleaned_alpha) < min_len:
+        return True
+    if _CALLOUT_SHILL_SPAM_RE.search(raw if not is_vip else cleaned_alpha):
+        if not is_vip or len(cleaned_alpha) < 40:
+            return True
+    return False
 
 CALLOUTS_TOPIC_SLOT = "callouts"
 CALLOUTS_TOPIC_TITLE = "📣 CALLOUTS"
@@ -166,7 +210,7 @@ class PumpOfficialProvider:
                     data = r.json()
                     return data if isinstance(data, dict) else None
             except Exception as exc:
-                logger.debug("PumpOfficialProvider official error: %s", exc)
+                logger.debug("PumpOfficialProvider official error: %s", _redact_err(exc, self.api_key))
             return None
 
         # Polite single read-only check per 24h on public endpoint (no bypass)
@@ -207,25 +251,25 @@ class PumpOfficialProvider:
         is_pinned_vip: bool = False,
         dev_tag: str = "",
     ) -> str:
-        """Генерирует резкий 1–2 строчный ончейн Авто-Тезис, когда у входа нет ручного текста."""
+        """Generates a crisp 1-2 sentence on-chain auto-summary when a buy has no thesis text."""
         parts: list[str] = []
         lp_pct = (buy_usd / liq_usd * 100.0) if (liq_usd > 0.0 and buy_usd > 0.0) else 0.0
-        src = "после миграции pump.fun" if is_migration else ("на pump.fun" if is_pump else f"в сети {CHAIN_BADGES.get(chain, chain.upper())}")
+        src = "after pump.fun migration" if is_migration else ("on pump.fun" if is_pump else f"on {CHAIN_BADGES.get(chain, chain.upper())}")
         if is_pinned_vip:
-            head = f"VIP зашёл на {_fmt_usd(buy_usd)} {src}"
+            head = f"VIP entered {_fmt_usd(buy_usd)} {src}"
         elif co_buyers_cnt >= 2:
-            head = f"Консенсус {co_buyers_cnt} трейдеров {src}"
+            head = f"{co_buyers_cnt}-trader consensus {src}"
         else:
-            head = f"Крупный вход {_fmt_usd(buy_usd)} {src}"
+            head = f"Large {_fmt_usd(buy_usd)} buy {src}"
         if lp_pct >= 0.8:
-            head += f" ({lp_pct:.1f}% от LP)"
+            head += f" ({lp_pct:.1f}% of LP)"
         parts.append(head + ".")
 
         tail: list[str] = []
         if mcap_usd > 0.0:
             tail.append(f"MC {_fmt_usd(mcap_usd)}")
         if calls_count >= 8 and avg_mult > 0.0:
-            tail.append(f"история avg ×{avg_mult:.1f}")
+            tail.append(f"hist avg ×{avg_mult:.1f}")
         if dev_tag:
             tail.append(dev_tag)
         if tail:
@@ -617,7 +661,8 @@ class CalloutsEngine:
     FLIPPER_WINDOW_SEC = 1800.0  # 30 мин
     FLIPPER_SELL_RATIO = 0.60
     BOARD_REFRESH_SEC = 6 * 3600.0
-    PRIVATE_SYNC_SEC = 300.0  # 5 мин (только если dirty)
+    REPRICE_INTERVAL_SEC = 600.0  # 10 min
+    PRIVATE_SYNC_SEC = 300.0  # 5 min (only if dirty)
 
     def __init__(self, pump_api_key: str = "") -> None:
         self.pump = PumpOfficialProvider(pump_api_key)
@@ -637,6 +682,7 @@ class CalloutsEngine:
         self._reconciled_outcomes: set[str] = set()
 
         self._last_board_mono: float = 0.0
+        self._last_reprice_mono: float = 0.0
         self._last_private_sync_mono: float = 0.0
         self._dirty_rep: bool = False
         self._board_tabs_cache: dict[str, str] = {}
@@ -740,11 +786,11 @@ class CalloutsEngine:
             try:
                 await group_ui.sync_to_github(client)
             except Exception as exc:
-                logger.debug("sync_to_github after callouts topic error: %s", exc)
-            logger.info("📣 Создан топик %s (thread_id=%d)", CALLOUTS_TOPIC_TITLE, tid)
+                logger.debug("sync_to_github after callouts topic error: %s", _redact_err(exc))
+            logger.info("📣 Created topic %s (thread_id=%d)", CALLOUTS_TOPIC_TITLE, tid)
             return int(tid)
         fallback = int(topics.get("combo") or 0)
-        logger.warning("Не удалось создать топик CALLOUTS — fallback на combo (%d)", fallback)
+        logger.warning("Failed to create CALLOUTS topic — fallback to combo (%d)", fallback)
         return fallback or None
 
     async def bootstrap_from_cloud(self, client: httpx.AsyncClient, cloud_bridge: Any, fomo_dir: Any) -> None:
@@ -776,8 +822,9 @@ class CalloutsEngine:
         return tid or None
 
     def _build_callout_markup(self, chain: str, ca: str, handle: str, cur_mcap: float, entry_mcap: float, tx_hash: str = "") -> dict[str, Any]:
-        """Строго 2 чистых ряда кнопок: GMGN всегда #1, БЕЗ CSV-кнопки в группе."""
+        """Strictly 2 clean button rows: ⚡ GMGN always #1, Dossier truncated safely <= 64 bytes."""
         ca_norm = _norm_ca(ca)
+        h_cb = _norm_handle(handle)[:56]
         mc_lbl = _fmt_usd(cur_mcap or entry_mcap) if (cur_mcap or entry_mcap) > 0 else "MC"
         mc_btn: dict[str, Any] = {"text": mc_lbl, "callback_data": f"ref:{ca_norm}"}
         if entry_mcap > 0 and cur_mcap > 0:
@@ -785,18 +832,21 @@ class CalloutsEngine:
             if ratio >= 1.2:
                 mc_btn["text"] = f"{mc_lbl} ×{ratio:.1f}"
                 mc_btn["style"] = "success"
-            elif ratio <= 0.9:
+            elif ratio >= 1.05:
+                mc_btn["text"] = f"{mc_lbl} +{int(round((ratio - 1.0) * 100))}%"
+                mc_btn["style"] = "success"
+            elif ratio <= 0.95:
                 mc_btn["text"] = f"{mc_lbl} {int(round((ratio - 1.0) * 100))}%"
                 mc_btn["style"] = "danger"
         row1 = [
-            {"text": "GMGN", "url": _gmgn_url(chain, ca_norm)},
+            {"text": "⚡ GMGN", "url": _gmgn_url(chain, ca_norm)},
             {"text": "FOMO", "url": f"https://fomo.family/token/{ca_norm}"},
             {"text": "Dex", "url": _dex_url(chain, ca_norm)},
             {"text": "Tx", "url": _chain_short_url_tx(chain, tx_hash, ca_norm)},
         ]
         row2 = [
             mc_btn,
-            {"text": "Досье", "callback_data": f"dos:{_norm_handle(handle)}"},
+            {"text": "Dossier", "callback_data": f"dos:{h_cb}"},
         ]
         return {"inline_keyboard": [row1, row2]}
 
@@ -815,18 +865,18 @@ class CalloutsEngine:
             ):
                 rec = ch_map.get(h) if isinstance(ch_map, dict) else None
                 if isinstance(rec, dict):
-                    calls += int(rec.get("calls") or 0)
+                    calls += int(rec.get("calls") or rec.get("total_calls") or 0)
                     wins += int(rec.get("wins_2x") or 0)
                     am = float(rec.get("avg_mult") or 0.0)
                     if am > avg_m:
                         avg_m = am
-        status_s = "⚠️ ФЛИППЕР" if flips > 0 else ("★ PINNED VIP" if h in self.pinned_vips else "● OK")
-        hold_s = f"{hold_m / 60.0:.1f}ч" if hold_m >= 60.0 else (f"{int(round(hold_m))}м" if hold_m >= 1.0 else "—")
-        avg_s = f"avg ×{avg_m:.1f}" if (calls >= 8 and avg_m > 0.0) else f"коллов: {calls}"
+        status_s = "⚠️ FLIPPER" if flips > 0 else ("★ PINNED VIP" if h in self.pinned_vips else "● OK")
+        hold_s = f"{hold_m / 60.0:.1f}h" if hold_m >= 60.0 else (f"{int(round(hold_m))}m" if hold_m >= 1.0 else "—")
+        avg_s = f"avg ×{avg_m:.1f} ({calls})" if (calls >= 8 and avg_m > 0.0) else f"{calls} calls"
         return (
             f"<blockquote><b>@{html.escape(h)}</b> · {status_s}\n"
-            f"Alpha Rep: <b>{rep_v:+d}</b> · Флипов: <b>{flips}</b> · Холд: <b>{hold_s}</b>\n"
-            f"Статистика: {avg_s}</blockquote>"
+            f"Alpha Rep: <b>{rep_v:+d}</b> · Flips: <b>{flips}</b> · Hold: <b>{hold_s}</b>\n"
+            f"Stats: {avg_s}</blockquote>"
         )
 
     def evaluate_trigger(
@@ -840,9 +890,10 @@ class CalloutsEngine:
         liq_usd: float,
         is_muted: bool,
         thesis_text: str = "",
+        mcap_usd: float = 0.0,
     ) -> tuple[bool, bool, str, int]:
         """
-        Инсайдерский скоринг: возвращает (should_fire, sound_on, trigger_reason, co_buyers_count).
+        Insider scoring & anti-spam filter: returns (should_fire, sound_on, trigger_reason, co_buyers_count).
         """
         h_low = _norm_handle(handle)
         if not h_low or is_muted or self.is_auto_kicked(h_low):
@@ -855,13 +906,25 @@ class CalloutsEngine:
         co_cnt = len(fresh_buyers)
 
         if alert_type == "thesis" and thesis_text.strip():
+            if _is_low_effort_callout_thesis(thesis_text, is_vip=is_vip):
+                return (False, False, "", co_cnt)
+            if not is_vip:
+                if liq_usd > 0.0 and liq_usd < 10_000.0:
+                    return (False, False, "", co_cnt)
+                if mcap_usd > 10_000_000.0 and usd_val < 2_500.0:
+                    return (False, False, "", co_cnt)
             return (True, is_vip, "vip_thesis" if is_vip else "thesis", max(1, co_cnt))
         if alert_type == "buy":
             if is_vip:
                 return (True, True, "pinned_vip_solo", max(1, co_cnt))
             if co_cnt >= 2:
                 return (True, True, "consensus", co_cnt)
-            if liq_usd > 0.0 and usd_val >= 1500.0 and (usd_val / liq_usd) >= 0.01:
+            if (
+                liq_usd >= 12_000.0
+                and usd_val >= 2_500.0
+                and (usd_val / liq_usd) >= 0.015
+                and (mcap_usd <= 0.0 or mcap_usd <= 5_000_000.0)
+            ):
                 return (True, False, "lp_impact", max(1, co_cnt))
         return (False, False, "", co_cnt)
 
@@ -1007,10 +1070,10 @@ class CalloutsEngine:
                     pnl_s = f"{expose['pnl_pct']:+.0f}%" if expose["entry_mcap"] > 0 else "—"
                     mc_s = _fmt_usd(expose["cur_mcap"]) if expose["cur_mcap"] > 0 else "—"
                     txt = (
-                        f"🚨 <b>ПЕРЕОБУЛСЯ · ${html.escape(expose['symbol'])}</b>\n"
-                        f"<b>@{html.escape(expose['handle'])}</b> продал ~{expose['sold_pct']}% ({_fmt_usd(expose['sell_usd'])}) "
-                        f"через <b>{expose['hold_min']}м</b> после тезиса · MC {mc_s} · PnL {pnl_s}\n"
-                        f"<i>Alpha Rep −2 · метка ⚠️ ФЛИППЕР</i>"
+                        f"🚨 <b>FLIPPED · ${html.escape(expose['symbol'])}</b>\n"
+                        f"<b>@{html.escape(expose['handle'])}</b> sold ~{expose['sold_pct']}% ({_fmt_usd(expose['sell_usd'])}) "
+                        f"just <b>{expose['hold_min']}m</b> after thesis · MC {mc_s} · PnL {pnl_s}\n"
+                        f"<i>Alpha Rep −2 · flagged ⚠️ FLIPPER</i>"
                     )
                     await send_text_fn(
                         client,
@@ -1055,12 +1118,35 @@ class CalloutsEngine:
             liq_usd=liq_usd,
             is_muted=is_muted,
             thesis_text=thesis_text,
+            mcap_usd=mcap_val,
         )
         if not should_fire or not group_ui or not getattr(group_ui, "group_chat_id", ""):
             return None
         tid = self._target_thread_id(group_ui)
         if not tid:
             return None
+
+        # Check serial rugger dev shield
+        rugger_meta = None
+        if alpha_hunter is not None and wallet and hasattr(alpha_hunter, "get_rugger_dev"):
+            rugger_meta = alpha_hunter.get_rugger_dev(wallet, min_rugs=2)
+        if rugger_meta is not None and h_low not in self.pinned_vips and reason != "consensus":
+            return None
+
+        # Check if any confirmed/promoted stealth insider touched this token
+        stealth_insider_hit = False
+        for ins_rec in self.insider_hunter.insiders.values():
+            if not (ins_rec.get("is_confirmed_alt") or ins_rec.get("status") == "promoted"):
+                continue
+            wins_l = ins_rec.get("runner_wins") or []
+            if any(_norm_ca(w.get("ca") or "").lower() == ca_key for w in wins_l if isinstance(w, dict)):
+                stealth_insider_hit = True
+                break
+        if not stealth_insider_hit:
+            for g_rec in self.insider_hunter.co_buy_graph.values():
+                if ca_key in (g_rec.get("tokens") or []) and int(g_rec.get("hits") or 0) >= 2:
+                    stealth_insider_hit = True
+                    break
 
         is_pump = _is_pump_token(ca_norm, pair=pair, is_migration=is_migration)
         src_badge = "FOMO + PUMP" if (is_pump and thesis_text) else ("PUMP" if is_pump else "FOMO")
@@ -1074,24 +1160,27 @@ class CalloutsEngine:
             now_mc = mcap_val if mcap_val > 0.0 else em
             pnl_s = f"{((now_mc - em) / em * 100.0):+.0f}%" if (em > 0.0 and now_mc > 0.0) else "—"
             if is_dip_add:
-                tag_lbl = "💎 УБЕЖДЕНИЕ (ДОБОР НА ДИПЕ)"
+                tag_lbl = "💎 CONVICTION DIP ADD"
             elif alert_type == "thesis" and thesis_text.strip():
-                tag_lbl = "НОВЫЙ ТЕЗИС"
+                tag_lbl = "NEW THESIS"
             elif h_low not in (active.get("buyers") or set()):
                 active.setdefault("buyers", set()).add(h_low)
-                tag_lbl = f"+1 кит ({len(active['buyers'])} всего)"
+                tag_lbl = f"+1 whale ({len(active['buyers'])} total)"
             else:
-                tag_lbl = "ДОКУПИЛ"
+                tag_lbl = "ADDED"
             upd_lines = [
                 f"<b>UPDATE · ${html.escape(symbol)}</b>  <i>{tag_lbl}</i>",
                 f"👤 <b>@{html.escape(h_clean)}</b>" + (f" · <b>{_fmt_usd(usd_val)}</b>" if usd_val >= 100 else ""),
             ]
+            if stealth_insider_hit:
+                upd_lines.append("🕵️ <b>STEALTH INSIDER CO-BUY</b>")
             if thesis_text.strip():
-                qt = thesis_text.strip()
+                qt = re.sub(r"https?://\S+", "", thesis_text.strip()).strip()
                 if len(qt) > 280:
                     qt = qt[:280].rsplit(" ", 1)[0] + "…"
-                upd_lines.append(f"<blockquote>{html.escape(qt)}</blockquote>")
-            upd_lines.append(f"MCAP: <b>{_fmt_usd(now_mc)}</b> · от коллаута: <b>{pnl_s}</b>")
+                if qt:
+                    upd_lines.append(f"<blockquote>{html.escape(qt)}</blockquote>")
+            upd_lines.append(f"MCAP: <b>{_fmt_usd(now_mc)}</b> · since callout: <b>{pnl_s}</b>")
             await send_text_fn(
                 client,
                 cfg,
@@ -1109,80 +1198,115 @@ class CalloutsEngine:
 
         rep_info = self.get_rep_info(h_clean)
         rep_v = int(rep_info.get("rep_sum") or 0)
+        flips_cnt = int(rep_info.get("flipper_cnt") or 0)
         is_vip = h_low in self.pinned_vips
-        is_flip = int(rep_info.get("flipper_cnt") or 0) > 0
+        is_flip = flips_cnt > 0
         calls_c, avg_m = 0, 0.0
         if trader_stats is not None:
             mp = trader_stats._traders_map_for(ch) if hasattr(trader_stats, "_traders_map_for") else {}
             tr_r = mp.get(h_low) if isinstance(mp, dict) else None
             if isinstance(tr_r, dict):
-                calls_c = int(tr_r.get("calls") or 0)
+                calls_c = int(tr_r.get("calls") or tr_r.get("total_calls") or 0)
                 avg_m = float(tr_r.get("avg_mult") or 0.0)
 
-        use_quote_text = thesis_text.strip()
-        if not use_quote_text and reason != "consensus":
-            use_quote_text = self.pump.build_onchain_auto_thesis(
-                symbol=symbol,
-                chain=ch,
-                buy_usd=usd_val,
-                liq_usd=liq_usd,
-                mcap_usd=mcap_val,
-                co_buyers_cnt=co_cnt,
-                is_pump=is_pump,
-                is_migration=is_migration,
-                avg_mult=avg_m,
-                calls_count=calls_c,
-                is_pinned_vip=is_vip,
-                dev_tag=dev_tag,
-            )
+        real_quote = re.sub(r"https?://\S+", "", thesis_text.strip()).strip()
+        is_real_quote = bool(real_quote)
+        auto_summary = self.pump.build_onchain_auto_thesis(
+            symbol=symbol,
+            chain=ch,
+            buy_usd=usd_val,
+            liq_usd=liq_usd,
+            mcap_usd=mcap_val,
+            co_buyers_cnt=co_cnt,
+            is_pump=is_pump,
+            is_migration=is_migration,
+            avg_mult=avg_m,
+            calls_count=calls_c,
+            is_pinned_vip=is_vip,
+            dev_tag=dev_tag,
+        )
 
+        # Buy-only callouts prefer live candlestick chart; fallback to clean non-quoted ON-CHAIN SIGNAL card
         photo_bytes: bytes | None
-        if use_quote_text:
+        used_quote_card = False
+        if is_real_quote:
             photo_bytes = render_callout_quote_card(
                 symbol=symbol,
                 chain_label=ch_badge,
                 source_label=src_badge,
-                quote_text=use_quote_text,
+                quote_text=real_quote,
                 handle=h_clean,
                 entry_mcap=mcap_val,
                 cur_mcap=mcap_val,
                 buy_usd=usd_val,
+                liq_usd=liq_usd,
                 rep_score=rep_v,
                 avg_mult=avg_m,
                 calls_count=calls_c,
                 is_pinned_vip=is_vip,
                 is_flipper=is_flip,
+                is_real_quote=True,
                 sparkline_prices=sparkline_prices,
             )
+            used_quote_card = True
+        elif candlestick_png is not None:
+            photo_bytes = candlestick_png
         else:
-            photo_bytes = candlestick_png or render_callout_quote_card(
+            photo_bytes = render_callout_quote_card(
                 symbol=symbol,
                 chain_label=ch_badge,
                 source_label=src_badge,
-                quote_text=f"Consensus entry: {co_cnt} tracked whales bought ${symbol}",
+                quote_text=auto_summary,
                 handle=h_clean,
                 entry_mcap=mcap_val,
                 cur_mcap=mcap_val,
                 buy_usd=usd_val,
+                liq_usd=liq_usd,
                 rep_score=rep_v,
                 avg_mult=avg_m,
                 calls_count=calls_c,
                 is_pinned_vip=is_vip,
                 is_flipper=is_flip,
+                is_real_quote=False,
                 sparkline_prices=sparkline_prices,
             )
+            used_quote_card = True
 
         prof_url = html.escape(_profile_url(h_clean, fomo_dir=fomo_dir, wallet=wallet, chain=ch), quote=True)
-        rep_badge = "⚠️ ФЛИППЕР" if is_flip else (f"Rep {rep_v:+d}" if rep_v != 0 else "Rep: новый")
+        rep_badge = "⚠️ FLIPPER" if is_flip else (f"Rep {rep_v:+d}" if rep_v != 0 else "New")
         vip_mark = "★ " if is_vip else ""
-        q_html = html.escape(use_quote_text[:420] + ("…" if len(use_quote_text) > 420 else "")) if use_quote_text else f"Консенсус: {co_cnt} китов вошли в токен."
-        caption = (
-            f"<b>{vip_mark}${html.escape(symbol)}</b> · <i>{ch_badge} · {src_badge}</i>\n"
-            f'<a href="{prof_url}"><b>@{html.escape(h_clean)}</b></a> · {rep_badge}\n'
-            f"<blockquote>{q_html}</blockquote>\n"
-            f"Bought: <b>{_fmt_usd(usd_val)}</b> · MCAP: <b>{_fmt_usd(mcap_val)}</b>\n"
-            f"<code>{html.escape(ca_norm)}</code>"
-        )
+        header_line = f"<b>{vip_mark}${html.escape(symbol)}</b> · <i>{ch_badge} · {src_badge}</i>"
+        trader_line = f'<a href="{prof_url}"><b>@{html.escape(h_clean)}</b></a> · {rep_badge}'
+
+        bq_rows: list[str] = []
+        if is_real_quote and len(real_quote) > 260:
+            excerpt = real_quote[:420] + "…"
+            bq_rows.append(f"<i>{html.escape(excerpt)}</i>")
+        elif not is_real_quote and candlestick_png is not None:
+            bq_rows.append(html.escape(auto_summary))
+
+        stat_bits: list[str] = []
+        if usd_val >= 100.0:
+            stat_bits.append(f"<b>Buy</b> <code>{_fmt_usd(usd_val)}</code>")
+        else:
+            stat_bits.append("<b>Mode</b> <code>Thesis</code>")
+        if mcap_val > 0.0:
+            stat_bits.append(f"<b>MC</b> <code>{_fmt_usd(mcap_val)}</code>")
+        if liq_usd > 0.0:
+            stat_bits.append(f"<b>LIQ</b> <code>{_fmt_usd(liq_usd)}</code>")
+        bq_rows.append(" · ".join(stat_bits))
+
+        cap_lines: list[str] = [header_line, trader_line]
+        if is_real_quote and flips_cnt >= 2 and 0.0 < mcap_val < 2_000_000.0:
+            cap_lines.append(f"🚨 <b>EXIT LIQ RISK</b> <i>(@{html.escape(h_clean)} flipped {flips_cnt}x)</i>")
+        if rugger_meta is not None:
+            cap_lines.append(f"🚨 <b>SERIAL RUGGER</b> <i>({int(rugger_meta.get('count') or 2)} rugs)</i>")
+        if stealth_insider_hit:
+            cap_lines.append("🕵️ <b>STEALTH INSIDER CO-BUY</b>")
+        cap_lines.append("<blockquote>" + "\n".join(bq_rows) + "</blockquote>")
+        cap_lines.append(f"<code>{html.escape(ca_norm)}</code>")
+        caption = "\n".join(cap_lines)
+
         markup = self._build_callout_markup(ch, ca_norm, h_clean, mcap_val, mcap_val, tx_hash=tx_hash)
         msg_id = await send_photo_fn(
             client,
@@ -1197,17 +1321,50 @@ class CalloutsEngine:
         if msg_id:
             self.active_callouts[pair_k] = {
                 "msg_id": int(msg_id),
+                "chat_id": str(group_ui.group_chat_id),
                 "symbol": symbol,
                 "chain": ch,
                 "ca": ca_norm,
                 "entry_mcap": mcap_val,
+                "cur_mcap": mcap_val,
                 "peak_mcap": mcap_val,
+                "liq_usd": liq_usd,
+                "buy_usd": usd_val,
                 "entry_ts": now,
+                "last_reprice_mult": 1.0,
+                "reprice_marks": set(),
                 "lead_handle": h_low,
+                "lead_display": h_clean,
+                "ch_badge": ch_badge,
+                "src_badge": src_badge,
+                "quote_text": real_quote if is_real_quote else auto_summary,
+                "caption": caption,
+                "is_real_quote": is_real_quote,
+                "used_quote_card": used_quote_card,
+                "is_vip": is_vip,
+                "is_flip": is_flip,
+                "rep_v": rep_v,
+                "avg_m": avg_m,
+                "calls_c": calls_c,
+                "tx_hash": tx_hash,
                 "buyers": {h_low},
             }
             self._dossiers_cache[h_low] = self.build_dossier_html(h_clean, trader_stats=trader_stats, chain=ch)
-            return {"action": "card", "msg_id": msg_id, "reason": reason, "sound": sound_on}
+            return {
+                "action": "card",
+                "msg_id": int(msg_id),
+                "chat_id": str(group_ui.group_chat_id),
+                "thread_id": int(tid),
+                "ca": ca_norm,
+                "chain": ch,
+                "handle": h_low,
+                "entry_mcap": mcap_val,
+                "caption": caption,
+                "markup": markup,
+                "dossier_html": self._dossiers_cache[h_low],
+                "reason": reason,
+                "sound": sound_on,
+            }
         return None
 
     async def _notify_owner_private_insider(self, client: httpx.AsyncClient, cfg: Any, rec: dict[str, Any]) -> None:
@@ -1216,19 +1373,19 @@ class CalloutsEngine:
         if not owner_id or not token:
             return
         is_alt = bool(rec.get("is_confirmed_alt"))
-        title = "🕵️ <b>ПОДТВЕРЖДЁННЫЙ АЛЬТ VIP</b>" if is_alt else "💎 <b>НОВЫЙ CONVICTION-ИНСАЙДЕР</b>"
+        title = "🕵️ <b>CONFIRMED VIP ALT</b>" if is_alt else "💎 <b>NEW CONVICTION INSIDER</b>"
         ch = str(rec.get("chain") or "solana").upper()
         w = str(rec.get("wallet") or "")
-        lines = [title, f"Сеть: <b>{html.escape(ch)}</b> · Score: <b>{float(rec.get('conviction_score') or 0.0):.1f}</b>"]
+        lines = [title, f"Chain: <b>{html.escape(ch)}</b> · Score: <b>{float(rec.get('conviction_score') or 0.0):.1f}</b>"]
         if rec.get("matched_vip"):
-            lines.append(f"Общий фандер с: <b>@{html.escape(str(rec['matched_vip']))}</b>")
+            lines.append(f"Shared funder with: <b>@{html.escape(str(rec['matched_vip']))}</b>")
         if int(rec.get("co_buy_hits") or 0) > 0:
-            lines.append(f"Co-buy совпадений: <b>{int(rec['co_buy_hits'])}</b> ({html.escape(', '.join(rec.get('co_buy_whales') or []))})")
+            lines.append(f"Co-buy hits: <b>{int(rec['co_buy_hits'])}</b> ({html.escape(', '.join(rec.get('co_buy_whales') or []))})")
         wins = rec.get("runner_wins") or []
         if wins:
-            lines.append(f"Ранние ракеты: <b>{len(wins)}</b> (последняя ${html.escape(str(wins[-1].get('symbol') or ''))} ×{float(wins[-1].get('mult') or 0):.1f})")
+            lines.append(f"Early runners: <b>{len(wins)}</b> (latest ${html.escape(str(wins[-1].get('symbol') or ''))} ×{float(wins[-1].get('mult') or 0):.1f})")
         lines.append(f"<code>{html.escape(w)}</code>")
-        lines.append("<i>Добавлен в авто-отслеживание. Приватный DM (не видно в группе).</i>")
+        lines.append("<i>Auto-added to shadow tracking. Private DM only.</i>")
         markup = {"inline_keyboard": [[{"text": "📥 CSV", "callback_data": "pcsv:now"}]]}
         try:
             await client.post(
@@ -1243,7 +1400,7 @@ class CalloutsEngine:
                 timeout=10.0,
             )
         except Exception as exc:
-            logger.debug("Owner private insider DM error: %s", exc)
+            logger.debug("Owner private insider DM error: %s", _redact_err(exc, token))
 
     def reconcile_outcomes(self, trader_stats: Any) -> int:
         if trader_stats is None:
@@ -1282,28 +1439,46 @@ class CalloutsEngine:
         return applied
 
     def build_board_views(self, fomo_dir: Any, trader_stats: Any, alpha_hunter: Any) -> tuple[dict[str, list[dict[str, Any]]], dict[str, str]]:
-        """Готовит публичные списки для таблицы LIVE TRADERS (СТРОГО БЕЗ секретных альт-адресов!)."""
+        """Prepares public LIVE TRADERS board views across ALL chains + 7d/30d PnL (NO secret alt addresses)."""
         top_rows: list[dict[str, Any]] = []
         flip_rows: list[dict[str, Any]] = []
         pump_rows: list[dict[str, Any]] = []
+
+        def _trader_metrics(handle_low: str) -> tuple[int, float, float]:
+            calls_sum, avg_m, pnl_v = 0, 0.0, 0.0
+            if trader_stats is not None:
+                all_maps = [
+                    getattr(trader_stats, "traders", {}),
+                    getattr(trader_stats, "sol_traders", {}),
+                    *((getattr(trader_stats, "evm_chain_traders", {}) or {}).values()),
+                ]
+                for mp in all_maps:
+                    r = mp.get(handle_low) if isinstance(mp, dict) else None
+                    if isinstance(r, dict):
+                        c = int(r.get("calls") or r.get("total_calls") or 0)
+                        calls_sum += c
+                        am = float(r.get("avg_mult") or 0.0)
+                        if am <= 0.0 and c > 0:
+                            am = float(r.get("sum_peak_mult") or 0.0) / c
+                        avg_m = max(avg_m, am)
+            if fomo_dir is not None and isinstance(getattr(fomo_dir, "by_handle", None), dict):
+                prof = fomo_dir.by_handle.get(handle_low)
+                if isinstance(prof, dict):
+                    pnl_v = float(prof.get("pnl_7d") or prof.get("pnl_30d") or 0.0)
+            return calls_sum, avg_m, pnl_v
 
         seen_h: set[str] = set()
         # 1) Pinned VIPs first
         for h in sorted(self.pinned_vips):
             info = self.get_rep_info(h)
-            calls, avg_m = 0, 0.0
-            if trader_stats is not None:
-                for mp in (getattr(trader_stats, "traders", {}), getattr(trader_stats, "sol_traders", {})):
-                    r = mp.get(h) if isinstance(mp, dict) else None
-                    if isinstance(r, dict):
-                        calls += int(r.get("calls") or 0)
-                        avg_m = max(avg_m, float(r.get("avg_mult") or 0.0))
+            calls, avg_m, pnl_v = _trader_metrics(h)
             top_rows.append(
                 {
                     "handle": h,
                     "rep": int(info.get("rep_sum") or 0),
                     "avg_mult": avg_m,
                     "calls": calls,
+                    "pnl_7d": pnl_v,
                     "hold_min": float(info.get("median_hold_min") or 0.0),
                     "is_vip": True,
                     "is_flipper": int(info.get("flipper_cnt") or 0) > 0,
@@ -1316,11 +1491,13 @@ class CalloutsEngine:
         for h, info in sorted(self.rep_summary.items(), key=lambda kv: int(kv[1].get("rep_sum") or 0), reverse=True):
             flips = int(info.get("flipper_cnt") or 0)
             rep_v = int(info.get("rep_sum") or 0)
+            calls, avg_m, pnl_v = _trader_metrics(h)
             row = {
                 "handle": h,
                 "rep": rep_v,
-                "avg_mult": 0.0,
-                "calls": 0,
+                "avg_mult": avg_m,
+                "calls": calls,
+                "pnl_7d": pnl_v,
                 "hold_min": float(info.get("median_hold_min") or 0.0),
                 "is_vip": h in self.pinned_vips,
                 "is_flipper": flips > 0,
@@ -1346,6 +1523,7 @@ class CalloutsEngine:
                         "rep": len(wins),
                         "avg_mult": (sum(mults) / len(mults)) if mults else 0.0,
                         "calls": len(wins),
+                        "pnl_7d": 0.0,
                         "hold_min": 0.0,
                         "is_vip": False,
                         "is_flipper": False,
@@ -1356,18 +1534,145 @@ class CalloutsEngine:
         def _fmt_cap(title: str, items: list[dict[str, Any]]) -> str:
             lines = [f"<b>HEX // 00 · LIVE TRADERS</b>  <i>{title}</i>"]
             if not items:
-                lines.append("<i>Пока пусто — авто-сбор в процессе</i>")
+                lines.append("<i>Empty for now — auto-tracking live flow</i>")
             for i, it in enumerate(items[:10], 1):
                 mark = "×" if it["is_flipper"] else ("★" if it["is_vip"] else ("▲" if it["status"] == "PUMP" else "●"))
-                lines.append(f"{i}. {mark} <b>@{html.escape(it['handle'])}</b> · Rep {int(it['rep']):+d}")
+                extra = ""
+                if int(it.get("calls") or 0) >= 5 and float(it.get("avg_mult") or 0.0) > 0:
+                    extra = f" · ×{float(it['avg_mult']):.1f}"
+                elif abs(float(it.get("pnl_7d") or 0.0)) >= 1000.0:
+                    p = float(it["pnl_7d"])
+                    extra = f" · {'+' if p > 0 else '-'}{_fmt_usd(abs(p))}"
+                lines.append(f"{i}. {mark} <b>@{html.escape(it['handle'])}</b> · Rep {int(it['rep']):+d}{extra}")
             return "\n".join(lines)
 
         tabs_html = {
-            "top": _fmt_cap("VIP & Топ", top_rows),
-            "flippers": _fmt_cap("Флипперы", flip_rows),
-            "pump": _fmt_cap("Новые Pump", pump_rows),
+            "top": _fmt_cap("VIP & Top", top_rows),
+            "flippers": _fmt_cap("Flippers", flip_rows),
+            "pump": _fmt_cap("New Pump", pump_rows),
         }
         return ({"top": top_rows, "flippers": flip_rows, "pump": pump_rows}, tabs_html)
+
+    async def reprice_active_callouts(
+        self,
+        *,
+        client: httpx.AsyncClient,
+        cfg: Any,
+        group_ui: Any,
+    ) -> int:
+        """Auto-reprices active quote cards (>=1.5x, >=2.0x, <=0.55x or 15m/60m) with live multiplier PNG."""
+        if not self.active_callouts or not group_ui or not getattr(group_ui, "group_chat_id", ""):
+            return 0
+        token = str(getattr(cfg, "telegram_bot_token", "") or "").strip()
+        if not token:
+            return 0
+        now = time.time()
+        # Keep only callouts < 24h old
+        stale_keys = [k for k, v in self.active_callouts.items() if (now - float(v.get("entry_ts") or now)) > 86400.0]
+        for sk in stale_keys:
+            self.active_callouts.pop(sk, None)
+        candidates = [
+            (k, v)
+            for k, v in self.active_callouts.items()
+            if v.get("msg_id") and float(v.get("entry_mcap") or 0.0) > 0.0
+        ][:6]
+        if not candidates:
+            return 0
+
+        updated = 0
+        for pair_k, rec in candidates:
+            ca = str(rec.get("ca") or "")
+            ch = str(rec.get("chain") or "solana")
+            em = float(rec.get("entry_mcap") or 0.0)
+            if not ca or em <= 0.0:
+                continue
+            try:
+                r = await client.get(f"https://api.dexscreener.com/latest/dex/tokens/{ca}", timeout=6.0)
+                if r.status_code != 200:
+                    continue
+                pairs = (r.json() or {}).get("pairs") or []
+                matching = [
+                    p
+                    for p in pairs
+                    if str(p.get("chainId") or "").lower() == ch
+                    and str((p.get("baseToken") or {}).get("address") or "").lower() == ca.lower()
+                ]
+                if not matching:
+                    continue
+                matching.sort(key=lambda p: float((p.get("liquidity") or {}).get("usd") or 0.0), reverse=True)
+                bp = matching[0]
+                cur_mc = float(bp.get("marketCap") or bp.get("fdv") or 0.0)
+                liq_u = float((bp.get("liquidity") or {}).get("usd") or rec.get("liq_usd") or 0.0)
+                if cur_mc <= 0.0:
+                    continue
+                mult = cur_mc / em
+                age_min = (now - float(rec.get("entry_ts") or now)) / 60.0
+                marks = rec.setdefault("reprice_marks", set())
+                last_m = float(rec.get("last_reprice_mult") or 1.0)
+                hit_mult = (
+                    (mult >= 1.5 and last_m < 1.5)
+                    or (mult >= 2.0 and last_m < 2.0)
+                    or (mult <= 0.55 and last_m > 0.55)
+                    or (abs(mult - last_m) / max(last_m, 0.1) >= 0.35)
+                )
+                hit_time = (age_min >= 15.0 and 15 not in marks) or (age_min >= 60.0 and 60 not in marks)
+                if not (hit_mult or hit_time):
+                    continue
+                if age_min >= 15.0:
+                    marks.add(15)
+                if age_min >= 60.0:
+                    marks.add(60)
+                rec["cur_mcap"] = cur_mc
+                rec["peak_mcap"] = max(float(rec.get("peak_mcap") or 0.0), cur_mc)
+                rec["last_reprice_mult"] = mult
+                mk = self._build_callout_markup(ch, ca, str(rec.get("lead_handle") or ""), cur_mc, em, tx_hash=str(rec.get("tx_hash") or ""))
+                if rec.get("used_quote_card"):
+                    png = render_callout_quote_card(
+                        symbol=str(rec.get("symbol") or "TOKEN"),
+                        chain_label=str(rec.get("ch_badge") or ch.upper()),
+                        source_label=str(rec.get("src_badge") or "FOMO"),
+                        quote_text=str(rec.get("quote_text") or ""),
+                        handle=str(rec.get("lead_display") or rec.get("lead_handle") or "trader"),
+                        entry_mcap=em,
+                        cur_mcap=cur_mc,
+                        buy_usd=float(rec.get("buy_usd") or 0.0),
+                        liq_usd=liq_u,
+                        rep_score=int(rec.get("rep_v") or 0),
+                        avg_mult=float(rec.get("avg_m") or 0.0),
+                        calls_count=int(rec.get("calls_c") or 0),
+                        is_pinned_vip=bool(rec.get("is_vip")),
+                        is_flipper=bool(rec.get("is_flip")),
+                        is_real_quote=bool(rec.get("is_real_quote", True)),
+                    )
+                    media_obj: dict[str, Any] = {"type": "photo", "media": "attach://photo"}
+                    if rec.get("caption"):
+                        media_obj["caption"] = str(rec["caption"])
+                        media_obj["parse_mode"] = "HTML"
+                    await client.post(
+                        f"https://api.telegram.org/bot{token}/editMessageMedia",
+                        data={
+                            "chat_id": str(rec.get("chat_id") or group_ui.group_chat_id),
+                            "message_id": str(int(rec["msg_id"])),
+                            "media": json.dumps(media_obj, ensure_ascii=False),
+                            "reply_markup": json.dumps(mk, ensure_ascii=False),
+                        },
+                        files={"photo": ("callout.png", png, "image/png")},
+                        timeout=12.0,
+                    )
+                else:
+                    await client.post(
+                        f"https://api.telegram.org/bot{token}/editMessageReplyMarkup",
+                        json={
+                            "chat_id": str(rec.get("chat_id") or group_ui.group_chat_id),
+                            "message_id": int(rec["msg_id"]),
+                            "reply_markup": mk,
+                        },
+                        timeout=8.0,
+                    )
+                updated += 1
+            except Exception as exc:
+                logger.debug("CALLOUTS reprice error: %s", _redact_err(exc, token))
+        return updated
 
     async def refresh_live_traders_board(
         self,
@@ -1397,7 +1702,7 @@ class CalloutsEngine:
             total_tracked=total_tracked,
             pinned_count=len(self.pinned_vips),
         )
-        specs = [("top", "VIP & Топ"), ("flippers", "Флипперы"), ("pump", "Новые Pump")]
+        specs = [("top", "VIP & Top"), ("flippers", "Flippers"), ("pump", "New Pump")]
         row1: list[dict[str, Any]] = []
         for k, lbl in specs:
             b: dict[str, Any] = {"text": lbl, "callback_data": f"lt:{k}"}
@@ -1418,10 +1723,8 @@ class CalloutsEngine:
                     data={
                         "chat_id": str(group_ui.group_chat_id),
                         "message_id": str(old_msg_id),
-                        "media": '{"type":"photo","media":"attach://photo","parse_mode":"HTML","caption":'
-                        + __import__("json").dumps(cap, ensure_ascii=False)
-                        + "}",
-                        "reply_markup": __import__("json").dumps(markup, ensure_ascii=False),
+                        "media": json.dumps({"type": "photo", "media": "attach://photo", "parse_mode": "HTML", "caption": cap}, ensure_ascii=False),
+                        "reply_markup": json.dumps(markup, ensure_ascii=False),
                     },
                     files={"photo": ("traders.png", png, "image/png")},
                     timeout=15.0,
@@ -1429,7 +1732,7 @@ class CalloutsEngine:
                 if r.status_code == 200 and (r.json() or {}).get("ok"):
                     msg_id = old_msg_id
             except Exception as exc:
-                logger.debug("LIVE TRADERS editMessageMedia error: %s", exc)
+                logger.debug("LIVE TRADERS editMessageMedia error: %s", _redact_err(exc, cfg.telegram_bot_token))
         if not msg_id:
             msg_id = await send_photo_fn(
                 client,
@@ -1444,6 +1747,10 @@ class CalloutsEngine:
             if msg_id:
                 group_ui.live_traders_msg_id = int(msg_id)
                 group_ui.save()
+                try:
+                    await group_ui.sync_to_github(client)
+                except Exception as exc:
+                    logger.debug("sync_to_github after live_traders_msg_id error: %s", _redact_err(exc))
                 try:
                     await client.post(
                         f"https://api.telegram.org/bot{cfg.telegram_bot_token}/pinChatMessage",
@@ -1477,9 +1784,9 @@ class CalloutsEngine:
         n_alt = sum(1 for r in self.insider_hunter.insiders.values() if r.get("is_confirmed_alt"))
         n_pro = sum(1 for r in self.insider_hunter.insiders.values() if r.get("status") == "promoted")
         cap = (
-            f"📥 <b>Приватный CSV инсайдеров</b>\n"
-            f"Всего: <b>{n_all}</b> · Альт VIP: <b>{n_alt}</b> · Авто-промо: <b>{n_pro}</b>\n"
-            f"<i>Строго твой DM (не в репо и не в группе).</i>"
+            f"📥 <b>Private Insiders CSV</b>\n"
+            f"Total: <b>{n_all}</b> · VIP Alts: <b>{n_alt}</b> · Promoted: <b>{n_pro}</b>\n"
+            f"<i>Owner DM only (never committed or posted to group).</i>"
         )
         msg_id = await send_doc_fn(
             client,
@@ -1514,6 +1821,9 @@ class CalloutsEngine:
         self.reconcile_outcomes(trader_stats)
 
         now_m = time.monotonic()
+        if (now_m - self._last_reprice_mono) >= self.REPRICE_INTERVAL_SEC:
+            self._last_reprice_mono = now_m
+            await self.reprice_active_callouts(client=client, cfg=cfg, group_ui=group_ui)
         if self._last_board_mono == 0.0 or (now_m - self._last_board_mono) >= self.BOARD_REFRESH_SEC:
             await self.refresh_live_traders_board(
                 client=client,

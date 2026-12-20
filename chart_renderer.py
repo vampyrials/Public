@@ -305,23 +305,49 @@ async def fetch_elysium_ohlcv(
             r = await client.get(
                 GECKOTERMINAL_OHLCV_URL.format(network=net, pool=pool, timeframe="minute"),
                 params={"aggregate": agg, "limit": 48, "currency": "usd"},
-                timeout=1.5,
+                timeout=3.0,
             )
-            if r.status_code != 200:
-                return [], ""
-            raw_ohlcv = (((r.json() or {}).get("data") or {}).get("attributes") or {}).get("ohlcv_list") or []
-            candles = _parse_ohlcv_rows(raw_ohlcv)
-            if len(candles) < 4 and agg != 1 and allow_fallback:
-                # Фоллбэк на 1m если 5m/15m ещё мало свечей (только при фоновых обновлениях!)
+            candles: list[list[float]] = []
+            if r.status_code == 200:
+                raw_ohlcv = (((r.json() or {}).get("data") or {}).get("attributes") or {}).get("ohlcv_list") or []
+                candles = _parse_ohlcv_rows(raw_ohlcv)
+            if len(candles) < 4 and agg == 5:
                 r2 = await client.get(
                     GECKOTERMINAL_OHLCV_URL.format(network=net, pool=pool, timeframe="minute"),
                     params={"aggregate": 1, "limit": 48, "currency": "usd"},
-                    timeout=1.8,
+                    timeout=2.5,
                 )
                 if r2.status_code == 200:
                     raw_ohlcv2 = (((r2.json() or {}).get("data") or {}).get("attributes") or {}).get("ohlcv_list") or []
-                    candles = _parse_ohlcv_rows(raw_ohlcv2)
-                    eff_tf = "1m"
+                    c2 = _parse_ohlcv_rows(raw_ohlcv2)
+                    if len(c2) >= 4:
+                        candles = c2
+                        eff_tf = "1m"
+            uniq_c = len({round(x[4], 12) for x in candles}) if candles else 0
+            if (len(candles) < 4 or uniq_c <= 1) and (agg >= 5 or allow_fallback):
+                r3 = await client.get(
+                    GECKOTERMINAL_OHLCV_URL.format(network=net, pool=pool, timeframe="hour"),
+                    params={"aggregate": 1, "limit": 48, "currency": "usd"},
+                    timeout=2.5,
+                )
+                if r3.status_code == 200:
+                    raw_ohlcv3 = (((r3.json() or {}).get("data") or {}).get("attributes") or {}).get("ohlcv_list") or []
+                    c3 = _parse_ohlcv_rows(raw_ohlcv3)
+                    if len(c3) >= 4:
+                        candles = c3
+                        eff_tf = "1h"
+            if len(candles) < 4 and agg == 15 and allow_fallback:
+                r4 = await client.get(
+                    GECKOTERMINAL_OHLCV_URL.format(network=net, pool=pool, timeframe="minute"),
+                    params={"aggregate": 1, "limit": 48, "currency": "usd"},
+                    timeout=2.5,
+                )
+                if r4.status_code == 200:
+                    raw_ohlcv4 = (((r4.json() or {}).get("data") or {}).get("attributes") or {}).get("ohlcv_list") or []
+                    c4 = _parse_ohlcv_rows(raw_ohlcv4)
+                    if len(c4) >= 4:
+                        candles = c4
+                        eff_tf = "1m"
             if len(candles) < 4:
                 return [], ""
             out_c = candles[-48:]
@@ -424,13 +450,13 @@ def render_token_chart_png(
     last_c_mc = mc_candles[-1][4]
     if last_c_mc <= 0.0 or (cur_mcap / last_c_mc) > 10.0 or (last_c_mc / cur_mcap) > 10.0:
         return None
-    # Если свечи плоские / неликвидные — отдаём None, чтобы показалась чёткая Splash Card вместо тёмной пустоты
     candle_lo_chk = min(x[3] for x in mc_candles)
     candle_hi_chk = max(x[2] for x in mc_candles)
     uniq_closes = len({round(x[4], 12) for x in mc_candles})
-    if uniq_closes <= 2:
+    span_ratio = ((candle_hi_chk - candle_lo_chk) / candle_lo_chk) if candle_lo_chk > 0.0 else 0.0
+    if uniq_closes <= 1:
         return None
-    if candle_lo_chk > 0.0 and ((candle_hi_chk - candle_lo_chk) / candle_lo_chk) < 0.002 and vol_h1 < 2500.0:
+    if uniq_closes <= 2 and span_ratio < 0.001:
         return None
 
     W, H = 960, 480
@@ -1077,19 +1103,21 @@ def render_callout_quote_card(
     entry_mcap: float,
     cur_mcap: float | None = None,
     buy_usd: float = 0.0,
+    liq_usd: float = 0.0,
     rep_score: int = 0,
     avg_mult: float = 0.0,
     calls_count: int = 0,
     is_pinned_vip: bool = False,
     is_flipper: bool = False,
+    is_real_quote: bool = True,
     date_label: str = "",
     sparkline_prices: list[float] | None = None,
 ) -> bytes:
     """
-    Obsidian-карточка коллаута (960x540) в стиле цитаты Pump Feed:
-    CALLOUT · $SYM · CHAIN | source pill | цитата с автоподбором шрифта |
-    монограмма трейдера, @handle, мини-спарклайн, MC вход -> сейчас и крупный ×X.X.
-    Без [S]/[A]/[B] бейджей.
+    Obsidian-карточка коллаута (960x540):
+    - При is_real_quote=True: типографика цитаты "..." с удалением голых URL.
+    - При is_real_quote=False: чистый заголовок ON-CHAIN SIGNAL без фейковых кавычек.
+    - На входе (1.0x) НЕ дублирует "$X -> $X 1.0x", а показывает ENTRY MCAP + LIQ.
     """
     W, H = 960, 540
     img = Image.new("RGB", (W, H), BG)
@@ -1119,7 +1147,8 @@ def render_callout_quote_card(
 
     hx = card_x0 + 36
     hy = card_y0 + 26
-    hdr_txt = f"CALLOUT  ·  ${sym_clean}  ·  {chain_clean}"
+    card_kind = "CALLOUT" if is_real_quote else "ON-CHAIN SIGNAL"
+    hdr_txt = f"{card_kind}  ·  ${sym_clean}  ·  {chain_clean}"
     draw.text((hx, hy), hdr_txt, font=f_hdr, fill=accent)
     hdr_w = int(draw.textlength(hdr_txt, font=f_hdr))
 
@@ -1132,14 +1161,15 @@ def render_callout_quote_card(
         draw.text((pill_x0 + 11, hy), src_clean, font=f_pill, fill=pill_fg)
 
     date_w = int(draw.textlength(date_s, font=f_date))
-    draw.text((card_x1 - 30 - date_w, hy + 2), date_s, font=f_date, fill=TEXT_DIM)
+    draw.text((card_x1 - 30 - date_w, hy + 2), date_s, font=f_date, fill=TEXT_MID)
 
     draw.line([(hx, hy + 42), (card_x1 - 30, hy + 42)], fill=BORDER, width=1)
 
-    clean_q = _clean_quote_text(quote_text, max_len=340)
+    stripped_q = re.sub(r"https?://\S+", "", str(quote_text or "")).strip()
+    clean_q = _clean_quote_text(stripped_q, max_len=340)
     if not clean_q:
         clean_q = f"Smart entry detected on ${sym_clean}"
-    quoted = f'"{clean_q}"'
+    quoted = f'"{clean_q}"' if is_real_quote else clean_q
     q_x = hx + 4
     q_y0 = hy + 68
     q_max_w = (card_x1 - 34) - q_x
@@ -1172,6 +1202,7 @@ def render_callout_quote_card(
     now_mc = float(cur_mcap if (cur_mcap is not None and cur_mcap > 0.0) else entry_mcap or 0.0)
     em = float(entry_mcap or 0.0)
     mult = (now_mc / em) if (em > 0.0 and now_mc > 0.0) else 1.0
+    is_entry_flat = (em <= 0.0 or now_mc <= 0.0 or abs(mult - 1.0) < 0.02)
     mult_col = EMERALD if mult >= 1.05 else (CRIMSON if mult <= 0.95 else TEXT_HI)
 
     if sparkline_prices and len(sparkline_prices) >= 5:
@@ -1200,7 +1231,7 @@ def render_callout_quote_card(
     draw.text((av_cx - mw // 2, av_cy - 13), mono, font=f_mono_av, fill=accent)
 
     tx = hx + 70
-    disp_h = _fit_text_width(draw, f"@{handle_clean}", f_handle, 300)
+    disp_h = _fit_text_width(draw, f"@{handle_clean}", f_handle, 320)
     draw.text((tx, foot_y + 18), disp_h, font=f_handle, fill=TEXT_HI)
 
     meta_parts: list[str] = []
@@ -1216,20 +1247,38 @@ def render_callout_quote_card(
         meta_parts.append(f"REP {rep_score:+d}")
     meta_s = " · ".join(meta_parts) if meta_parts else "TRACKED TRADER"
     meta_col = CRIMSON if is_flipper else (GOLD if is_pinned_vip else TEXT_MID)
-    draw.text((tx, foot_y + 52), _fit_text_width(draw, meta_s, f_meta, 330), font=f_meta, fill=meta_col)
+    draw.text((tx, foot_y + 52), _fit_text_width(draw, meta_s, f_meta, 360), font=f_meta, fill=meta_col)
 
-    mult_txt = f"{mult:.1f}x"
-    mult_w = int(draw.textlength(mult_txt, font=f_mult))
-    mult_x = card_x1 - 32 - mult_w
-    draw.text((mult_x, foot_y + 14), mult_txt, font=f_mult, fill=mult_col)
+    if is_entry_flat:
+        right_x = card_x1 - 32
+        lbl_txt = "ENTRY MCAP"
+        val_txt = _fmt_compact_usd(em or now_mc)
+        f_entry_big = _get_font("bold", 34)
+        lw = int(draw.textlength(lbl_txt, font=f_lbl))
+        vw = int(draw.textlength(val_txt, font=f_entry_big))
+        draw.text((right_x - lw, foot_y + 14), lbl_txt, font=f_lbl, fill=TEXT_MID)
+        draw.text((right_x - vw, foot_y + 34), val_txt, font=f_entry_big, fill=TEXT_HI)
+        if liq_usd > 0.0:
+            liq_txt = f"LIQ {_fmt_compact_usd(liq_usd)}"
+            liq_x = right_x - max(lw, vw) - 28
+            liq_lbl = "POOL LIQ"
+            l_lw = int(draw.textlength(liq_lbl, font=f_lbl))
+            l_vw = int(draw.textlength(liq_txt, font=f_mc))
+            draw.text((liq_x - l_lw, foot_y + 22), liq_lbl, font=f_lbl, fill=TEXT_MID)
+            draw.text((liq_x - l_vw, foot_y + 44), liq_txt, font=f_mc, fill=CYAN)
+    else:
+        mult_txt = f"{mult:.1f}x"
+        mult_w = int(draw.textlength(mult_txt, font=f_mult))
+        mult_x = card_x1 - 32 - mult_w
+        draw.text((mult_x, foot_y + 14), mult_txt, font=f_mult, fill=mult_col)
 
-    mc_right = mult_x - 30
-    mc_lbl_txt = "MARKET CAP"
-    mc_val_txt = f"{_fmt_compact_usd(em)} → {_fmt_compact_usd(now_mc)}"
-    mc_lw = int(draw.textlength(mc_lbl_txt, font=f_lbl))
-    mc_vw = int(draw.textlength(mc_val_txt, font=f_mc))
-    draw.text((mc_right - mc_lw, foot_y + 22), mc_lbl_txt, font=f_lbl, fill=TEXT_DIM)
-    draw.text((mc_right - mc_vw, foot_y + 44), mc_val_txt, font=f_mc, fill=TEXT_HI)
+        mc_right = mult_x - 30
+        mc_lbl_txt = "MARKET CAP"
+        mc_val_txt = f"{_fmt_compact_usd(em)} → {_fmt_compact_usd(now_mc)}"
+        mc_lw = int(draw.textlength(mc_lbl_txt, font=f_lbl))
+        mc_vw = int(draw.textlength(mc_val_txt, font=f_mc))
+        draw.text((mc_right - mc_lw, foot_y + 22), mc_lbl_txt, font=f_lbl, fill=TEXT_MID)
+        draw.text((mc_right - mc_vw, foot_y + 44), mc_val_txt, font=f_mc, fill=TEXT_HI)
 
     buf = io.BytesIO()
     img.save(buf, format="PNG", compress_level=1)
@@ -1285,7 +1334,7 @@ def render_live_traders_table(
     draw.text((c_idx, hdr_y), "#", font=f_hdr, fill=TEXT_DIM)
     draw.text((c_trd, hdr_y), "TRADER", font=f_hdr, fill=TEXT_DIM)
     draw.text((c_rep, hdr_y), "REP", font=f_hdr, fill=TEXT_DIM)
-    draw.text((c_avg, hdr_y), "AVG", font=f_hdr, fill=TEXT_DIM)
+    draw.text((c_avg, hdr_y), "AVG/PNL", font=f_hdr, fill=TEXT_DIM)
     draw.text((c_hld, hdr_y), "HOLD", font=f_hdr, fill=TEXT_DIM)
     draw.text((c_sts, hdr_y), "STATUS", font=f_hdr, fill=TEXT_DIM)
     draw.line([(tx0 + 12, ty0 + 42), (tx1 - 12, ty0 + 42)], fill=BORDER, width=1)
@@ -1305,6 +1354,7 @@ def render_live_traders_table(
             rep_v = int(r.get("rep") or 0)
             avg_v = float(r.get("avg_mult") or 0.0)
             calls_v = int(r.get("calls") or 0)
+            pnl_v = float(r.get("pnl_7d") or r.get("pnl_30d") or 0.0)
             hold_min = float(r.get("hold_min") or 0.0)
             status_raw = _clean_symbol_text(str(r.get("status") or "OK"), 14).upper()
             is_vip_r = bool(r.get("is_vip")) or "VIP" in status_raw
@@ -1313,7 +1363,16 @@ def render_live_traders_table(
 
             rep_col = EMERALD if rep_v > 0 else (CRIMSON if rep_v < 0 else TEXT_MID)
             rep_s = f"{rep_v:+d}" if rep_v != 0 else "0"
-            avg_s = f"x{avg_v:.1f}" if (calls_v >= 5 and avg_v > 0.0) else "—"
+            if calls_v >= 5 and avg_v > 0.0:
+                avg_s = f"x{avg_v:.1f}"
+                avg_col = TEXT_HI
+            elif abs(pnl_v) >= 100.0:
+                sign_p = "+" if pnl_v > 0 else "-"
+                avg_s = f"{sign_p}{_fmt_compact_usd(abs(pnl_v))}"
+                avg_col = EMERALD if pnl_v > 0 else CRIMSON
+            else:
+                avg_s = "—"
+                avg_col = TEXT_DIM
             if hold_min >= 60.0:
                 hold_s = f"{hold_min / 60.0:.1f}h"
             elif hold_min >= 1.0:
@@ -1333,7 +1392,7 @@ def render_live_traders_table(
             draw.text((c_idx, y + 3), str(i), font=f_mono, fill=TEXT_DIM)
             draw.text((c_trd, y + 3), _fit_text_width(draw, f"@{handle_s}", f_row_b if is_vip_r else f_row, 330), font=f_row_b if is_vip_r else f_row, fill=TEXT_HI)
             draw.text((c_rep, y + 3), rep_s, font=f_mono, fill=rep_col)
-            draw.text((c_avg, y + 3), avg_s, font=f_mono, fill=TEXT_HI if avg_s != "—" else TEXT_DIM)
+            draw.text((c_avg, y + 3), avg_s, font=f_mono, fill=avg_col)
             draw.text((c_hld, y + 3), hold_s, font=f_mono, fill=TEXT_MID if hold_s != "—" else TEXT_DIM)
             # Crisp vector status dot (zero missing-glyph tofu on any OS font)
             dot_cy = y + 11

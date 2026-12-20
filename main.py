@@ -157,6 +157,7 @@ def _redact_secrets(text: Any) -> str:
     s = _BEARER_RE.sub(r"\1<REDACTED>", s)
     for env_k in (
         "HELIUS_API_KEY",
+        "PUMP_API_KEY",
         "PUBLICNODE_TOKEN",
         "OPENAI_API_KEY",
         "FOMO_API_KEY",
@@ -2245,7 +2246,7 @@ async def _send_enriched_thesis_reply(
         f"{_ui_emoji('news')} <b>THESIS · ${html.escape(sym_lbl)}</b>  "
         f'{tier_ico}<a href="{prof_url}"><b>@{html.escape(handle)}</b></a>{meta_s}'
     )
-    full_orig = html.escape(thesis_text)
+    full_orig = html.escape(_strip_raw_urls(thesis_text))
     body_blocks: list[str] = [header]
     if status_lines:
         body_blocks.extend(status_lines)
@@ -2858,13 +2859,67 @@ def _resolve_token_chain_and_raw(ca_input: str) -> tuple[str, str, str]:
     return "solana", raw, ca_key
 
 
+def _strip_raw_urls(text: str) -> str:
+    return re.sub(r"\s+", " ", re.sub(r"https?://\S+", "", str(text or ""))).strip()
+
+
+def _risk_gauge_label(top10_pct: float = 0.0, bundle_pct: float = 0.0, dev_pct: float = 0.0, mcap_usd: float = 0.0, liq_usd: float = 0.0, is_pre_bond: bool = False) -> str:
+    if is_pre_bond or (0.0 < mcap_usd < 30_000.0) or (0.0 < liq_usd < 12_000.0) or bundle_pct >= 18.0 or dev_pct >= 8.0 or top10_pct >= 26.0:
+        return "🔴 ULTRA DEGEN"
+    if (0.0 < mcap_usd < 100_000.0) or bundle_pct >= 8.0 or dev_pct >= 4.0 or top10_pct >= 20.0:
+        return "🟡 SPECULATIVE"
+    return "🟢 CLEAN"
+
+
+_APEX_MIRROR_SEEN: dict[str, float] = {}
+
+
+async def _mirror_apex_signal(
+    client: httpx.AsyncClient,
+    cfg: Config,
+    *,
+    source: str,
+    dedup_key: str,
+    title: str,
+    body_lines: list[str],
+    markup: dict[str, Any] | None = None,
+) -> bool:
+    """Mirrors only the top 2-5 absolute bangers/day into FOMO COMBO (_4) with sound ON."""
+    if _GROUP_UI is None or not _GROUP_UI.group_chat_id:
+        return False
+    combo_tid = _GROUP_UI.topics.get("combo")
+    if not combo_tid:
+        return False
+    now_ts = time.time()
+    dk = f"{source}:{dedup_key}".lower()
+    last_ts = float(_APEX_MIRROR_SEEN.get(dk) or 0.0)
+    if last_ts > 0.0 and (now_ts - last_ts) < 12 * 3600.0:
+        return False
+    _APEX_MIRROR_SEEN[dk] = now_ts
+    if len(_APEX_MIRROR_SEEN) > 400:
+        for k_old in sorted(_APEX_MIRROR_SEEN, key=_APEX_MIRROR_SEEN.get)[:150]:
+            _APEX_MIRROR_SEEN.pop(k_old, None)
+    text = f"🔥 <b>APEX · {html.escape(source.upper())}</b>\n<b>{title}</b>\n<blockquote>" + "\n".join(body_lines[:4]) + "</blockquote>"
+    msg_id = await send_telegram_message(
+        client,
+        cfg,
+        text,
+        reply_markup=markup,
+        chat_id=_GROUP_UI.group_chat_id,
+        message_thread_id=int(combo_tid),
+        disable_notification=False,
+    )
+    return bool(msg_id)
+
+
 def _patch_keyboard_action_row(
     markup: dict[str, Any] | None,
     ca: str,
     new_mc_btn: dict[str, Any] | None = None,
-    tab: str | None = None,  # "overview" | "holders"
+    tab: str | None = None,  # "overview" | "holders" | "dossier"
+    dossier_handle: str = "",
 ) -> dict[str, Any] | None:
-    """Обновляет кнопку MC и/или прямой переключатель Обзор ↔ Холдеры (с сохранением регистра Solana)."""
+    """Обновляет кнопку MC и/или прямой переключатель Обзор ↔ Холдеры/Досье (с сохранением регистра Solana)."""
     if not isinstance(markup, dict):
         return markup
     ca_low = ca.lower()
@@ -2878,9 +2933,12 @@ def _patch_keyboard_action_row(
             cb_low = cb.lower()
             if new_mc_btn is not None and cb_low == f"ref:{ca_low}" and idx == 0:
                 b_copy = dict(new_mc_btn)
-            elif tab is not None and idx == 1 and cb_low in (f"hld:{ca_low}", f"flw:{ca_low}", f"ref:{ca_low}"):
+            elif tab is not None and idx == 1 and (cb_low in (f"hld:{ca_low}", f"flw:{ca_low}", f"ref:{ca_low}") or cb_low.startswith("dos:")):
                 if tab == "overview":
-                    b_copy = {"text": "Holders", "callback_data": f"hld:{ca}"}
+                    if dossier_handle:
+                        b_copy = {"text": "Dossier", "callback_data": f"dos:{dossier_handle.lower().lstrip('@')[:56]}"}
+                    else:
+                        b_copy = {"text": "Holders", "callback_data": f"hld:{ca}"}
                 else:
                     b_copy = {"text": "Overview", "callback_data": f"ref:{ca}"}
             new_row.append(b_copy)
@@ -3474,20 +3532,24 @@ async def handle_callback_query(
                     send_photo_fn=send_telegram_photo,
                     tab=target_tab,
                 )
-                await answer_callback_query(client, cfg, cb_id, "Обновлено" if ok_b else "Нет данных")
+                await answer_callback_query(client, cfg, cb_id, "Updated" if ok_b else "No data")
                 return
 
         if data.startswith("dos:") and _CALLOUTS is not None:
             h_low = data[4:].strip().lower().lstrip("@")
             dos_html = _CALLOUTS.build_dossier_html(h_low, trader_stats=_TRADER_STATS)
             orig_html = _get_cached_alert_html(chat_id, msg_id)
+            cur_mk = msg.get("reply_markup") or _get_cached_alert_markup(chat_id, msg_id)
+            msg_meta_d = _ALERT_META_CACHE.get((str(chat_id), int(msg_id))) or {}
+            ca_d = str(msg_meta_d.get("ca") or "")
             if orig_html and msg_id:
                 updated_h = re.sub(r"<blockquote>[\s\S]*?</blockquote>", dos_html, orig_html, count=1)
+                new_mk_d = _patch_keyboard_action_row(cur_mk, ca_d, tab="dossier", dossier_handle=h_low) if (cur_mk and ca_d) else cur_mk
                 if msg_is_photo:
-                    await edit_telegram_caption(client, cfg, chat_id, msg_id, updated_h, update_canonical=False, active_tab="dossier")
+                    await edit_telegram_caption(client, cfg, chat_id, msg_id, updated_h, reply_markup=new_mk_d, update_canonical=False, active_tab="dossier")
                 else:
-                    await edit_telegram_message(client, cfg, chat_id, msg_id, updated_h, update_canonical=False, active_tab="dossier")
-            await answer_callback_query(client, cfg, cb_id, f"Досье @{h_low}")
+                    await edit_telegram_message(client, cfg, chat_id, msg_id, updated_h, reply_markup=new_mk_d, update_canonical=False, active_tab="dossier")
+            await answer_callback_query(client, cfg, cb_id, f"Dossier @{h_low}")
             return
 
         if data.startswith("pvip:") and _CALLOUTS is not None:
@@ -3496,14 +3558,14 @@ async def handle_callback_query(
                 return
             h_low = data[5:].strip().lower().lstrip("@")
             now_p = _CALLOUTS.toggle_pinned_vip(h_low)
-            await answer_callback_query(client, cfg, cb_id, f"📌 @{h_low} VIP" if now_p else f"Снят @{h_low}")
+            await answer_callback_query(client, cfg, cb_id, f"📌 @{h_low} VIP" if now_p else f"Unpinned @{h_low}")
             return
 
         if data.startswith("pcsv:") and _CALLOUTS is not None:
             if not is_owner or chat_id != cfg.telegram_chat_id:
                 await answer_callback_query(client, cfg, cb_id, "Owner only")
                 return
-            await answer_callback_query(client, cfg, cb_id, "📥 Готовлю CSV...")
+            await answer_callback_query(client, cfg, cb_id, "📥 Preparing CSV...")
             await _CALLOUTS.send_private_csv_to_owner(client, cfg, send_telegram_document, cloud_bridge=_CLOUD_BRIDGE)
             return
 
@@ -3842,8 +3904,9 @@ async def handle_callback_query(
             cur_mk = msg.get("reply_markup") or _get_cached_alert_markup(chat_id, msg_id)
 
             cached_html = _get_cached_alert_html(chat_id, msg_id)
+            dos_h_meta = str(msg_meta.get("dossier_handle") or "")
             if cached_html and "<blockquote>" in cached_html and msg_id:
-                new_mk = _patch_keyboard_action_row(cur_mk, raw_ca, new_mc_btn=new_mc_btn, tab="overview")
+                new_mk = _patch_keyboard_action_row(cur_mk, raw_ca, new_mc_btn=new_mc_btn, tab="overview", dossier_handle=dos_h_meta)
                 fresh_bq = build_metrics_blockquote(
                     cur_mcap,
                     liq_usd,
@@ -6898,13 +6961,12 @@ async def _handle_solana_ws_event(
             if isinstance(dp_th, dict):
                 if dp_th.get("is_paid"):
                     th_tags.append("💎 DEX PAID")
+                    fomo_radar.dex_paid_seen[f"paid:{t_key}"] = time.time()
                 if dp_th.get("is_cto"):
                     th_tags.append("👑 CTO")
                 b_amt_th = int(dp_th.get("boost_amount") or 0)
                 if b_amt_th > 0:
                     th_tags.append(f"⚡ BOOST {b_amt_th}")
-            if sol_bal >= 250_000.0:
-                th_tags.append(f"💰 {format_usd(sol_bal)}")
             lead_th_ico = "👑" if sol_tier in ("ultra", "ultra_boot") else _ui_emoji("news")
             prof_th_url = html.escape(_fomo_profile_url(handle), quote=True)
             avg_th_b = _TRADER_STATS.format_badge(handle, chain_id="solana") if _TRADER_STATS is not None else ""
@@ -6919,7 +6981,7 @@ async def _handle_solana_ws_event(
             if ru_th:
                 th_body = f"🌐 {html.escape(ru_th)}"
             else:
-                orig_th = thesis_text
+                orig_th = _strip_raw_urls(thesis_text)
                 if len(orig_th) > 480:
                     cut_th = orig_th[:480].rfind(" ")
                     orig_th = orig_th[: cut_th if cut_th >= 300 else 480].rstrip() + "…"
@@ -7130,7 +7192,15 @@ async def _handle_solana_ws_event(
             or (mint.endswith("pump") and dex_id_low != "pumpfun" and age_min is not None and age_min <= 90.0)
         )
 
-        # Новые входы строго в диапазоне $30K..$500K MC (без age cap), отслеживаемые могут добирать выше
+        # Новые входы $30K..$500K MC + ULTRA-RISKY PRE-MIGRATION DEGEN lane ($15K..$30K pump.fun <= 45m)
+        is_pre_bond = bool(
+            not has_card
+            and mint.endswith("pump")
+            and age_min is not None
+            and age_min <= 45.0
+            and 15_000.0 <= mcap_val < 30_000.0
+            and liq_usd >= 8_000.0
+        )
         in_entry_range = (30_000.0 <= mcap_val <= 500_000.0) and (liq_usd >= 12_000.0)
         in_tracked_range = (mcap_val >= 30_000.0) and (liq_usd >= 12_000.0)
         is_mature = _is_mature_token(mcap_val, age_min)
@@ -7201,6 +7271,19 @@ async def _handle_solana_ws_event(
             ):
                 sol_ms = 1
                 trigger_kind = "ultra_solo"
+
+        # Ultra-Risky Pre-Migration Degen Sniper (pump.fun $15K-$30K MC, <=45m)
+        if (
+            sol_ms is None
+            and is_pre_bond
+            and not sent_milestones
+            and (
+                (len(non_muted_buyers) >= 2 and total_non_muted_u >= 600.0)
+                or (buyer_tiers.get(handle) in ("ultra", "ultra_boot") and usd_val >= 400.0)
+            )
+        ):
+            sol_ms = 1
+            trigger_kind = "pre_mig_degen"
 
         if sol_ms is None:
             fomo_radar.mark_token_activity(mint, is_mature=is_mature)
@@ -7313,8 +7396,8 @@ async def _handle_solana_ws_event(
             if not is_dex_paid:
                 is_dex_paid = bool(dp_opt.get("is_paid"))
 
-        max_top10_pct = 24.0 if trigger_kind == "ultra_solo" else 28.0
-        max_bundle_pct = 15.0 if trigger_kind == "ultra_solo" else (20.0 if trigger_kind == "god" else 25.0)
+        max_top10_pct = 24.0 if trigger_kind in ("ultra_solo", "pre_mig_degen") else 28.0
+        max_bundle_pct = 15.0 if trigger_kind in ("ultra_solo", "pre_mig_degen") else (20.0 if trigger_kind == "god" else 25.0)
         lp_l = snap.get("lp_locked_pct")
         if (
             snap.get("rugged")
@@ -7426,6 +7509,10 @@ async def _handle_solana_ws_event(
             return
 
         tags: list[str] = ["SOL"]
+        if trigger_kind == "pre_mig_degen":
+            tags.append("🔴 HIGH RISK · PRE-BOND")
+        else:
+            tags.append(_risk_gauge_label(float(snap.get("people_top10_pct") or 0.0), float(bundle.get("pct") or 0.0), float(snap.get("creator_pct") or 0.0), mcap_val, liq_usd))
         if alpha_sc >= 78:
             tags.append("🔥 STRONG")
         if sol_w_dev is not None:
@@ -7433,18 +7520,21 @@ async def _handle_solana_ws_event(
         if sol_sideways:
             tags.append("💎 SIDEWAYS + WHALE")
         early_b = _early_badge(mcap_val)
-        if early_b:
+        if early_b and trigger_kind != "pre_mig_degen":
             tags.append(early_b)
         if conv["is_high"]:
             tags.append(f"⚡ {conv['ratio']:.1f}× size")
         if is_dex_paid:
             tags.append("💎 DEX PAID")
+            fomo_radar.dex_paid_seen[f"paid:{t_key}"] = time.time()
         if len(shadow_hits) >= 2:
             tags.append(f"🕵️ INSIDER CLUSTER ({len(shadow_hits)})")
         elif shadow_hits:
             tags.append(f"🕵️ {len(shadow_hits)} insider{'s' if len(shadow_hits) != 1 else ''}")
 
-        if trigger_kind == "god":
+        if trigger_kind == "pre_mig_degen":
+            title_line = f"⚡ <b>PRE-MIGRATION DEGEN · ${symbol}</b>  <i>{' · '.join(tags)}</i>"
+        elif trigger_kind == "god":
             title_line = f"🔥 <b>GOD SIGNAL · ${symbol}</b>  <i>{' · '.join(tags)}</i>"
         elif trigger_kind == "ultra_solo":
             title_line = f"👑 <b>TOP WHALE · ${symbol}</b>  <i>{' · '.join(tags)}</i>"
@@ -7504,6 +7594,21 @@ async def _handle_solana_ws_event(
         )
         if targets:
             logger.info("🔥 Solana %s: $%s (MC %s, Liq %s, Top10 %.1f%%, Bundle %.1f%%)", trigger_kind.upper(), sym_raw, format_usd(mcap_val), format_usd(liq_usd), float(snap.get("people_top10_pct") or 0.0), float(bundle.get("pct") or 0.0))
+            if trigger_kind == "god" or (alpha_sc >= 82 and (combo_count >= 3 or len(shadow_hits) >= 2)):
+                _spawn_bg(
+                    _mirror_apex_signal(
+                        client,
+                        cfg,
+                        source="SOLANA",
+                        dedup_key=t_key,
+                        title=f"${symbol} · {'GOD SIGNAL' if trigger_kind == 'god' else f'ALPHA {alpha_sc}'}",
+                        body_lines=[
+                            f"<b>MC</b> <code>{format_usd(mcap_val)}</code> · <b>LIQ</b> <code>{format_usd(liq_usd)}</code>",
+                            f"<b>Whales:</b> {combo_count} ({format_usd(total_combo_u)}) · Top-10 <code>{float(snap.get('people_top10_pct') or 0.0):.1f}%</code>",
+                        ],
+                        markup=build_pro_keyboard(cfg=cfg, token_address=mint, dex_url=str(best_pair.get("url") or f"https://dexscreener.com/solana/{mint}"), tx_url=f"https://solscan.io/token/{mint}", cur_mcap=mcap, entry_mcap=mcap_val, topic_slot="solana", handle=handle, tx_label="Solscan", chain="solana"),
+                    )
+                )
 
 
 _MULTICHAIN_EXPLORERS: dict[str, tuple[str, str]] = {
@@ -7624,6 +7729,8 @@ async def _handle_multichain_evm_ws_event(
         mcap_val = float(mcap or 0.0)
         if liq_usd < 20_000.0 or mcap_val < 30_000.0:
             return
+        if tier not in ("ultra", "ultra_boot", "vip") and mcap_val > 250_000_000.0:
+            return
 
         age_min = _extract_pair_age_min(best_pair, pairs)
         vol_h1 = (best_pair.get("volume") or {}).get("h1")
@@ -7660,13 +7767,12 @@ async def _handle_multichain_evm_ws_event(
         if isinstance(dp_info, dict):
             if dp_info.get("is_paid"):
                 th_tags_mc.append("💎 DEX PAID")
+                fomo_radar.dex_paid_seen[f"paid:{ca}"] = time.time()
             if dp_info.get("is_cto"):
                 th_tags_mc.append("👑 CTO")
             b_amt_mc = int(dp_info.get("boost_amount") or 0)
             if b_amt_mc > 0:
                 th_tags_mc.append(f"⚡ BOOST {b_amt_mc}")
-        if balance_usd >= 250_000.0:
-            th_tags_mc.append(f"💰 {format_usd(balance_usd)}")
 
         lead_ico = "👑" if tier in ("ultra", "ultra_boot") else _ui_emoji("news")
         avg_th_mc = _TRADER_STATS.format_badge(handle, chain_id=chain) if _TRADER_STATS is not None else ""
@@ -7682,7 +7788,7 @@ async def _handle_multichain_evm_ws_event(
         if ru_th_mc:
             th_mc_body = f"🌐 {html.escape(ru_th_mc)}"
         else:
-            orig_th_mc = thesis_text
+            orig_th_mc = _strip_raw_urls(thesis_text)
             if len(orig_th_mc) > 480:
                 cut_mc = orig_th_mc[:480].rfind(" ")
                 orig_th_mc = orig_th_mc[: cut_mc if cut_mc >= 300 else 480].rstrip() + "…"
@@ -7864,7 +7970,9 @@ async def _handle_multichain_evm_ws_event(
     liq_usd = float((best_pair.get("liquidity") or {}).get("usd") or 0.0)
     mcap = best_pair.get("marketCap") or best_pair.get("fdv")
     mcap_val = float(mcap or 0.0)
-    if liq_usd < 10_000.0 or mcap_val < 15_000.0:
+    if liq_usd < 8_000.0 or mcap_val < 15_000.0:
+        return
+    if mcap_val >= 30_000.0 and liq_usd < 10_000.0:
         return
 
     age_min: float | None = _extract_pair_age_min(best_pair, pairs)
@@ -7923,6 +8031,11 @@ async def _handle_multichain_evm_ws_event(
             # Сетап «боковик + тяжёлый кит» (как кейс $善绵绵 на BSC до пампа от @unipcs)
             mc_ms = 2 if combo_count >= 2 else 1
             trigger_kind = "sideways_whale"
+        elif mcap_val < 30_000.0:
+            # Ultra-Risky Micro-Cap Snipe lane ($15K..$30K MC, Liq >= $8K)
+            if combo_count >= 2 and total_combo_u >= 800.0 and not sent_milestones:
+                mc_ms = 2
+                trigger_kind = "micro_cap"
         elif mcap_val <= 600_000.0:
             # Коридор Early Alpha: $15K..$600K MC, Liq >= $10K
             combo_floor = 800.0 if has_ultra_in_combo else 1_200.0
@@ -8086,28 +8199,41 @@ async def _handle_multichain_evm_ws_event(
             logger.info("🔇 Low alpha_score (%d) suppressed Multichain ultra_solo (%s) $%s", alpha_mc, chain, sym_raw)
             return
 
+        vol_m5_val_chk = float((best_pair.get("volume") or {}).get("m5") or 0.0)
+        vl_m5_ratio = (vol_m5_val_chk / liq_usd) if liq_usd > 0.0 else 0.0
+        has_vol_explosion = bool(vl_m5_ratio >= 2.5 and buys_pct_chk is not None and buys_pct_chk >= 58)
+        if has_vol_explosion:
+            alpha_mc = min(100, alpha_mc + 10)
+
         tags: list[str] = [chain_tag]
+        if trigger_kind == "micro_cap":
+            tags.append("🔴 HIGH RISK")
+        else:
+            tags.append(_risk_gauge_label(float(mc_sec.get("top10_pct") or 0.0), 0.0, float(mc_sec.get("dev_pct") or 0.0), mcap_val, liq_usd))
         if alpha_mc >= 78:
             tags.append("🔥 STRONG")
+        if has_vol_explosion:
+            tags.append(f"🔥 VOL {vl_m5_ratio:.1f}×")
         if mc_w_dev is not None:
             tags.append("🏆 PROVEN DEV")
-        if mc_sideways:
+        if mc_sideways and trigger_kind != "sideways_whale":
             tags.append("💎 SIDEWAYS + WHALE")
         early_b = _early_badge(mcap_val)
-        if early_b:
+        if early_b and trigger_kind != "micro_cap":
             tags.append(early_b)
         if conv["is_high"]:
             tags.append(f"⚡ {conv['ratio']:.1f}× size")
         if is_dex_paid_mc:
             tags.append("💎 DEX PAID")
+            fomo_radar.dex_paid_seen[f"paid:{ca}"] = time.time()
         if is_cto_mc:
             tags.append("👑 CTO")
         if boost_amt_mc > 0:
             tags.append(f"⚡ BOOST {boost_amt_mc}")
-        if balance_usd >= 250_000.0:
-            tags.append(f"💰 {format_usd(balance_usd)}")
 
-        if trigger_kind == "sideways_whale":
+        if trigger_kind == "micro_cap":
+            title_line = f"⚡ <b>MICRO-CAP SNIPE · ${symbol}</b>  <i>{' · '.join(tags)}</i>"
+        elif trigger_kind == "sideways_whale":
             title_line = f"💎 <b>SIDEWAYS + WHALE · ${symbol}</b>  <i>{' · '.join(tags)}</i>"
         elif trigger_kind == "ultra_solo":
             title_line = f"👑 <b>TOP WHALE · ${symbol}</b>  <i>{' · '.join(tags)}</i>"
@@ -8125,8 +8251,12 @@ async def _handle_multichain_evm_ws_event(
         if balance_usd >= 100_000.0:
             lead_meta.append(f"bal {format_usd(balance_usd)}")
         subtitle_line = f'{lead_ico} <a href="{prof_url}"><b>@{html.escape(handle)}</b></a> · {" · ".join(lead_meta)}'
-        if trigger_kind == "sideways_whale":
+        if has_vol_explosion:
+            subtitle_line += f"\n💡 <b>Takeaway:</b> <i>5m volume exploded {vl_m5_ratio:.1f}× pool liquidity with smart money entering.</i>"
+        elif trigger_kind == "sideways_whale":
             subtitle_line += "\n💡 <b>Takeaway:</b> <i>Large whale entered in a quiet range — possible pre-pump accumulation.</i>"
+        elif trigger_kind == "micro_cap":
+            subtitle_line += "\n💡 <b>Takeaway:</b> <i>Ultra-early micro-cap snipe with clean GoPlus check — size accordingly.</i>"
         elif mc_w_dev is not None:
             wd_sym = html.escape(str(mc_w_dev.get("symbol") or "TOKEN"))
             wd_m = float(mc_w_dev.get("peak_mult") or 0.0)
@@ -8237,6 +8367,21 @@ async def _handle_multichain_evm_ws_event(
                 _spawn_bg(_CLOUD_BRIDGE.push_sync(client, snapshots=[{"ca": ca, "holders_html": hld_bq_mc}]))
             _spawn_bg(_bg_attach_multichain_ai(client, cfg, targets, ca, chain, best_pair, links, age_min, stats))
             logger.info("🔥 Multichain %s (%s): $%s (MC %s, Liq %s)", trigger_kind.upper(), chain, sym_raw, format_usd(mcap_val), format_usd(liq_usd))
+            if alpha_mc >= 82 or combo_count >= 5:
+                _spawn_bg(
+                    _mirror_apex_signal(
+                        client,
+                        cfg,
+                        source=f"EVM · {chain_tag}",
+                        dedup_key=ca,
+                        title=f"${symbol} · {'5+ WHALES' if combo_count >= 5 else f'ALPHA {alpha_mc}'}",
+                        body_lines=[
+                            f"<b>MC</b> <code>{format_usd(mcap_val)}</code> · <b>LIQ</b> <code>{format_usd(liq_usd)}</code>",
+                            f"<b>Whales:</b> {combo_count} ({format_usd(total_combo_u)})",
+                        ],
+                        markup=markup,
+                    )
+                )
 
 
 def _get_watched_sol_wallets() -> dict[str, dict[str, Any]]:
@@ -8705,6 +8850,7 @@ async def _evaluate_solana_migration(
             mig_tags = ["SOL"]
             if is_paid_mig:
                 mig_tags.append("💎 DEX PAID")
+                fomo_radar.dex_paid_seen[f"paid:{t_key}"] = time.time()
             else:
                 mig_tags.append("⚡ FLOW")
             if dp_mig.get("is_cto"):
@@ -8843,10 +8989,11 @@ async def _dispatch_callout_ws_event(
         wallet = str(ev.get("wallet") or (prof or {}).get("solana" if ch == "solana" else "evm") or "")
         is_muted = _GROUP_UI.is_trader_muted(handle)
 
-        # Fetch fresh DexScreener pair only when thesis/vip/large buy might actually render
+        # Fetch fresh DexScreener pair (and live candlestick chart for buy-only callouts)
         mcap_v = float(ev.get("mcap") or 0.0)
         liq_v = 0.0
         bp: dict[str, Any] | None = None
+        candlestick_png: bytes | None = None
         if alert_type == "thesis" or handle.lower() in _CALLOUTS.pinned_vips or usd_val >= 1500.0:
             tdata = await fetch_dex_token_cached(client, ca, ttl_sec=20.0, timeout=7.0, max_retries=1)
             pairs = (tdata or {}).get("pairs") if isinstance(tdata, dict) else None
@@ -8856,8 +9003,14 @@ async def _dispatch_callout_ws_event(
                     sym_h = str((bp.get("baseToken") or {}).get("symbol") or sym_h)
                     mcap_v = float(bp.get("marketCap") or bp.get("fdv") or mcap_v or 0.0)
                     liq_v = float((bp.get("liquidity") or {}).get("usd") or 0.0)
+                    if alert_type == "buy" and not thesis_text:
+                        age_m = _extract_pair_age_min(bp, pairs)
+                        _, _, bpct = extract_buys_sells(bp, age_m)
+                        candlestick_png = await _render_live_chart_for_pair(
+                            client, bp, age_m, entry_mcap=mcap_v, buys_pct=bpct, network=ch, allow_fallback=True
+                        )
 
-        await _CALLOUTS.process_event(
+        res = await _CALLOUTS.process_event(
             client=client,
             cfg=cfg,
             group_ui=_GROUP_UI,
@@ -8880,7 +9033,52 @@ async def _dispatch_callout_ws_event(
             pair=bp,
             is_migration=(ch == "solana" and ca.lower() in fomo_radar.recent_sol_migrations),
             is_muted=is_muted,
+            candlestick_png=candlestick_png,
         )
+        if isinstance(res, dict) and res.get("action") == "card" and res.get("msg_id"):
+            cid_s = str(res["chat_id"])
+            mid_i = int(res["msg_id"])
+            ca_norm = str(res.get("ca") or ca)
+            ca_db = ca_norm.lower()
+            h_low_r = str(res.get("handle") or handle.lower())
+            cap_r = str(res.get("caption") or "")
+            mk_r = res.get("markup")
+            _cache_alert_html(
+                cid_s,
+                mid_i,
+                cap_r,
+                mk_r,
+                is_photo=True,
+                active_tab="overview",
+                meta={"entry_mcap": mcap_v, "ca": ca_norm, "chain": ch, "dossier_handle": h_low_r},
+            )
+            if _CLOUD_BRIDGE is not None and _CLOUD_BRIDGE.is_enabled:
+                _spawn_bg(
+                    _CLOUD_BRIDGE.push_sync(
+                        client,
+                        cards=[
+                            {
+                                "card_key": f"{cid_s}:{mid_i}",
+                                "ca": ca_db,
+                                "chat_id": cid_s,
+                                "msg_id": mid_i,
+                                "thread_id": res.get("thread_id"),
+                                "is_photo": True,
+                                "entry_mcap": mcap_v,
+                                "overview_html": cap_r,
+                                "markup": mk_r,
+                                "active_tab": "overview",
+                            }
+                        ],
+                    )
+                )
+                if res.get("dossier_html"):
+                    _spawn_bg(
+                        _CLOUD_BRIDGE.push_private_sync(
+                            client,
+                            trader_dossiers={h_low_r: str(res["dossier_html"])},
+                        )
+                    )
     except Exception as exc:
         logger.debug("CALLOUTS ws dispatch error: %s", _redact_secrets(exc))
 
@@ -9395,6 +9593,61 @@ async def _maintenance_loop(
             pass
 
 
+async def _macro_send_with_apex(
+    client: httpx.AsyncClient,
+    cfg: Config,
+    topic_slot: str,
+    text: str,
+    reply_markup: dict[str, Any] | None = None,
+    disable_notification: bool = False,
+) -> list[tuple[str, int, int | None]]:
+    targets = await broadcast_alert(
+        client, cfg, topic_slot, text, reply_markup=reply_markup, disable_notification=disable_notification
+    )
+    if targets:
+        plain = html.unescape(re.sub(r"<[^>]+>", "", text))
+        def _extract_max_usd_k(s: str) -> float:
+            best_v = 0.0
+            for m_u in re.finditer(r"\$([0-9]+(?:\.[0-9]+)?)\s*([KMB])", s):
+                val_u = float(m_u.group(1))
+                suf_u = m_u.group(2)
+                if suf_u == "B":
+                    val_u *= 1_000_000_000.0
+                elif suf_u == "M":
+                    val_u *= 1_000_000.0
+                elif suf_u == "K":
+                    val_u *= 1_000.0
+                if val_u > best_v:
+                    best_v = val_u
+            return best_v
+        max_usd = _extract_max_usd_k(plain)
+        is_hl_apex = topic_slot == "hyperliquid" and (
+            "PRIME SQUEEZE SETUP" in plain
+            or "PRIME DUMP SETUP" in plain
+            or ("LIQ MAGNET" in plain and max_usd >= 2_000_000.0)
+        )
+        is_pm_apex = topic_slot == "polymarket" and (
+            ("FRESH INSIDER" in plain and max_usd >= 25_000.0)
+            or ("POLYMARKET CLUSTER" in plain and max_usd >= 50_000.0)
+        )
+        if is_hl_apex or is_pm_apex:
+            lines = [ln.strip() for ln in plain.splitlines() if ln.strip()][:4]
+            head = html.escape(lines[0]) if lines else topic_slot.upper()
+            b_lines = [html.escape(ln[:90]) for ln in lines[1:4]]
+            _spawn_bg(
+                _mirror_apex_signal(
+                    client,
+                    cfg,
+                    source=topic_slot.upper(),
+                    dedup_key=head[:40],
+                    title=head,
+                    body_lines=b_lines,
+                    markup=reply_markup,
+                )
+            )
+    return targets
+
+
 async def _macro_radars_loop(
     client: httpx.AsyncClient,
     cfg: Config,
@@ -9405,7 +9658,7 @@ async def _macro_radars_loop(
     while not stop_event.is_set():
         try:
             if not stats.paused and cfg.enable_macro_radars and _MACRO_RADARS is not None:
-                await _MACRO_RADARS.poll_once(client, cfg, _GROUP_UI, broadcast_alert)
+                await _MACRO_RADARS.poll_once(client, cfg, _GROUP_UI, _macro_send_with_apex)
                 _MACRO_RADARS.flush_if_dirty()
         except asyncio.CancelledError:
             break
