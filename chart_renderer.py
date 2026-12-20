@@ -1019,3 +1019,342 @@ def render_digest_card_png(
     buf = io.BytesIO()
     img.save(buf, format="PNG", compress_level=1)
     return buf.getvalue()
+
+
+def _clean_quote_text(text: str, max_len: int = 360) -> str:
+    """Оставляет ASCII/кириллицу/пунктуацию, поддерживаемые DejaVu Sans (убирает тофу и управляющие символы)."""
+    out_chars: list[str] = []
+    for ch in str(text or ""):
+        cp = ord(ch)
+        if (0x0020 <= cp <= 0x007E) or (0x00A0 <= cp <= 0x052F) or (0x2000 <= cp <= 0x22FF):
+            out_chars.append(ch)
+        elif ch in ("\n", "\r", "\t"):
+            out_chars.append(" ")
+    cleaned = " ".join("".join(out_chars).split()).strip()
+    if len(cleaned) > max_len:
+        cut = cleaned[:max_len].rfind(" ")
+        cleaned = cleaned[: cut if cut >= max_len - 80 else max_len].rstrip() + "…"
+    return cleaned
+
+
+def _wrap_text_lines(
+    draw: ImageDraw.ImageDraw,
+    text: str,
+    font: ImageFont.FreeTypeFont | ImageFont.ImageFont,
+    max_width: float,
+    max_lines: int = 5,
+) -> tuple[list[str], bool]:
+    words = text.split()
+    if not words:
+        return ([""], False)
+    lines: list[str] = []
+    cur = words[0]
+    overflow = False
+    for w in words[1:]:
+        cand = cur + " " + w
+        if draw.textlength(cand, font=font) <= max_width:
+            cur = cand
+        else:
+            lines.append(cur)
+            if len(lines) >= max_lines:
+                overflow = True
+                break
+            cur = w
+    if not overflow:
+        lines.append(cur)
+    if overflow and lines:
+        lines[-1] = _fit_text_width(draw, lines[-1] + "…", font, max_width)
+    return (lines[:max_lines], overflow)
+
+
+def render_callout_quote_card(
+    *,
+    symbol: str,
+    chain_label: str,
+    source_label: str,
+    quote_text: str,
+    handle: str,
+    entry_mcap: float,
+    cur_mcap: float | None = None,
+    buy_usd: float = 0.0,
+    rep_score: int = 0,
+    avg_mult: float = 0.0,
+    calls_count: int = 0,
+    is_pinned_vip: bool = False,
+    is_flipper: bool = False,
+    date_label: str = "",
+    sparkline_prices: list[float] | None = None,
+) -> bytes:
+    """
+    Obsidian-карточка коллаута (960x540) в стиле цитаты Pump Feed:
+    CALLOUT · $SYM · CHAIN | source pill | цитата с автоподбором шрифта |
+    монограмма трейдера, @handle, мини-спарклайн, MC вход -> сейчас и крупный ×X.X.
+    Без [S]/[A]/[B] бейджей.
+    """
+    W, H = 960, 540
+    img = Image.new("RGB", (W, H), BG)
+    draw = ImageDraw.Draw(img)
+
+    card_x0, card_y0, card_x1, card_y1 = 22, 22, W - 22, H - 22
+    draw.rounded_rectangle([card_x0, card_y0, card_x1, card_y1], radius=22, fill=PANEL, outline=BORDER, width=2)
+
+    accent = CRIMSON if is_flipper else (GOLD if is_pinned_vip else EMERALD)
+    draw.rounded_rectangle([card_x0 + 1, card_y0 + 26, card_x0 + 9, card_y1 - 26], radius=4, fill=accent)
+
+    f_hdr = _get_font("mono", 18)
+    f_pill = _get_font("bold", 15)
+    f_date = _get_font("mono", 16)
+    f_handle = _get_font("bold", 24)
+    f_meta = _get_font("reg", 17)
+    f_lbl = _get_font("mono", 14)
+    f_mc = _get_font("bold", 22)
+    f_mult = _get_font("bold", 54)
+    f_mono_av = _get_font("bold", 22)
+
+    sym_clean = _clean_symbol_text(symbol, 16)
+    chain_clean = _clean_symbol_text(chain_label, 14).upper()
+    src_clean = _clean_symbol_text(source_label or "FOMO", 14).upper()
+    handle_clean = _clean_symbol_text(str(handle or "trader").lstrip("@"), 24)
+    date_s = date_label or datetime.now(timezone.utc).strftime("%b %d · %H:%M UTC").upper()
+
+    hx = card_x0 + 36
+    hy = card_y0 + 26
+    hdr_txt = f"CALLOUT  ·  ${sym_clean}  ·  {chain_clean}"
+    draw.text((hx, hy), hdr_txt, font=f_hdr, fill=accent)
+    hdr_w = int(draw.textlength(hdr_txt, font=f_hdr))
+
+    pill_x0 = hx + hdr_w + 16
+    pill_tw = int(draw.textlength(src_clean, font=f_pill))
+    pill_bg = (22, 40, 36) if "PUMP" in src_clean else (24, 30, 46)
+    pill_fg = EMERALD if "PUMP" in src_clean else CYAN
+    if pill_x0 + pill_tw + 26 < card_x1 - 220:
+        draw.rounded_rectangle([pill_x0, hy - 3, pill_x0 + pill_tw + 22, hy + 24], radius=8, fill=pill_bg, outline=BORDER, width=1)
+        draw.text((pill_x0 + 11, hy), src_clean, font=f_pill, fill=pill_fg)
+
+    date_w = int(draw.textlength(date_s, font=f_date))
+    draw.text((card_x1 - 30 - date_w, hy + 2), date_s, font=f_date, fill=TEXT_DIM)
+
+    draw.line([(hx, hy + 42), (card_x1 - 30, hy + 42)], fill=BORDER, width=1)
+
+    clean_q = _clean_quote_text(quote_text, max_len=340)
+    if not clean_q:
+        clean_q = f"Smart entry detected on ${sym_clean}"
+    quoted = f'"{clean_q}"'
+    q_x = hx + 4
+    q_y0 = hy + 68
+    q_max_w = (card_x1 - 34) - q_x
+    q_area_h = 240
+
+    chosen_font = _get_font("bold", 26)
+    chosen_lines: list[str] = [quoted]
+    for sz in (34, 31, 28, 26, 24):
+        cand_f = _get_font("bold", sz)
+        lines, ov = _wrap_text_lines(draw, quoted, cand_f, q_max_w, max_lines=5)
+        line_h = int(sz * 1.32)
+        if not ov and len(lines) * line_h <= q_area_h:
+            chosen_font = cand_f
+            chosen_lines = lines
+            break
+        chosen_font = cand_f
+        chosen_lines = lines
+
+    try:
+        sz_val = int(getattr(chosen_font, "size", 26))
+    except Exception:
+        sz_val = 26
+    line_step = int(sz_val * 1.34)
+    total_qh = len(chosen_lines) * line_step
+    qy = q_y0 + max(0, (q_area_h - total_qh) // 2 - 8)
+    for ln in chosen_lines:
+        draw.text((q_x, qy), ln, font=chosen_font, fill=TEXT_HI)
+        qy += line_step
+
+    now_mc = float(cur_mcap if (cur_mcap is not None and cur_mcap > 0.0) else entry_mcap or 0.0)
+    em = float(entry_mcap or 0.0)
+    mult = (now_mc / em) if (em > 0.0 and now_mc > 0.0) else 1.0
+    mult_col = EMERALD if mult >= 1.05 else (CRIMSON if mult <= 0.95 else TEXT_HI)
+
+    if sparkline_prices and len(sparkline_prices) >= 5:
+        pts_raw = [float(p) for p in sparkline_prices if isinstance(p, (int, float)) and math.isfinite(p) and p > 0]
+        if len(pts_raw) >= 5:
+            sx0, sy0, sx1, sy1 = card_x1 - 240, card_y1 - 156, card_x1 - 36, card_y1 - 118
+            lo, hi = min(pts_raw), max(pts_raw)
+            span = (hi - lo) if hi > lo else max(hi * 0.05, 1e-9)
+            poly: list[tuple[float, float]] = []
+            n_p = len(pts_raw)
+            for idx, val in enumerate(pts_raw):
+                px = sx0 + (sx1 - sx0) * (idx / float(max(1, n_p - 1)))
+                py = sy1 - (sy1 - sy0) * ((val - lo) / span)
+                poly.append((px, py))
+            sp_col = EMERALD if pts_raw[-1] >= pts_raw[0] else CRIMSON
+            draw.line(poly, fill=sp_col, width=3)
+            draw.ellipse([poly[-1][0] - 4, poly[-1][1] - 4, poly[-1][0] + 4, poly[-1][1] + 4], fill=sp_col)
+
+    foot_y = card_y1 - 102
+    draw.line([(hx, foot_y), (card_x1 - 30, foot_y)], fill=BORDER, width=1)
+
+    av_cx, av_cy, av_r = hx + 28, foot_y + 44, 26
+    draw.ellipse([av_cx - av_r, av_cy - av_r, av_cx + av_r, av_cy + av_r], fill=(26, 31, 44), outline=accent, width=2)
+    mono = (handle_clean[:2] if len(handle_clean) >= 2 else handle_clean[:1]).upper() or "TR"
+    mw = int(draw.textlength(mono, font=f_mono_av))
+    draw.text((av_cx - mw // 2, av_cy - 13), mono, font=f_mono_av, fill=accent)
+
+    tx = hx + 70
+    disp_h = _fit_text_width(draw, f"@{handle_clean}", f_handle, 300)
+    draw.text((tx, foot_y + 18), disp_h, font=f_handle, fill=TEXT_HI)
+
+    meta_parts: list[str] = []
+    if is_flipper:
+        meta_parts.append("FLIPPER")
+    elif is_pinned_vip:
+        meta_parts.append("PINNED VIP")
+    if buy_usd >= 100.0:
+        meta_parts.append(f"IN {_fmt_compact_usd(buy_usd)}")
+    if calls_count >= 8 and avg_mult > 0.0:
+        meta_parts.append(f"avg x{avg_mult:.1f}")
+    if rep_score != 0:
+        meta_parts.append(f"REP {rep_score:+d}")
+    meta_s = " · ".join(meta_parts) if meta_parts else "TRACKED TRADER"
+    meta_col = CRIMSON if is_flipper else (GOLD if is_pinned_vip else TEXT_MID)
+    draw.text((tx, foot_y + 52), _fit_text_width(draw, meta_s, f_meta, 330), font=f_meta, fill=meta_col)
+
+    mult_txt = f"{mult:.1f}x"
+    mult_w = int(draw.textlength(mult_txt, font=f_mult))
+    mult_x = card_x1 - 32 - mult_w
+    draw.text((mult_x, foot_y + 14), mult_txt, font=f_mult, fill=mult_col)
+
+    mc_right = mult_x - 30
+    mc_lbl_txt = "MARKET CAP"
+    mc_val_txt = f"{_fmt_compact_usd(em)} → {_fmt_compact_usd(now_mc)}"
+    mc_lw = int(draw.textlength(mc_lbl_txt, font=f_lbl))
+    mc_vw = int(draw.textlength(mc_val_txt, font=f_mc))
+    draw.text((mc_right - mc_lw, foot_y + 22), mc_lbl_txt, font=f_lbl, fill=TEXT_DIM)
+    draw.text((mc_right - mc_vw, foot_y + 44), mc_val_txt, font=f_mc, fill=TEXT_HI)
+
+    buf = io.BytesIO()
+    img.save(buf, format="PNG", compress_level=1)
+    return buf.getvalue()
+
+
+def render_live_traders_table(
+    rows: list[dict[str, Any]],
+    tab_title: str,
+    total_tracked: int,
+    pinned_count: int,
+    updated_label: str = "",
+) -> bytes:
+    """
+    Obsidian PNG-таблица LIVE TRADERS (960x640) без секретных альт-адресов и без [S]/[A]/[B] бейджей.
+    Колонки: # | TRADER | REP | AVG | HOLD | STATUS.
+    """
+    W, H = 960, 640
+    img = Image.new("RGB", (W, H), BG)
+    draw = ImageDraw.Draw(img)
+
+    f_title = _get_font("bold", 26)
+    f_pill = _get_font("bold", 15)
+    f_sub = _get_font("reg", 16)
+    f_hdr = _get_font("mono", 14)
+    f_row = _get_font("reg", 16)
+    f_row_b = _get_font("bold", 16)
+    f_mono = _get_font("mono", 15)
+
+    draw.text((32, 24), "HEX // 00  ·  LIVE TRADERS", font=f_title, fill=TEXT_HI)
+    pill_txt = _clean_symbol_text(tab_title or "VIP & TOP", 18).upper()
+    pw = int(draw.textlength(pill_txt, font=f_pill))
+    is_flip_tab = "FLIP" in pill_txt or "ФЛИП" in pill_txt
+    pill_col = CRIMSON if is_flip_tab else (CYAN if "PUMP" in pill_txt else EMERALD)
+    draw.rounded_rectangle([W - 32 - pw - 26, 26, W - 32, 56], radius=9, fill=PANEL, outline=pill_col, width=1)
+    draw.text((W - 32 - pw - 13, 32), pill_txt, font=f_pill, fill=pill_col)
+
+    upd_s = updated_label or datetime.now(timezone.utc).strftime("%H:%M UTC")
+    sub_txt = f"Tracked: {int(total_tracked)}   ·   Pinned VIP: {int(pinned_count)}   ·   Updated {upd_s}"
+    draw.text((32, 62), sub_txt, font=f_sub, fill=TEXT_MID)
+
+    tx0, ty0, tx1, ty1 = 28, 98, W - 28, H - 46
+    draw.rounded_rectangle([tx0, ty0, tx1, ty1], radius=14, fill=PANEL, outline=BORDER, width=1)
+
+    c_idx = tx0 + 22
+    c_trd = tx0 + 72
+    c_rep = tx0 + 420
+    c_avg = tx0 + 520
+    c_hld = tx0 + 635
+    c_sts = tx0 + 755
+
+    hdr_y = ty0 + 16
+    draw.text((c_idx, hdr_y), "#", font=f_hdr, fill=TEXT_DIM)
+    draw.text((c_trd, hdr_y), "TRADER", font=f_hdr, fill=TEXT_DIM)
+    draw.text((c_rep, hdr_y), "REP", font=f_hdr, fill=TEXT_DIM)
+    draw.text((c_avg, hdr_y), "AVG", font=f_hdr, fill=TEXT_DIM)
+    draw.text((c_hld, hdr_y), "HOLD", font=f_hdr, fill=TEXT_DIM)
+    draw.text((c_sts, hdr_y), "STATUS", font=f_hdr, fill=TEXT_DIM)
+    draw.line([(tx0 + 12, ty0 + 42), (tx1 - 12, ty0 + 42)], fill=BORDER, width=1)
+
+    row_h = 31
+    y = ty0 + 50
+    shown = list(rows or [])[:14]
+    if not shown:
+        empty_s = "No traders in this view yet — auto-tracking live flow"
+        ew = int(draw.textlength(empty_s, font=f_sub))
+        draw.text((int((W - ew) / 2), ty0 + 220), empty_s, font=f_sub, fill=TEXT_DIM)
+    else:
+        for i, r in enumerate(shown, 1):
+            if i % 2 == 0:
+                draw.rounded_rectangle([tx0 + 8, y - 2, tx1 - 8, y + row_h - 6], radius=6, fill=(21, 24, 34))
+            handle_s = _clean_symbol_text(str(r.get("handle") or "trader").lstrip("@"), 26)
+            rep_v = int(r.get("rep") or 0)
+            avg_v = float(r.get("avg_mult") or 0.0)
+            calls_v = int(r.get("calls") or 0)
+            hold_min = float(r.get("hold_min") or 0.0)
+            status_raw = _clean_symbol_text(str(r.get("status") or "OK"), 14).upper()
+            is_vip_r = bool(r.get("is_vip")) or "VIP" in status_raw
+            is_flip_r = bool(r.get("is_flipper")) or "FLIP" in status_raw
+            is_pump_r = "PUMP" in status_raw
+
+            rep_col = EMERALD if rep_v > 0 else (CRIMSON if rep_v < 0 else TEXT_MID)
+            rep_s = f"{rep_v:+d}" if rep_v != 0 else "0"
+            avg_s = f"x{avg_v:.1f}" if (calls_v >= 5 and avg_v > 0.0) else "—"
+            if hold_min >= 60.0:
+                hold_s = f"{hold_min / 60.0:.1f}h"
+            elif hold_min >= 1.0:
+                hold_s = f"{int(round(hold_min))}m"
+            else:
+                hold_s = "—"
+
+            if is_flip_r:
+                st_txt, st_col = "FLIP", CRIMSON
+            elif is_vip_r:
+                st_txt, st_col = "VIP", GOLD
+            elif is_pump_r:
+                st_txt, st_col = "PUMP", CYAN
+            else:
+                st_txt, st_col = "OK", EMERALD
+
+            draw.text((c_idx, y + 3), str(i), font=f_mono, fill=TEXT_DIM)
+            draw.text((c_trd, y + 3), _fit_text_width(draw, f"@{handle_s}", f_row_b if is_vip_r else f_row, 330), font=f_row_b if is_vip_r else f_row, fill=TEXT_HI)
+            draw.text((c_rep, y + 3), rep_s, font=f_mono, fill=rep_col)
+            draw.text((c_avg, y + 3), avg_s, font=f_mono, fill=TEXT_HI if avg_s != "—" else TEXT_DIM)
+            draw.text((c_hld, y + 3), hold_s, font=f_mono, fill=TEXT_MID if hold_s != "—" else TEXT_DIM)
+            # Crisp vector status dot (zero missing-glyph tofu on any OS font)
+            dot_cy = y + 11
+            if is_flip_r:
+                draw.line([(c_sts, dot_cy - 4), (c_sts + 8, dot_cy + 4)], fill=st_col, width=2)
+                draw.line([(c_sts, dot_cy + 4), (c_sts + 8, dot_cy - 4)], fill=st_col, width=2)
+            elif is_vip_r:
+                draw.polygon([(c_sts + 4, dot_cy - 5), (c_sts + 9, dot_cy), (c_sts + 4, dot_cy + 5), (c_sts - 1, dot_cy)], fill=st_col)
+            elif is_pump_r:
+                draw.polygon([(c_sts + 4, dot_cy - 5), (c_sts + 9, dot_cy + 4), (c_sts - 1, dot_cy + 4)], fill=st_col)
+            else:
+                draw.ellipse([c_sts, dot_cy - 4, c_sts + 8, dot_cy + 4], fill=st_col)
+            draw.text((c_sts + 16, y + 3), st_txt, font=f_mono, fill=st_col)
+            y += row_h
+
+    foot_l = "Auto-Rep · Flipper Detector · Public View"
+    foot_r = "HEX // ORACLE"
+    draw.text((32, H - 30), foot_l, font=f_hdr, fill=TEXT_DIM)
+    rw = int(draw.textlength(foot_r, font=f_hdr))
+    draw.text((W - 32 - rw, H - 30), foot_r, font=f_hdr, fill=TEXT_DIM)
+
+    buf = io.BytesIO()
+    img.save(buf, format="PNG", compress_level=1)
+    return buf.getvalue()

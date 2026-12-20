@@ -578,11 +578,11 @@ async def extract_solana_early_winner_buyers(
         h
         for h in (snap.get("top_people_holders") or [])
         if isinstance(h, dict)
-        and float(h.get("pct") or 0.0) >= 0.35
+        and float(h.get("pct") or 0.0) >= 0.15
         and str(h.get("owner") or "")
         and str(h.get("owner") or "") not in fomo_sol_set
         and str(h.get("owner") or "") != creator
-    ][:10]
+    ][:16]
     if not candidates:
         return []
 
@@ -1298,3 +1298,88 @@ async def run_solana_shadow_ws_loop(
             t.cancel()
         if inflight:
             await asyncio.gather(*inflight, return_exceptions=True)
+
+
+async def get_solana_first_funder(
+    client: httpx.AsyncClient,
+    wallet_pk: str,
+    helius_api_key: str,
+) -> str:
+    """
+    Бюджетный поиск первого не-CEX спонсора (SOL funder) кошелька Solana:
+    макс. 2 RPC-страницы getSignaturesForAddress + 1 вызов getTransaction.
+    """
+    clean_w = str(wallet_pk or "").strip()
+    key_clean = str(helius_api_key or "").strip()
+    if not clean_w or not _SOLANA_MINT_RE.match(clean_w) or not key_clean or not can_spend_helius(3):
+        return ""
+    before_sig: str | None = None
+    oldest_sig = ""
+    for _ in range(2):
+        params: dict[str, Any] = {"limit": 100}
+        if before_sig:
+            params["before"] = before_sig
+        resp = await _helius_rpc_post(
+            client,
+            key_clean,
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "getSignaturesForAddress",
+                "params": [clean_w, params],
+            },
+            timeout=6.0,
+        )
+        sigs = resp.get("result") if isinstance(resp, dict) else None
+        if not isinstance(sigs, list) or not sigs:
+            break
+        oldest = sigs[-1] if isinstance(sigs[-1], dict) else {}
+        oldest_sig = str(oldest.get("signature") or "").strip()
+        if len(sigs) < 100 or not oldest_sig:
+            break
+        before_sig = oldest_sig
+    if not oldest_sig or not can_spend_helius(1):
+        return ""
+    tx_resp = await _helius_rpc_post(
+        client,
+        key_clean,
+        {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "getTransaction",
+            "params": [
+                oldest_sig,
+                {"encoding": "jsonParsed", "maxSupportedTransactionVersion": 0, "commitment": "confirmed"},
+            ],
+        },
+        timeout=6.0,
+    )
+    tx_res = tx_resp.get("result") if isinstance(tx_resp, dict) else None
+    if not isinstance(tx_res, dict):
+        return ""
+    meta = tx_res.get("meta") if isinstance(tx_res.get("meta"), dict) else {}
+    msg = ((tx_res.get("transaction") or {}).get("message")) if isinstance(tx_res.get("transaction"), dict) else {}
+    acct_raw = msg.get("accountKeys") if isinstance(msg, dict) else []
+    accts: list[str] = []
+    for ak in acct_raw or []:
+        if isinstance(ak, dict):
+            accts.append(str(ak.get("pubkey") or "").strip())
+        elif isinstance(ak, str):
+            accts.append(ak.strip())
+    pre_b = meta.get("preBalances") or []
+    post_b = meta.get("postBalances") or []
+    # Find largest SOL sender (other than target wallet, CEX, or known programs)
+    best_sender = ""
+    best_lamports = 0
+    for idx, pk in enumerate(accts):
+        if idx >= len(pre_b) or idx >= len(post_b):
+            break
+        if not pk or pk == clean_w or pk == SYSTEM_PROGRAM:
+            continue
+        if pk in KNOWN_CEX_AND_ROUTERS or pk in KNOWN_AMM_AND_PROGRAMS:
+            continue
+        diff = _safe_int(pre_b[idx], 0) - _safe_int(post_b[idx], 0)
+        if diff >= 5_000_000 and diff > best_lamports:
+            best_lamports = diff
+            best_sender = pk
+    return best_sender

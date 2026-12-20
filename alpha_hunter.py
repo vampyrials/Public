@@ -1155,6 +1155,99 @@ class AlphaHunter:
         """Возвращает проверенных Solana winner-девов для Helius WS мониторинга."""
         return dict(self.sol_winner_devs)
 
+    async def get_elysium_first_funder(self, client: httpx.AsyncClient, wallet_addr: str) -> str:
+        """Находит первого EOA-спонсора кошелька на Elysium через txlist (sort=asc&offset=5)."""
+        w_clean = str(wallet_addr or "").strip().lower()
+        if not w_clean.startswith("0x") or len(w_clean) != 42:
+            return ""
+        try:
+            res = await self._explorer_get(
+                client,
+                {
+                    "module": "account",
+                    "action": "txlist",
+                    "address": w_clean,
+                    "startblock": "0",
+                    "endblock": "99999999",
+                    "page": "1",
+                    "offset": "5",
+                    "sort": "asc",
+                },
+            )
+            if not isinstance(res, list):
+                return ""
+            for tx in res:
+                if not isinstance(tx, dict):
+                    continue
+                to_a = str(tx.get("to") or "").strip().lower()
+                from_a = str(tx.get("from") or "").strip().lower()
+                if to_a != w_clean or not from_a or from_a == w_clean:
+                    continue
+                if (
+                    from_a == "0x0000000000000000000000000000000000000000"
+                    or from_a in IGNORED_PROTOCOL_DEPLOYERS
+                    or from_a in IGNORED_FACTORIES
+                    or from_a in self.known_factories
+                ):
+                    continue
+                try:
+                    val_wei = int(str(tx.get("value") or "0"), 10)
+                except Exception:
+                    val_wei = 0
+                if val_wei > 0:
+                    return from_a
+        except Exception as exc:
+            logger.debug("get_elysium_first_funder error: %s", exc)
+        return ""
+
+    def promote_private_shadow_wallet(
+        self,
+        chain: str,
+        raw_wallet: str,
+        wins: list[dict[str, Any]],
+        label: str = "",
+    ) -> bool:
+        """
+        Автоматически добавляет подтверждённого приватным охотником монстра в shadow_wallets /
+        sol_shadow_wallets (без раскрытия приватной атрибуции альта в публичных лейблах).
+        """
+        ch = str(chain or "").strip().lower()
+        rw = str(raw_wallet or "").strip()
+        if not rw:
+            return False
+        w_key = rw.lower()
+        now_ts = int(time.time())
+        clean_wins = [w for w in (wins or []) if isinstance(w, dict)][-10:]
+        if ch == "solana":
+            if not _SOL_B58_RE.match(rw) or w_key in _SOL_IGNORED_DEV_ADDRS:
+                return False
+            if w_key in self.sol_shadow_wallets:
+                return False
+            self.sol_shadow_wallets[w_key] = {
+                "raw_wallet": rw,
+                "chain": "solana",
+                "wins": clean_wins,
+                "label": str(label or "")[:24],
+                "promoted_at": now_ts,
+            }
+            self.save()
+            return True
+        if ch == "elysium":
+            if not w_key.startswith("0x") or len(w_key) != 42:
+                return False
+            if w_key in self.shadow_wallets:
+                return False
+            self.shadow_wallets[w_key] = {
+                "raw_wallet": rw,
+                "chain": "elysium",
+                "wins": clean_wins,
+                "label": str(label or "")[:24],
+                "promoted_at": now_ts,
+            }
+            self.save()
+            return True
+        return False
+
     def get_rugger_dev(self, creator_wallet: str, min_rugs: int = 2) -> dict[str, Any] | None:
         """Возвращает запись ЧС, если дев засветился минимум в min_rugs подтверждённых рагах."""
         cw = str(creator_wallet or "").strip().lower()

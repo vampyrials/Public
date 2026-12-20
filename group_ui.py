@@ -95,6 +95,7 @@ class GroupUIConfig:
         self.custom_emojis: dict[str, dict[str, str]] = {}
         self.muted_traders: set[str] = set()
         self.last_digest_pin_msg_id: int = 0
+        self.live_traders_msg_id: int = 0
         self._sync_lock: asyncio.Lock | None = None
         self._topic_locks: dict[int, asyncio.Lock] = {}
         self.load()
@@ -137,6 +138,7 @@ class GroupUIConfig:
                     if str(h).strip()
                 }
                 self.last_digest_pin_msg_id = int(raw.get("last_digest_pin_msg_id") or 0)
+                self.live_traders_msg_id = int(raw.get("live_traders_msg_id") or 0)
         except Exception as exc:
             logger.warning("Не удалось прочитать %s: %s", self.path, exc)
 
@@ -153,6 +155,7 @@ class GroupUIConfig:
                 "custom_emojis": self.custom_emojis,
                 "muted_traders": sorted(self.muted_traders),
                 "last_digest_pin_msg_id": self.last_digest_pin_msg_id,
+                "live_traders_msg_id": self.live_traders_msg_id,
             }
             tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
             tmp.replace(self.path)

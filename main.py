@@ -47,6 +47,7 @@ from fomo_tracker import (
 from fomo_ws import run_fomo_ws_loop
 from group_ui import DEFAULT_EMOJI_FALLBACKS, GroupUIConfig
 from macro_radars import MacroRadarsEngine
+from callouts_engine import CalloutsEngine
 from solana_explorer import (
     check_chain_dex_paid,
     check_solana_creator_balance_pct,
@@ -111,6 +112,7 @@ _TRADER_STATS: TraderStatsEngine | None = None
 _GROUP_UI: GroupUIConfig | None = None
 _CLOUD_BRIDGE: CloudBridge | None = None
 _MACRO_RADARS: MacroRadarsEngine | None = None
+_CALLOUTS: CalloutsEngine | None = None
 
 # Адаптивные Telegram Android Icons (t.me/addemoji/TgAndroidIcons) для кнопок Telegram Bot API 9.4
 BTN_ICON_REFRESH = "5845943483382110702"
@@ -3099,6 +3101,51 @@ async def send_telegram_photo(
     return None
 
 
+async def send_telegram_document(
+    client: httpx.AsyncClient,
+    cfg: Config,
+    doc_bytes: bytes,
+    filename: str,
+    caption: str = "",
+    chat_id: str | None = None,
+    disable_notification: bool = True,
+) -> int | None:
+    """Отправляет файл из памяти (bytes) в Telegram sendDocument — для приватного CSV строго в DM владельца."""
+    url = f"https://api.telegram.org/bot{cfg.telegram_bot_token}/sendDocument"
+    data: dict[str, Any] = {"chat_id": str(chat_id or cfg.telegram_chat_id), "parse_mode": "HTML"}
+    if caption:
+        data["caption"] = _trim_caption_html(caption)
+    if disable_notification:
+        data["disable_notification"] = "true"
+    for attempt in range(1, 4):
+        try:
+            r = await client.post(
+                url,
+                data=data,
+                files={"document": (filename, doc_bytes, "text/csv")},
+                timeout=20.0,
+            )
+            if r.status_code == 429:
+                retry_after = _parse_retry_after(r.headers.get("Retry-After"), 3.0 * attempt, 25.0)
+                await asyncio.sleep(retry_after)
+                continue
+            if r.status_code >= 500:
+                await asyncio.sleep(2.0 * attempt)
+                continue
+            res = r.json() if r.status_code == 200 else None
+            if isinstance(res, dict) and res.get("ok"):
+                return int((res.get("result") or {}).get("message_id") or 1)
+            logger.warning("sendDocument HTTP %s: %s", r.status_code, _redact_secrets(r.text[:200]))
+            return None
+        except httpx.TimeoutException:
+            if attempt < 3:
+                await asyncio.sleep(1.5 * attempt)
+        except Exception as exc:
+            logger.warning("sendDocument error: %s", _redact_secrets(exc))
+            return None
+    return None
+
+
 async def edit_telegram_caption(
     client: httpx.AsyncClient,
     cfg: Config,
@@ -3412,6 +3459,54 @@ async def handle_callback_query(
 
     lock = _get_msg_lock(chat_id, msg_id) if msg_id else asyncio.Lock()
     async with lock:
+        if data.startswith("lt:") and _CALLOUTS is not None:
+            tab = data[3:].strip().lower()
+            if tab in ("top", "flippers", "pump", "refresh"):
+                target_tab = "top" if tab == "refresh" else tab
+                ok_b = await _CALLOUTS.refresh_live_traders_board(
+                    client=client,
+                    cfg=cfg,
+                    group_ui=_GROUP_UI,
+                    fomo_dir=_FOMO_DIR,
+                    trader_stats=_TRADER_STATS,
+                    alpha_hunter=_ALPHA_HUNTER,
+                    cloud_bridge=_CLOUD_BRIDGE,
+                    send_photo_fn=send_telegram_photo,
+                    tab=target_tab,
+                )
+                await answer_callback_query(client, cfg, cb_id, "Обновлено" if ok_b else "Нет данных")
+                return
+
+        if data.startswith("dos:") and _CALLOUTS is not None:
+            h_low = data[4:].strip().lower().lstrip("@")
+            dos_html = _CALLOUTS.build_dossier_html(h_low, trader_stats=_TRADER_STATS)
+            orig_html = _get_cached_alert_html(chat_id, msg_id)
+            if orig_html and msg_id:
+                updated_h = re.sub(r"<blockquote>[\s\S]*?</blockquote>", dos_html, orig_html, count=1)
+                if msg_is_photo:
+                    await edit_telegram_caption(client, cfg, chat_id, msg_id, updated_h, update_canonical=False, active_tab="dossier")
+                else:
+                    await edit_telegram_message(client, cfg, chat_id, msg_id, updated_h, update_canonical=False, active_tab="dossier")
+            await answer_callback_query(client, cfg, cb_id, f"Досье @{h_low}")
+            return
+
+        if data.startswith("pvip:") and _CALLOUTS is not None:
+            if not is_owner:
+                await answer_callback_query(client, cfg, cb_id, "Owner only")
+                return
+            h_low = data[5:].strip().lower().lstrip("@")
+            now_p = _CALLOUTS.toggle_pinned_vip(h_low)
+            await answer_callback_query(client, cfg, cb_id, f"📌 @{h_low} VIP" if now_p else f"Снят @{h_low}")
+            return
+
+        if data.startswith("pcsv:") and _CALLOUTS is not None:
+            if not is_owner or chat_id != cfg.telegram_chat_id:
+                await answer_callback_query(client, cfg, cb_id, "Owner only")
+                return
+            await answer_callback_query(client, cfg, cb_id, "📥 Готовлю CSV...")
+            await _CALLOUTS.send_private_csv_to_owner(client, cfg, send_telegram_document, cloud_bridge=_CLOUD_BRIDGE)
+            return
+
         if data.startswith("dig:"):
             tab = data[4:].strip().lower()
             if tab not in ("coins", "traders"):
@@ -8248,21 +8343,26 @@ async def _handle_solana_shadow_ws_buy(
     usd_est = float(ev.get("usd_est") or 0.0)
     if not is_shadow and handle:
         # Известный снайпер из FOMO-базы: прокидываем напрямую в общий конвейер раньше FOMO WS
+        hel_ev = {
+            "chain": "solana",
+            "event_id": f"helws:{sig or mint}:{handle.lower()}",
+            "alert_type": "buy",
+            "trader": handle,
+            "token": "TOKEN",
+            "token_address": mint,
+            "usd_value": usd_est,
+            "wallet": str(ev.get("wallet") or ""),
+            "signature": sig,
+            "thesis_text": "",
+        }
+        if _CALLOUTS is not None:
+            _spawn_bg(_dispatch_callout_ws_event(client, cfg, fomo_radar, hel_ev))
         await _handle_solana_ws_event(
             client,
             cfg,
             fomo_radar,
             stats,
-            {
-                "chain": "solana",
-                "event_id": f"helws:{sig or mint}:{handle.lower()}",
-                "alert_type": "buy",
-                "trader": handle,
-                "token": "TOKEN",
-                "token_address": mint,
-                "usd_value": usd_est,
-                "thesis_text": "",
-            },
+            hel_ev,
         )
         return
 
@@ -8719,6 +8819,72 @@ async def process_solana_dev_dumps(
         fomo_radar.save_state()
 
 
+async def _dispatch_callout_ws_event(
+    client: httpx.AsyncClient,
+    cfg: Config,
+    fomo_radar: ElysiumFomoRadar,
+    ev: dict[str, Any],
+) -> None:
+    if _CALLOUTS is None or _GROUP_UI is None:
+        return
+    try:
+        ch = str(ev.get("chain") or "elysium").lower()
+        ca = str(ev.get("token_address") or "").strip()
+        sym_h = str(ev.get("token") or "TOKEN").strip().lstrip("$")
+        handle = str(ev.get("trader") or "").strip().lstrip("@")
+        alert_type = str(ev.get("alert_type") or "")
+        usd_val = float(ev.get("usd_value") or 0.0)
+        thesis_text = str(ev.get("thesis_text") or "").strip()
+        if not ca or not handle or alert_type not in ("buy", "sell", "thesis"):
+            return
+        if is_ignored_token(ca, sym_h) or fomo_radar.is_token_muted(ca):
+            return
+        prof = _FOMO_DIR.by_handle.get(handle.lower()) if _FOMO_DIR is not None else None
+        wallet = str(ev.get("wallet") or (prof or {}).get("solana" if ch == "solana" else "evm") or "")
+        is_muted = _GROUP_UI.is_trader_muted(handle)
+
+        # Fetch fresh DexScreener pair only when thesis/vip/large buy might actually render
+        mcap_v = float(ev.get("mcap") or 0.0)
+        liq_v = 0.0
+        bp: dict[str, Any] | None = None
+        if alert_type == "thesis" or handle.lower() in _CALLOUTS.pinned_vips or usd_val >= 1500.0:
+            tdata = await fetch_dex_token_cached(client, ca, ttl_sec=20.0, timeout=7.0, max_retries=1)
+            pairs = (tdata or {}).get("pairs") if isinstance(tdata, dict) else None
+            if isinstance(pairs, list) and pairs:
+                bp = select_best_pair(pairs, ch, ca)
+                if bp:
+                    sym_h = str((bp.get("baseToken") or {}).get("symbol") or sym_h)
+                    mcap_v = float(bp.get("marketCap") or bp.get("fdv") or mcap_v or 0.0)
+                    liq_v = float((bp.get("liquidity") or {}).get("usd") or 0.0)
+
+        await _CALLOUTS.process_event(
+            client=client,
+            cfg=cfg,
+            group_ui=_GROUP_UI,
+            fomo_dir=_FOMO_DIR,
+            trader_stats=_TRADER_STATS,
+            alpha_hunter=_ALPHA_HUNTER,
+            send_photo_fn=send_telegram_photo,
+            send_text_fn=send_telegram_message,
+            chain=ch,
+            ca=ca,
+            symbol=sym_h,
+            handle=handle,
+            alert_type=alert_type,
+            usd_val=usd_val,
+            mcap_val=mcap_v,
+            liq_usd=liq_v,
+            thesis_text=thesis_text,
+            wallet=wallet,
+            tx_hash=str(ev.get("tx_hash") or ev.get("signature") or ""),
+            pair=bp,
+            is_migration=(ch == "solana" and ca.lower() in fomo_radar.recent_sol_migrations),
+            is_muted=is_muted,
+        )
+    except Exception as exc:
+        logger.debug("CALLOUTS ws dispatch error: %s", _redact_secrets(exc))
+
+
 async def handle_fomo_ws_event(
     client: httpx.AsyncClient,
     cfg: Config,
@@ -8737,6 +8903,9 @@ async def handle_fomo_ws_event(
         event_id = str(ev.get("event_id") or "")
         if not fomo_radar.mark_ws_event_seen(event_id):
             return
+
+        if _CALLOUTS is not None:
+            _spawn_bg(_dispatch_callout_ws_event(client, cfg, fomo_radar, ev))
 
         ev_chain = str(ev.get("chain") or "elysium").lower()
         if ev_chain == "solana":
@@ -9180,10 +9349,10 @@ async def _maintenance_loop(
 
                 if _CLOUD_BRIDGE is not None and _CLOUD_BRIDGE.is_enabled:
                     now_m = time.monotonic()
-                    if (now_m - _CLOUD_BRIDGE.last_state_pull_mono) >= 15.0:
+                    if (now_m - _CLOUD_BRIDGE.last_state_pull_mono) >= 60.0:
                         _CLOUD_BRIDGE.last_state_pull_mono = now_m
-                        _spawn_bg(_CLOUD_BRIDGE.sync_edge_mutes_into_local(client, fomo_radar, _GROUP_UI))
-                    if (now_m - _CLOUD_BRIDGE.last_sync_mono) >= 45.0:
+                        _spawn_bg(_CLOUD_BRIDGE.sync_edge_mutes_into_local(client, fomo_radar, _GROUP_UI, callouts_engine=_CALLOUTS))
+                    if (now_m - _CLOUD_BRIDGE.last_sync_mono) >= 600.0:
                         _CLOUD_BRIDGE.last_sync_mono = now_m
                         sync_payload = build_full_sync_payload(
                             fomo_radar=fomo_radar,
@@ -9196,6 +9365,22 @@ async def _maintenance_loop(
                             muted_set=MUTED_SOLO_TRADERS,
                         )
                         _spawn_bg(_CLOUD_BRIDGE.push_sync(client, **sync_payload))
+
+                if _CALLOUTS is not None:
+                    try:
+                        await _CALLOUTS.maintenance_tick(
+                            client=client,
+                            cfg=cfg,
+                            group_ui=_GROUP_UI,
+                            fomo_dir=_FOMO_DIR,
+                            trader_stats=_TRADER_STATS,
+                            alpha_hunter=_ALPHA_HUNTER,
+                            cloud_bridge=_CLOUD_BRIDGE,
+                            send_photo_fn=send_telegram_photo,
+                            send_doc_fn=send_telegram_document,
+                        )
+                    except Exception as exc:
+                        logger.debug("Ошибка CALLOUTS maintenance: %s", _redact_secrets(exc))
 
                 fomo_radar.flush_state_if_dirty()
                 if _TRADER_STATS is not None:
@@ -9283,6 +9468,17 @@ async def telegram_commands_loop(
                     payload = item.get("payload") if isinstance(item.get("payload"), dict) else {}
                     if kind == "refresh_card":
                         _spawn_bg(_exec_edge_cmd_and_ack(cid, _handle_edge_refresh_card(client, cfg, payload)))
+                    elif kind == "sync_pinned_vip" and _CALLOUTS is not None:
+                        p_list = payload.get("pinned_vips")
+                        if isinstance(p_list, list):
+                            _CALLOUTS.set_pinned_vips(p_list)
+                        if cid:
+                            immediate_ack_ids.append(cid)
+                    elif kind == "export_private_csv" and _CALLOUTS is not None:
+                        if str(payload.get("chat_id") or "") == cfg.telegram_chat_id and str(payload.get("from_id") or "") == cfg.telegram_chat_id:
+                            _spawn_bg(_exec_edge_cmd_and_ack(cid, _CALLOUTS.send_private_csv_to_owner(client, cfg, send_telegram_document, cloud_bridge=_CLOUD_BRIDGE)))
+                        elif cid:
+                            immediate_ack_ids.append(cid)
                     elif kind in ("message", "callback_query") and payload:
                         updates_batch.append((cid, payload))
                     elif cid:
@@ -9400,7 +9596,7 @@ async def start_health_server(port: int, stats: BotRuntimeStats) -> asyncio.Abst
 
 
 async def main() -> None:
-    global _FOMO_DIR, _FOMO_RADAR, _ALPHA_HUNTER, _TRADER_STATS, _GROUP_UI, _CLOUD_BRIDGE, _MACRO_RADARS
+    global _FOMO_DIR, _FOMO_RADAR, _ALPHA_HUNTER, _TRADER_STATS, _GROUP_UI, _CLOUD_BRIDGE, _MACRO_RADARS, _CALLOUTS
     try:
         cfg = Config.from_env()
         cfg.validate()
@@ -9414,6 +9610,7 @@ async def main() -> None:
     _GROUP_UI = GroupUIConfig(cfg.group_config_file)
     _ALPHA_HUNTER = AlphaHunter(cfg.alpha_wallets_file)
     _MACRO_RADARS = MacroRadarsEngine(cfg.macro_radar_state_file)
+    _CALLOUTS = CalloutsEngine(pump_api_key=cfg.pump_api_key)
     _CLOUD_BRIDGE = CloudBridge(cfg.cloud_bridge_url, cfg.cloud_bridge_secret) if (cfg.cloud_bridge_url and cfg.cloud_bridge_secret) else None
     fomo_radar = ElysiumFomoRadar(
         _FOMO_DIR,
@@ -9455,9 +9652,13 @@ async def main() -> None:
     ) as client:
         if cfg.enable_macro_radars and _MACRO_RADARS is not None and _GROUP_UI is not None and _GROUP_UI.group_chat_id:
             await _MACRO_RADARS.ensure_topics(client, cfg, _GROUP_UI)
+        if _CALLOUTS is not None:
+            await _CALLOUTS.bootstrap_from_cloud(client, _CLOUD_BRIDGE, _FOMO_DIR)
+            if _GROUP_UI is not None and _GROUP_UI.group_chat_id:
+                await _CALLOUTS.ensure_topic(client, cfg, _GROUP_UI)
         if _CLOUD_BRIDGE is not None and _CLOUD_BRIDGE.is_enabled:
             logger.info("☁️ Cloudflare Edge + D1 Bridge активен (%s) — Webhook-очередь включена", _CLOUD_BRIDGE.base_url)
-            await _CLOUD_BRIDGE.sync_edge_mutes_into_local(client, fomo_radar, _GROUP_UI)
+            await _CLOUD_BRIDGE.sync_edge_mutes_into_local(client, fomo_radar, _GROUP_UI, callouts_engine=_CALLOUTS)
             _spawn_bg(
                 _CLOUD_BRIDGE.push_sync(
                     client,

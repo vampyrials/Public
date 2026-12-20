@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import time
 from typing import Any
@@ -24,6 +26,8 @@ class CloudBridge:
         self._known_cloud_muted_tokens: set[str] = set()
         self._known_cloud_muted_traders: set[str] = set()
         self._state_bootstrapped: bool = False
+        self._slice_hashes: dict[str, str] = {}
+        self._quota_backoff_until: float = 0.0
 
     @property
     def is_enabled(self) -> bool:
@@ -51,23 +55,35 @@ class CloudBridge:
     ) -> bool:
         if not self.is_enabled:
             return False
+        if time.monotonic() < self._quota_backoff_until:
+            return False
         payload: dict[str, Any] = {}
         if heartbeat is not None:
             payload["heartbeat"] = heartbeat
-        if signals:
-            payload["signals"] = signals
-        if cards:
-            payload["cards"] = cards
-        if snapshots:
-            payload["snapshots"] = snapshots
-        if traders:
-            payload["traders"] = traders
-        if alpha:
-            payload["alpha"] = alpha
-        if outcomes:
-            payload["outcomes"] = outcomes
-        if kv:
-            payload["kv"] = kv
+        for name, val in (
+            ("signals", signals),
+            ("cards", cards),
+            ("snapshots", snapshots),
+            ("traders", traders),
+            ("alpha", alpha),
+            ("outcomes", outcomes),
+            ("kv", kv),
+        ):
+            if not val:
+                continue
+            try:
+                raw_s = json.dumps(val, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+                digest = hashlib.sha256(raw_s.encode("utf-8")).hexdigest()
+                if self._slice_hashes.get(name) == digest:
+                    continue
+                payload[name] = val
+                pending_hashes = getattr(self, "_pending_hashes", None)
+                if pending_hashes is None:
+                    self._pending_hashes = {}
+                    pending_hashes = self._pending_hashes
+                pending_hashes[name] = digest
+            except Exception:
+                payload[name] = val
         if not payload:
             return True
         try:
@@ -78,12 +94,93 @@ class CloudBridge:
                 timeout=10.0,
             )
             if r.status_code == 200:
+                data = r.json() if r.content else {}
+                if isinstance(data, dict) and data.get("quota_exceeded"):
+                    self._quota_backoff_until = time.monotonic() + 600.0
+                    logger.info("CloudBridge D1 daily write cap reached — backing off 10m")
+                    return False
+                for k_h, d_h in (getattr(self, "_pending_hashes", None) or {}).items():
+                    if k_h in payload:
+                        self._slice_hashes[k_h] = d_h
+                self._pending_hashes = {}
                 self.last_sync_mono = time.monotonic()
                 return True
             logger.debug("CloudBridge push_sync HTTP %d", r.status_code)
         except Exception as exc:
             logger.debug("CloudBridge push_sync error: %s", exc)
         return False
+
+    async def push_private_sync(
+        self,
+        client: httpx.AsyncClient,
+        *,
+        private_insiders: list[dict[str, Any]] | None = None,
+        co_buy_graph: list[dict[str, Any]] | None = None,
+        trader_rep_summary: dict[str, Any] | None = None,
+        trader_rep_events: list[dict[str, Any]] | None = None,
+        pinned_vips: list[str] | None = None,
+        live_traders_board: dict[str, Any] | None = None,
+        trader_dossiers: dict[str, Any] | None = None,
+        last_private_csv_ts: float | None = None,
+    ) -> bool:
+        if not self.is_enabled:
+            return False
+        if time.monotonic() < self._quota_backoff_until:
+            return False
+        payload: dict[str, Any] = {}
+        if private_insiders is not None:
+            payload["private_insiders"] = private_insiders
+        if co_buy_graph is not None:
+            payload["co_buy_graph"] = co_buy_graph
+        if trader_rep_summary is not None:
+            payload["trader_rep_summary"] = trader_rep_summary
+        if trader_rep_events is not None:
+            payload["trader_rep_events"] = trader_rep_events
+        if pinned_vips is not None:
+            payload["pinned_vips"] = pinned_vips
+        if live_traders_board is not None:
+            payload["live_traders_board"] = live_traders_board
+        if trader_dossiers is not None:
+            payload["trader_dossiers"] = trader_dossiers
+        if last_private_csv_ts is not None:
+            payload["last_private_csv_ts"] = float(last_private_csv_ts)
+        if not payload:
+            return True
+        try:
+            r = await client.post(
+                f"{self.base_url}/api/private/sync",
+                json=payload,
+                headers=self._headers(),
+                timeout=10.0,
+            )
+            if r.status_code == 200:
+                data = r.json() if r.content else {}
+                if isinstance(data, dict) and data.get("quota_exceeded"):
+                    self._quota_backoff_until = time.monotonic() + 600.0
+                    logger.info("CloudBridge D1 daily write cap reached (private sync) — backing off 10m")
+                    return False
+                return bool(isinstance(data, dict) and data.get("ok"))
+            logger.debug("CloudBridge push_private_sync HTTP %d", r.status_code)
+        except Exception as exc:
+            logger.debug("CloudBridge push_private_sync error: %s", exc)
+        return False
+
+    async def pull_private_state(self, client: httpx.AsyncClient) -> dict[str, Any] | None:
+        if not self.is_enabled:
+            return None
+        try:
+            r = await client.get(
+                f"{self.base_url}/api/private/state",
+                headers=self._headers(),
+                timeout=8.0,
+            )
+            if r.status_code == 200:
+                data = r.json()
+                if isinstance(data, dict) and data.get("ok"):
+                    return data
+        except Exception as exc:
+            logger.debug("CloudBridge pull_private_state error: %s", exc)
+        return None
 
     async def pull_state(self, client: httpx.AsyncClient) -> dict[str, Any] | None:
         if not self.is_enabled:
@@ -131,6 +228,7 @@ class CloudBridge:
         client: httpx.AsyncClient,
         fomo_radar: Any,
         group_ui: Any,
+        callouts_engine: Any = None,
     ) -> bool:
         """Синхронизирует Edge-муты (из веб-терминала и мгновенных кнопок) с локальным состоянием бота."""
         state = await self.pull_state(client)
@@ -175,6 +273,9 @@ class CloudBridge:
             if tr_changed:
                 group_ui.save()
         self._known_cloud_muted_traders = active_cloud_traders
+        cloud_pv = state.get("pinned_vips")
+        if callouts_engine is not None and isinstance(cloud_pv, list):
+            callouts_engine.set_pinned_vips(cloud_pv)
         self._state_bootstrapped = True
         return changed or tr_changed
 

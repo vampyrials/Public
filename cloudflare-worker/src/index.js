@@ -89,7 +89,7 @@ function normCa(caRaw) {
   return s.startsWith("0x") || s.startsWith("0X") ? s.toLowerCase() : s;
 }
 
-function patchActionRow(markup, ca, { newMcBtn = null, tab = null } = {}) {
+function patchActionRow(markup, ca, { newMcBtn = null, tab = null, dossierHandle = null } = {}) {
   if (!markup || !Array.isArray(markup.inline_keyboard)) return null;
   const caRaw = normCa(ca);
   const caLow = caRaw.toLowerCase();
@@ -98,9 +98,13 @@ function patchActionRow(markup, ca, { newMcBtn = null, tab = null } = {}) {
       const copy = { ...btn };
       const cb = String(copy.callback_data || "");
       const cbLow = cb.toLowerCase();
-      const isTabBtn = cbLow === `hld:${caLow}` || cbLow === `flw:${caLow}` || (cbLow === `ref:${caLow}` && (copy.text === "Обзор" || copy.text === "Overview"));
+      const isTabBtn = cbLow === `hld:${caLow}` || cbLow === `flw:${caLow}` || cbLow.startsWith("dos:") || (cbLow === `ref:${caLow}` && (copy.text === "Обзор" || copy.text === "Overview"));
       if (isTabBtn && tab) {
-        if (tab === "overview") return { text: "Holders", callback_data: `hld:${caRaw}` };
+        if (tab === "overview") {
+          return dossierHandle
+            ? { text: "Досье", callback_data: `dos:${String(dossierHandle).toLowerCase().replace(/^@/, "")}` }
+            : { text: "Holders", callback_data: `hld:${caRaw}` };
+        }
         return { text: "Overview", callback_data: `ref:${caRaw}` };
       } else if (newMcBtn && cbLow === `ref:${caLow}` && copy.text !== "Обзор" && copy.text !== "Overview") {
         return { ...newMcBtn };
@@ -132,17 +136,34 @@ async function getKvJson(env, key, fallback = null) {
   try { return JSON.parse(row.value_json); } catch { return fallback; }
 }
 
+function isD1QuotaErr(err) {
+  const s = String(err || "").toLowerCase();
+  return s.includes("7500") || s.includes("exceeded") || s.includes("write limit");
+}
+
 async function setKvJson(env, key, val) {
   const now = Math.floor(Date.now() / 1000);
-  await env.DB.prepare(
-    "INSERT INTO kv_state (key, value_json, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at"
-  ).bind(key, JSON.stringify(val), now).run();
+  try {
+    await env.DB.prepare(
+      "INSERT INTO kv_state (key, value_json, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at"
+    ).bind(key, JSON.stringify(val), now).run();
+    return true;
+  } catch (err) {
+    console.error(JSON.stringify({ event: "kv_write_error", key, err: String(err) }));
+    return false;
+  }
 }
 
 async function enqueueCommand(env, kind, payload) {
   const now = Math.floor(Date.now() / 1000);
-  await env.DB.prepare("INSERT INTO pending_commands (kind, payload_json, status, created_at) VALUES (?, ?, 'pending', ?)")
-    .bind(kind, JSON.stringify(payload), now).run();
+  try {
+    await env.DB.prepare("INSERT INTO pending_commands (kind, payload_json, status, created_at) VALUES (?, ?, 'pending', ?)")
+      .bind(kind, JSON.stringify(payload), now).run();
+    return true;
+  } catch (err) {
+    console.error(JSON.stringify({ event: "enqueue_error", kind, err: String(err) }));
+    return false;
+  }
 }
 
 async function toggleMuteTokenDb(env, caRaw) {
@@ -156,7 +177,11 @@ async function toggleMuteTokenDb(env, caRaw) {
   if (muted[ca] && nowSec - Number(muted[ca]) <= 86400) { delete muted[ca]; nowMuted = false; }
   else { muted[ca] = nowSec; nowMuted = true; }
   await setKvJson(env, "muted_tokens", muted);
-  await env.DB.prepare("UPDATE signals SET is_muted = ?, updated_at = ? WHERE ca = ?").bind(nowMuted ? 1 : 0, nowSec, ca).run();
+  try {
+    await env.DB.prepare("UPDATE signals SET is_muted = ?, updated_at = ? WHERE ca = ?").bind(nowMuted ? 1 : 0, nowSec, ca).run();
+  } catch (err) {
+    console.error(JSON.stringify({ event: "mute_token_update_error", err: String(err) }));
+  }
   return nowMuted;
 }
 
@@ -168,7 +193,11 @@ async function toggleMuteTraderDb(env, handleRaw) {
   if (muted[h]) { delete muted[h]; nowMuted = false; }
   else { muted[h] = nowSec; nowMuted = true; }
   await setKvJson(env, "muted_traders", muted);
-  await env.DB.prepare("UPDATE traders SET is_muted = ?, updated_at = ? WHERE handle_lower = ?").bind(nowMuted ? 1 : 0, nowSec, h).run();
+  try {
+    await env.DB.prepare("UPDATE traders SET is_muted = ?, updated_at = ? WHERE handle_lower = ?").bind(nowMuted ? 1 : 0, nowSec, h).run();
+  } catch (err) {
+    console.error(JSON.stringify({ event: "mute_trader_update_error", err: String(err) }));
+  }
   return nowMuted;
 }
 
@@ -380,6 +409,121 @@ async function handleTelegramWebhook(request, env, ctx) {
       return jsonResp({ ok: true });
     }
 
+    // 5b. Live Traders Board tabs: lt:<top|flippers|pump|refresh>
+    if (data.startsWith("lt:")) {
+      const tab = data.slice(3).trim().toLowerCase();
+      if (tab === "refresh") {
+        await enqueueCommand(env, "callback_query", update);
+        await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: "⏳ Updating board..." });
+        return jsonResp({ ok: true });
+      }
+      if (tab !== "top" && tab !== "flippers" && tab !== "pump") {
+        await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: "Unknown tab" });
+        return jsonResp({ ok: true });
+      }
+      const board = await getKvJson(env, "live_traders_board", null);
+      const tabHtml = board?.tabs?.[tab];
+      if (tabHtml && msgId) {
+        const specs = [["top", "VIP & Топ"], ["flippers", "Флипперы"], ["pump", "Новые Pump"]];
+        const row1 = specs.map(([k, lbl]) => {
+          const b = { text: lbl, callback_data: `lt:${k}` };
+          if (k === tab) b.style = "primary";
+          return b;
+        });
+        row1.push({ text: "🔄", callback_data: "lt:refresh" });
+        const kb = { inline_keyboard: [row1] };
+        const method = isPhoto ? "editMessageCaption" : "editMessageText";
+        const body = isPhoto
+          ? { chat_id: chatId, message_id: msgId, caption: tabHtml, parse_mode: "HTML", reply_markup: kb }
+          : { chat_id: chatId, message_id: msgId, text: tabHtml, parse_mode: "HTML", disable_web_page_preview: true, reply_markup: kb };
+        await tgCall(env, method, body);
+        const labelMap = { top: "VIP & Топ", flippers: "Флипперы", pump: "Новые Pump" };
+        await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: labelMap[tab] || tab });
+        return jsonResp({ ok: true });
+      }
+      await enqueueCommand(env, "callback_query", update);
+      await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: "⏳ Updating board..." });
+      return jsonResp({ ok: true });
+    }
+
+    // 5c. Trader Dossier toggle inside CALLOUTS card: dos:<handle>
+    if (data.startsWith("dos:")) {
+      const handleLow = data.slice(4).trim().toLowerCase().replace(/^@/, "");
+      const [card, dossiers] = await Promise.all([
+        env.DB.prepare("SELECT * FROM alert_cards WHERE card_key = ?").bind(cardKey).first(),
+        getKvJson(env, "trader_dossiers", {}),
+      ]);
+      let dosHtml = dossiers && dossiers[handleLow] ? String(dossiers[handleLow]) : "";
+      if (!dosHtml) {
+        const tr = await env.DB.prepare("SELECT handle, tier, calls, wins_2x, avg_mult, avg_buy_usd, pnl_30d, is_muted FROM traders WHERE handle_lower = ?").bind(handleLow).first();
+        if (tr) {
+          const wr = tr.calls > 0 ? Math.round((Number(tr.wins_2x || 0) / Number(tr.calls)) * 100) : 0;
+          dosHtml = `<blockquote><b>@${tr.handle}</b>\nКолл: ${tr.calls || 0} · 2x+: ${tr.wins_2x || 0} (${wr}%) · avg ×${Number(tr.avg_mult || 0).toFixed(1)}\nСред. вход: ${fmtUsd(tr.avg_buy_usd)} · PnL 30д: ${fmtUsd(tr.pnl_30d)}</blockquote>`;
+        }
+      }
+      if (card?.overview_html && dosHtml && msgId) {
+        const updatedHtml = replaceMainBlockquote(card.overview_html, dosHtml);
+        const curMk = msg.reply_markup || (card.markup_json ? JSON.parse(card.markup_json) : null);
+        const newMk = patchActionRow(curMk, card.ca, { tab: "dossier", dossierHandle: handleLow }) || curMk;
+        const method = isPhoto ? "editMessageCaption" : "editMessageText";
+        const body = isPhoto
+          ? { chat_id: chatId, message_id: msgId, caption: updatedHtml, parse_mode: "HTML", reply_markup: newMk }
+          : { chat_id: chatId, message_id: msgId, text: updatedHtml, parse_mode: "HTML", disable_web_page_preview: true, reply_markup: newMk };
+        await tgCall(env, method, body);
+        ctx.waitUntil(
+          env.DB.prepare("UPDATE alert_cards SET active_tab = 'dossier', markup_json = ?, updated_at = ? WHERE card_key = ?")
+            .bind(JSON.stringify(newMk), nowSec, cardKey).run()
+        );
+        await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: `Досье @${handleLow}` });
+        return jsonResp({ ok: true });
+      }
+      await enqueueCommand(env, "callback_query", update);
+      await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: "⏳ Loading dossier..." });
+      return jsonResp({ ok: true });
+    }
+
+    // 5d. Owner-only Pin/Unpin VIP: pvip:<handle>
+    if (data.startsWith("pvip:")) {
+      if (!isOwner) {
+        await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: "Owner only" });
+        return jsonResp({ ok: true });
+      }
+      const handleLow = data.slice(5).trim().toLowerCase().replace(/^@/, "");
+      if (!handleLow) {
+        await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: "Invalid handle" });
+        return jsonResp({ ok: true });
+      }
+      const rawPinned = await getKvJson(env, "pinned_vips", []);
+      const pinned = new Set(Array.isArray(rawPinned) ? rawPinned.map((x) => String(x || "").toLowerCase().replace(/^@/, "")).filter(Boolean) : []);
+      let nowPinned = false;
+      if (pinned.has(handleLow)) {
+        pinned.delete(handleLow);
+        nowPinned = false;
+      } else {
+        pinned.add(handleLow);
+        nowPinned = true;
+      }
+      const nextList = Array.from(pinned).sort();
+      await setKvJson(env, "pinned_vips", nextList);
+      await enqueueCommand(env, "sync_pinned_vip", { handle: handleLow, pinned: nowPinned, pinned_vips: nextList });
+      await tgCall(env, "answerCallbackQuery", {
+        callback_query_id: cbId,
+        text: nowPinned ? `📌 @${handleLow} pinned VIP` : `Unpinned @${handleLow}`,
+      });
+      return jsonResp({ ok: true });
+    }
+
+    // 5e. Owner DM-only Private CSV Export: pcsv:now
+    if (data === "pcsv:now" || data.startsWith("pcsv:")) {
+      if (!isOwner || chatId !== ownerId) {
+        await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: "Owner only" });
+        return jsonResp({ ok: true });
+      }
+      await enqueueCommand(env, "export_private_csv", { chat_id: ownerId, from_id: fromId, ts: nowSec });
+      await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: "📥 Preparing private CSV in DM..." });
+      return jsonResp({ ok: true });
+    }
+
     await enqueueCommand(env, "callback_query", update);
     return jsonResp({ ok: true });
   }
@@ -481,8 +625,16 @@ async function handleApiSync(request, env) {
       ));
     }
   }
-  for (let i = 0; i < stmts.length; i += 50) await env.DB.batch(stmts.slice(i, i + 50));
-  return jsonResp({ ok: true, applied: stmts.length, ts: nowSec });
+  try {
+    for (let i = 0; i < stmts.length; i += 50) await env.DB.batch(stmts.slice(i, i + 50));
+    return jsonResp({ ok: true, applied: stmts.length, ts: nowSec });
+  } catch (err) {
+    if (isD1QuotaErr(err)) {
+      return jsonResp({ ok: false, quota_exceeded: true, error: "d1_daily_write_limit" });
+    }
+    console.error(JSON.stringify({ event: "api_sync_error", err: String(err) }));
+    return jsonResp({ ok: false, error: "d1_error" }, 500);
+  }
 }
 
 async function handleLearningSummary(request, env) {
@@ -535,6 +687,160 @@ async function handleLearningSummary(request, env) {
   });
 }
 
+async function handleApiPrivateSync(request, env) {
+  let body;
+  try { body = await request.json(); } catch { return jsonResp({ ok: false, error: "bad_json" }, 400); }
+  const nowSec = Math.floor(Date.now() / 1000);
+  const stmts = [];
+  const kvUpsert = (k, v) =>
+    env.DB.prepare(
+      "INSERT INTO kv_state (key, value_json, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at"
+    ).bind(k, JSON.stringify(v), nowSec);
+
+  if (Array.isArray(body.private_insiders)) {
+    const existing = await getKvJson(env, "private_insiders_v1", []);
+    const map = new Map();
+    if (Array.isArray(existing)) {
+      for (const it of existing) {
+        if (it && it.wallet) map.set(String(it.wallet), it);
+      }
+    }
+    for (const r of body.private_insiders.slice(0, 300)) {
+      if (!r || !r.wallet) continue;
+      const wRaw = String(r.wallet).trim();
+      const wKey = wRaw.startsWith("0x") || wRaw.startsWith("0X") ? wRaw.toLowerCase() : wRaw;
+      const prev = map.get(wKey) || {};
+      map.set(wKey, {
+        wallet: wKey,
+        chain: String(r.chain || prev.chain || "solana").toLowerCase(),
+        label: String(r.label || prev.label || ""),
+        source: String(r.source || prev.source || ""),
+        co_buy_whales: Array.isArray(r.co_buy_whales) ? r.co_buy_whales.slice(0, 20) : (prev.co_buy_whales || []),
+        co_buy_hits: Math.max(Number(prev.co_buy_hits || 0), Number(r.co_buy_hits || 0)),
+        runner_wins: Array.isArray(r.runner_wins) ? r.runner_wins.slice(0, 15) : (prev.runner_wins || []),
+        funder: String(r.funder || prev.funder || ""),
+        matched_vip: String(r.matched_vip || prev.matched_vip || ""),
+        conviction_score: Number(r.conviction_score ?? prev.conviction_score ?? 0),
+        is_confirmed_alt: Boolean(r.is_confirmed_alt || prev.is_confirmed_alt),
+        status: String(r.status || prev.status || "candidate"),
+        notified_at: Math.max(Number(prev.notified_at || 0), Number(r.notified_at || 0)),
+        updated_at: Number(r.updated_at || nowSec),
+      });
+    }
+    const merged = Array.from(map.values())
+      .sort((a, b) => Number(b.updated_at || 0) - Number(a.updated_at || 0))
+      .slice(0, 300);
+    stmts.push(kvUpsert("private_insiders_v1", merged));
+  }
+
+  if (Array.isArray(body.co_buy_graph)) {
+    const existing = await getKvJson(env, "co_buy_graph_v1", []);
+    const map = new Map();
+    if (Array.isArray(existing)) {
+      for (const it of existing) {
+        if (it && it.pair_key) map.set(String(it.pair_key), it);
+      }
+    }
+    for (const g of body.co_buy_graph.slice(0, 300)) {
+      if (!g || !g.pair_key || !g.wallet || !g.vip_handle) continue;
+      const pk = String(g.pair_key);
+      const prev = map.get(pk) || {};
+      const toks = Array.isArray(g.tokens) ? g.tokens.slice(0, 20) : (prev.tokens || []);
+      map.set(pk, {
+        pair_key: pk,
+        wallet: String(g.wallet),
+        vip_handle: String(g.vip_handle).toLowerCase().replace(/^@/, ""),
+        chain: String(g.chain || prev.chain || "solana").toLowerCase(),
+        tokens: toks,
+        hits: Math.max(Number(prev.hits || 0), Number(g.hits || 0), toks.length),
+        last_seen: Math.max(Number(prev.last_seen || 0), Number(g.last_seen || nowSec)),
+      });
+    }
+    const merged = Array.from(map.values())
+      .sort((a, b) => Number(b.hits || 0) - Number(a.hits || 0) || Number(b.last_seen || 0) - Number(a.last_seen || 0))
+      .slice(0, 300);
+    stmts.push(kvUpsert("co_buy_graph_v1", merged));
+  }
+
+  if (body.trader_rep_summary && typeof body.trader_rep_summary === "object") {
+    const entries = Object.entries(body.trader_rep_summary).slice(0, 400);
+    const cleaned = {};
+    for (const [k, v] of entries) {
+      if (!v || typeof v !== "object") continue;
+      const hk = String(k || "").trim().toLowerCase().replace(/^@/, "");
+      if (!hk) continue;
+      cleaned[hk] = {
+        rep_sum: Number(v.rep_sum || 0),
+        events_cnt: Number(v.events_cnt || 0),
+        flipper_cnt: Number(v.flipper_cnt || 0),
+        median_hold_min: Number(v.median_hold_min || 0),
+      };
+    }
+    stmts.push(kvUpsert("trader_rep_summary_v1", cleaned));
+  } else if (Array.isArray(body.trader_rep_events) && body.trader_rep_events.length > 0) {
+    const existing = (await getKvJson(env, "trader_rep_summary_v1", {})) || {};
+    for (const e of body.trader_rep_events.slice(0, 200)) {
+      if (!e || !e.handle_lower) continue;
+      const hk = String(e.handle_lower).toLowerCase().replace(/^@/, "");
+      const cur = existing[hk] || { rep_sum: 0, events_cnt: 0, flipper_cnt: 0, median_hold_min: 0 };
+      cur.rep_sum = Number(cur.rep_sum || 0) + Number(e.delta || 0);
+      cur.events_cnt = Number(cur.events_cnt || 0) + 1;
+      if (e.reason === "thesis_flipper") cur.flipper_cnt = Number(cur.flipper_cnt || 0) + 1;
+      existing[hk] = cur;
+    }
+    const trimmed = Object.fromEntries(Object.entries(existing).slice(0, 400));
+    stmts.push(kvUpsert("trader_rep_summary_v1", trimmed));
+  }
+
+  if (Array.isArray(body.pinned_vips)) {
+    const cleanVips = Array.from(new Set(body.pinned_vips.map((x) => String(x || "").trim().toLowerCase().replace(/^@/, "")).filter(Boolean))).sort();
+    stmts.push(kvUpsert("pinned_vips", cleanVips));
+  }
+
+  if (body.live_traders_board && typeof body.live_traders_board === "object") {
+    stmts.push(kvUpsert("live_traders_board", body.live_traders_board));
+  }
+
+  if (body.trader_dossiers && typeof body.trader_dossiers === "object") {
+    stmts.push(kvUpsert("trader_dossiers", body.trader_dossiers));
+  }
+
+  if (body.last_private_csv_ts !== undefined && body.last_private_csv_ts !== null) {
+    stmts.push(kvUpsert("last_private_csv_ts", Number(body.last_private_csv_ts || 0)));
+  }
+
+  if (!stmts.length) return jsonResp({ ok: true, applied: 0, ts: nowSec });
+  try {
+    for (let i = 0; i < stmts.length; i += 50) await env.DB.batch(stmts.slice(i, i + 50));
+    return jsonResp({ ok: true, applied: stmts.length, ts: nowSec });
+  } catch (err) {
+    if (isD1QuotaErr(err)) {
+      return jsonResp({ ok: false, quota_exceeded: true, error: "d1_daily_write_limit" });
+    }
+    console.error(JSON.stringify({ event: "private_sync_error", err: String(err) }));
+    return jsonResp({ ok: false, error: "d1_error" }, 500);
+  }
+}
+
+async function handleApiPrivateState(env) {
+  const [privateInsiders, coBuyGraph, repSummary, pinnedVips, lastCsvTs] = await Promise.all([
+    getKvJson(env, "private_insiders_v1", []),
+    getKvJson(env, "co_buy_graph_v1", []),
+    getKvJson(env, "trader_rep_summary_v1", {}),
+    getKvJson(env, "pinned_vips", null),
+    getKvJson(env, "last_private_csv_ts", 0),
+  ]);
+
+  return jsonResp({
+    ok: true,
+    private_insiders: Array.isArray(privateInsiders) ? privateInsiders : [],
+    co_buy_graph: Array.isArray(coBuyGraph) ? coBuyGraph : [],
+    pinned_vips: Array.isArray(pinnedVips) ? pinnedVips : null,
+    last_private_csv_ts: Number(lastCsvTs || 0),
+    trader_rep_summary: repSummary && typeof repSummary === "object" ? repSummary : {},
+  });
+}
+
 async function handleApiCommands(env) {
   const nowSec = Math.floor(Date.now() / 1000);
   await env.DB.prepare("UPDATE pending_commands SET status = 'pending' WHERE status = 'processing' AND created_at < ?").bind(nowSec - 90).run();
@@ -578,8 +884,20 @@ export default {
     }
     if (path === "/api/state" && request.method === "GET") {
       if (!(await isApiAuthed(request, env))) return jsonResp({ ok: false, error: "unauthorized" }, 401);
-      const [mt, mtr] = await Promise.all([getKvJson(env, "muted_tokens", {}), getKvJson(env, "muted_traders", {})]);
-      return jsonResp({ ok: true, muted_tokens: mt || {}, muted_traders: mtr || {} });
+      const [mt, mtr, pv] = await Promise.all([
+        getKvJson(env, "muted_tokens", {}),
+        getKvJson(env, "muted_traders", {}),
+        getKvJson(env, "pinned_vips", null),
+      ]);
+      return jsonResp({ ok: true, muted_tokens: mt || {}, muted_traders: mtr || {}, pinned_vips: Array.isArray(pv) ? pv : null });
+    }
+    if (path === "/api/private/sync" && request.method === "POST") {
+      if (!(await isApiAuthed(request, env))) return jsonResp({ ok: false, error: "unauthorized" }, 401);
+      return handleApiPrivateSync(request, env);
+    }
+    if (path === "/api/private/state" && request.method === "GET") {
+      if (!(await isApiAuthed(request, env))) return jsonResp({ ok: false, error: "unauthorized" }, 401);
+      return handleApiPrivateState(env);
     }
     if (path === "/api/commands" && request.method === "GET") {
       if (!(await isApiAuthed(request, env))) return jsonResp({ ok: false, error: "unauthorized" }, 401);

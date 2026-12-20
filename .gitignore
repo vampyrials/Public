@@ -4,6 +4,8 @@ __pycache__/
 *.pyc
 *.tmp
 *.csv
+private_*.json
+insiders_private*.csv
 exports/
 .wrangler/
 .DS_Store

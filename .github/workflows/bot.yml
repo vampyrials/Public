@@ -48,6 +48,7 @@ jobs:
           ENABLE_FOMO_RADAR: "true"
           FOMO_API_KEY: ${{ secrets.FOMO_API_KEY }}
           HELIUS_API_KEY: ${{ secrets.HELIUS_API_KEY }}
+          PUMP_API_KEY: ${{ secrets.PUMP_API_KEY }}
           PUBLICNODE_TOKEN: ${{ secrets.PUBLICNODE_TOKEN }}
           GH_PAT: ${{ secrets.GH_PAT }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
