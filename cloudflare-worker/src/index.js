@@ -162,6 +162,7 @@ const HOT_KV_EXACT = new Set([
   "pinned_vips",
   "muted_tokens",
   "muted_traders",
+  "dedup_state",
 ]);
 function isHotKvKey(key) {
   const k = String(key || "");
@@ -741,6 +742,7 @@ async function handleApiSync(request, env) {
     for (const [k, v] of Object.entries(body.kv)) {
       if (k === "muted_tokens" || k === "muted_traders") continue;
       if (isHotKvKey(k)) kvWrites.push(putHotKv(env, k, v));
+      if (k === "dedup_state") continue;
       stmts.push(env.DB.prepare("INSERT INTO kv_state (key, value_json, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at").bind(String(k), JSON.stringify(v), nowSec));
     }
     if (kvWrites.length) {
@@ -1194,12 +1196,13 @@ export default {
     }
     if (path === "/api/state" && request.method === "GET") {
       if (!(await isApiAuthed(request, env))) return jsonResp({ ok: false, error: "unauthorized" }, 401);
-      const [mt, mtr, pv] = await Promise.all([
+      const [mt, mtr, pv, ds] = await Promise.all([
         getKvJson(env, "muted_tokens", {}),
         getKvJson(env, "muted_traders", {}),
         getKvJson(env, "pinned_vips", null),
+        getKvJson(env, "dedup_state", null),
       ]);
-      return jsonResp({ ok: true, muted_tokens: mt || {}, muted_traders: mtr || {}, pinned_vips: Array.isArray(pv) ? pv : null });
+      return jsonResp({ ok: true, muted_tokens: mt || {}, muted_traders: mtr || {}, pinned_vips: Array.isArray(pv) ? pv : null, dedup_state: ds && typeof ds === "object" ? ds : null });
     }
     if (path === "/api/private/sync" && request.method === "POST") {
       if (!(await isApiAuthed(request, env))) return jsonResp({ ok: false, error: "unauthorized" }, 401);

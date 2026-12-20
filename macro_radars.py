@@ -630,6 +630,53 @@ class MacroRadarsEngine:
         last = float(self.cooldowns.get(key) or 0.0)
         return last > 0.0 and (now - last) < ttl_sec
 
+    def export_dedup_state(self) -> dict[str, Any]:
+        now = time.time()
+        return {
+            "cooldowns": {
+                str(k): round(float(v), 1)
+                for k, v in self.cooldowns.items()
+                if (now - float(v or 0.0)) <= 48 * 3600.0
+            },
+            "last_market_pulse_slot": str(self.last_market_pulse_slot or ""),
+            "pm_seen_txs": list(self.pm_seen_txs)[-150:],
+        }
+
+    def merge_dedup_state(self, data: dict[str, Any]) -> None:
+        if not isinstance(data, dict):
+            return
+        now = time.time()
+        cds = data.get("cooldowns")
+        if isinstance(cds, dict):
+            for k, v in cds.items():
+                try:
+                    ts = float(v)
+                except (TypeError, ValueError):
+                    continue
+                if (now - ts) > 48 * 3600.0:
+                    continue
+                if ts > float(self.cooldowns.get(str(k)) or 0.0):
+                    self.cooldowns[str(k)] = ts
+                    self._dirty = True
+        cloud_slot = str(data.get("last_market_pulse_slot") or "")
+        if cloud_slot and cloud_slot > str(self.last_market_pulse_slot or ""):
+            self.last_market_pulse_slot = cloud_slot
+            self._dirty = True
+        cloud_txs = data.get("pm_seen_txs")
+        if isinstance(cloud_txs, list) and cloud_txs:
+            existing = list(self.pm_seen_txs)
+            seen = set(existing)
+            added = False
+            for tx in cloud_txs:
+                s = str(tx or "")
+                if s and s not in seen:
+                    existing.append(s)
+                    seen.add(s)
+                    added = True
+            if added:
+                self.pm_seen_txs = existing[-300:]
+                self._dirty = True
+
     async def _ensure_slot_topic(
         self,
         client: httpx.AsyncClient,
@@ -1382,6 +1429,24 @@ class MacroRadarsEngine:
                         self.cooldowns[cd_key] = now
                         self._dirty = True
                         cross_line = await self._fetch_hl_cross_funding(client, coin)
+                        arb_line = ""
+                        try:
+                            apr_map = await self._fetch_hl_cross_funding_data(client, coin)
+                            hl_apr = apr_map.get("HL")
+                            if hl_apr is not None:
+                                best_alt_v, best_alt_apr, best_spread = "", 0.0, 0.0
+                                for v_lbl in ("Bin", "Bybit"):
+                                    if v_lbl in apr_map:
+                                        sp = abs(hl_apr - apr_map[v_lbl])
+                                        if sp >= HL_FUNDING_ARB_SPREAD_APR and sp > best_spread:
+                                            best_alt_v, best_alt_apr, best_spread = v_lbl, apr_map[v_lbl], sp
+                                if best_alt_v:
+                                    short_v = "HL" if hl_apr > best_alt_apr else best_alt_v
+                                    long_v = best_alt_v if hl_apr > best_alt_apr else "HL"
+                                    arb_line = f"<b>Arb Spread:</b> <b>{best_spread:.0f}% APR</b> (SHORT <code>{short_v}</code> · LONG <code>{long_v}</code>)"
+                                    self.cooldowns[f"hl_farb:{coin}"] = now
+                        except Exception:
+                            pass
                         if funding_apr > 0:
                             if whales_tot >= 500_000.0 and (100.0 - w_long_pct) >= 65.0:
                                 hdr = f"🔥 <b>PRIME DUMP SETUP · ${safe_coin}</b>"
@@ -1407,6 +1472,8 @@ class MacroRadarsEngine:
                         ]
                         if cross_line:
                             bq.append(cross_line)
+                        if arb_line:
+                            bq.append(arb_line)
                         if bias_line:
                             bq.append(bias_line)
                         text = f"{hdr}\n\n<blockquote>" + "\n".join(bq) + f"</blockquote>\n💡 <b>Takeaway:</b> {essence}"
@@ -1449,7 +1516,11 @@ class MacroRadarsEngine:
             # 2b. ULTRA-RISKY FUNDING ARB (Cross-Venue Carry Dislocation >= 60% APR)
             if oi_usd >= HL_MARKET_MIN_OI_USD and alerts_sent < 3:
                 farb_cd = f"hl_farb:{coin}"
-                if not self._on_cooldown(farb_cd, HL_FUNDING_ARB_COOLDOWN_SEC, now):
+                if (
+                    not self._on_cooldown(farb_cd, HL_FUNDING_ARB_COOLDOWN_SEC, now)
+                    and not self._on_cooldown(f"hl_fund:{coin}:neg", HL_FUNDING_ARB_COOLDOWN_SEC, now)
+                    and not self._on_cooldown(f"hl_fund:{coin}:pos", HL_FUNDING_ARB_COOLDOWN_SEC, now)
+                ):
                     apr_map = await self._fetch_hl_cross_funding_data(client, coin)
                     hl_apr = apr_map.get("HL")
                     if hl_apr is not None:

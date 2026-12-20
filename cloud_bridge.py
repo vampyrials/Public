@@ -27,7 +27,9 @@ class CloudBridge:
         self._known_cloud_muted_traders: set[str] = set()
         self._state_bootstrapped: bool = False
         self._slice_hashes: dict[str, str] = {}
+        self._kv_key_hashes: dict[str, str] = {}
         self._row_hashes: dict[str, dict[str, str]] = {}
+        self._dedup_bootstrapped: bool = False
         self._quota_backoff_until: float = 0.0
 
     @property
@@ -122,16 +124,22 @@ class CloudBridge:
                 payload[name] = changed_rows
                 pending_row_hashes[name] = new_hashes
         if kv:
-            try:
-                raw_s = json.dumps(kv, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
-                digest = hashlib.sha256(raw_s.encode("utf-8")).hexdigest()
-                if self._slice_hashes.get("kv") != digest:
-                    payload["kv"] = kv
-                    pending_hashes = getattr(self, "_pending_hashes", None) or {}
-                    pending_hashes["kv"] = digest
-                    self._pending_hashes = pending_hashes
-            except Exception:
-                payload["kv"] = kv
+            changed_kv: dict[str, Any] = {}
+            pending_kv_hashes: dict[str, str] = {}
+            for kk, vv in kv.items():
+                try:
+                    raw_k = json.dumps(vv, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+                    dg_k = hashlib.sha256(raw_k.encode("utf-8")).hexdigest()
+                except Exception:
+                    changed_kv[kk] = vv
+                    continue
+                if self._kv_key_hashes.get(kk) == dg_k:
+                    continue
+                changed_kv[kk] = vv
+                pending_kv_hashes[kk] = dg_k
+            if changed_kv:
+                payload["kv"] = changed_kv
+                self._pending_kv_hashes = pending_kv_hashes
         if not payload:
             return True
         try:
@@ -143,20 +151,24 @@ class CloudBridge:
             )
             if r.status_code == 200:
                 data = r.json() if r.content else {}
+                if isinstance(data, dict) and data.get("kv_synced"):
+                    for kk, dg_k in (getattr(self, "_pending_kv_hashes", None) or {}).items():
+                        self._kv_key_hashes[kk] = dg_k
+                    self._pending_kv_hashes = {}
                 if isinstance(data, dict) and data.get("quota_exceeded"):
                     self._quota_backoff_until = time.monotonic() + 600.0
                     logger.info("CloudBridge D1 daily write cap reached — backing off 10m")
-                    return False
+                    return bool(data.get("kv_synced"))
                 for s_name, h_map in pending_row_hashes.items():
                     dst = self._row_hashes.setdefault(s_name, {})
                     dst.update(h_map)
                     if len(dst) > 1500:
                         for old_k in list(dst.keys())[:400]:
                             dst.pop(old_k, None)
-                for k_h, d_h in (getattr(self, "_pending_hashes", None) or {}).items():
-                    if k_h in payload:
-                        self._slice_hashes[k_h] = d_h
-                self._pending_hashes = {}
+                for kk, dg_k in (getattr(self, "_pending_kv_hashes", None) or {}).items():
+                    if kk in (payload.get("kv") or {}):
+                        self._kv_key_hashes[kk] = dg_k
+                self._pending_kv_hashes = {}
                 self.last_sync_mono = time.monotonic()
                 return True
             logger.debug("CloudBridge push_sync HTTP %d", r.status_code)
@@ -299,6 +311,7 @@ class CloudBridge:
         fomo_radar: Any,
         group_ui: Any,
         callouts_engine: Any = None,
+        macro_radars: Any = None,
     ) -> bool:
         """Синхронизирует Edge-муты (из веб-терминала и мгновенных кнопок) с локальным состоянием бота."""
         state = await self.pull_state(client)
@@ -346,6 +359,16 @@ class CloudBridge:
         cloud_pv = state.get("pinned_vips")
         if callouts_engine is not None and isinstance(cloud_pv, list):
             callouts_engine.set_pinned_vips(cloud_pv)
+        cloud_ds = state.get("dedup_state")
+        if not self._dedup_bootstrapped and isinstance(cloud_ds, dict):
+            if macro_radars is not None and isinstance(cloud_ds.get("macro"), dict) and hasattr(macro_radars, "merge_dedup_state"):
+                macro_radars.merge_dedup_state(cloud_ds["macro"])
+            if fomo_radar is not None and isinstance(cloud_ds.get("fomo"), dict) and hasattr(fomo_radar, "merge_dedup_state"):
+                fomo_radar.merge_dedup_state(cloud_ds["fomo"])
+            if callouts_engine is not None and isinstance(cloud_ds.get("callouts"), dict) and hasattr(callouts_engine, "merge_dedup_state"):
+                callouts_engine.merge_dedup_state(cloud_ds["callouts"])
+            self._dedup_bootstrapped = True
+            logger.info("🛡 Dedup state restored from EDGE_KV across HL/PM/Pulse/FOMO/Callouts")
         self._state_bootstrapped = True
         return changed or tr_changed
 

@@ -1800,6 +1800,82 @@ class ElysiumFomoRadar:
         if self._dirty:
             self.save_state(force=True)
 
+    def export_dedup_state(self) -> dict[str, Any]:
+        now = time.time()
+        return {
+            "alerted_milestones": {
+                str(k): sorted(v)
+                for k, v in self.alerted_milestones.items()
+                if v
+            },
+            "last_combo_ts": {
+                str(k): round(float(v), 1)
+                for k, v in self.last_combo_ts.items()
+                if (now - float(v or 0.0)) <= 24 * 3600.0
+            },
+            "last_ws_buy_alert_ts": {
+                str(k): round(float(v), 1)
+                for k, v in self.last_ws_buy_alert_ts.items()
+                if (now - float(v or 0.0)) <= 24 * 3600.0
+            },
+            "thesis_seen": {
+                str(k): round(float(v), 1)
+                for k, v in self.thesis_seen.items()
+                if (now - float(v or 0.0)) <= 24 * 3600.0
+            },
+            "dex_paid_seen": {
+                str(k): round(float(v), 1)
+                for k, v in self.dex_paid_seen.items()
+                if (now - float(v or 0.0)) <= 48 * 3600.0
+            },
+        }
+
+    def merge_dedup_state(self, data: dict[str, Any]) -> None:
+        if not isinstance(data, dict):
+            return
+        now = time.time()
+        changed = False
+        ms_map = data.get("alerted_milestones")
+        if isinstance(ms_map, dict):
+            for k, vals in ms_map.items():
+                if not isinstance(vals, list):
+                    continue
+                ks = str(k).lower()
+                cur = self.alerted_milestones.setdefault(ks, set())
+                for m in vals:
+                    try:
+                        mi = int(m)
+                    except (TypeError, ValueError):
+                        continue
+                    if mi not in cur:
+                        cur.add(mi)
+                        changed = True
+        for attr, ttl in (
+            ("last_combo_ts", 24 * 3600.0),
+            ("last_ws_buy_alert_ts", 24 * 3600.0),
+            ("thesis_seen", 24 * 3600.0),
+            ("dex_paid_seen", 48 * 3600.0),
+        ):
+            src = data.get(attr)
+            if not isinstance(src, dict):
+                continue
+            dst = getattr(self, attr, None)
+            if not isinstance(dst, dict):
+                continue
+            for k, v in src.items():
+                try:
+                    ts = float(v)
+                except (TypeError, ValueError):
+                    continue
+                if (now - ts) > ttl:
+                    continue
+                ks = str(k).lower()
+                if ts > float(dst.get(ks) or 0.0):
+                    dst[ks] = ts
+                    changed = True
+        if changed:
+            self._dirty = True
+
     def _roll_credit_windows(self) -> None:
         now_utc = datetime.now(timezone.utc)
         today = now_utc.strftime("%Y-%m-%d")

@@ -7637,7 +7637,16 @@ async def _maintenance_loop(
                     now_m = time.monotonic()
                     if (now_m - _CLOUD_BRIDGE.last_state_pull_mono) >= 60.0:
                         _CLOUD_BRIDGE.last_state_pull_mono = now_m
-                        _spawn_bg(_CLOUD_BRIDGE.sync_edge_mutes_into_local(client, fomo_radar, _GROUP_UI, callouts_engine=_CALLOUTS))
+                        _spawn_bg(_CLOUD_BRIDGE.sync_edge_mutes_into_local(client, fomo_radar, _GROUP_UI, callouts_engine=_CALLOUTS, macro_radars=_MACRO_RADARS))
+                        dedup_kv: dict[str, Any] = {}
+                        if _MACRO_RADARS is not None and hasattr(_MACRO_RADARS, "export_dedup_state"):
+                            dedup_kv["macro"] = _MACRO_RADARS.export_dedup_state()
+                        if hasattr(fomo_radar, "export_dedup_state"):
+                            dedup_kv["fomo"] = fomo_radar.export_dedup_state()
+                        if _CALLOUTS is not None and hasattr(_CALLOUTS, "export_dedup_state"):
+                            dedup_kv["callouts"] = _CALLOUTS.export_dedup_state()
+                        if dedup_kv:
+                            _spawn_bg(_CLOUD_BRIDGE.push_sync(client, kv={"dedup_state": dedup_kv}))
                     if (now_m - _CLOUD_BRIDGE.last_sync_mono) >= 600.0:
                         _CLOUD_BRIDGE.last_sync_mono = now_m
                         sync_payload = build_full_sync_payload(
@@ -8003,7 +8012,7 @@ async def main() -> None:
                 await _CALLOUTS.ensure_topic(client, cfg, _GROUP_UI)
         if _CLOUD_BRIDGE is not None and _CLOUD_BRIDGE.is_enabled:
             logger.info("☁️ Cloudflare Edge + D1 Bridge активен (%s) — Webhook-очередь включена", _CLOUD_BRIDGE.base_url)
-            await _CLOUD_BRIDGE.sync_edge_mutes_into_local(client, fomo_radar, _GROUP_UI, callouts_engine=_CALLOUTS)
+            await _CLOUD_BRIDGE.sync_edge_mutes_into_local(client, fomo_radar, _GROUP_UI, callouts_engine=_CALLOUTS, macro_radars=_MACRO_RADARS)
             _spawn_bg(
                 _CLOUD_BRIDGE.push_sync(
                     client,

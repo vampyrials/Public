@@ -2285,6 +2285,76 @@ class CalloutsEngine:
             return True
         return False
 
+    def export_dedup_state(self) -> dict[str, Any]:
+        now = time.time()
+        active_out: dict[str, dict[str, Any]] = {}
+        for (ch, ca), rec in list(self.active_callouts.items()):
+            if not isinstance(rec, dict):
+                continue
+            et = float(rec.get("entry_ts") or 0.0)
+            if et > 0.0 and (now - et) > 24 * 3600.0:
+                continue
+            buyers = rec.get("buyers") or set()
+            active_out[f"{ch}:{ca}"] = {
+                "msg_id": int(rec.get("msg_id") or 0),
+                "chat_id": str(rec.get("chat_id") or ""),
+                "symbol": str(rec.get("symbol") or "TOKEN"),
+                "chain": str(rec.get("chain") or ch),
+                "entry_mcap": float(rec.get("entry_mcap") or 0.0),
+                "peak_mcap": float(rec.get("peak_mcap") or 0.0),
+                "entry_ts": round(et, 1),
+                "buyers": sorted(str(b) for b in buyers)[:25],
+            }
+        ct_out: dict[str, float] = {
+            f"{ch}:{ca}": round(float(ts), 1)
+            for (ch, ca), ts in self._crowd_top_alerted.items()
+            if (now - float(ts or 0.0)) <= 12 * 3600.0
+        }
+        return {"active_callouts": active_out, "crowd_top_alerted": ct_out}
+
+    def merge_dedup_state(self, data: dict[str, Any]) -> None:
+        if not isinstance(data, dict):
+            return
+        now = time.time()
+        act = data.get("active_callouts")
+        if isinstance(act, dict):
+            for k, rec in act.items():
+                if not isinstance(rec, dict) or ":" not in str(k):
+                    continue
+                ch, ca = str(k).split(":", 1)
+                pair_k = (ch.lower(), ca.lower())
+                et = float(rec.get("entry_ts") or 0.0)
+                if et > 0.0 and (now - et) > 24 * 3600.0:
+                    continue
+                cur = self.active_callouts.get(pair_k)
+                if cur is None or et > float(cur.get("entry_ts") or 0.0):
+                    buyers_raw = rec.get("buyers")
+                    self.active_callouts[pair_k] = {
+                        "msg_id": int(rec.get("msg_id") or 0),
+                        "chat_id": str(rec.get("chat_id") or ""),
+                        "symbol": str(rec.get("symbol") or "TOKEN"),
+                        "chain": str(rec.get("chain") or ch),
+                        "entry_mcap": float(rec.get("entry_mcap") or 0.0),
+                        "peak_mcap": float(rec.get("peak_mcap") or 0.0),
+                        "entry_ts": et,
+                        "buyers": set(str(b) for b in (buyers_raw if isinstance(buyers_raw, list) else [])),
+                    }
+        ct = data.get("crowd_top_alerted")
+        if isinstance(ct, dict):
+            for k, v in ct.items():
+                if ":" not in str(k):
+                    continue
+                try:
+                    ts = float(v)
+                except (TypeError, ValueError):
+                    continue
+                if (now - ts) > 12 * 3600.0:
+                    continue
+                ch, ca = str(k).split(":", 1)
+                pair_k = (ch.lower(), ca.lower())
+                if ts > float(self._crowd_top_alerted.get(pair_k) or 0.0):
+                    self._crowd_top_alerted[pair_k] = ts
+
     async def maintenance_tick(
         self,
         *,
