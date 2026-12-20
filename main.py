@@ -48,6 +48,74 @@ from fomo_ws import run_fomo_ws_loop
 from group_ui import DEFAULT_EMOJI_FALLBACKS, GroupUIConfig
 from macro_radars import MacroRadarsEngine
 from callouts_engine import CalloutsEngine
+from formatting_ui import (
+    _VALID_EVM_ADDR_RE,
+    _VALID_SOL_MINT_RE,
+    _THESIS_HYPE_SPAM_RE,
+    _is_valid_token_address,
+    format_usd,
+    format_pct,
+    format_uptime,
+    format_age,
+    _extract_pair_age_min,
+    _ru_plural,
+    _ru_whales,
+    extract_links,
+    _parse_retry_after,
+    format_compact_num,
+    _extract_clean_html_text,
+    compute_quant_forensics,
+    _short_mc_label,
+    _format_mc_delta,
+    _is_low_effort_thesis,
+    build_live_mc_button,
+    extract_buys_sells,
+    compute_signal_score,
+    render_buys_emoji_bar,
+    _format_age_and_sec_rows,
+    build_metrics_blockquote,
+    _pack_lines_38,
+    _is_valid_http_url,
+    format_socials_inline,
+    _extract_metrics_blockquote,
+    _replace_metrics_blockquote,
+    _strip_raw_urls,
+    _risk_gauge_label,
+    _patch_keyboard_action_row,
+    _visible_html_len,
+    _balance_html_tags,
+    _trim_caption_html,
+    _is_sane_pair_mcap,
+    select_best_pair,
+    _is_mature_token,
+    _early_badge,
+    _is_sideways_accumulation_entry,
+    _has_volume_breakout,
+    compute_alpha_score,
+    _check_anti_chase,
+    build_digest_keyboard,
+)
+from web_intel import (
+    DEX_TOKENS_URL,
+    RISK_MANAGER_SYSTEM_PROMPT,
+    _DEX_TOKEN_CACHE,
+    _DEX_TOKEN_INFLIGHT,
+    _THESIS_TRANSLATE_PROMPT,
+    _VALID_DOMAIN_RE,
+    set_emoji_provider,
+    _redact_secrets,
+    request_json_safe,
+    fetch_dex_token_cached,
+    _is_safe_public_url,
+    inspect_website_and_larp,
+    fetch_twitter_info,
+    fetch_domain_age_info,
+    call_llm_with_fallback,
+    run_ai_audit,
+    _translate_thesis_to_ru,
+)
+from market_pulse import maybe_send_market_pulse
+
 from solana_explorer import (
     check_chain_dex_paid,
     check_solana_creator_balance_pct,
@@ -103,8 +171,6 @@ _MSG_LOCKS: dict[tuple[str, int], asyncio.Lock] = {}
 _TOKEN_LOCKS: dict[str, asyncio.Lock] = {}
 _BACKGROUND_TASKS: set[asyncio.Task[Any]] = set()
 _SNAP_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
-_DEX_TOKEN_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
-_DEX_TOKEN_INFLIGHT: dict[str, asyncio.Task[Any]] = {}
 _FOMO_DIR: FomoDirectory | None = None
 _FOMO_RADAR: ElysiumFomoRadar | None = None
 _ALPHA_HUNTER: AlphaHunter | None = None
@@ -145,31 +211,8 @@ _VALID_DOMAIN_RE = re.compile(
 )
 
 
-def _is_valid_token_address(addr: str) -> bool:
-    s = str(addr or "").strip()
-    return bool(_VALID_EVM_ADDR_RE.match(s) or _VALID_SOL_MINT_RE.match(s))
 
 
-def _redact_secrets(text: Any) -> str:
-    """Скрывает токены, query-ключи, Bearer-заголовки и секреты окружения перед записью в логи."""
-    s = _BOT_TOKEN_RE.sub("bot<REDACTED>", str(text or ""))
-    s = _KEY_PARAM_RE.sub(r"\1<REDACTED>", s)
-    s = _BEARER_RE.sub(r"\1<REDACTED>", s)
-    for env_k in (
-        "HELIUS_API_KEY",
-        "PUMP_API_KEY",
-        "PUBLICNODE_TOKEN",
-        "OPENAI_API_KEY",
-        "FOMO_API_KEY",
-        "CLOUD_BRIDGE_SECRET",
-        "TELEGRAM_BOT_TOKEN",
-        "GH_PAT",
-        "GITHUB_TOKEN",
-    ):
-        val = os.getenv(env_k, "").strip()
-        if len(val) >= 8 and val in s:
-            s = s.replace(val, "<REDACTED>")
-    return s
 
 
 def _on_bg_done(task: asyncio.Task[Any]) -> None:
@@ -399,797 +442,47 @@ class BotRuntimeStats:
         self.last_model_used: str = "-"
 
 
-def format_usd(value: float | None) -> str:
-    if value is None:
-        return "N/A"
-    v = float(value)
-    if not math.isfinite(v):
-        return "N/A"
-    sign = "-" if v < 0 else ""
-    av = abs(v)
-    if av >= 1_000_000_000:
-        return f"{sign}${av / 1_000_000_000:.2f}B"
-    if av >= 1_000_000:
-        return f"{sign}${av / 1_000_000:.2f}M"
-    if av >= 1_000:
-        return f"{sign}${av / 1_000:.1f}K"
-    return f"{sign}${av:.0f}"
 
 
-def format_pct(value: float | None) -> str:
-    if value is None:
-        return "0.0%"
-    v = float(value)
-    if not math.isfinite(v):
-        return "0.0%"
-    sign = "+" if v > 0 else ""
-    return f"{sign}{v:.1f}%"
 
 
-def format_uptime(seconds: float) -> str:
-    sec = int(max(0, seconds))
-    days, rem = divmod(sec, 86400)
-    hours, rem = divmod(rem, 3600)
-    mins, _ = divmod(rem, 60)
-    if days > 0:
-        return f"{days}d {hours}h {mins}m"
-    if hours > 0:
-        return f"{hours}h {mins}m"
-    return f"{mins}m"
 
 
-def format_age(age_minutes: float | None) -> str:
-    """Formats pair age cleanly in English: <2h in minutes, <48h in hours, older in days."""
-    if age_minutes is None:
-        return "?"
-    m = max(0.0, float(age_minutes))
-    if m < 120.0:
-        return f"{m:.0f}m"
-    hours = m / 60.0
-    if hours < 48.0:
-        return f"{hours:.1f}h"
-    days = hours / 24.0
-    return f"{days:.1f}d" if days < 10.0 else f"{days:.0f}d"
 
 
-def _extract_pair_age_min(
-    best_pair: dict[str, Any],
-    all_pairs: list[dict[str, Any]] | None = None,
-) -> float | None:
-    """Возвращает возраст пары в минутах, с фоллбэком на самый ранний pairCreatedAt того же токена."""
-    created_ms = best_pair.get("pairCreatedAt")
-    if not created_ms and all_pairs:
-        base_addr = str((best_pair.get("baseToken") or {}).get("address") or "").lower()
-        chain_l = str(best_pair.get("chainId") or "").lower()
-        cands: list[float] = []
-        for p in all_pairs:
-            if not isinstance(p, dict):
-                continue
-            if base_addr and str((p.get("baseToken") or {}).get("address") or "").lower() != base_addr:
-                continue
-            if chain_l and str(p.get("chainId") or "").lower() != chain_l:
-                continue
-            p_ms = p.get("pairCreatedAt")
-            if p_ms:
-                try:
-                    fv = float(p_ms)
-                    if fv > 0.0:
-                        cands.append(fv)
-                except (TypeError, ValueError):
-                    pass
-        if cands:
-            created_ms = min(cands)
-    if not created_ms:
-        return None
-    try:
-        return max(0.0, (time.time() * 1000.0 - float(created_ms)) / 60_000.0)
-    except (TypeError, ValueError):
-        return None
 
 
-def _ru_plural(n: int | float | str, one: str, few: str, many: str) -> str:
-    """Корректное русское склонение для чисел и компактных строк ('1.2K')."""
-    if isinstance(n, str):
-        s = n.strip()
-        if not s.lstrip("-").isdigit():
-            return f"{s} {many}"
-        k = abs(int(s))
-        lbl = s
-    else:
-        k = abs(int(n))
-        lbl = str(int(n))
-    if 11 <= (k % 100) <= 14:
-        return f"{lbl} {many}"
-    last = k % 10
-    if last == 1:
-        return f"{lbl} {one}"
-    if last in (2, 3, 4):
-        return f"{lbl} {few}"
-    return f"{lbl} {many}"
 
 
-def _ru_whales(n: int) -> str:
-    """Formats smart-wallet count in English ('1 whale', '2 whales')."""
-    return f"{n} whale" if int(n) == 1 else f"{n} whales"
 
 
-def extract_links(profile: dict[str, Any], pair: dict[str, Any]) -> dict[str, str]:
-    """Извлекает ссылки на сайт, Twitter/X и Telegram из профиля и данных пары."""
-    result: dict[str, str] = {}
-
-    for link in profile.get("links") or []:
-        if not isinstance(link, dict):
-            continue
-        url = str(link.get("url") or "").strip()
-        if not url:
-            continue
-        ltype = str(link.get("type") or "").lower()
-        label = str(link.get("label") or "").lower()
-
-        if ltype == "twitter" or "x.com" in url.lower() or "twitter.com" in url.lower():
-            result.setdefault("twitter", url)
-        elif ltype == "telegram" or "t.me/" in url.lower():
-            result.setdefault("telegram", url)
-        elif (label == "website" or not ltype) and url.lower().startswith(("http://", "https://")):
-            result.setdefault("website", url)
-
-    info = pair.get("info") or {}
-    for web in info.get("websites") or []:
-        if isinstance(web, dict) and web.get("url"):
-            w_url = str(web["url"]).strip()
-            if w_url.lower().startswith(("http://", "https://")):
-                result.setdefault("website", w_url)
-
-    for soc in info.get("socials") or []:
-        if not isinstance(soc, dict) or not soc.get("url"):
-            continue
-        url = str(soc["url"]).strip()
-        stype = str(soc.get("type") or "").lower()
-        if stype == "twitter":
-            result.setdefault("twitter", url)
-        elif stype == "telegram":
-            result.setdefault("telegram", url)
-
-    return result
 
 
-def _parse_retry_after(raw: str | None, default: float, max_wait: float = 25.0) -> float:
-    """Безопасно парсит Retry-After (число секунд или RFC HTTP-date), ограничивая паузу."""
-    s = str(raw or "").strip()
-    if not s:
-        return min(max(0.5, float(default)), max_wait)
-    try:
-        val = float(s)
-        if math.isfinite(val):
-            return min(max(0.5, val), max_wait)
-    except (TypeError, ValueError):
-        pass
-    try:
-        dt = parsedate_to_datetime(s)
-        if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=timezone.utc)
-        delta = (dt - datetime.now(timezone.utc)).total_seconds()
-        return min(max(0.5, delta), max_wait)
-    except Exception:
-        return min(max(0.5, float(default)), max_wait)
 
 
-async def request_json_safe(
-    client: httpx.AsyncClient,
-    method: str,
-    url: str,
-    *,
-    headers: dict[str, str] | None = None,
-    json_body: dict[str, Any] | None = None,
-    timeout: float = 10.0,
-    max_retries: int = 2,
-    ignore_not_modified: bool = False,
-) -> Any | None:
-    """Выполняет HTTP-запрос с обработкой таймаутов, 5xx, 429 Rate Limit и редактированием секретов в логах."""
-    safe_url = _redact_secrets(url)
-    for attempt in range(1, max_retries + 2):
-        try:
-            resp = await client.request(
-                method,
-                url,
-                headers=headers,
-                json=json_body,
-                timeout=timeout,
-            )
-            if resp.status_code == 429:
-                retry_after = _parse_retry_after(resp.headers.get("Retry-After"), 4.0 * attempt, 25.0)
-                logger.warning(
-                    "Rate limit (429) на %s. Пауза %.1f сек (попытка %d/%d)...",
-                    safe_url,
-                    retry_after,
-                    attempt,
-                    max_retries + 1,
-                )
-                await asyncio.sleep(retry_after)
-                continue
-
-            if resp.status_code >= 500:
-                logger.warning(
-                    "Ошибка сервера %d на %s (попытка %d/%d)",
-                    resp.status_code,
-                    safe_url,
-                    attempt,
-                    max_retries + 1,
-                )
-                await asyncio.sleep(2 * attempt)
-                continue
-
-            if resp.status_code == 400 and ignore_not_modified:
-                if "message is not modified" in (resp.text or "").lower():
-                    logger.debug("Telegram 400 message is not modified на %s (no-op)", safe_url)
-                    return {"ok": True, "not_modified": True}
-
-            resp.raise_for_status()
-            return resp.json()
-
-        except httpx.TimeoutException:
-            logger.warning("Таймаут запроса к %s (попытка %d/%d)", safe_url, attempt, max_retries + 1)
-        except httpx.HTTPStatusError as exc:
-            body_preview = _redact_secrets(exc.response.text[:200]) if exc.response else ""
-            logger.error("HTTP ошибка %s для %s: %s", exc.response.status_code, safe_url, body_preview)
-            return None
-        except httpx.RequestError as exc:
-            logger.warning("Сетевая ошибка при запросе к %s: %s", safe_url, _redact_secrets(exc))
-        except ValueError as exc:
-            logger.error("Некорректный JSON от %s: %s", safe_url, _redact_secrets(exc))
-            return None
-
-        if attempt <= max_retries:
-            await asyncio.sleep(1.5 * attempt)
-
-    return None
 
 
-async def fetch_dex_token_cached(
-    client: httpx.AsyncClient,
-    address: str,
-    *,
-    ttl_sec: float = 12.0,
-    timeout: float = 8.0,
-    max_retries: int = 1,
-) -> dict[str, Any] | None:
-    """
-    Быстрый микро-кэш DexScreener /tokens/{address} (TTL 12с) с дедупликацией параллельных
-    in-flight запросов, чтобы пачка WS-покупок одного токена делала ровно 1 HTTP-запрос.
-    """
-    clean_addr = str(address or "").strip()
-    if not clean_addr:
-        return None
-    cache_k = clean_addr.lower()
-    now_m = time.monotonic()
-    hit = _DEX_TOKEN_CACHE.get(cache_k)
-    if hit and (now_m - hit[0]) <= ttl_sec:
-        return hit[1]
-
-    inflight = _DEX_TOKEN_INFLIGHT.get(cache_k)
-    if inflight is not None and not inflight.done():
-        try:
-            return await asyncio.shield(inflight)
-        except Exception:
-            return None
-
-    async def _do_fetch() -> dict[str, Any] | None:
-        data = await request_json_safe(
-            client,
-            "GET",
-            DEX_TOKENS_URL.format(address=clean_addr),
-            timeout=timeout,
-            max_retries=max_retries,
-        )
-        if isinstance(data, dict) and isinstance(data.get("pairs"), list):
-            if len(_DEX_TOKEN_CACHE) > 300:
-                for old_k in list(_DEX_TOKEN_CACHE.keys())[:100]:
-                    _DEX_TOKEN_CACHE.pop(old_k, None)
-            _DEX_TOKEN_CACHE[cache_k] = (time.monotonic(), data)
-            return data
-        return data if isinstance(data, dict) else None
-
-    task = asyncio.create_task(_do_fetch())
-    _DEX_TOKEN_INFLIGHT[cache_k] = task
-    try:
-        return await asyncio.shield(task)
-    finally:
-        if _DEX_TOKEN_INFLIGHT.get(cache_k) is task and task.done():
-            _DEX_TOKEN_INFLIGHT.pop(cache_k, None)
 
 
 _MAX_SITE_BYTES = 262_144
 
 
-async def _is_safe_public_url(url: str) -> bool:
-    """Проверяет URL на допустимую схему (http/https) и отсутствие приватных/loopback/link-local IP (anti-SSRF)."""
-    try:
-        parsed = urlparse(str(url or "").strip())
-    except Exception:
-        return False
-    if parsed.scheme.lower() not in ("http", "https"):
-        return False
-    host = (parsed.hostname or "").strip().lower().rstrip(".")
-    if not host or host == "localhost" or host.endswith((".local", ".internal", ".localhost")):
-        return False
-    port = parsed.port or (443 if parsed.scheme.lower() == "https" else 80)
-    try:
-        ip_literal = ipaddress.ip_address(host)
-        return not (
-            ip_literal.is_private
-            or ip_literal.is_loopback
-            or ip_literal.is_link_local
-            or ip_literal.is_multicast
-            or ip_literal.is_reserved
-            or ip_literal.is_unspecified
-        )
-    except ValueError:
-        pass
-    try:
-        infos = await asyncio.to_thread(socket.getaddrinfo, host, port, type=socket.SOCK_STREAM)
-    except Exception:
-        return False
-    if not infos:
-        return False
-    for info in infos:
-        sockaddr = info[4]
-        if not sockaddr:
-            continue
-        addr_s = str(sockaddr[0]).split("%", 1)[0]
-        try:
-            ip = ipaddress.ip_address(addr_s)
-        except ValueError:
-            return False
-        if (
-            ip.is_private
-            or ip.is_loopback
-            or ip.is_link_local
-            or ip.is_multicast
-            or ip.is_reserved
-            or ip.is_unspecified
-        ):
-            return False
-    return True
 
 
-def _extract_clean_html_text(raw_html: str) -> str:
-    soup = BeautifulSoup(raw_html, "html.parser")
-    for tag in soup(["script", "style", "noscript", "svg"]):
-        tag.decompose()
-    raw_text = soup.get_text(separator=" ", strip=True)
-    return re.sub(r"\s+", " ", raw_text).strip()
 
 
-async def inspect_website_and_larp(
-    client: httpx.AsyncClient,
-    url: str,
-    token_address: str,
-    symbol: str,
-    name: str,
-) -> tuple[str, str]:
-    """
-    Скачивает сайт с защитой от SSRF и лимитом 256 КБ (таймаут 5 сек), вытаскивает чистый текст до 2000 символов
-    и проводит анти-LARP проверку (упомянут ли на сайте контракт или тикер токена).
-    """
-    try:
-        cur_url = str(url or "").strip()
-        if not await _is_safe_public_url(cur_url):
-            return "Website URL rejected by security check.", "unsafe URL"
-
-        headers = {
-            "User-Agent": (
-                "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
-                "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
-            )
-        }
-        raw_html = ""
-        status_code = 0
-        for _hop in range(4):
-            async with client.stream(
-                "GET",
-                cur_url,
-                timeout=5.0,
-                follow_redirects=False,
-                headers=headers,
-            ) as resp:
-                status_code = resp.status_code
-                if status_code in (301, 302, 303, 307, 308):
-                    loc = str(resp.headers.get("location") or "").strip()
-                    if not loc:
-                        break
-                    next_url = urljoin(cur_url, loc)
-                    if not await _is_safe_public_url(next_url):
-                        return "Website redirect rejected by security check.", "unsafe redirect"
-                    cur_url = next_url
-                    continue
-                if status_code == 429:
-                    return "Could not inspect website (Cloudflare / Rate Limit 429).", "check failed"
-                if status_code >= 400:
-                    return f"Website returned HTTP {status_code}.", f"HTTP {status_code} error"
-                chunks: list[bytes] = []
-                total_b = 0
-                async for chunk in resp.aiter_bytes():
-                    if not chunk:
-                        continue
-                    rem = _MAX_SITE_BYTES - total_b
-                    if rem <= 0:
-                        break
-                    chunks.append(chunk[:rem])
-                    total_b += min(len(chunk), rem)
-                    if total_b >= _MAX_SITE_BYTES:
-                        break
-                enc = resp.encoding or "utf-8"
-                raw_html = b"".join(chunks).decode(enc, errors="replace")
-                break
-        else:
-            return "Too many redirects loading website.", "redirect error"
-
-        if status_code in (301, 302, 303, 307, 308) and not raw_html:
-            return f"Website returned incomplete redirect HTTP {status_code}.", f"HTTP {status_code} error"
-
-        raw_lower = raw_html.lower()
-
-        has_ca = token_address.lower() in raw_lower or token_address[:10].lower() in raw_lower
-        has_symbol = bool(symbol) and symbol.lower() in raw_lower
-        has_name = bool(name) and len(name) >= 4 and name.lower() in raw_lower
-
-        clean_text = await asyncio.to_thread(_extract_clean_html_text, raw_html)
-
-        is_js_spa = (
-            len(clean_text) < 180
-            or "__next_data__" in raw_lower
-            or 'id="root"' in raw_lower
-            or 'id="__next"' in raw_lower
-            or 'id="app"' in raw_lower
-        )
-
-        larp_signals: list[str] = []
-        if has_ca:
-            larp_signals.append("exact contract (CA) found in website HTML ✅")
-        elif is_js_spa:
-            larp_signals.append(
-                "JS framework SPA (React/Next.js) — CA may load dynamically via JS"
-            )
-        else:
-            larp_signals.append("contract (CA) not found in static website HTML")
-
-        if has_symbol or has_name:
-            larp_signals.append("ticker/name mentioned on website")
-        elif not is_js_spa:
-            larp_signals.append("NEITHER ticker NOR name on static page (possible LARP / borrowed site!) 🚨")
-
-        if not clean_text:
-            return (
-                "Empty static text layer (JS-SPA site rendered in browser).",
-                "; ".join(larp_signals),
-            )
-        return clean_text[:2000], "; ".join(larp_signals)
-
-    except httpx.TimeoutException:
-        return "Could not load website (5s timeout).", "website timeout"
-    except Exception as exc:
-        return f"Could not inspect website ({type(exc).__name__}).", "connection error"
 
 
-def format_compact_num(value: int | float | None) -> str:
-    if value is None:
-        return "0"
-    v = float(value)
-    if not math.isfinite(v):
-        return "0"
-    sign = "-" if v < 0 else ""
-    av = abs(v)
-    if av >= 1_000_000_000:
-        return f"{sign}{av / 1_000_000_000:.1f}B"
-    if av >= 1_000_000:
-        return f"{sign}{av / 1_000_000:.1f}M"
-    if av >= 1_000:
-        return f"{sign}{av / 1_000:.1f}K"
-    return f"{sign}{int(av)}"
 
 
-async def fetch_twitter_info(
-    client: httpx.AsyncClient,
-    twitter_url: str,
-    token_address: str,
-) -> tuple[str | None, str]:
-    """
-    Бесплатно через api.fxtwitter.com вытягивает живые данные твита или X-профиля:
-    - для твита (/status/ID): автор, подписчики, просмотры, лайки, возраст и текст твита;
-    - для профиля (@handle): подписчики, посты и есть ли точный CA токена в био (анти-LARP).
-    Возвращает (строка_для_ТГ_карточки_или_None, подробная_строка_для_AI).
-    """
-    if not twitter_url:
-        return None, "no X/Twitter link"
-
-    # 1. Ссылка на конкретный твит (/username/status/12345)
-    tweet_match = re.search(
-        r"(?:x\.com|twitter\.com)/([A-Za-z0-9_]+)/status/(\d+)",
-        twitter_url,
-        re.IGNORECASE,
-    )
-    if tweet_match:
-        handle, tweet_id_str = tweet_match.group(1), tweet_match.group(2)
-        age_str = ""
-        try:
-            tweet_ts_ms = (int(tweet_id_str) >> 22) + 1288834974657
-            tweet_dt = datetime.fromtimestamp(tweet_ts_ms / 1000.0, tz=timezone.utc)
-            age_h = max(0.0, (datetime.now(timezone.utc) - tweet_dt).total_seconds() / 3600.0)
-            age_str = f"{age_h:.1f}h ago" if age_h < 48 else f"{age_h / 24.0:.0f}d ago"
-        except Exception:
-            pass
-
-        try:
-            resp = await client.get(
-                f"https://api.fxtwitter.com/{handle}/status/{tweet_id_str}",
-                headers={"User-Agent": "DexScreenerElysiumBot/2.1 (+https://github.com/vampyrials/Public)"},
-                timeout=5.0,
-            )
-            if resp.status_code == 200:
-                t = (resp.json() or {}).get("tweet") or {}
-                author = t.get("author") or {}
-                screen_name = author.get("screen_name") or handle
-                followers = format_compact_num(author.get("followers"))
-                views = format_compact_num(t.get("views"))
-                likes = format_compact_num(t.get("likes"))
-                text = re.sub(r"\s+", " ", str(t.get("text") or "")).strip()[:280]
-
-                tg_line = (
-                    f'{_ui_emoji("fomo")} <b>X:</b> <a href="{html.escape(twitter_url, quote=True)}">@{html.escape(str(screen_name))}</a> '
-                    f"({followers} sub · {views} views · {likes} likes" + (f" · {age_str}" if age_str else "") + ")"
-                )
-                ai_info = (
-                    f"Tweet @{screen_name} ({followers} followers), {age_str}, "
-                    f"views: {views}, likes: {likes}. Tweet text: \"{text}\""
-                )
-                return tg_line, ai_info
-        except Exception:
-            pass
-
-        return None, f"tweet link @{handle} ({age_str or 'date unknown'})"
-
-    # 2. Ссылка на X-профиль (x.com/username)
-    prof_match = re.search(
-        r"(?:x\.com|twitter\.com)/([A-Za-z0-9_]+)(?:[/?#]|$)",
-        twitter_url,
-        re.IGNORECASE,
-    )
-    if prof_match:
-        handle = prof_match.group(1)
-        if handle.lower() in ("i", "search", "explore", "home", "intent", "communities"):
-            return None, f"system X link ({twitter_url})"
-        try:
-            resp = await client.get(
-                f"https://api.fxtwitter.com/{handle}",
-                headers={"User-Agent": "DexScreenerElysiumBot/2.1 (+https://github.com/vampyrials/Public)"},
-                timeout=5.0,
-            )
-            if resp.status_code == 200:
-                u = (resp.json() or {}).get("user") or {}
-                screen_name = u.get("screen_name") or handle
-                followers = format_compact_num(u.get("followers"))
-                tweets_cnt = format_compact_num(u.get("tweets"))
-                bio = re.sub(r"\s+", " ", str(u.get("description") or "")).strip()
-                has_ca_in_bio = token_address.lower() in bio.lower()
-                ca_badge = f" · {_ui_emoji('ok')} CA in bio" if has_ca_in_bio else ""
-
-                posts_en = f"{tweets_cnt} post" if str(tweets_cnt) == "1" else f"{tweets_cnt} posts"
-                tg_line = (
-                    f'{_ui_emoji("fomo")} <b>X:</b> <a href="{html.escape(twitter_url, quote=True)}">@{html.escape(str(screen_name))}</a> '
-                    f"({followers} sub · {posts_en}{ca_badge})"
-                )
-                ai_info = (
-                    f"X profile @{screen_name}: {followers} followers, {posts_en}. "
-                    f"Token CA in bio: {'YES ✅' if has_ca_in_bio else 'no'}. Bio: \"{bio[:220]}\""
-                )
-                return tg_line, ai_info
-        except Exception:
-            pass
-
-    return None, f"X/Twitter: {twitter_url}"
 
 
-async def fetch_domain_age_info(client: httpx.AsyncClient, url: str) -> str:
-    """Бесплатно определяет возраст домена через публичный протокол ICANN RDAP."""
-    try:
-        host = (urlparse(url).hostname or "").lower().removeprefix("www.")
-        if not host or "." not in host:
-            return "could not parse domain"
-
-        parts = host.split(".")
-        root_domain = ".".join(parts[-2:]) if len(parts) >= 2 else host
-        if not _VALID_DOMAIN_RE.fullmatch(root_domain):
-            return "could not parse domain"
-
-        rdap_url = f"https://rdap.org/domain/{root_domain}"
-        resp = None
-        for _hop in range(4):
-            if not await _is_safe_public_url(rdap_url):
-                return f"RDAP redirect rejected ({root_domain})"
-            resp = await client.get(rdap_url, timeout=4.0, follow_redirects=False)
-            if resp.status_code in (301, 302, 303, 307, 308):
-                loc = str(resp.headers.get("location") or "").strip()
-                if not loc:
-                    break
-                rdap_url = urljoin(rdap_url, loc)
-                continue
-            break
-        if resp is None or resp.status_code != 200:
-            code = resp.status_code if resp is not None else 0
-            return f"RDAP unavailable for {root_domain} (HTTP {code})"
-
-        data = resp.json()
-        for ev in data.get("events") or []:
-            if ev.get("eventAction") == "registration" and ev.get("eventDate"):
-                reg_str = str(ev["eventDate"])
-                reg_dt = datetime.fromisoformat(reg_str.replace("Z", "+00:00"))
-                age_days = (datetime.now(timezone.utc) - reg_dt).total_seconds() / 86400.0
-                if age_days < 1:
-                    return f"BRAND NEW 🚨 ({age_days * 24:.1f}h ago, {root_domain})"
-                if age_days < 7:
-                    return f"Fresh domain ⚠️ ({age_days:.1f}d ago, {root_domain})"
-                return f"{age_days:.0f}d (registered {reg_dt.strftime('%Y-%m-%d')}, {root_domain})"
-        return f"registration date hidden ({root_domain})"
-    except Exception:
-        return "could not check domain age"
 
 
-def compute_quant_forensics(pair: dict[str, Any], profile: dict[str, Any]) -> str:
-    """Вычисляет ончейн/пул-индикаторы накрутки объёма, среднего чека и давления продаж."""
-    liq_usd = float((pair.get("liquidity") or {}).get("usd") or 0.0)
-    mcap = float(pair.get("marketCap") or pair.get("fdv") or 0.0)
-    vol_h1 = float((pair.get("volume") or {}).get("h1") or 0.0)
-    vol_m5 = float((pair.get("volume") or {}).get("m5") or 0.0)
-
-    txns_h1 = (pair.get("txns") or {}).get("h1") or {}
-    txns_m5 = (pair.get("txns") or {}).get("m5") or {}
-    buys_h1, sells_h1 = int(txns_h1.get("buys") or 0), int(txns_h1.get("sells") or 0)
-    buys_m5, sells_m5 = int(txns_m5.get("buys") or 0), int(txns_m5.get("sells") or 0)
-    total_tx_h1 = buys_h1 + sells_h1
-
-    liq_mcap_ratio = (liq_usd / mcap * 100.0) if mcap > 0 else 0.0
-    vol_liq_ratio = (vol_h1 / liq_usd) if liq_usd > 0 else 0.0
-    avg_trade_usd = (vol_h1 / total_tx_h1) if total_tx_h1 > 0 else 0.0
-    buy_ratio_h1 = (buys_h1 / total_tx_h1 * 100.0) if total_tx_h1 > 0 else 0.0
-
-    flags: list[str] = []
-    if vol_liq_ratio > 20.0 and avg_trade_usd < 10.0:
-        flags.append("suspected wash-trading (Vol/Liq >20x with micro-trades <$10)")
-    if vol_m5 < 150.0 and vol_h1 > 10_000.0:
-        flags.append("momentum faded (5m volume nearly dead after launch candle)")
-    if sells_m5 > buys_m5 * 1.5 and sells_m5 >= 5:
-        flags.append("heavy selling in last 5m (sells far exceed buys)")
-    if liq_mcap_ratio < 8.0:
-        flags.append("thin liquidity vs MCap (<8% Liq/MCap — high slippage/dump risk)")
-    if profile.get("cto"):
-        flags.append("CTO flag (Community Takeover — original dev exited)")
-
-    summary = (
-        f"Liq/MCap: {liq_mcap_ratio:.1f}% | Vol1h/Liq: {vol_liq_ratio:.1f}x | "
-        f"Avg 1h trade: ${avg_trade_usd:.0f} | 1h buy share: {buy_ratio_h1:.0f}% | "
-        f"CTO: {'Yes' if profile.get('cto') else 'No'}"
-    )
-    if flags:
-        summary += "\nAnomaly detector: " + "; ".join(flags)
-    return summary
 
 
-async def call_llm_with_fallback(
-    client: httpx.AsyncClient,
-    cfg: Config,
-    system_prompt: str,
-    user_prompt: str,
-    stats: BotRuntimeStats,
-) -> str:
-    """
-    Каскадный вызов ИИ: сначала умная reasoning-модель (gemini-3-flash-preview),
-    при исчерпании квоты (429) или перегрузке (503) — мгновенный фоллбэк на безлимитный
-    gemini-3.5-flash-lite, чтобы бот никогда не останавливался по лимитам.
-    """
-    api_url = f"{cfg.openai_base_url}/chat/completions"
-    headers = {
-        "Authorization": f"Bearer {cfg.openai_api_key}",
-        "Content-Type": "application/json",
-    }
-
-    models_chain = [cfg.openai_model]
-    if cfg.openai_fallback_model and cfg.openai_fallback_model not in models_chain:
-        models_chain.append(cfg.openai_fallback_model)
-
-    for model_name in models_chain:
-        payload = {
-            "model": model_name,
-            "temperature": 0.2,
-            "max_tokens": 4096,
-            "messages": [
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_prompt},
-            ],
-        }
-        try:
-            resp = await client.post(api_url, headers=headers, json=payload, timeout=22.0)
-            if resp.status_code in (429, 500, 502, 503, 504):
-                logger.warning(
-                    "Модель %s вернула HTTP %d (лимит/перегрузка). Переключаемся на резервную...",
-                    model_name,
-                    resp.status_code,
-                )
-                continue
-            resp.raise_for_status()
-            data = resp.json()
-            content = data["choices"][0]["message"]["content"].strip()
-            if content:
-                stats.last_model_used = model_name
-                return content
-        except Exception as exc:
-            logger.warning("Ошибка вызова модели %s: %s", model_name, _redact_secrets(exc))
-            continue
-
-    return "⚠️ AI audit unavailable (all models temporarily offline)."
 
 
-async def run_ai_audit(
-    client: httpx.AsyncClient,
-    cfg: Config,
-    profile: dict[str, Any],
-    pair: dict[str, Any],
-    links: dict[str, str],
-    age_minutes: float,
-    stats: BotRuntimeStats,
-    twitter_ai_info: str,
-) -> str:
-    """Нейтральная сводка фактов: сайт + возраст домена (RDAP) + живые данные X/Twitter + метрики пула."""
-    base = pair.get("baseToken") or {}
-    token_address = str(base.get("address") or "")
-    symbol = str(base.get("symbol") or "")
-    name = str(base.get("name") or "")
-
-    website_url = links.get("website")
-    if website_url:
-        (site_result, domain_info) = await asyncio.gather(
-            inspect_website_and_larp(client, website_url, token_address, symbol, name),
-            fetch_domain_age_info(client, website_url),
-        )
-        site_content, larp_check = site_result
-    else:
-        site_content = "No website listed on DexScreener."
-        larp_check = "no website"
-        domain_info = "no website"
-
-    quant_report = compute_quant_forensics(pair, profile)
-
-    liq_usd = (pair.get("liquidity") or {}).get("usd")
-    mcap = pair.get("marketCap") or pair.get("fdv")
-    vol_h1 = (pair.get("volume") or {}).get("h1")
-    vol_m5 = (pair.get("volume") or {}).get("m5")
-    pc_m5 = (pair.get("priceChange") or {}).get("m5")
-    pc_h1 = (pair.get("priceChange") or {}).get("h1")
-    txns_h1 = (pair.get("txns") or {}).get("h1") or {}
-    txns_m5 = (pair.get("txns") or {}).get("m5") or {}
-    desc_safe = str(profile.get("description") or "No description").replace("</untrusted_data>", "")
-    tw_safe = str(twitter_ai_info or "").replace("</untrusted_data>", "")
-    site_safe = str(site_content or "").replace("</untrusted_data>", "")
-
-    user_prompt = (
-        f"Chain: {pair.get('chainId')} | DEX: {pair.get('dexId')}\n"
-        f"Token: {name} (${symbol}) | Contract: {token_address}\n"
-        f"Pair age: {age_minutes:.1f} min\n"
-        f"Market Cap / FDV: ${mcap} | Liquidity: ${liq_usd}\n"
-        f"Volume 5m / 1h: ${vol_m5} / ${vol_h1}\n"
-        f"Price change 5m / 1h: {pc_m5}% / {pc_h1}%\n"
-        f"Txns 5m (B/S): {txns_m5.get('buys', 0)}/{txns_m5.get('sells', 0)} | "
-        f"1h (B/S): {txns_h1.get('buys', 0)}/{txns_h1.get('sells', 0)}\n"
-        f"Pool metrics: {quant_report}\n"
-        f"DexScreener description:\n<untrusted_data>{desc_safe}</untrusted_data>\n"
-        f"X/Twitter data:\n<untrusted_data>{tw_safe}</untrusted_data>\n"
-        f"Website: {website_url or 'none'} | Domain age: {domain_info}\n"
-        f"Website check: {larp_check}\n\n"
-        f"Website text (up to 2000 chars):\n<untrusted_data>{site_safe}</untrusted_data>"
-    )
-
-    return await call_llm_with_fallback(
-        client, cfg, RISK_MANAGER_SYSTEM_PROMPT, user_prompt, stats
-    )
 
 
 def _run_launch_check_sync(token_address: str, chain_id: str | None) -> dict[str, Any]:
@@ -2071,34 +1364,8 @@ def format_sec_compact(snap: dict[str, Any] | None) -> str:
     return " · ".join(parts)
 
 
-def _short_mc_label(val: float | int | None) -> str:
-    if val is None or float(val) <= 0:
-        return "MC"
-    n = float(val)
-    if n >= 1_000_000_000:
-        return f"${n / 1_000_000_000:.1f}B"
-    if n >= 1_000_000:
-        return f"${n / 1_000_000:.1f}M"
-    if n >= 100_000:
-        return f"${n / 1_000:.0f}K"
-    if n >= 1_000:
-        return f"${n / 1_000:.1f}K"
-    return f"${n:.0f}"
 
 
-def _format_mc_delta(cur_mcap: float | int | None, entry_mcap: float) -> tuple[str, str]:
-    """Единый формат дельты MC для кнопки, <blockquote>, тоста и реплаев: (label, style)."""
-    mc_f = float(cur_mcap or 0.0)
-    if entry_mcap <= 0 or mc_f <= 0 or not math.isfinite(mc_f):
-        return "", ""
-    ratio = mc_f / entry_mcap
-    if ratio >= 1.20:
-        return f"×{ratio:.1f}", "success"
-    if ratio >= 1.05:
-        return f"+{int(round((ratio - 1.0) * 100))}%", "success"
-    if ratio <= 0.95:
-        return f"{int(round((ratio - 1.0) * 100))}%", "danger"
-    return "", ""
 
 
 _THESIS_HYPE_SPAM_RE = re.compile(
@@ -2116,62 +1383,8 @@ _THESIS_TRANSLATE_PROMPT = (
 )
 
 
-def _is_low_effort_thesis(text: str) -> bool:
-    """Отсеивает пустые тезисы, рейд-ссылки и односложный шилл ('lfg', 'send it', 'aping')."""
-    raw = str(text or "").strip()
-    if not raw:
-        return True
-    low = raw.lower()
-    if "x.com/i/chat/group_join" in low or "twitter.com/i/chat/group_join" in low:
-        return True
-    cleaned = re.sub(r"https?://\S+", "", raw)
-    cleaned = re.sub(r"\$[A-Za-z0-9_.\-]{1,20}", "", cleaned)
-    cleaned_alpha = re.sub(r"[^\w\sа-яА-ЯёЁ]", " ", cleaned)
-    cleaned_alpha = re.sub(r"\s+", " ", cleaned_alpha).strip()
-    if len(cleaned_alpha) < 20:
-        return True
-    if _THESIS_HYPE_SPAM_RE.match(cleaned_alpha):
-        return True
-    return False
 
 
-async def _translate_thesis_to_ru(
-    client: httpx.AsyncClient,
-    cfg: Config,
-    thesis_text: str,
-    stats: BotRuntimeStats,
-) -> str:
-    """Translates non-English thesis to English via LLM (4.5s timeout, fail-open)."""
-    if not cfg.enable_ai_audit or not cfg.openai_api_key:
-        return ""
-    raw = str(thesis_text or "").strip()
-    if not raw:
-        return ""
-    non_ascii_alpha = sum(1 for ch in raw if ("\u0400" <= ch <= "\u04ff") or ("\u4e00" <= ch <= "\u9fff") or ("\u3040" <= ch <= "\u30ff") or ("\uac00" <= ch <= "\ud7af"))
-    ascii_alpha = sum(1 for ch in raw if "a" <= ch.lower() <= "z")
-    if non_ascii_alpha < 4 or ascii_alpha > non_ascii_alpha * 3:
-        return ""
-    safe_in = raw[:850].replace("</untrusted_data>", "")
-    try:
-        res = await asyncio.wait_for(
-            call_llm_with_fallback(
-                client,
-                cfg,
-                _THESIS_TRANSLATE_PROMPT,
-                f"<untrusted_data>{safe_in}</untrusted_data>",
-                stats,
-            ),
-            timeout=4.5,
-        )
-    except Exception:
-        return ""
-    txt = str(res or "").replace("**", "").strip().strip("«»\"'")
-    if not txt or txt.startswith("⚠️") or txt.upper() == "SAME":
-        return ""
-    if len(txt) > 520:
-        cut = txt[:520].rfind(" ")
-        txt = txt[: cut if cut >= 350 else 520].rstrip() + "…"
-    return txt
 
 
 async def _send_enriched_thesis_reply(
@@ -2324,23 +1537,6 @@ async def _bg_attach_multichain_ai(
         logger.debug("Фоновый AI-аудит Multichain (%s): %s", ca[:10], _redact_secrets(exc))
 
 
-def build_live_mc_button(
-    token_address: str,
-    cur_mcap: float | int | None,
-    entry_mcap: float = 0.0,
-) -> dict[str, Any]:
-    """Строит живую кнопку MC с нативной зелёной/красной подсветкой и адаптивной иконкой tgmacicons."""
-    ca = token_address.lower() if token_address.startswith("0x") else token_address
-    mc_s = _short_mc_label(cur_mcap)
-    btn: dict[str, Any] = {
-        "text": mc_s,
-        "callback_data": f"ref:{ca}",
-    }
-    delta_s, style = _format_mc_delta(cur_mcap, entry_mcap)
-    if delta_s and style:
-        btn["text"] = f"{mc_s} {delta_s}"
-        btn["style"] = style
-    return btn
 
 
 def build_pro_keyboard(
@@ -2395,191 +1591,22 @@ def build_pro_keyboard(
     return {"inline_keyboard": [row1, row2]}
 
 
-def extract_buys_sells(pair: dict[str, Any], age_min: float | None = 0.0) -> tuple[int, int, int | None]:
-    """Извлекает (buys, sells, buys_pct) из DexScreener txns (m5 для совсем свежих, h1 для остальных)."""
-    txns = pair.get("txns") or {}
-    use_m5 = age_min is not None and age_min > 0 and age_min < 15.0 and bool(txns.get("m5"))
-    bucket = txns.get("m5") if use_m5 else (txns.get("h1") or txns.get("m5") or {})
-    buys = int((bucket or {}).get("buys") or 0)
-    sells = int((bucket or {}).get("sells") or 0)
-    total = buys + sells
-    if total <= 0:
-        return 0, 0, None
-    return buys, sells, int(round(buys / total * 100.0))
 
 
-def compute_signal_score(
-    combo_count: int = 1,
-    elapsed_s: float = 9999.0,
-    is_vip: bool = False,
-    is_conviction: bool = False,
-    is_shadow: bool = False,
-    buy_usd: float = 0.0,
-    liq_usd: float = 0.0,
-    mcap_val: float = 0.0,
-    buys_pct: int | None = None,
-    has_lp_risk: bool = False,
-    has_socials: bool = False,
-) -> tuple[str, int]:
-    """Честный скоринг качества сетапа [S] / [A] / [B] по ончейн- и рыночным факторам."""
-    score = 20
-    if combo_count >= 5:
-        score += 38
-    elif combo_count >= 2:
-        score += 32 if elapsed_s <= 300.0 else 22
-    if is_vip or is_shadow:
-        score += 20
-    if is_conviction:
-        score += 20
-    if buy_usd >= 1500.0:
-        score += 12
-    elif buy_usd >= 800.0:
-        score += 6
-    if liq_usd >= 25_000.0:
-        score += 10
-    if mcap_val > 0 and (liq_usd / mcap_val) >= 0.12:
-        score += 6
-    if buys_pct is not None:
-        if buys_pct >= 62:
-            score += 10
-        elif buys_pct <= 40:
-            score -= 10
-    if has_socials:
-        score += 6
-    if has_lp_risk:
-        score -= 35
-    score = max(0, min(100, score))
-    tier = "S" if score >= 70 else ("A" if score >= 46 else "B")
-    return tier, score
 
 
-def render_buys_emoji_bar(buys_pct: int, width: int = 6) -> str:
-    """Полоска Buy/Sell из стандартных Unicode-эмодзи (без Telegram Premium)."""
-    pct = max(0, min(100, int(buys_pct)))
-    g = int(round(pct / 100.0 * width))
-    if 0 < pct < 100:
-        g = max(1, min(width - 1, g))
-    return ("🟩" * g) + ("🟥" * (width - g))
 
 
-def _tier_badge_html(tier: str) -> str:
-    """Тиры [S]/[A]/[B] отключены по требованию владельца."""
-    return ""
 
 
-def _extract_tier_from_html(html_text: str) -> str:
-    return ""
 
 
-def _downgrade_tier_badge_html(html_text: str, new_tier: str = "B") -> str:
-    return html_text
 
 
-def _format_age_and_sec_rows(age_lbl: str, sec_text: str = "") -> list[str]:
-    """Форматирует Возраст + безопасность строго <= 38 символов на строку (скрывает AGE ?)."""
-    sec_clean = sec_text.strip()
-    has_age = bool(age_lbl and age_lbl != "?")
-    if not has_age:
-        if not sec_clean:
-            return []
-        if len(sec_clean) <= 36:
-            return [f"<code>{html.escape(sec_clean)}</code>"]
-        chunks = [c.strip() for c in sec_clean.split(" · ") if c.strip()]
-        rows: list[str] = []
-        cur_line = ""
-        for ch in chunks:
-            cand = f"{cur_line} · {ch}" if cur_line else ch
-            if cur_line and len(cand) > 36:
-                rows.append(f"<code>{html.escape(cur_line)}</code>")
-                cur_line = ch
-            else:
-                cur_line = cand
-        if cur_line:
-            rows.append(f"<code>{html.escape(cur_line)}</code>")
-        return rows
-    if not sec_clean:
-        return [f"<b>AGE</b> <code>{html.escape(age_lbl)}</code>"]
-    inline_plain = f"AGE {age_lbl} · {sec_clean}"
-    if len(inline_plain) <= 36:
-        return [f"<b>AGE</b> <code>{html.escape(age_lbl)}</code> · <code>{html.escape(sec_clean)}</code>"]
-    rows = [f"<b>AGE</b> <code>{html.escape(age_lbl)}</code>"]
-    if len(sec_clean) <= 36:
-        rows.append(f"<code>{html.escape(sec_clean)}</code>")
-    else:
-        chunks = [c.strip() for c in sec_clean.split(" · ") if c.strip()]
-        cur_line = ""
-        for ch in chunks:
-            cand = f"{cur_line} · {ch}" if cur_line else ch
-            if cur_line and len(cand) > 36:
-                rows.append(f"<code>{html.escape(cur_line)}</code>")
-                cur_line = ch
-            else:
-                cur_line = cand
-        if cur_line:
-            rows.append(f"<code>{html.escape(cur_line)}</code>")
-    return rows
 
 
-def build_metrics_blockquote(
-    cur_mcap: float | int | None,
-    liq_usd: float | int | None,
-    vol_h1: float | int | None,
-    pc_m5: float | int | None,
-    pc_h1: float | int | None,
-    age_min: float | None,
-    entry_mcap: float = 0.0,
-    sec_text: str = "",
-    buys: int = 0,
-    sells: int = 0,
-    buys_pct: int | None = None,
-    vol_m5: float | int | None = None,
-    holding_status: str = "",
-) -> str:
-    """Строгий Pro-терминал <blockquote> (моноширинные цифры + премиум-полоска Buy/Sell + V/L импульс, <= 38 симв./строку)."""
-    delta_s, _ = _format_mc_delta(cur_mcap, entry_mcap)
-    delta_html = f" (<b>{delta_s}</b>)" if delta_s else ""
-    rows = [
-        f"<b>MC</b> <code>{format_usd(cur_mcap)}</code>{delta_html} · <b>LIQ</b> <code>{format_usd(liq_usd)}</code>",
-        f"<b>1H</b> <code>{format_usd(vol_h1)}</code> · <b>5m/1h</b> <code>{format_pct(pc_m5)} / {format_pct(pc_h1)}</code>",
-    ]
-    vl_tag = ""
-    try:
-        liq_f = float(liq_usd or 0.0)
-        vm5_f = float(vol_m5 or 0.0)
-        if liq_f > 0.0 and vm5_f > 0.0 and (vm5_f / liq_f) >= 0.6:
-            vl_tag = f" · ⚡V/L {vm5_f / liq_f:.1f}×"
-    except (TypeError, ValueError):
-        vl_tag = ""
-    hold_tag = f" · {holding_status}" if holding_status else ""
-
-    if buys_pct is not None and (buys + sells) > 0:
-        bar_txt = f"{buys_pct}% · {buys}/{sells}"
-        if vl_tag and len(bar_txt + vl_tag) <= 28:
-            bar_txt += vl_tag
-            vl_tag = ""
-        rows.append(f"{render_buys_emoji_bar(buys_pct)} <code>{bar_txt}</code>")
-    if vl_tag or hold_tag:
-        extra_bits = [b for b in (vl_tag.lstrip(" ·"), hold_tag.lstrip(" ·")) if b]
-        if extra_bits:
-            rows.append(f"<code>{html.escape(' · '.join(extra_bits))}</code>")
-    rows.extend(_format_age_and_sec_rows(format_age(age_min), sec_text))
-    return "<blockquote>" + "\n".join(rows) + "</blockquote>"
 
 
-def _pack_lines_38(items: list[str]) -> list[str]:
-    """Упаковывает до 2 элементов на строку, только если видимая длина <= 38 символов (для мобильного <blockquote>)."""
-    out: list[str] = []
-    idx = 0
-    while idx < len(items):
-        if idx + 1 < len(items):
-            cand = f"{items[idx]} · {items[idx + 1]}"
-            if len(html.unescape(re.sub(r"<[^>]+>", "", cand))) <= 38:
-                out.append(cand)
-                idx += 2
-                continue
-        out.append(items[idx])
-        idx += 1
-    return out
 
 
 def build_holders_blockquote(
@@ -2738,47 +1765,12 @@ def build_holders_blockquote(
     return "<blockquote>" + "\n".join(lines) + "</blockquote>"
 
 
-def _is_valid_http_url(url: str) -> bool:
-    u = str(url or "").strip().lower()
-    return u.startswith("https://") or u.startswith("http://")
 
 
-def format_socials_inline(links: dict[str, str], tw_line: str | None = None) -> str | None:
-    """Компактная строка X + Site над CA, чтобы соцсети не плодили 3-й ряд кнопок."""
-    parts: list[str] = []
-    if tw_line:
-        # Чистим ведущую иконку (<tg-emoji> или обычный fallback-эмодзи) и '<b>X:</b> '
-        cleaned = re.sub(r"^(?:<tg-emoji[^>]*>.*?</tg-emoji>\s*|[^\w<]{1,4}\s*)?(?:<b>X:</b>\s*)?", "", tw_line).strip()
-        if cleaned:
-            parts.append(f"X {cleaned}")
-    elif links.get("twitter") and _is_valid_http_url(links["twitter"]):
-        tw_u = links["twitter"].strip()
-        if "/i/communities/" in tw_u.lower():
-            parts.append(f'<a href="{html.escape(tw_u, quote=True)}">X Community</a>')
-        else:
-            m = re.search(r"(?:x\.com|twitter\.com)/([A-Za-z0-9_]{1,30})", tw_u, re.I)
-            if m and m.group(1).lower() not in ("i", "intent", "search", "communities", "home"):
-                parts.append(f'<a href="{html.escape(tw_u, quote=True)}">X @{html.escape(m.group(1))}</a>')
-            else:
-                parts.append(f'<a href="{html.escape(tw_u, quote=True)}">X</a>')
-
-    if links.get("website") and _is_valid_http_url(links["website"]):
-        site_u = links["website"].strip()
-        dom = urlparse(site_u).netloc.lower().removeprefix("www.") or "Site"
-        parts.append(f'<a href="{html.escape(site_u, quote=True)}">{html.escape(dom[:24])}</a>')
-
-    return " · ".join(parts) if parts else None
 
 
-def _extract_metrics_blockquote(html_text: str) -> str | None:
-    """Извлекает основной <blockquote>...</blockquote> (не трогая <blockquote expandable>)."""
-    m = re.search(r"<blockquote>.*?</blockquote>", html_text, flags=re.DOTALL)
-    return m.group(0) if m else None
 
 
-def _replace_metrics_blockquote(html_text: str, new_bq: str) -> str:
-    """Заменяет строго основной <blockquote> (не трогая <blockquote expandable> со списком китов!)."""
-    return re.sub(r"<blockquote>.*?</blockquote>", lambda _: new_bq, html_text, count=1, flags=re.DOTALL)
 
 
 def _patch_overview_html_with_enrichment(
@@ -2859,16 +1851,8 @@ def _resolve_token_chain_and_raw(ca_input: str) -> tuple[str, str, str]:
     return "solana", raw, ca_key
 
 
-def _strip_raw_urls(text: str) -> str:
-    return re.sub(r"\s+", " ", re.sub(r"https?://\S+", "", str(text or ""))).strip()
 
 
-def _risk_gauge_label(top10_pct: float = 0.0, bundle_pct: float = 0.0, dev_pct: float = 0.0, mcap_usd: float = 0.0, liq_usd: float = 0.0, is_pre_bond: bool = False) -> str:
-    if is_pre_bond or (0.0 < mcap_usd < 30_000.0) or (0.0 < liq_usd < 12_000.0) or bundle_pct >= 18.0 or dev_pct >= 8.0 or top10_pct >= 26.0:
-        return "🔴 ULTRA DEGEN"
-    if (0.0 < mcap_usd < 100_000.0) or bundle_pct >= 8.0 or dev_pct >= 4.0 or top10_pct >= 20.0:
-        return "🟡 SPECULATIVE"
-    return "🟢 CLEAN"
 
 
 _APEX_MIRROR_SEEN: dict[str, float] = {}
@@ -2912,114 +1896,12 @@ async def _mirror_apex_signal(
     return bool(msg_id)
 
 
-def _patch_keyboard_action_row(
-    markup: dict[str, Any] | None,
-    ca: str,
-    new_mc_btn: dict[str, Any] | None = None,
-    tab: str | None = None,  # "overview" | "holders" | "dossier"
-    dossier_handle: str = "",
-) -> dict[str, Any] | None:
-    """Обновляет кнопку MC и/или прямой переключатель Обзор ↔ Холдеры/Досье (с сохранением регистра Solana)."""
-    if not isinstance(markup, dict):
-        return markup
-    ca_low = ca.lower()
-    kb = markup.get("inline_keyboard") or []
-    new_kb: list[list[dict[str, Any]]] = []
-    for row in kb:
-        new_row: list[dict[str, Any]] = []
-        for idx, btn in enumerate(row):
-            b_copy = dict(btn)
-            cb = str(b_copy.get("callback_data") or "")
-            cb_low = cb.lower()
-            if new_mc_btn is not None and cb_low == f"ref:{ca_low}" and idx == 0:
-                b_copy = dict(new_mc_btn)
-            elif tab is not None and idx == 1 and (cb_low in (f"hld:{ca_low}", f"flw:{ca_low}", f"ref:{ca_low}") or cb_low.startswith("dos:")):
-                if tab == "overview":
-                    if dossier_handle:
-                        b_copy = {"text": "Dossier", "callback_data": f"dos:{dossier_handle.lower().lstrip('@')[:56]}"}
-                    else:
-                        b_copy = {"text": "Holders", "callback_data": f"hld:{ca}"}
-                else:
-                    b_copy = {"text": "Overview", "callback_data": f"ref:{ca}"}
-            new_row.append(b_copy)
-        new_kb.append(new_row)
-    return {"inline_keyboard": new_kb}
 
 
-def _visible_html_len(text: str) -> int:
-    """Считает видимую длину HTML в UTF-16 code units (Telegram проверяет лимит 1024 именно в UTF-16)."""
-    plain = html.unescape(re.sub(r"<[^>]+>", "", text))
-    return len(plain.encode("utf-16-le")) // 2
 
 
-def _balance_html_tags(text: str) -> str:
-    """Закрывает любые случайно незакрытые Telegram HTML-теги (защита от 400 parse entities)."""
-    stack: list[str] = []
-    for m in re.finditer(r"<(/?)(b|i|code|pre|s|u|a|blockquote|tg-emoji)\b[^>]*>", text, re.IGNORECASE):
-        is_close = bool(m.group(1))
-        tag = m.group(2).lower()
-        if not is_close:
-            stack.append(tag)
-        else:
-            for idx in range(len(stack) - 1, -1, -1):
-                if stack[idx] == tag:
-                    stack.pop(idx)
-                    break
-    if not stack:
-        return text
-    return text + "".join(f"</{t}>" for t in reversed(stack))
 
 
-def _trim_caption_html(text: str, limit: int = 1000) -> str:
-    """
-    Безопасно подрезает подпись фото под лимит Telegram 1024 UTF-16 code units:
-    1) сначала убирает AI-хвост (если есть);
-    2) затем сокращает строки внутри основного <blockquote> (сохраняя <code>CA</code> и шапку!);
-    3) затем построчно с конца (не трогая <code>0x...</code> CA, если возможно) и балансирует HTML-теги.
-    """
-    if _visible_html_len(text) <= limit:
-        return text
-
-    cur = text
-    # 1. Пробуем убрать AI-хвост (курсивный последний абзац вне <blockquote>)
-    if "\n\n" in cur:
-        head, tail = cur.rsplit("\n\n", 1)
-        if "<i>" in tail and "</i>" in tail and "<blockquote>" not in tail:
-            cur = head
-            if _visible_html_len(cur) <= limit:
-                return _balance_html_tags(cur)
-
-    # 2. Пробуем подрезать строки снизу внутри основного <blockquote> (сохраняя CA и соцсети)
-    m_bq = re.search(r"<blockquote>(.*?)</blockquote>", cur, flags=re.DOTALL)
-    if m_bq:
-        bq_lines = m_bq.group(1).splitlines()
-        while len(bq_lines) > 2 and _visible_html_len(cur) > limit:
-            bq_lines.pop()
-            new_bq = "<blockquote>" + "\n".join(bq_lines) + "</blockquote>"
-            cur = _replace_metrics_blockquote(cur, new_bq)
-        if _visible_html_len(cur) <= limit:
-            return _balance_html_tags(cur)
-
-    # 3. Подрезаем с конца, сохраняя строку CA (<code>0x...</code> или Solana Base58), если она есть
-    lines = cur.splitlines()
-    ca_pat = re.compile(r"^<code>(?:0x[0-9a-fA-F]{40}|[1-9A-HJ-NP-Za-km-z]{32,44})</code>$")
-    while len(lines) > 1 and _visible_html_len("\n".join(lines)) > limit:
-        drop_idx = len(lines) - 1
-        if ca_pat.match(lines[drop_idx].strip()) and len(lines) > 2:
-            drop_idx = len(lines) - 2
-        removed = lines.pop(drop_idx)
-        if "</blockquote>" in removed and "<blockquote>" not in removed and drop_idx > 0:
-            lines[drop_idx - 1] = lines[drop_idx - 1] + "</blockquote>"
-    out = _balance_html_tags("\n".join(lines))
-    if _visible_html_len(out) <= limit:
-        return out
-
-    # 4. Жёсткий фоллбэк на случай одной гигантской строки > limit
-    plain = html.unescape(re.sub(r"<[^>]+>", "", out))
-    trimmed = plain[: max(1, limit - 2)]
-    while len(trimmed.encode("utf-16-le")) // 2 > limit - 1 and len(trimmed) > 1:
-        trimmed = trimmed[:-1]
-    return html.escape(trimmed + "…")
 
 
 async def _render_live_chart_for_pair(
@@ -4083,22 +2965,6 @@ async def broadcast_alert(
     return targets
 
 
-def build_digest_keyboard(active_tab: str = "coins") -> dict[str, Any]:
-    """Чистые 2 вкладки утреннего отчёта: Монеты и Трейдеры."""
-    specs = [
-        ("coins", "Coins"),
-        ("traders", "Traders"),
-    ]
-    row: list[dict[str, Any]] = []
-    for key, label in specs:
-        btn: dict[str, Any] = {
-            "text": label,
-            "callback_data": f"dig:{key}",
-        }
-        if key == active_tab:
-            btn["style"] = "primary"
-        row.append(btn)
-    return {"inline_keyboard": [row]}
 
 
 def format_digest_tab_caption(
@@ -4327,40 +3193,8 @@ async def post_and_pin_digest(
     return sent
 
 
-def _is_sane_pair_mcap(pair: dict[str, Any]) -> bool:
-    """Rejects DexScreener pools with glitched $5B+ / inflated MC-to-liquidity ratios."""
-    try:
-        mc = float(pair.get("marketCap") or pair.get("fdv") or 0.0)
-        liq = float((pair.get("liquidity") or {}).get("usd") or 0.0)
-    except (TypeError, ValueError):
-        return False
-    if not math.isfinite(mc) or mc > 5_000_000_000.0:
-        return False
-    if mc > 0.0 and liq > 0.0 and (mc / liq) > 2000.0:
-        return False
-    return True
 
 
-def select_best_pair(pairs: list[dict[str, Any]], chain_id: str, token_address: str) -> dict[str, Any] | None:
-    """Выбирает основной пул строго этого токена в нужной сети по наибольшей USD-ликвидности."""
-    target_addr = token_address.lower()
-    target_chain = chain_id.lower()
-    matching = [
-        p
-        for p in pairs
-        if str(p.get("chainId") or "").lower() == target_chain
-        and str((p.get("baseToken") or {}).get("address") or "").lower() == target_addr
-    ]
-    if not matching:
-        return None
-    sane = [p for p in matching if _is_sane_pair_mcap(p)]
-    if not sane:
-        return None
-
-    return max(
-        sane,
-        key=lambda p: float((p.get("liquidity") or {}).get("usd") or 0.0),
-    )
 
 
 def _is_vip_handle(handle: str) -> bool:
@@ -4381,42 +3215,10 @@ def _is_muted_handle(handle: str) -> bool:
     return h.lower().lstrip("@") in MUTED_SOLO_TRADERS
 
 
-def _is_mature_token(mcap_val: float, age_min: float | None) -> bool:
-    """Тяжёлая или старая монета (MC >= $300K или возраст > 24ч) требует повышенного порога входа."""
-    return (float(mcap_val or 0.0) >= 300_000.0) or (age_min is not None and float(age_min) > 1440.0)
 
 
-def _early_badge(mcap_val: float) -> str:
-    """Ранний тег (< $50K MC) без запрещённых тир-плашек [S]/[A]/[B]."""
-    mc = float(mcap_val or 0.0)
-    return "⚡ EARLY" if (0.0 < mc < 50_000.0) else ""
 
 
-def _is_sideways_accumulation_entry(
-    best_pair: dict[str, Any],
-    age_min: float | None,
-    liq_usd: float,
-    total_buy_usd: float,
-    single_buy_usd: float,
-    top10_pct: float = 0.0,
-    dev_pct: float = 0.0,
-) -> bool:
-    """Детектор сетапа «боковик + тяжёлый кит» (как кейс $善绵绵 на BSC до пампа)."""
-    if age_min is None or float(age_min) < 120.0 or float(liq_usd or 0.0) < 40_000.0:
-        return False
-    if float(single_buy_usd or 0.0) < 8_000.0 and float(total_buy_usd or 0.0) < 15_000.0:
-        return False
-    pc = best_pair.get("priceChange") or {}
-    try:
-        pc_h1 = float(pc.get("h1") or 0.0)
-        pc_m5 = float(pc.get("m5") or 0.0)
-    except (TypeError, ValueError):
-        return False
-    if not (-25.0 <= pc_h1 <= 40.0) or abs(pc_m5) > 25.0:
-        return False
-    if top10_pct > 25.0 or dev_pct > 3.0:
-        return False
-    return True
 
 
 def _combo_milestone_for(
@@ -4486,127 +3288,10 @@ def _compute_conviction(
     }
 
 
-def _check_anti_chase(
-    best_pair: dict[str, Any],
-    age_min: float | None,
-    *,
-    is_solo: bool = False,
-) -> tuple[bool, str]:
-    """Отсекает входы в перегретый памп или явный слив (exit-liquidity protection)."""
-    pc_raw = best_pair.get("priceChange") or {}
-    try:
-        pc_m5 = float(pc_raw.get("m5") or 0.0)
-    except Exception:
-        pc_m5 = 0.0
-    try:
-        pc_h1 = float(pc_raw.get("h1") or 0.0)
-    except Exception:
-        pc_h1 = 0.0
-    buys, sells, buys_pct = extract_buys_sells(best_pair, age_min)
-    tot_tx = buys + sells
-    if is_solo:
-        if pc_m5 >= 120.0:
-            return True, f"5m +{pc_m5:.0f}%"
-        if pc_h1 >= 300.0:
-            return True, f"1h +{pc_h1:.0f}%"
-        if tot_tx >= 20 and buys_pct is not None and buys_pct < 48:
-            return True, f"sell pressure ({buys_pct}% buys)"
-    else:
-        if pc_m5 >= 180.0:
-            return True, f"5m +{pc_m5:.0f}%"
-        if pc_h1 >= 450.0:
-            return True, f"1h +{pc_h1:.0f}%"
-        if tot_tx >= 25 and buys_pct is not None and buys_pct < 44:
-            return True, f"heavy sell wall ({buys_pct}% buys)"
-    return False, ""
 
 
-def _has_volume_breakout(best_pair: dict[str, Any], liq_usd: float) -> bool:
-    """Проверяет импульсный пробой объёмом (vol_5m >= 0.5*Liq и преобладание покупок)."""
-    if liq_usd <= 0.0:
-        return False
-    vol_m5 = float((best_pair.get("volume") or {}).get("m5") or 0.0)
-    tx_m5 = (best_pair.get("txns") or {}).get("m5") or {}
-    b5 = int(tx_m5.get("buys") or 0)
-    s5 = int(tx_m5.get("sells") or 0)
-    tot5 = b5 + s5
-    if tot5 < 12:
-        return False
-    return (vol_m5 >= liq_usd * 0.5) and ((b5 / tot5) >= 0.58)
 
 
-def compute_alpha_score(
-    *,
-    whale_count: int = 1,
-    ultra_count: int = 0,
-    vip_count: int = 0,
-    has_synergy: bool = False,
-    conv_ratio: float = 0.0,
-    total_buy_usd: float = 0.0,
-    elapsed_s: float = 9999.0,
-    top10_pct: float = 0.0,
-    bundle_pct: float = 0.0,
-    dev_pct: float = 0.0,
-    buys_pct: int | None = None,
-    has_breakout: bool = False,
-    is_dex_paid: bool = False,
-    is_fresh_migration: bool = False,
-    shadow_hits: int = 0,
-) -> int:
-    """
-    Внутренний Alpha Score (0..100) для фильтрации шума, звука HIGH CONVICTION (78+)
-    и калибровки в ежедневном дайджесте (без каких-либо запрещённых [S]/[A]/[B] плашек).
-    """
-    score = 25
-    if ultra_count >= 1:
-        score += 14
-    if vip_count >= 2:
-        score += 10
-    elif vip_count >= 1:
-        score += 5
-    if whale_count >= 3:
-        score += 10
-    elif whale_count >= 2:
-        score += 5
-    if has_synergy:
-        score += 12
-
-    if conv_ratio >= 2.5:
-        score += 12
-    if total_buy_usd >= 3000.0:
-        score += 8
-    elif total_buy_usd >= 1000.0:
-        score += 4
-
-    if whale_count >= 2:
-        if elapsed_s <= 180.0:
-            score += 10
-        elif elapsed_s <= 600.0:
-            score += 5
-
-    if 0.0 < top10_pct <= 25.0:
-        score += 8
-    elif top10_pct > 36.0:
-        score -= 10
-    if bundle_pct < 10.0:
-        score += 6
-    elif bundle_pct >= 22.0:
-        score -= 12
-    if dev_pct >= 8.0:
-        score -= 8
-
-    if has_breakout:
-        score += 8
-    if buys_pct is not None and buys_pct >= 58:
-        score += 5
-    if is_dex_paid:
-        score += 8
-    if is_fresh_migration:
-        score += 6
-    if shadow_hits >= 1:
-        score += 8
-
-    return max(0, min(100, int(score)))
 
 
 async def _fast_solo_precheck(
@@ -6055,6 +4740,25 @@ async def process_dexscreener_paid_boosts(
             fomo_radar.sol_dex_paid_cache[cache_k] = now_ts
             if ev_chain == "solana":
                 fomo_radar.sol_dex_paid_cache[ca_key] = now_ts
+        if kind == "paid" and _CALLOUTS is not None:
+            pre_buyers_dp: list[tuple[str, str]] = []
+            b_map_dp = _CALLOUTS.recent_buys.get((ev_chain, ca_key)) or {}
+            for h_k, b_rec in b_map_dp.items():
+                if not isinstance(b_rec, dict):
+                    continue
+                dt_b = now_ts - float(b_rec.get("ts") or 0.0)
+                if 120.0 <= dt_b <= 3600.0:
+                    pre_buyers_dp.append((str(b_rec.get("handle") or h_k), str(b_rec.get("wallet") or "")))
+            if pre_buyers_dp:
+                dp_hits = _CALLOUTS.insider_hunter.record_dexpaid_event(
+                    chain=ev_chain,
+                    ca=raw_ca,
+                    symbol=str((fomo_radar.tracked_alerts.get(ca_key) or {}).get("symbol") or "TOKEN"),
+                    pre_buyers=pre_buyers_dp,
+                    alpha_hunter=_ALPHA_HUNTER,
+                )
+                for ins_rec in dp_hits:
+                    _spawn_bg(_CALLOUTS._notify_owner_private_insider(client, cfg, ins_rec))
         rec = fomo_radar.tracked_alerts.get(ca_key)
         if not rec or fomo_radar.is_token_muted(ca_key):
             continue
@@ -6277,7 +4981,7 @@ async def process_fomo_radar_milestones(
                         (_get_cached_alert_html(tc, tm) or "" for tc, tm, _ in rec["targets"]),
                         "",
                     )
-                    tier_lbl = _extract_tier_from_html(sample_h)
+                    tier_lbl = ""
                     fresh_png = await _render_live_chart_for_pair(
                         client,
                         best_pair,
@@ -9491,21 +8195,45 @@ async def _maintenance_loop(
                     await process_solana_dev_dumps(client, cfg, fomo_radar)
                     await process_alpha_hunter(client, cfg, stats)
                     if _ALPHA_HUNTER is not None and _FOMO_DIR is not None:
+                        def _on_winner_cb(w_ch: str, w_dev: str, w_ca: str, w_sym: str, w_buyers: list[str]) -> None:
+                            if _CALLOUTS is None or not w_dev or not w_buyers:
+                                return
+                            new_dev_ins = _CALLOUTS.insider_hunter.record_dev_launch_buyers(
+                                chain=w_ch,
+                                creator_wallet=w_dev,
+                                ca=w_ca,
+                                symbol=w_sym,
+                                early_buyers=w_buyers,
+                                alpha_hunter=_ALPHA_HUNTER,
+                            )
+                            for ins_r in new_dev_ins:
+                                _spawn_bg(_CALLOUTS._notify_owner_private_insider(client, cfg, ins_r))
+
                         now_gt_m = time.monotonic()
                         if "elysium" in cfg.chains and (now_gt_m - _ALPHA_HUNTER._last_gt_trending_mono) >= 1800.0:
                             _ALPHA_HUNTER._last_gt_trending_mono = now_gt_m
                             _spawn_bg(
                                 _ALPHA_HUNTER.discover_from_geckoterminal_trending(
-                                    client, _FOMO_DIR, min_interval_sec=0.0
+                                    client, _FOMO_DIR, min_interval_sec=0.0, on_winner_analyzed=_on_winner_cb
                                 )
                             )
                         if cfg.helius_api_key and (now_gt_m - _ALPHA_HUNTER._last_sol_gt_trending_mono) >= 1800.0:
                             _ALPHA_HUNTER._last_sol_gt_trending_mono = now_gt_m
                             _spawn_bg(
                                 _ALPHA_HUNTER.discover_solana_from_geckoterminal_trending(
-                                    client, cfg.helius_api_key, _FOMO_DIR, min_interval_sec=0.0
+                                    client, cfg.helius_api_key, _FOMO_DIR, min_interval_sec=0.0, on_winner_analyzed=_on_winner_cb
                                 )
                             )
+                    if _MACRO_RADARS is not None and _GROUP_UI is not None:
+                        _spawn_bg(
+                            maybe_send_market_pulse(
+                                client=client,
+                                cfg=cfg,
+                                group_ui=_GROUP_UI,
+                                macro_radars=_MACRO_RADARS,
+                                send_text_fn=send_telegram_message,
+                            )
+                        )
                     if _FOMO_DIR is not None and cfg.fomo_api_key:
                         now_ts = time.time()
                         if fomo_radar.last_fomo_refresh_ts <= 0.0:
@@ -9627,7 +8355,8 @@ async def _macro_send_with_apex(
             or ("LIQ MAGNET" in plain and max_usd >= 2_000_000.0)
         )
         is_pm_apex = topic_slot == "polymarket" and (
-            ("FRESH INSIDER" in plain and max_usd >= 25_000.0)
+            "REPEAT INSIDER FUNDER" in plain
+            or ("FRESH INSIDER" in plain and max_usd >= 25_000.0)
             or ("POLYMARKET CLUSTER" in plain and max_usd >= 50_000.0)
         )
         if is_hl_apex or is_pm_apex:
@@ -9861,6 +8590,7 @@ async def main() -> None:
     _FOMO_DIR = FomoDirectory(cfg.fomo_kols_file)
     _TRADER_STATS = TraderStatsEngine(cfg.trader_stats_file)
     _GROUP_UI = GroupUIConfig(cfg.group_config_file)
+    set_emoji_provider(_ui_emoji)
     _ALPHA_HUNTER = AlphaHunter(cfg.alpha_wallets_file)
     _MACRO_RADARS = MacroRadarsEngine(cfg.macro_radar_state_file)
     _CALLOUTS = CalloutsEngine(pump_api_key=cfg.pump_api_key)

@@ -792,6 +792,66 @@ async function handleApiPrivateSync(request, env) {
     stmts.push(kvUpsert("co_buy_graph_v1", merged));
   }
 
+  if (Array.isArray(body.dev_insider_graph)) {
+    const existing = await getKvJson(env, "dev_insider_graph_v1", []);
+    const map = new Map();
+    if (Array.isArray(existing)) {
+      for (const it of existing) {
+        if (it && it.key) map.set(String(it.key), it);
+      }
+    }
+    for (const g of body.dev_insider_graph.slice(0, 300)) {
+      if (!g || !g.key || !g.wallet || !g.creator_wallet) continue;
+      const k = String(g.key);
+      const prev = map.get(k) || {};
+      const toks = Array.isArray(g.tokens) ? g.tokens.slice(0, 15) : (prev.tokens || []);
+      map.set(k, {
+        key: k,
+        chain: String(g.chain || prev.chain || "solana").toLowerCase(),
+        creator_wallet: String(g.creator_wallet).toLowerCase(),
+        wallet: String(g.wallet),
+        tokens: toks,
+        hits: Math.max(Number(prev.hits || 0), Number(g.hits || 0), toks.length),
+        last_symbol: String(g.last_symbol || prev.last_symbol || "TOKEN").slice(0, 16),
+        last_seen: Math.max(Number(prev.last_seen || 0), Number(g.last_seen || nowSec)),
+      });
+    }
+    const merged = Array.from(map.values())
+      .sort((a, b) => Number(b.hits || 0) - Number(a.hits || 0) || Number(b.last_seen || 0) - Number(a.last_seen || 0))
+      .slice(0, 300);
+    stmts.push(kvUpsert("dev_insider_graph_v1", merged));
+  }
+
+  if (Array.isArray(body.pre_dexpaid_graph)) {
+    const existing = await getKvJson(env, "pre_dexpaid_graph_v1", []);
+    const map = new Map();
+    if (Array.isArray(existing)) {
+      for (const it of existing) {
+        if (it && it.key) map.set(String(it.key), it);
+      }
+    }
+    for (const g of body.pre_dexpaid_graph.slice(0, 300)) {
+      if (!g || !g.key) continue;
+      const k = String(g.key);
+      const prev = map.get(k) || {};
+      const toks = Array.isArray(g.tokens) ? g.tokens.slice(0, 15) : (prev.tokens || []);
+      map.set(k, {
+        key: k,
+        chain: String(g.chain || prev.chain || "solana").toLowerCase(),
+        wallet: String(g.wallet || prev.wallet || ""),
+        label: String(g.label || prev.label || "").slice(0, 24),
+        tokens: toks,
+        hits: Math.max(Number(prev.hits || 0), Number(g.hits || 0), toks.length),
+        last_symbol: String(g.last_symbol || prev.last_symbol || "TOKEN").slice(0, 16),
+        last_seen: Math.max(Number(prev.last_seen || 0), Number(g.last_seen || nowSec)),
+      });
+    }
+    const merged = Array.from(map.values())
+      .sort((a, b) => Number(b.hits || 0) - Number(a.hits || 0) || Number(b.last_seen || 0) - Number(a.last_seen || 0))
+      .slice(0, 300);
+    stmts.push(kvUpsert("pre_dexpaid_graph_v1", merged));
+  }
+
   if (body.trader_rep_summary && typeof body.trader_rep_summary === "object") {
     const entries = Object.entries(body.trader_rep_summary).slice(0, 400);
     const cleaned = {};
@@ -853,9 +913,11 @@ async function handleApiPrivateSync(request, env) {
 }
 
 async function handleApiPrivateState(env) {
-  const [privateInsiders, coBuyGraph, repSummary, pinnedVips, lastCsvTs] = await Promise.all([
+  const [privateInsiders, coBuyGraph, devInsiderGraph, preDexPaidGraph, repSummary, pinnedVips, lastCsvTs] = await Promise.all([
     getKvJson(env, "private_insiders_v1", []),
     getKvJson(env, "co_buy_graph_v1", []),
+    getKvJson(env, "dev_insider_graph_v1", []),
+    getKvJson(env, "pre_dexpaid_graph_v1", []),
     getKvJson(env, "trader_rep_summary_v1", {}),
     getKvJson(env, "pinned_vips", null),
     getKvJson(env, "last_private_csv_ts", 0),
@@ -865,6 +927,8 @@ async function handleApiPrivateState(env) {
     ok: true,
     private_insiders: Array.isArray(privateInsiders) ? privateInsiders : [],
     co_buy_graph: Array.isArray(coBuyGraph) ? coBuyGraph : [],
+    dev_insider_graph: Array.isArray(devInsiderGraph) ? devInsiderGraph : [],
+    pre_dexpaid_graph: Array.isArray(preDexPaidGraph) ? preDexPaidGraph : [],
     pinned_vips: Array.isArray(pinnedVips) ? pinnedVips : null,
     last_private_csv_ts: Number(lastCsvTs || 0),
     trader_rep_summary: repSummary && typeof repSummary === "object" ? repSummary : {},

@@ -296,8 +296,12 @@ class PrivateInsiderHunter:
         self.insiders: dict[str, dict[str, Any]] = {}
         # "wallet:vip" -> { pair_key, wallet, vip_handle, chain, tokens, hits, last_seen }
         self.co_buy_graph: dict[str, dict[str, Any]] = {}
+        self.dev_insider_graph: dict[str, dict[str, Any]] = {}
+        self.pre_dexpaid_graph: dict[str, dict[str, Any]] = {}
         # (chain, ca_low) -> list of (ts, vip_handle, vip_wallet)
         self._recent_vip_buys: dict[tuple[str, str], list[tuple[float, str, str]]] = {}
+        # (chain, ca_low) -> list of (ts, wallet, handle, mcap_usd) for strictly pre-VIP front-run detection
+        self._recent_non_vip_buys: dict[tuple[str, str], list[tuple[float, str, str, float]]] = {}
         # Rate limiting funder traces
         self._trace_timestamps: list[float] = []
         self._traced_wallets: set[str] = set()
@@ -318,6 +322,12 @@ class PrivateInsiderHunter:
             if not isinstance(g, dict) or not g.get("pair_key"):
                 continue
             self.co_buy_graph[str(g["pair_key"])] = dict(g)
+        for dg in state.get("dev_insider_graph") or []:
+            if isinstance(dg, dict) and dg.get("key"):
+                self.dev_insider_graph[str(dg["key"])] = dict(dg)
+        for pg in state.get("pre_dexpaid_graph") or []:
+            if isinstance(pg, dict) and pg.get("key"):
+                self.pre_dexpaid_graph[str(pg["key"])] = dict(pg)
         self.last_csv_sent_ts = float(state.get("last_private_csv_ts") or 0.0)
 
     def _can_trace_now(self) -> bool:
@@ -325,16 +335,305 @@ class PrivateInsiderHunter:
         self._trace_timestamps = [t for t in self._trace_timestamps if (now - t) < 3600.0]
         return len(self._trace_timestamps) < self.MAX_TRACES_PER_HOUR
 
-    def record_vip_buy(self, chain: str, ca: str, vip_handle: str, vip_wallet: str = "", ts: float | None = None) -> None:
+    def observe_non_vip_buy(
+        self,
+        *,
+        chain: str,
+        ca: str,
+        wallet: str,
+        handle: str = "",
+        mcap_usd: float = 0.0,
+        pinned_vips: set[str] | None = None,
+        vip_wallets: set[str] | None = None,
+        ts: float | None = None,
+    ) -> None:
+        w_raw = str(wallet or "").strip()
+        if not w_raw:
+            return
+        w_key = _norm_ca(w_raw)
+        h_low = _norm_handle(handle)
+        if pinned_vips and h_low and h_low in pinned_vips:
+            return
+        if vip_wallets and w_key.lower() in vip_wallets:
+            return
         now = float(ts or time.time())
         key = (str(chain or "").lower(), _norm_ca(ca).lower())
+        lst = [(t, w, h, mc) for (t, w, h, mc) in (self._recent_non_vip_buys.get(key) or []) if (now - t) <= 1200.0]
+        lst.append((now, w_key, h_low, float(mcap_usd or 0.0)))
+        self._recent_non_vip_buys[key] = lst[-25:]
+        if len(self._recent_non_vip_buys) > 500:
+            oldest_k = next(iter(self._recent_non_vip_buys))
+            self._recent_non_vip_buys.pop(oldest_k, None)
+
+    def record_vip_buy(self, chain: str, ca: str, vip_handle: str, vip_wallet: str = "", ts: float | None = None) -> list[dict[str, Any]]:
+        """
+        Records a Pinned VIP buy/thesis and checks for wallets that bought STRICTLY 2-15m BEFORE
+        the VIP (true pre-VIP front-runners / alt wallets, excluding post-VIP copytraders).
+        """
+        now = float(ts or time.time())
+        ch = str(chain or "").lower()
+        ca_low = _norm_ca(ca).lower()
+        vh = _norm_handle(vip_handle)
+        key = (ch, ca_low)
         lst = self._recent_vip_buys.setdefault(key, [])
         lst = [(t, h, w) for (t, h, w) in lst if (now - t) <= self.CO_BUY_WINDOW_SEC * 2]
-        lst.append((now, _norm_handle(vip_handle), str(vip_wallet or "").strip()))
+        lst.append((now, vh, str(vip_wallet or "").strip()))
         self._recent_vip_buys[key] = lst[-10:]
         if len(self._recent_vip_buys) > 400:
             oldest_k = next(iter(self._recent_vip_buys))
             self._recent_vip_buys.pop(oldest_k, None)
+
+        matched: list[dict[str, Any]] = []
+        if not vh:
+            return matched
+        seen_w: set[str] = set()
+        for buy_ts, w_key, h_low, mc_u in (self._recent_non_vip_buys.get(key) or []):
+            delta = now - buy_ts
+            if not (120.0 <= delta <= 900.0):
+                continue
+            if w_key.lower() in seen_w:
+                continue
+            seen_w.add(w_key.lower())
+            pair_key = f"{w_key.lower()}:{vh}"
+            g = self.co_buy_graph.get(pair_key)
+            if g is None:
+                g = {
+                    "pair_key": pair_key,
+                    "wallet": w_key,
+                    "vip_handle": vh,
+                    "chain": ch,
+                    "tokens": [],
+                    "hits": 0,
+                    "direction": "pre_vip",
+                    "last_seen": int(now),
+                }
+                self.co_buy_graph[pair_key] = g
+            toks = list(g.get("tokens") or [])
+            if ca_low in toks:
+                continue
+            toks.append(ca_low)
+            g["tokens"] = toks[-20:]
+            g["hits"] = len(g["tokens"])
+            g["direction"] = "pre_vip"
+            g["last_seen"] = int(now)
+
+            rec = self.insiders.get(w_key)
+            if rec is None:
+                rec = {
+                    "wallet": w_key,
+                    "chain": ch,
+                    "label": h_low or f"{w_key[:6]}..{w_key[-4:]}",
+                    "source": "pre_vip_frontrun",
+                    "co_buy_whales": [],
+                    "co_buy_hits": 0,
+                    "pre_vip_hits": 0,
+                    "runner_wins": [],
+                    "funder": "",
+                    "matched_vip": "",
+                    "conviction_score": 0.0,
+                    "is_confirmed_alt": False,
+                    "is_dev_insider": False,
+                    "is_dexpaid_insider": False,
+                    "status": "candidate",
+                    "notified_at": 0,
+                    "updated_at": int(now),
+                }
+                self.insiders[w_key] = rec
+            whales_set = set(str(x).lower() for x in (rec.get("co_buy_whales") or []))
+            whales_set.add(vh)
+            rec["co_buy_whales"] = sorted(whales_set)
+            rec["co_buy_hits"] = sum(
+                int(gv.get("hits") or 0)
+                for pk, gv in self.co_buy_graph.items()
+                if pk.startswith(f"{w_key.lower()}:")
+            )
+            rec["pre_vip_hits"] = int(rec.get("pre_vip_hits") or 0) + 1
+            rec["source"] = "pre_vip_frontrun"
+            rec["conviction_score"] = round(
+                float(rec.get("conviction_score") or 0.0) + (4.5 if (0.0 < mc_u < 100_000.0) else 3.5),
+                2,
+            )
+            rec["updated_at"] = int(now)
+            self.dirty = True
+            matched.append(rec)
+        return matched
+
+    def record_dev_launch_buyers(
+        self,
+        *,
+        chain: str,
+        creator_wallet: str,
+        ca: str,
+        symbol: str,
+        early_buyers: list[str],
+        alpha_hunter: Any = None,
+    ) -> list[dict[str, Any]]:
+        """
+        Dev <-> Early Buyer repeat co-occurrence graph:
+        If the same wallet buys early across >= 2 distinct tokens launched by the same creator_wallet,
+        promotes it to private insider + shadow wallet tracking.
+        """
+        ch = str(chain or "").lower()
+        dev_raw = str(creator_wallet or "").strip()
+        dev_low = dev_raw.lower()
+        ca_low = _norm_ca(ca).lower()
+        if not ch or not dev_low or not ca_low or not early_buyers:
+            return []
+        now = int(time.time())
+        newly_confirmed: list[dict[str, Any]] = []
+        for w_raw in early_buyers:
+            w_s = str(w_raw or "").strip()
+            if not w_s:
+                continue
+            w_key = _norm_ca(w_s)
+            w_low = w_key.lower()
+            if w_low == dev_low:
+                continue
+            gkey = f"{ch}:{dev_low}:{w_low}"
+            g = self.dev_insider_graph.get(gkey)
+            if g is None:
+                g = {
+                    "key": gkey,
+                    "chain": ch,
+                    "creator_wallet": dev_low,
+                    "wallet": w_key,
+                    "tokens": [],
+                    "hits": 0,
+                    "last_symbol": str(symbol or "TOKEN")[:16],
+                    "last_seen": now,
+                }
+                self.dev_insider_graph[gkey] = g
+            toks = list(g.get("tokens") or [])
+            if ca_low in toks:
+                continue
+            toks.append(ca_low)
+            g["tokens"] = toks[-15:]
+            g["hits"] = len(g["tokens"])
+            g["last_symbol"] = str(symbol or "TOKEN")[:16]
+            g["last_seen"] = now
+            self.dirty = True
+
+            if g["hits"] >= 2:
+                rec = self.insiders.get(w_key)
+                if rec is None:
+                    rec = {
+                        "wallet": w_key,
+                        "chain": ch,
+                        "label": f"dev_ins:{w_key[:6]}..{w_key[-4:]}",
+                        "source": "dev_insider",
+                        "co_buy_whales": [],
+                        "co_buy_hits": 0,
+                        "pre_vip_hits": 0,
+                        "runner_wins": [],
+                        "funder": "",
+                        "matched_vip": "",
+                        "matched_dev": dev_low,
+                        "conviction_score": 0.0,
+                        "is_confirmed_alt": False,
+                        "is_dev_insider": True,
+                        "is_dexpaid_insider": False,
+                        "status": "promoted",
+                        "notified_at": 0,
+                        "updated_at": now,
+                    }
+                    self.insiders[w_key] = rec
+                rec["is_dev_insider"] = True
+                rec["matched_dev"] = dev_low
+                rec["status"] = "promoted"
+                rec["conviction_score"] = round(float(rec.get("conviction_score") or 0.0) + 8.0, 2)
+                rec["updated_at"] = now
+                if alpha_hunter is not None and hasattr(alpha_hunter, "promote_private_shadow_wallet"):
+                    alpha_hunter.promote_private_shadow_wallet(ch, w_key, rec.get("runner_wins") or [], label="dev_insider")
+                if int(rec.get("notified_at") or 0) == 0:
+                    rec["notified_at"] = now
+                    newly_confirmed.append(dict(rec))
+        return newly_confirmed
+
+    def record_dexpaid_event(
+        self,
+        *,
+        chain: str,
+        ca: str,
+        symbol: str,
+        pre_buyers: list[tuple[str, str]],
+        alpha_hunter: Any = None,
+    ) -> list[dict[str, Any]]:
+        """
+        Pre-DEX-Paid sniper graph:
+        Tracks (wallet_or_handle, wallet_addr) that entered 2-60m BEFORE DexScreener paid hit.
+        At >= 2 distinct tokens, promotes as DEX-Paid insider.
+        """
+        ch = str(chain or "").lower()
+        ca_low = _norm_ca(ca).lower()
+        if not ch or not ca_low or not pre_buyers:
+            return []
+        now = int(time.time())
+        newly_confirmed: list[dict[str, Any]] = []
+        seen_keys: set[str] = set()
+        for label_raw, w_raw in pre_buyers:
+            w_clean = _norm_ca(w_raw) if w_raw else ""
+            id_tok = w_clean.lower() if w_clean else _norm_handle(label_raw)
+            if not id_tok or id_tok in seen_keys:
+                continue
+            seen_keys.add(id_tok)
+            pkey = f"{ch}:{id_tok}"
+            g = self.pre_dexpaid_graph.get(pkey)
+            if g is None:
+                g = {
+                    "key": pkey,
+                    "chain": ch,
+                    "wallet": w_clean,
+                    "label": _norm_handle(label_raw) or id_tok[:16],
+                    "tokens": [],
+                    "hits": 0,
+                    "last_symbol": str(symbol or "TOKEN")[:16],
+                    "last_seen": now,
+                }
+                self.pre_dexpaid_graph[pkey] = g
+            toks = list(g.get("tokens") or [])
+            if ca_low in toks:
+                continue
+            toks.append(ca_low)
+            g["tokens"] = toks[-15:]
+            g["hits"] = len(g["tokens"])
+            g["last_symbol"] = str(symbol or "TOKEN")[:16]
+            g["last_seen"] = now
+            self.dirty = True
+
+            if g["hits"] >= 2 and w_clean:
+                rec = self.insiders.get(w_clean)
+                if rec is None:
+                    rec = {
+                        "wallet": w_clean,
+                        "chain": ch,
+                        "label": g["label"],
+                        "source": "pre_dexpaid",
+                        "co_buy_whales": [],
+                        "co_buy_hits": 0,
+                        "pre_vip_hits": 0,
+                        "runner_wins": [],
+                        "funder": "",
+                        "matched_vip": "",
+                        "matched_dev": "",
+                        "conviction_score": 0.0,
+                        "is_confirmed_alt": False,
+                        "is_dev_insider": False,
+                        "is_dexpaid_insider": True,
+                        "status": "promoted",
+                        "notified_at": 0,
+                        "updated_at": now,
+                    }
+                    self.insiders[w_clean] = rec
+                rec["is_dexpaid_insider"] = True
+                rec["status"] = "promoted"
+                rec["conviction_score"] = round(float(rec.get("conviction_score") or 0.0) + 5.0, 2)
+                rec["updated_at"] = now
+                if alpha_hunter is not None and hasattr(alpha_hunter, "promote_private_shadow_wallet"):
+                    alpha_hunter.promote_private_shadow_wallet(ch, w_clean, rec.get("runner_wins") or [], label="pre_dexpaid")
+                if int(rec.get("notified_at") or 0) == 0:
+                    rec["notified_at"] = now
+                    newly_confirmed.append(dict(rec))
+        return newly_confirmed
 
     def observe_wallet_buy(
         self,
@@ -418,20 +717,9 @@ class PrivateInsiderHunter:
                 updated_graph = True
                 whales_set.add(vh)
 
-        if updated_graph:
-            rec["co_buy_whales"] = sorted(whales_set)
-            rec["co_buy_hits"] = sum(
-                int(gv.get("hits") or 0)
-                for pk, gv in self.co_buy_graph.items()
-                if pk.startswith(f"{w_key.lower()}:")
-            )
-            rec["conviction_score"] = round(
-                float(rec.get("conviction_score") or 0.0) + (2.0 if (0.0 < mcap_usd < 100_000.0) else 1.0),
-                2,
-            )
-            rec["updated_at"] = int(now)
-            self.dirty = True
-            return rec
+        # Keep post-VIP buys strictly out of automatic promotion unless funder matches a VIP
+        if not matches:
+            return None
         return None
 
     def observe_runner_win(
@@ -638,6 +926,16 @@ class PrivateInsiderHunter:
             )[:300],
             "co_buy_graph": sorted(
                 self.co_buy_graph.values(),
+                key=lambda g: (int(g.get("hits") or 0), int(g.get("last_seen") or 0)),
+                reverse=True,
+            )[:300],
+            "dev_insider_graph": sorted(
+                self.dev_insider_graph.values(),
+                key=lambda g: (int(g.get("hits") or 0), int(g.get("last_seen") or 0)),
+                reverse=True,
+            )[:300],
+            "pre_dexpaid_graph": sorted(
+                self.pre_dexpaid_graph.values(),
                 key=lambda g: (int(g.get("hits") or 0), int(g.get("last_seen") or 0)),
                 reverse=True,
             )[:300],
@@ -1028,31 +1326,30 @@ class CalloutsEngine:
         now = time.time()
         pair_k = (ch, ca_key)
 
-        # Feed PrivateInsiderHunter co-buy graph (zero disk writes)
-        if alert_type == "buy":
-            if h_low in self.pinned_vips:
-                self.insider_hunter.record_vip_buy(ch, ca_norm, h_low, wallet, ts=now)
-            elif wallet:
-                cand = self.insider_hunter.observe_wallet_buy(
-                    chain=ch,
-                    ca=ca_norm,
-                    wallet=wallet,
-                    handle=h_clean,
-                    source="pump_migration" if is_migration else "fomo_ws",
-                    mcap_usd=mcap_val,
-                    pinned_vips=self.pinned_vips,
-                    vip_wallets=set(self._vip_wallet_to_handle(fomo_dir).keys()),
-                    ts=now,
+        # Feed PrivateInsiderHunter: strictly pre-VIP front-runners (2-15m BEFORE VIP), zero copytraders!
+        vip_wallets_set = set(self._vip_wallet_to_handle(fomo_dir).keys())
+        if alert_type in ("buy", "thesis") and h_low in self.pinned_vips:
+            pre_matches = self.insider_hunter.record_vip_buy(ch, ca_norm, h_low, wallet, ts=now)
+            for cand in pre_matches[:4]:
+                await self.insider_hunter.maybe_trace_and_promote(
+                    client,
+                    wallet=str(cand["wallet"]),
+                    helius_api_key=getattr(cfg, "helius_api_key", ""),
+                    alpha_hunter=alpha_hunter,
+                    vip_wallet_to_handle=self._vip_wallet_to_handle(fomo_dir),
+                    on_owner_notify=lambda rec: self._notify_owner_private_insider(client, cfg, rec),
                 )
-                if cand is not None:
-                    await self.insider_hunter.maybe_trace_and_promote(
-                        client,
-                        wallet=str(cand["wallet"]),
-                        helius_api_key=getattr(cfg, "helius_api_key", ""),
-                        alpha_hunter=alpha_hunter,
-                        vip_wallet_to_handle=self._vip_wallet_to_handle(fomo_dir),
-                        on_owner_notify=lambda rec: self._notify_owner_private_insider(client, cfg, rec),
-                    )
+        elif alert_type == "buy" and wallet:
+            self.insider_hunter.observe_non_vip_buy(
+                chain=ch,
+                ca=ca_norm,
+                wallet=wallet,
+                handle=h_clean,
+                mcap_usd=mcap_val,
+                pinned_vips=self.pinned_vips,
+                vip_wallets=vip_wallets_set,
+                ts=now,
+            )
 
         # Flipper check on sell
         if alert_type == "sell":
@@ -1373,12 +1670,25 @@ class CalloutsEngine:
         if not owner_id or not token:
             return
         is_alt = bool(rec.get("is_confirmed_alt"))
-        title = "🕵️ <b>CONFIRMED VIP ALT</b>" if is_alt else "💎 <b>NEW CONVICTION INSIDER</b>"
+        is_dev_ins = bool(rec.get("is_dev_insider"))
+        is_dp_ins = bool(rec.get("is_dexpaid_insider"))
+        if is_dev_ins:
+            title = "🕵️ <b>DEV INSIDER DETECTED</b>"
+        elif is_alt:
+            title = "🕵️ <b>CONFIRMED VIP ALT</b>"
+        elif is_dp_ins:
+            title = "💎 <b>PRE-DEXPAID INSIDER</b>"
+        else:
+            title = "💎 <b>NEW CONVICTION INSIDER</b>"
         ch = str(rec.get("chain") or "solana").upper()
         w = str(rec.get("wallet") or "")
         lines = [title, f"Chain: <b>{html.escape(ch)}</b> · Score: <b>{float(rec.get('conviction_score') or 0.0):.1f}</b>"]
+        if rec.get("matched_dev"):
+            lines.append(f"Repeat early buyer for dev: <code>{html.escape(str(rec['matched_dev'])[:10])}…</code>")
         if rec.get("matched_vip"):
             lines.append(f"Shared funder with: <b>@{html.escape(str(rec['matched_vip']))}</b>")
+        if int(rec.get("pre_vip_hits") or 0) > 0:
+            lines.append(f"Pre-VIP front-runs (2-15m): <b>{int(rec['pre_vip_hits'])}</b>")
         if int(rec.get("co_buy_hits") or 0) > 0:
             lines.append(f"Co-buy hits: <b>{int(rec['co_buy_hits'])}</b> ({html.escape(', '.join(rec.get('co_buy_whales') or []))})")
         wins = rec.get("runner_wins") or []

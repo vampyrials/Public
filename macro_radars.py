@@ -33,7 +33,19 @@ HL_WHALES_INTERVAL_SEC = 45.0
 HL_MARKET_INTERVAL_SEC = 300.0
 PM_POLL_INTERVAL_SEC = 180.0
 PM_WHALES_INTERVAL_SEC = 45.0
+PM_FUNDER_MAX_PER_HOUR = 5
 HL_LEADERBOARD_TTL_SEC = 12 * 3600.0
+POLYGON_BLOCKSCOUT_API = "https://polygon.blockscout.com/api"
+_PM_IGNORED_FUNDERS = {
+    "0x0000000000000000000000000000000000000000",
+    "0x000000000000000000000000000000000000dead",
+    "0x4bfb41d5b3570defd03c39a9a4d8de6bd8b8982e",  # Polymarket CTF Exchange
+    "0xc5d563a36ae78145c45a50134d48a1215220f80a",  # NegRisk CTF Exchange
+    "0xd91e80cf2e7be2e162c6513ced06f1dd0da35296",  # NegRisk Adapter
+    "0x2791bca1f2de4661ed88a30c99a7a9449aa84174",  # USDC.e
+    "0x3c499c542cef5e3811e1192ce70d8cc03d5c3359",  # Native USDC
+    "0x4d97dcd97ec945f40cf65f87097ace5ea0476045",  # Conditional Tokens
+}
 PM_LEADERBOARD_TTL_SEC = 12 * 3600.0
 
 HL_WHALE_MIN_ACCOUNT_USD = 250_000.0
@@ -460,6 +472,10 @@ class MacroRadarsEngine:
         self.pm_last_alert_prob: dict[str, float] = {}
         self.pm_shock_count_24h: dict[str, list[float]] = {}
         self.pm_recent_buys: dict[str, list[dict[str, Any]]] = {}
+        self.pm_wallet_funders: dict[str, str] = {}
+        self.pm_funder_wallets: dict[str, list[str]] = {}
+        self.last_market_pulse_slot: str = ""
+        self._pm_funder_ts: list[float] = []
         self._hl_mark_prices: dict[str, float] = {}
 
         self._dirty: bool = False
@@ -519,6 +535,15 @@ class MacroRadarsEngine:
                     for k, v in raw["pm_recent_buys"].items()
                     if isinstance(v, list)
                 }
+            if isinstance(raw.get("pm_wallet_funders"), dict):
+                self.pm_wallet_funders = {str(k).lower(): str(v).lower() for k, v in raw["pm_wallet_funders"].items() if k and v}
+            if isinstance(raw.get("pm_funder_wallets"), dict):
+                self.pm_funder_wallets = {
+                    str(k).lower(): [str(w).lower() for w in v if isinstance(w, str)][:20]
+                    for k, v in raw["pm_funder_wallets"].items()
+                    if isinstance(v, list)
+                }
+            self.last_market_pulse_slot = str(raw.get("last_market_pulse_slot") or "")
         except Exception as exc:
             logger.warning("Не удалось загрузить %s: %s", self.state_path.name, exc)
 
@@ -586,6 +611,9 @@ class MacroRadarsEngine:
             "pm_last_alert_prob": self.pm_last_alert_prob,
             "pm_shock_count_24h": self.pm_shock_count_24h,
             "pm_recent_buys": self.pm_recent_buys,
+            "pm_wallet_funders": dict(list(self.pm_wallet_funders.items())[-300:]),
+            "pm_funder_wallets": dict(list(self.pm_funder_wallets.items())[-200:]),
+            "last_market_pulse_slot": self.last_market_pulse_slot,
         }
         try:
             _save_json_atomic(self.state_path, payload)
@@ -1539,6 +1567,49 @@ class MacroRadarsEngine:
             logger.warning("Ошибка обновления PM Leaderboard: %s", exc)
             return False
 
+    async def _fetch_polygon_first_funder(self, client: httpx.AsyncClient, wallet: str) -> str:
+        """Free ($0) Polygon Blockscout first-inbound-funder lookup (rate-limited 5/h, graceful fail-open)."""
+        w_low = str(wallet or "").strip().lower()
+        if not _VALID_EVM_RE.match(w_low):
+            return ""
+        cached = self.pm_wallet_funders.get(w_low)
+        if cached is not None:
+            return cached
+        now = time.time()
+        self._pm_funder_ts = [t for t in self._pm_funder_ts if (now - t) < 3600.0]
+        if len(self._pm_funder_ts) >= PM_FUNDER_MAX_PER_HOUR:
+            return ""
+        self._pm_funder_ts.append(now)
+        try:
+            r = await client.get(
+                POLYGON_BLOCKSCOUT_API,
+                params={"module": "account", "action": "tokentx", "address": w_low, "page": 1, "offset": 15, "sort": "asc"},
+                timeout=6.0,
+            )
+            if r.status_code != 200:
+                return ""
+            rows = (r.json() or {}).get("result") or []
+            if not isinstance(rows, list):
+                return ""
+            for tx in rows:
+                if not isinstance(tx, dict):
+                    continue
+                to_a = str(tx.get("to") or "").strip().lower()
+                from_a = str(tx.get("from") or "").strip().lower()
+                if to_a == w_low and _VALID_EVM_RE.match(from_a) and from_a not in _PM_IGNORED_FUNDERS and from_a != w_low:
+                    self.pm_wallet_funders[w_low] = from_a
+                    linked = list(self.pm_funder_wallets.get(from_a) or [])
+                    if w_low not in linked:
+                        linked.append(w_low)
+                        self.pm_funder_wallets[from_a] = linked[-20:]
+                    self._dirty = True
+                    return from_a
+            self.pm_wallet_funders[w_low] = ""
+            self._dirty = True
+        except Exception:
+            return ""
+        return ""
+
     async def _poll_pm_whales(
         self,
         client: httpx.AsyncClient,
@@ -1773,6 +1844,13 @@ class MacroRadarsEngine:
                 and (wallet_age_sec is None or wallet_age_sec <= 72 * 3600.0)
                 and 0.10 <= avg_px <= 0.75
             )
+            pm_funder = ""
+            pm_funder_linked = 0
+            if is_fresh_insider_sweep:
+                pm_funder = await self._fetch_polygon_first_funder(client, wallet)
+                if pm_funder:
+                    pm_funder_linked = len(self.pm_funder_wallets.get(pm_funder) or [])
+
             age_note = f" · {_fmt_wallet_age_ru(wallet_age_sec)}" if wallet_age_sec is not None else ""
             tr_lbl = "trade" if n_acts == 1 else "trades"
             mkt_lbl = "market" if n_mkts == 1 else "markets"
@@ -1780,6 +1858,9 @@ class MacroRadarsEngine:
                 rank_v = int(shark.get("rank") or 0)
                 hdr = f"💰 <b>TOP-{rank_v} SHARK EXITING (SELL) · {badge}</b>"
                 essence = "Profitable trader is locking in profits or trimming."
+            elif pm_funder and pm_funder_linked >= 2:
+                hdr = f"🚨 <b>REPEAT INSIDER FUNDER · {badge}</b>"
+                essence = f"{pm_funder_linked} fresh wallets funded by the same source ({_short_addr(pm_funder)}) are betting on \"{out_ru}\" — high-conviction insider cluster."
             elif is_fresh_insider_sweep:
                 hdr = f"🚨 <b>FRESH INSIDER SWEEP · {badge}</b>"
                 essence = f"New wallet ({n_acts} {tr_lbl}{age_note}) put {_fmt_usd(total_usd)} solely on \"{out_ru}\" — classic leak/insider sweep."
@@ -1819,6 +1900,8 @@ class MacroRadarsEngine:
             ]
             if clob_line:
                 bq_lines.append(clob_line)
+            if pm_funder and pm_funder_linked >= 2:
+                bq_lines.append(f"🔗 <b>Linked wallets:</b> <code>{pm_funder_linked} fresh wallets</code> from funder <code>{_short_addr(pm_funder)}</code>")
             if side == "BUY" and ask_usd > 0.0 and (total_usd / ask_usd) >= 0.25:
                 impact_pct = min(999, int(round((total_usd / ask_usd) * 100.0)))
                 bq_lines.append(f"⚡ <b>Book Impact:</b> bet ≈ <b>{impact_pct}%</b> of visible asks (±5¢)")

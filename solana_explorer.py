@@ -555,36 +555,36 @@ async def fetch_solana_deep_snapshot(
     return snap
 
 
-async def extract_solana_early_winner_buyers(
+async def extract_solana_early_winner_details(
     client: httpx.AsyncClient,
     mint: str,
     helius_api_key: str,
     fomo_sol_set: set[str],
-) -> list[str]:
+) -> tuple[list[str], str]:
     """
-    Находит не-FOMO кошельки ранних покупателей (первые 5 минут) на подтверждённой 3x+ ракете Solana,
-    отсекая одноразовые кошельки (<=2 tx), HFT/wash-ботов и 0-слотовые Jito-бандлы.
+    Finds non-FOMO early human buyers (first 30m) and creator wallet on a confirmed Solana runner,
+    filtering disposable <=2 tx wallets, HFT/wash bots, and 0-slot Jito bundles.
     """
     clean_mint = str(mint or "").strip()
     if not clean_mint or clean_mint.startswith("0x") or not helius_api_key or not can_spend_helius(26):
-        return []
+        return [], ""
 
     snap = await fetch_solana_deep_snapshot(client, clean_mint, None, helius_api_key)
     if not snap.get("ok"):
-        return []
+        return [], ""
 
     creator = str(snap.get("creator") or "").strip()
     candidates = [
         h
         for h in (snap.get("top_people_holders") or [])
         if isinstance(h, dict)
-        and float(h.get("pct") or 0.0) >= 0.15
+        and float(h.get("pct") or 0.0) >= 0.08
         and str(h.get("owner") or "")
         and str(h.get("owner") or "") not in fomo_sol_set
         and str(h.get("owner") or "") != creator
-    ][:16]
+    ][:20]
     if not candidates:
-        return []
+        return [], creator
 
     batch_reqs: list[dict[str, Any]] = []
     req_meta: list[tuple[str, str]] = []
@@ -606,10 +606,10 @@ async def extract_solana_early_winner_buyers(
             idx_id += 1
 
     if not batch_reqs:
-        return []
+        return [], creator
     batch_resp = await _helius_rpc_post(client, helius_api_key, batch_reqs, timeout=7.5)
     if not isinstance(batch_resp, list):
-        return []
+        return [], creator
 
     by_id = {int(it.get("id") or 0): (it.get("result") or []) for it in batch_resp if isinstance(it, dict)}
     buy_slots: dict[str, int] = {}
@@ -642,7 +642,7 @@ async def extract_solana_early_winner_buyers(
                 bad_bots.add(owner_pk)
 
     if not buy_times:
-        return []
+        return [], creator
     min_slot = min(buy_slots.values()) if buy_slots else 0
     ref_ts = min(buy_times.values())
     slot0_owners = {o for o, s in buy_slots.items() if min_slot > 0 and (s - min_slot) <= 1}
@@ -655,9 +655,20 @@ async def extract_solana_early_winner_buyers(
         if not o_pk or o_pk in bad_bots:
             continue
         bt = buy_times.get(o_pk, 0)
-        if bt > 0 and (bt - ref_ts) <= 300:
+        if bt > 0 and (bt - ref_ts) <= 1800:
             out.append(o_pk)
-    return out
+    return out, creator
+
+
+async def extract_solana_early_winner_buyers(
+    client: httpx.AsyncClient,
+    mint: str,
+    helius_api_key: str,
+    fomo_sol_set: set[str],
+) -> list[str]:
+    """Backwards-compatible wrapper returning only early buyer owner addresses."""
+    owners, _ = await extract_solana_early_winner_details(client, mint, helius_api_key, fomo_sol_set)
+    return owners
 
 
 async def detect_solana_bundles(

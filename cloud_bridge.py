@@ -116,6 +116,8 @@ class CloudBridge:
         *,
         private_insiders: list[dict[str, Any]] | None = None,
         co_buy_graph: list[dict[str, Any]] | None = None,
+        dev_insider_graph: list[dict[str, Any]] | None = None,
+        pre_dexpaid_graph: list[dict[str, Any]] | None = None,
         trader_rep_summary: dict[str, Any] | None = None,
         trader_rep_events: list[dict[str, Any]] | None = None,
         pinned_vips: list[str] | None = None,
@@ -132,6 +134,10 @@ class CloudBridge:
             payload["private_insiders"] = private_insiders
         if co_buy_graph is not None:
             payload["co_buy_graph"] = co_buy_graph
+        if dev_insider_graph is not None:
+            payload["dev_insider_graph"] = dev_insider_graph
+        if pre_dexpaid_graph is not None:
+            payload["pre_dexpaid_graph"] = pre_dexpaid_graph
         if trader_rep_summary is not None:
             payload["trader_rep_summary"] = trader_rep_summary
         if trader_rep_events is not None:

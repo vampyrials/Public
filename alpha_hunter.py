@@ -487,6 +487,7 @@ class AlphaHunter:
         peak_mcap: float,
         peak_mult: float,
         fomo_dir: Any = None,
+        on_winner_analyzed: Any = None,
     ) -> dict[str, Any]:
         """
         Разбирает токен-победитель на Elysium:
@@ -707,6 +708,11 @@ class AlphaHunter:
 
             self.analyzed_winners[ca] = time.time()
             self.save()
+            if on_winner_analyzed is not None and creator and not dev_only_upgrade and got_txs:
+                try:
+                    on_winner_analyzed("elysium", creator, ca, symbol, [a for a in early_order[:25] if is_eoa_map.get(a) is True])
+                except Exception as exc:
+                    logger.debug("on_winner_analyzed elysium error: %s", exc)
             if added_dev or promoted_shadows:
                 logger.info(
                     "🕵️ AlphaHunter разобрал $%s (%.1fx, $%.0f): dev_added=%s, новых Shadow=%d (всего Shadow=%d, Devs=%d)",
@@ -1263,6 +1269,7 @@ class AlphaHunter:
         client: httpx.AsyncClient,
         fomo_dir: Any = None,
         min_interval_sec: float = 1800.0,
+        on_winner_analyzed: Any = None,
     ) -> int:
         """
         Бесплатная ($0) подпитка AlphaHunter из живого GeckoTerminal trending_pools Elysium:
@@ -1331,6 +1338,7 @@ class AlphaHunter:
                 peak_mcap=fdv,
                 peak_mult=3.0,
                 fomo_dir=eff_fomo_dir,
+                on_winner_analyzed=on_winner_analyzed,
             )
             if not res.get("skipped"):
                 scanned += 1
@@ -1353,10 +1361,12 @@ class AlphaHunter:
         helius_api_key: str,
         fomo_dir: Any = None,
         creator_wallet: str = "",
+        on_winner_analyzed: Any = None,
     ) -> int:
         """
-        Разбирает подтверждённую 3x+ ракету Solana через Helius и повышает скрытых не-FOMO
-        ранних покупателей (3+ побед) в приватную базу SHADOW SOL.
+        Analyzes a confirmed Solana runner via Helius, captures creator_wallet for winner_devs,
+        promotes repeat non-FOMO early buyers (2+ wins) to SHADOW SOL, and invokes on_winner_analyzed
+        to build the private Dev <-> Early Buyer insider graph.
         """
         clean_mint = str(mint or "").strip()
         m_key = clean_mint.lower()
@@ -1368,9 +1378,7 @@ class AlphaHunter:
         ):
             return 0
 
-        if creator_wallet:
-            self.record_winner_dev("solana", creator_wallet, clean_mint, symbol, peak_mcap, peak_mult)
-        from solana_explorer import extract_solana_early_winner_buyers, has_helius_budget
+        from solana_explorer import extract_solana_early_winner_details, has_helius_budget
 
         promoted_cnt = 0
         async with self._get_sol_analyze_lock():
@@ -1380,7 +1388,10 @@ class AlphaHunter:
                 return 0
             now_ts = time.time()
             fomo_sol_set = set(fomo_dir.by_solana.keys()) if (fomo_dir is not None and getattr(fomo_dir, "by_solana", None)) else set()
-            early_owners = await extract_solana_early_winner_buyers(client, clean_mint, helius_api_key, fomo_sol_set)
+            early_owners, detected_creator = await extract_solana_early_winner_details(client, clean_mint, helius_api_key, fomo_sol_set)
+            eff_creator = creator_wallet or detected_creator
+            if eff_creator:
+                self.record_winner_dev("solana", eff_creator, clean_mint, symbol, peak_mcap, peak_mult)
             if not early_owners and not has_helius_budget(1):
                 return 0
             self.sol_analyzed_winners[m_key] = now_ts
@@ -1415,8 +1426,13 @@ class AlphaHunter:
                         "promoted_at": int(now_ts),
                     }
                     promoted_cnt += 1
-                    logger.info("🕵️ НОВЫЙ SHADOW SOL ИНСАЙДЕР: %s (2+ ракеты, последняя $%s)", owner_pk[:10], symbol)
+                    logger.info("🕵️ NEW SHADOW SOL INSIDER: %s (2+ runners, latest $%s)", owner_pk[:10], symbol)
             self.save()
+            if on_winner_analyzed is not None and eff_creator and early_owners:
+                try:
+                    on_winner_analyzed("solana", eff_creator, clean_mint, symbol, early_owners)
+                except Exception as exc:
+                    logger.debug("on_winner_analyzed solana error: %s", exc)
         return promoted_cnt
 
     async def discover_solana_from_geckoterminal_trending(
@@ -1425,10 +1441,11 @@ class AlphaHunter:
         helius_api_key: str,
         fomo_dir: Any = None,
         min_interval_sec: float = 1800.0,
+        on_winner_analyzed: Any = None,
     ) -> int:
         """
-        Раз в 30 мин бесплатно ($0) берёт свежие (<7д) ракеты Solana из GeckoTerminal trending_pools
-        (FDV >= $250K, Liq >= $25K) и учит SHADOW SOL (до 2 токенов за проход).
+        Every 30m ($0) pulls fresh (<7d) Solana runners from GeckoTerminal trending_pools
+        (FDV >= $120K, Liq >= $15K, up to 3 tokens/pass) to feed SHADOW SOL & Dev-Insider graph.
         """
         if not helius_api_key:
             return 0
@@ -1456,7 +1473,7 @@ class AlphaHunter:
         now_ts = time.time()
         scanned = 0
         for p in pools:
-            if scanned >= 2:
+            if scanned >= 3:
                 break
             if not isinstance(p, dict):
                 continue
@@ -1477,7 +1494,7 @@ class AlphaHunter:
                 liq = float(attrs.get("reserve_in_usd") or 0.0)
             except Exception:
                 continue
-            if fdv < 250_000.0 or (liq > 0.0 and liq < 25_000.0):
+            if fdv < 120_000.0 or (liq > 0.0 and liq < 15_000.0):
                 continue
             created_str = str(attrs.get("pool_created_at") or "").strip()
             if created_str:
@@ -1495,6 +1512,7 @@ class AlphaHunter:
                 peak_mult=max(3.0, round(fdv / 60_000.0, 1)),
                 helius_api_key=helius_api_key,
                 fomo_dir=fomo_dir,
+                on_winner_analyzed=on_winner_analyzed,
             )
             scanned += 1
             logger.info("🔥 GeckoTerminal SOL AlphaHunter: $%s (FDV $%.0fK) → +%d Shadow SOL", sym, fdv / 1000.0, promoted)
