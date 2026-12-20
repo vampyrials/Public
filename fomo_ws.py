@@ -81,15 +81,29 @@ def _redact_secret(text: Any, secret: str = "") -> str:
     return s
 
 
-def clean_thesis_text(raw_text: str) -> str:
-    """Убирает служебный префикс 'user posted a thesis on $SYM: ' и чистит лишние пробелы."""
+def clean_thesis_text(raw_text: str, max_len: int = 900) -> str:
+    """Убирает префикс 'user posted a thesis on $SYM: ', сохраняет абзацы и не обрезает текст на полуслове."""
     txt = str(raw_text or "").strip()
     if not txt:
         return ""
     txt = _THESIS_PREFIX_RE.sub("", txt).strip()
-    txt = re.sub(r"\s+", " ", txt)
-    if len(txt) > 220:
-        txt = txt[:217].rstrip() + "…"
+    txt = txt.replace("\r\n", "\n").replace("\r", "\n")
+    cleaned_lines = [re.sub(r"[ \t]+", " ", ln).strip() for ln in txt.split("\n")]
+    txt = "\n".join(cleaned_lines)
+    txt = re.sub(r"\n{3,}", "\n\n", txt).strip()
+    if len(txt) > max_len:
+        window = txt[:max_len]
+        min_cut = min(650, max_len - 50)
+        cut = -1
+        for sep in ("\n\n", "\n", ". ", "! ", "? "):
+            idx = window.rfind(sep)
+            if idx >= min_cut:
+                cut = idx + (1 if sep in (". ", "! ", "? ") else 0)
+                break
+        if cut < 0:
+            sp = window.rfind(" ")
+            cut = sp if sp >= min_cut else max_len
+        txt = window[:cut].rstrip(" ,;:-") + "…"
     return txt
 
 
@@ -277,9 +291,21 @@ def parse_fomo_ws_alert(
 
     raw_obj = msg.get("raw") if isinstance(msg.get("raw"), dict) else {}
     raw_text = str(msg.get("text") or raw_obj.get("text") or "")
-    thesis_txt = clean_thesis_text(raw_text) if alert_type == "thesis" else ""
-    if alert_type == "thesis" and len(thesis_txt) < 3:
-        return None
+    thesis_txt = ""
+    if alert_type == "thesis":
+        best_cand = ""
+        for src_d in (msg, raw_obj):
+            for field_k in ("thesis", "fullText", "content", "body", "text", "message"):
+                cand_raw = src_d.get(field_k)
+                if not isinstance(cand_raw, str) or not cand_raw.strip():
+                    continue
+                cand_clean = clean_thesis_text(cand_raw)
+                if len(cand_clean) > len(best_cand):
+                    best_cand = cand_clean
+                    raw_text = cand_raw
+        thesis_txt = best_cand
+        if len(thesis_txt) < 3:
+            return None
 
     return {
         "chain": chain,

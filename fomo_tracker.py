@@ -205,6 +205,8 @@ async def check_solana_rugcheck(
         "reason": "",
         "mint_active": False,
         "freeze_active": False,
+        "rugged": False,
+        "danger_risks": [],
         "lp_locked_pct": None,
         "top10_pct": None,
         "top1_pct": None,
@@ -343,7 +345,33 @@ async def check_solana_rugcheck(
         res["non_pool_holders"] = sorted_people[:20]
         res["pool_pct"] = round(pool_pct_sum, 1)
 
+        rugged = bool(data.get("rugged"))
+        raw_risks = data.get("risks") if isinstance(data.get("risks"), list) else []
+        danger_names: list[str] = []
+        _crit_kw = (
+            "copycat", "single holder", "creator", "honeypot", "low liquidity",
+            "high holder", "top 10", "mutable", "insider", "rug", "freeze", "mint",
+        )
+        for rk in raw_risks:
+            if not isinstance(rk, dict):
+                continue
+            lvl = str(rk.get("level") or "").strip().lower()
+            if lvl not in ("danger", "critical", "error"):
+                continue
+            r_name = str(rk.get("name") or "").strip()
+            r_desc = str(rk.get("description") or "").strip()
+            hay = f"{r_name} {r_desc}".lower()
+            if r_name and any(kw in hay for kw in _crit_kw):
+                danger_names.append(r_name[:36])
+        res["rugged"] = rugged
+        res["danger_risks"] = danger_names[:3]
+
         reasons: list[str] = []
+        if rugged:
+            reasons.append("RugCheck: RUGGED")
+        for dn in res["danger_risks"]:
+            if dn not in reasons:
+                reasons.append(dn)
         if mint_active:
             reasons.append("Mint включён")
         if freeze_active:
@@ -351,17 +379,17 @@ async def check_solana_rugcheck(
         if lp_locked_pct is not None and lp_locked_pct < 80.0:
             reasons.append(f"LP lock {lp_locked_pct:.0f}%")
         if top10_pct is not None and top10_pct > 35.0:
-            reasons.append(f"Top-10 {top10_pct:.0f}%")
+            reasons.append(f"Топ-10 {top10_pct:.0f}%")
 
         if reasons:
             res["blocked"] = True
-            res["reason"] = " · ".join(reasons)
+            res["reason"] = " · ".join(reasons[:4])
         else:
             sec_parts = ["Mint/Freeze OK"]
             if lp_locked_pct is not None:
                 sec_parts.append(f"LP {lp_locked_pct:.0f}%")
             if top10_pct is not None:
-                sec_parts.append(f"Top10 {top10_pct:.0f}%")
+                sec_parts.append(f"Топ-10 {top10_pct:.0f}%")
             res["sec_text"] = " · ".join(sec_parts)
         if res.get("ok"):
             if len(_RUGCHECK_CACHE) > 300:
@@ -397,7 +425,13 @@ async def check_evm_multichain_security(
         "blocked": False,
         "reason": "",
         "is_honeypot": False,
+        "cannot_buy": False,
         "cannot_sell_all": False,
+        "owner_change_balance": False,
+        "selfdestruct": False,
+        "transfer_pausable": False,
+        "slippage_modifiable": False,
+        "is_blacklisted": False,
         "hidden_owner": False,
         "buy_tax_pct": 0.0,
         "sell_tax_pct": 0.0,
@@ -443,7 +477,13 @@ async def check_evm_multichain_security(
 
         res["ok"] = True
         is_honeypot = str(d.get("is_honeypot") or "0") == "1"
+        cannot_buy = str(d.get("cannot_buy") or "0") == "1"
         cannot_sell_all = str(d.get("cannot_sell_all") or "0") == "1"
+        owner_change_balance = str(d.get("owner_change_balance") or "0") == "1"
+        selfdestruct = str(d.get("selfdestruct") or "0") == "1"
+        transfer_pausable = str(d.get("transfer_pausable") or "0") == "1"
+        slippage_modifiable = str(d.get("slippage_modifiable") or "0") == "1"
+        is_blacklisted = str(d.get("is_blacklisted") or "0") == "1"
         hidden_owner = str(d.get("hidden_owner") or "0") == "1"
         buy_tax = round(_safe_float(d.get("buy_tax"), 0.0) * 100.0, 1)
         sell_tax = round(_safe_float(d.get("sell_tax"), 0.0) * 100.0, 1)
@@ -483,7 +523,13 @@ async def check_evm_multichain_security(
             lp_locked_pct = round(min(100.0, locked_sum), 1)
 
         res["is_honeypot"] = is_honeypot
+        res["cannot_buy"] = cannot_buy
         res["cannot_sell_all"] = cannot_sell_all
+        res["owner_change_balance"] = owner_change_balance
+        res["selfdestruct"] = selfdestruct
+        res["transfer_pausable"] = transfer_pausable
+        res["slippage_modifiable"] = slippage_modifiable
+        res["is_blacklisted"] = is_blacklisted
         res["hidden_owner"] = hidden_owner
         res["buy_tax_pct"] = buy_tax
         res["sell_tax_pct"] = sell_tax
@@ -500,43 +546,62 @@ async def check_evm_multichain_security(
         if is_honeypot:
             res["blocked"] = True
             res["reason"] = "Honeypot"
+        elif cannot_buy:
+            res["blocked"] = True
+            res["reason"] = "Нельзя купить"
         elif cannot_sell_all:
             res["blocked"] = True
-            res["reason"] = "Cannot sell all"
-        elif sell_tax >= 12.0:
+            res["reason"] = "Нельзя продать всё"
+        elif owner_change_balance:
             res["blocked"] = True
-            res["reason"] = f"Sell tax {sell_tax:.0f}%"
-        elif buy_tax >= 12.0:
+            res["reason"] = "Владелец меняет балансы"
+        elif selfdestruct:
             res["blocked"] = True
-            res["reason"] = f"Buy tax {buy_tax:.0f}%"
-        elif top10_pct >= 45.0:
+            res["reason"] = "Selfdestruct"
+        elif transfer_pausable:
             res["blocked"] = True
-            res["reason"] = f"Top-10 {top10_pct:.0f}%"
+            res["reason"] = "Пауза торгов"
+        elif sell_tax >= 10.0:
+            res["blocked"] = True
+            res["reason"] = f"Налог продажи {sell_tax:.0f}%"
+        elif buy_tax >= 10.0:
+            res["blocked"] = True
+            res["reason"] = f"Налог покупки {buy_tax:.0f}%"
+        elif top10_pct >= 38.0:
+            res["blocked"] = True
+            res["reason"] = f"Топ-10 {top10_pct:.0f}%"
+        elif top1_pct >= 12.0:
+            res["blocked"] = True
+            res["reason"] = f"Топ-1 {top1_pct:.0f}%"
         elif lp_locked_pct is not None and lp_locked_pct < 50.0 and holder_count < 1500:
             res["blocked"] = True
-            res["reason"] = f"LP locked {lp_locked_pct:.0f}%"
+            res["reason"] = f"LP лок {lp_locked_pct:.0f}%"
 
         flags: list[str] = []
         if buy_tax >= 2.0 or sell_tax >= 2.0:
-            flags.append(f"Tax {buy_tax:.0f}/{sell_tax:.0f}%")
+            flags.append(f"Налог {buy_tax:.0f}/{sell_tax:.0f}%")
+        if slippage_modifiable:
+            flags.append("Сменный налог")
+        if is_blacklisted:
+            flags.append("Blacklist")
         if is_mintable:
             flags.append("Mint")
         if can_reclaim:
             flags.append("Reclaim")
         if hidden_owner:
-            flags.append("HiddenOwner")
+            flags.append("Скрытый владелец")
         if is_proxy:
             flags.append("Proxy")
         if top1_pct >= 6.0:
-            flags.append(f"Top-1 {top1_pct:.0f}%")
+            flags.append(f"Топ-1 {top1_pct:.0f}%")
 
         if flags:
-            t10_tail = f" · Top-10 {top10_pct:.0f}%" if top10_pct > 0.0 else ""
+            t10_tail = f" · Топ-10 {top10_pct:.0f}%" if top10_pct > 0.0 else ""
             res["sec_text"] = "⚠️ " + " · ".join(flags[:3]) + t10_tail
         elif dev_pct > 0.0 or top10_pct > 0.0:
-            res["sec_text"] = f"Dev {dev_pct:.0f}% · Top-10 {top10_pct:.0f}%"
+            res["sec_text"] = f"Дев {dev_pct:.0f}% · Топ-10 {top10_pct:.0f}%"
         else:
-            res["sec_text"] = "Clean"
+            res["sec_text"] = "Чисто"
         if res.get("ok"):
             if len(_GOPLUS_CACHE) > 300:
                 for old_k in list(_GOPLUS_CACHE.keys())[:100]:

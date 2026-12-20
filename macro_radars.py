@@ -110,7 +110,7 @@ _SPORTS_SLUG_PREFIXES = (
     "world-cup-",
 )
 _SPORTS_TITLE_RE = re.compile(
-    r"(?:\b(?:vs\.?|o/u|over/under|moneyline|nba|nfl|nhl|mlb|ufc|mma|atp|wta|epl|ucl|uel|cs2|ncaa|valorant|barcelona|villarreal|real madrid|atletico|arsenal|chelsea|liverpool|manchester|tottenham|bayern|borussia|psg|juventus|inter milan|ac milan|napoli|aaron rodgers|sign with a team|end in a draw|super bowl|world cup|playoffs|finals|championship|grand prix|boxing|tennis|golf|soccer|football|la liga|europa league|conference league)\b|\bfc\s+|\((?:bo3|bo5)\)|\bspread:|\bwin on 202\d\b|counter-strike|premier league|champions league|dota 2|league of legends)",
+    r"(?:\b(?:vs\.?|o/u|over/under|moneyline|nba|nfl|nhl|mlb|ufc|mma|atp|wta|epl|ucl|uel|cs2|ncaa|valorant|barcelona|villarreal|real madrid|atletico|arsenal|chelsea|liverpool|manchester|tottenham|bayern|borussia|psg|juventus|inter milan|ac milan|napoli|aaron rodgers|sign with a team|end in a draw|super bowl|world cup|playoffs|finals|championship|grand prix|boxing|tennis|golf|soccer|football|la liga|europa league|conference league|highest temperature|lowest temperature|degrees fahrenheit|degrees celsius|precipitation|snowfall|how many tweets)\b|\bpost\s+\d+.*tweets\b|\belon musk.*tweets\b|\bfc\s+|\((?:bo3|bo5)\)|\bspread:|\bwin on 202\d\b|counter-strike|premier league|champions league|dota 2|league of legends)",
     re.IGNORECASE,
 )
 
@@ -172,6 +172,16 @@ def _ru_plural_pm(n: int, one: str, few: str, many: str) -> str:
     if last in (2, 3, 4):
         return f"{k} {few}"
     return f"{k} {many}"
+
+
+def _fmt_wallet_age_ru(age_sec: float) -> str:
+    """Форматирует возраст аккаунта Polymarket на русском."""
+    s = max(0.0, float(age_sec or 0.0))
+    if s < 3600.0:
+        return f"аккаунту {max(1, int(round(s / 60.0)))}м"
+    if s < 48 * 3600.0:
+        return f"аккаунту {max(1, int(round(s / 3600.0)))}ч"
+    return f"аккаунту {max(1, int(round(s / 86400.0)))}д"
 
 
 def _pm_outcome_ru(outcome: str) -> str:
@@ -276,18 +286,19 @@ def _format_hours_to_end(raw: Any, now_ts: float | None = None) -> str:
     return ""
 
 
-async def _fetch_clob_summary(
+async def _fetch_clob_details(
     client: httpx.AsyncClient,
     token_id: str,
     outcome_label: str = "ДА",
-) -> str:
+) -> dict[str, Any]:
+    out: dict[str, Any] = {"line": "", "bid_usd": 0.0, "ask_usd": 0.0, "spread_c": 0.0}
     tid = str(token_id or "").strip()
     if not tid:
-        return ""
+        return out
     try:
         resp = await client.get(PM_CLOB_BOOK_URL, params={"token_id": tid}, timeout=4.0)
         if resp.status_code != 200:
-            return ""
+            return out
         data = resp.json() or {}
         raw_bids = data.get("bids") or []
         raw_asks = data.get("asks") or []
@@ -310,7 +321,7 @@ async def _fetch_clob_summary(
             except (TypeError, ValueError, KeyError):
                 continue
         if not bids or not asks:
-            return ""
+            return out
         best_bid = max(px for px, _ in bids)
         best_ask = min(px for px, _ in asks)
         spread_c = max(0.0, (best_ask - best_bid) * 100.0)
@@ -318,16 +329,29 @@ async def _fetch_clob_summary(
         ask_5c = sum(px * sz for px, sz in asks if (px - best_ask) <= 0.05)
         total_5c = bid_5c + ask_5c
         if total_5c <= 0.0:
-            return ""
+            return out
         bid_pct = int(round((bid_5c / total_5c) * 100.0))
         ask_pct = 100 - bid_pct
         safe_out = html.escape(_pm_outcome_ru(outcome_label))
-        return (
+        out["bid_usd"] = bid_5c
+        out["ask_usd"] = ask_5c
+        out["spread_c"] = spread_c
+        out["line"] = (
             f"📖 <b>Стакан («{safe_out}»):</b> {bid_pct}% покупают ({_fmt_usd(bid_5c)}) / "
             f"{ask_pct}% продают ({_fmt_usd(ask_5c)}) · спред {spread_c:.1f}¢"
         )
+        return out
     except Exception:
-        return ""
+        return out
+
+
+async def _fetch_clob_summary(
+    client: httpx.AsyncClient,
+    token_id: str,
+    outcome_label: str = "ДА",
+) -> str:
+    det = await _fetch_clob_details(client, token_id, outcome_label=outcome_label)
+    return str(det.get("line") or "")
 
 
 async def _fetch_hl_close_pnl(
@@ -402,6 +426,8 @@ class MacroRadarsEngine:
         self.cooldowns: dict[str, float] = {}
         self.pm_last_alert_prob: dict[str, float] = {}
         self.pm_shock_count_24h: dict[str, list[float]] = {}
+        self.pm_recent_buys: dict[str, list[dict[str, Any]]] = {}
+        self._hl_mark_prices: dict[str, float] = {}
 
         self._dirty: bool = False
         self._last_save_mono: float = 0.0
@@ -454,6 +480,12 @@ class MacroRadarsEngine:
                     for k, v in raw["pm_shock_count_24h"].items()
                     if isinstance(v, list)
                 }
+            if isinstance(raw.get("pm_recent_buys"), dict):
+                self.pm_recent_buys = {
+                    str(k): [dict(x) for x in v if isinstance(x, dict)]
+                    for k, v in raw["pm_recent_buys"].items()
+                    if isinstance(v, list)
+                }
         except Exception as exc:
             logger.warning("Не удалось загрузить %s: %s", self.state_path.name, exc)
 
@@ -489,6 +521,13 @@ class MacroRadarsEngine:
             else:
                 self.pm_shock_count_24h.pop(mid, None)
 
+        for ck in list(self.pm_recent_buys.keys()):
+            fresh_b = [b for b in (self.pm_recent_buys.get(ck) or []) if (now - float(b.get("ts") or 0.0)) <= 7200.0]
+            if fresh_b:
+                self.pm_recent_buys[ck] = fresh_b[-12:]
+            else:
+                self.pm_recent_buys.pop(ck, None)
+
     def save(self, force: bool = False) -> None:
         now_m = time.monotonic()
         if not force and not self._dirty:
@@ -513,6 +552,7 @@ class MacroRadarsEngine:
             "cooldowns": self.cooldowns,
             "pm_last_alert_prob": self.pm_last_alert_prob,
             "pm_shock_count_24h": self.pm_shock_count_24h,
+            "pm_recent_buys": self.pm_recent_buys,
         }
         try:
             _save_json_atomic(self.state_path, payload)
@@ -581,12 +621,17 @@ class MacroRadarsEngine:
         tot = lu + su
         if (ln + sn) <= 0 or tot <= 0.0:
             return ""
+        long_pct_v = (lu / tot) * 100.0
+        g_tiles = max(0, min(8, round(long_pct_v / 100.0 * 8)))
+        if 0 < long_pct_v < 100:
+            g_tiles = max(1, min(7, g_tiles))
+        bar = ("🟩" * g_tiles) + ("🟥" * (8 - g_tiles))
         if lu >= su:
-            dom = f"{int(round((lu / tot) * 100.0))}% лонг"
+            dom = f"{int(round(long_pct_v))}% лонг"
         else:
             dom = f"{int(round((su / tot) * 100.0))}% шорт"
         lbl = "Другие Топ-25 киты" if is_excluded else "Топ-25 киты"
-        return f"🧭 <b>{lbl}:</b> {ln}Л ({_fmt_usd(lu)}) vs {sn}Ш ({_fmt_usd(su)}) · {dom}"
+        return f"🧭 <b>{lbl}:</b> {bar} {dom} · {ln}Л ({_fmt_usd(lu)}) vs {sn}Ш ({_fmt_usd(su)})"
 
     async def _fetch_hl_cross_funding(self, client: httpx.AsyncClient, coin: str) -> str:
         now_m = time.monotonic()
@@ -673,8 +718,13 @@ class MacroRadarsEngine:
                 week = wp_map.get("week") or {}
                 m_pnl = float(month.get("pnl") or 0.0)
                 m_roi = float(month.get("roi") or 0.0)
+                m_vlm = float(month.get("vlm") or 0.0)
                 w_pnl = float(week.get("pnl") or 0.0)
                 if m_pnl < HL_WHALE_MIN_MONTH_PNL_USD or w_pnl <= 0.0 or m_roi < HL_WHALE_MIN_MONTH_ROI:
+                    continue
+                # Анти-HFT / маркет-мейкер фильтр по обороту относительно депозита
+                churn = m_vlm / max(av, 1.0)
+                if churn > 350.0 or (churn > 180.0 and m_roi < 0.25):
                     continue
                 raw_name = row.get("displayName")
                 name = str(raw_name).strip()[:32] if raw_name else ""
@@ -685,6 +735,7 @@ class MacroRadarsEngine:
                         "account_value": round(av, 2),
                         "month_pnl": round(m_pnl, 2),
                         "month_roi": round(m_roi, 4),
+                        "month_vlm": round(m_vlm, 2),
                         "week_pnl": round(w_pnl, 2),
                     }
                 )
@@ -939,12 +990,16 @@ class MacroRadarsEngine:
                     essence = f"Крупный прибыльный трейдер ставит на {'рост' if side == 'LONG' else 'падение'} ${safe_coin}."
 
                 eff_lev = (notional / margin_av) if margin_av > 0.0 else 0.0
+                margin_used = notional / max(float(cur["lev"] or 1), 1.0)
+                margin_share_pct = min(100.0, (margin_used / max(margin_av, 1.0)) * 100.0) if margin_av > 0.0 else 0.0
                 lev_bits: list[str] = []
                 if cur["lev"] > 0:
                     lt = f" {html.escape(cur['lev_type'])}" if cur["lev_type"] else ""
                     lev_bits.append(f"плечо {cur['lev']}x{lt}")
                 if eff_lev >= 0.05:
-                    lev_bits.append(f"факт. {eff_lev:.1f}x от депо")
+                    lev_bits.append(f"факт. {eff_lev:.1f}x")
+                if margin_share_pct >= 10.0:
+                    lev_bits.append(f"~{margin_share_pct:.0f}% депо")
                 lev_str = f" ({' · '.join(lev_bits)})" if lev_bits else ""
 
                 liq_px_v = float(cur["liq_px"] or 0.0)
@@ -961,9 +1016,18 @@ class MacroRadarsEngine:
                 bq_lines = [
                     f"<b>Позиция:</b> {_fmt_usd(notional)}{lev_str}",
                     f"<b>Вход:</b> {_fmt_price(ent_px_v)} · <b>Ликвидация:</b> {liq_str}",
-                    f"<b>Кит:</b> <a href=\"{scan_url}\">{safe_whale}</a> · <b>Депо:</b> {_fmt_usd(margin_av)}",
-                    f"<b>Профит 30д:</b> +{_fmt_usd(float(whale.get('month_pnl') or 0.0))} ({roi_pct:+.0f}%)",
                 ]
+                if action_tag == "ADD":
+                    upnl_v = float(cur.get("upnl") or 0.0)
+                    if abs(upnl_v) >= 5_000.0:
+                        u_sign = "+" if upnl_v > 0 else ""
+                        bq_lines.append(f"<b>Текущий PnL:</b> {u_sign}{_fmt_usd(upnl_v)}")
+                bq_lines.extend(
+                    [
+                        f"<b>Кит:</b> <a href=\"{scan_url}\">{safe_whale}</a> · <b>Депо:</b> {_fmt_usd(margin_av)}",
+                        f"<b>Профит 30д:</b> +{_fmt_usd(float(whale.get('month_pnl') or 0.0))} ({roi_pct:+.0f}%)",
+                    ]
+                )
                 if bias_line:
                     bq_lines.append(bias_line)
 
@@ -1156,11 +1220,14 @@ class MacroRadarsEngine:
             except (TypeError, ValueError):
                 continue
 
+            if mark_px > 0.0:
+                self._hl_mark_prices[coin] = mark_px
             oi_usd = oi_coins * mark_px
             if mark_px <= 0.0 or vol24 < HL_MARKET_MIN_VOL24_USD or oi_usd < HL_MARKET_MIN_OI_USD:
                 continue
 
             funding_apr = funding_hr * 24.0 * 365.0 * 100.0
+            daily_fund_pct = abs(funding_hr) * 24.0 * 100.0
             chg24 = ((mark_px - prev_px) / prev_px * 100.0) if prev_px > 0.0 else 0.0
             safe_coin = html.escape(coin)
             trade_url = f"https://app.hyperliquid.xyz/trade/{quote(coin, safe='')}"
@@ -1169,8 +1236,10 @@ class MacroRadarsEngine:
             coin_bias_rec = self.hl_coin_bias.get(coin.upper()) or {}
             whales_lu = float(coin_bias_rec.get("long_usd") or 0.0)
             whales_su = float(coin_bias_rec.get("short_usd") or 0.0)
+            whales_tot = whales_lu + whales_su
+            w_long_pct = (whales_lu / whales_tot * 100.0) if whales_tot >= 500_000.0 else 50.0
 
-            # 1. Extreme Funding / Squeeze Radar (with Cross-Venue APR)
+            # 1. Extreme Funding / Squeeze Radar (with Cross-Venue APR + Perfect Setup detector)
             if abs(funding_apr) >= HL_EXTREME_FUNDING_APR and alerts_sent < 3:
                 f_dir = "pos" if funding_apr > 0 else "neg"
                 cd_key = f"hl_fund:{coin}:{f_dir}"
@@ -1181,21 +1250,25 @@ class MacroRadarsEngine:
                         self._dirty = True
                         cross_line = await self._fetch_hl_cross_funding(client, coin)
                         if funding_apr > 0:
-                            hdr = f"⚡ <b>ПЕРЕГРЕВ ЛОНГОВ · ${safe_coin}</b>"
-                            essence = "Толпа сильно в лонгах и переплачивает шортам — риск резкого слива."
-                            if whales_su > whales_lu * 1.5 and whales_su > 0:
-                                essence += " Киты уже стоят в шорт."
-                            elif whales_lu > whales_su * 1.5 and whales_lu > 0:
-                                essence += " Но Топ-25 киты пока держат лонги."
+                            if whales_tot >= 500_000.0 and (100.0 - w_long_pct) >= 65.0:
+                                hdr = f"🔥 <b>ИДЕАЛЬНЫЙ СЛИВ-СЕТАП · ${safe_coin}</b>"
+                                essence = "Толпа переплачивает за лонги, а Топ-25 киты стоят в ШОРТ против неё — высокий риск пролива!"
+                            else:
+                                hdr = f"⚡ <b>ПЕРЕГРЕВ ЛОНГОВ · ${safe_coin}</b>"
+                                essence = "Толпа сильно в лонгах и переплачивает шортам — риск резкого слива."
+                                if whales_lu > whales_su * 1.5 and whales_lu > 0:
+                                    essence += " Но Топ-25 киты пока держат лонги."
                         else:
-                            hdr = f"🧲 <b>РИСК ШОРТ-СКВИЗА · ${safe_coin}</b>"
-                            essence = "Толпа перегружена в шортах и платит лонгам — риск резкого выноса вверх."
-                            if whales_lu > whales_su * 1.5 and whales_lu > 0:
-                                essence += " Топ-25 киты стоят против толпы — в лонг."
-                            elif whales_su > whales_lu * 1.5 and whales_su > 0:
-                                essence += " Но Топ-25 киты пока в шорте."
+                            if whales_tot >= 500_000.0 and w_long_pct >= 65.0:
+                                hdr = f"🔥 <b>ИДЕАЛЬНЫЙ СКВИЗ-СЕТАП · ${safe_coin}</b>"
+                                essence = "Толпа перегружена в шортах и платит лонгам, а Топ-25 киты стоят в ЛОНГ — сильный риск выноса вверх!"
+                            else:
+                                hdr = f"🧲 <b>РИСК ШОРТ-СКВИЗА · ${safe_coin}</b>"
+                                essence = "Толпа перегружена в шортах и платит лонгам — риск резкого выноса вверх."
+                                if whales_su > whales_lu * 1.5 and whales_su > 0:
+                                    essence += " Но Топ-25 киты пока в шорте."
                         bq = [
-                            f"<b>Текущий фандинг:</b> {funding_hr * 100:+.4f}%/ч (<b>{_fmt_apr(funding_apr)}</b> годовых)",
+                            f"<b>Текущий фандинг:</b> {funding_hr * 100:+.4f}%/ч (за сутки {daily_fund_pct:.2f}% · <b>{_fmt_apr(funding_apr)}</b>)",
                             f"<b>Цена:</b> {_fmt_price(mark_px)} ({chg24:+.1f}% за 24ч) · <b>OI:</b> {_fmt_usd(oi_usd)}",
                             f"<b>Объём 24ч:</b> {_fmt_usd(vol24)}",
                         ]
@@ -1451,6 +1524,7 @@ class MacroRadarsEngine:
             is_fresh = False
             n_acts = 0
             n_mkts = 0
+            wallet_age_sec: float | None = None
 
             if shark is None and activity_lookups < 4:
                 activity_lookups += 1
@@ -1462,6 +1536,10 @@ class MacroRadarsEngine:
                             n_acts = len(act_rows)
                             n_mkts = len({str(a.get("condition_id") or "") for a in act_rows if isinstance(a, dict) and a.get("condition_id")})
                             is_fresh = (0 < n_acts <= 8) and (0 < n_mkts <= 2)
+                            if n_acts < 50:
+                                act_ts_vals = [float(a.get("timestamp") or 0.0) for a in act_rows if isinstance(a, dict) and float(a.get("timestamp") or 0.0) > 1_000_000_000.0]
+                                if act_ts_vals:
+                                    wallet_age_sec = max(0.0, now - min(act_ts_vals))
                 except Exception:
                     pass
 
@@ -1485,12 +1563,72 @@ class MacroRadarsEngine:
             prob_pct = avg_px * 100.0
             badge = _pm_category_badge(item["title"], ev_slug)
             out_ru = _pm_outcome_ru(item["outcome"])
+            trader_name = item["name"] or (shark.get("name") if shark else "") or _short_addr(wallet)
+            pm_url = f"https://polymarket.com/event/{quote(ev_slug, safe='')}"
+            prof_url = f"https://polymarket.com/profile/{quote(wallet, safe='')}"
+            safe_title = html.escape(item["title"][:180])
+            safe_out = html.escape(out_ru)
+            safe_trader = html.escape(trader_name[:32])
+            clob_det = await _fetch_clob_details(client, item["token_id"], outcome_label=item["outcome"])
+            clob_line = str(clob_det.get("line") or "")
+            ask_usd = float(clob_det.get("ask_usd") or 0.0)
+
+            # КЛАСТЕР НА POLYMARKET (2+ крупных кошелька в одну сторону на >= $35K за 2ч)
+            if side == "BUY":
+                cl_key = f"{cond_id}:{item['outcome']}"
+                cl_rows = [
+                    b for b in (self.pm_recent_buys.get(cl_key) or [])
+                    if (now - float(b.get("ts") or 0.0)) <= 7200.0 and b.get("wallet") != wallet
+                ]
+                cl_rows.append({"wallet": wallet, "name": trader_name[:28], "usd": round(total_usd, 1), "px": round(avg_px, 4), "ts": now})
+                self.pm_recent_buys[cl_key] = cl_rows[-12:]
+                self._dirty = True
+                cl_tot_usd = sum(float(b.get("usd") or 0.0) for b in cl_rows)
+                if len(cl_rows) >= 2 and cl_tot_usd >= 35_000.0 and not self._on_cooldown(f"pm_cluster:{cl_key}", PM_COOLDOWN_SEC, now):
+                    self.cooldowns[f"pm_cluster:{cl_key}"] = now
+                    w_avg_px = max(0.01, min(0.99, sum(float(b["px"]) * float(b["usd"]) for b in cl_rows) / max(cl_tot_usd, 1.0)))
+                    w_mult = 1.0 / w_avg_px
+                    w_prof = cl_tot_usd * (w_mult - 1.0)
+                    cl_bar = _prob_bar(w_avg_px, up=True)
+                    cl_lines = [
+                        f"• <b>{html.escape(str(b.get('name') or _short_addr(str(b.get('wallet') or ''))))}</b>: {_fmt_usd(float(b['usd']))} по {float(b['px']) * 100.0:.0f}¢"
+                        for b in cl_rows[-4:]
+                    ]
+                    cl_bq = [
+                        f"💰 <b>Всего:</b> <b>{_fmt_usd(cl_tot_usd)}</b> ({_ru_plural_pm(len(cl_rows), 'кит', 'кита', 'китов')}) → профит <b>+{_fmt_usd(w_prof)}</b>",
+                        "\n".join(cl_lines),
+                    ]
+                    if clob_line:
+                        cl_bq.append(clob_line)
+                    cl_text = (
+                        f"🔥 <b>КЛАСТЕР НА POLYMARKET · {badge}</b>\n"
+                        f"<b>{safe_title}</b>\n\n"
+                        f"{cl_bar} <b>«{safe_out}» {w_avg_px * 100.0:.0f}%</b> (×{w_mult:.2f})\n\n"
+                        "<blockquote>" + "\n".join(cl_bq) + "</blockquote>\n"
+                        f"💡 <b>Суть:</b> Сразу {len(cl_rows)} крупных игроков синхронно поставили {_fmt_usd(cl_tot_usd)} на «{out_ru}» за 2ч — сильный коллективный сигнал."
+                    )
+                    cl_kb = {"inline_keyboard": [[{"text": "Открыть на Polymarket", "url": pm_url}, {"text": "Профиль трейдера", "url": prof_url}]]}
+                    await send_fn(client, cfg, PM_TOPIC_SLOT, cl_text, reply_markup=cl_kb)
+                    alerts_sent += 1
+                    continue
+
+            is_true_insider = bool(
+                is_fresh
+                and n_acts <= 5
+                and n_mkts == 1
+                and (wallet_age_sec is None or wallet_age_sec <= 72 * 3600.0)
+                and 0.10 <= avg_px <= 0.75
+            )
+            age_note = f" · {_fmt_wallet_age_ru(wallet_age_sec)}" if wallet_age_sec is not None else ""
             if side == "SELL" and shark is not None:
                 rank_v = int(shark.get("rank") or 0)
                 hdr = f"💰 <b>АКУЛА ТОП-{rank_v} ВЫХОДИТ (ПРОДАЖА) · {badge}</b>"
                 essence = "Прибыльный игрок фиксирует или сокращает ставку."
+            elif is_true_insider:
+                hdr = f"🕵️ <b>СВЕЖИЙ ИНСАЙДЕР · {badge}</b>"
+                essence = f"Совсем новый кошелёк ({_ru_plural_pm(n_acts, 'сделка', 'сделки', 'сделок')}{age_note}) ставит {_fmt_usd(total_usd)} строго на «{out_ru}» — частый признак инсайда."
             elif is_fresh:
-                hdr = f"🕵️ <b>НОВЫЙ КОШЕЛЁК (ВОЗМОЖНЫЙ ИНСАЙД) · {badge}</b>"
+                hdr = f"🕵️ <b>НОВЫЙ КОШЕЛЁК · {badge}</b>"
                 essence = f"Свежий аккаунт ({_ru_plural_pm(n_acts, 'сделка', 'сделки', 'сделок')} на {_ru_plural_pm(n_mkts, 'рынке', 'рынках', 'рынках')}) занёс крупную сумму в «{out_ru}»."
             elif shark is not None:
                 rank_v = int(shark.get("rank") or 0)
@@ -1500,19 +1638,12 @@ class MacroRadarsEngine:
                 hdr = f"🐋 <b>КРУПНАЯ СТАВКА КИТА · {badge}</b>"
                 essence = f"Крупный игрок поставил на «{out_ru}» с потенциальной прибылью +{_fmt_usd(profit_usd)}."
 
-            pm_url = f"https://polymarket.com/event/{quote(ev_slug, safe='')}"
-            prof_url = f"https://polymarket.com/profile/{quote(wallet, safe='')}"
-            trader_name = item["name"] or (shark.get("name") if shark else "") or _short_addr(wallet)
-            safe_title = html.escape(item["title"][:180])
-            safe_out = html.escape(out_ru)
-            safe_trader = html.escape(trader_name[:32])
             fills_note = f" ({_ru_plural_pm(item['fills'], 'ордер', 'ордера', 'ордеров')})" if item["fills"] > 1 else ""
-
             extra_trader = ""
             if shark is not None:
                 extra_trader = f" · 30д +{_fmt_usd(float(shark.get('pnl') or 0.0))}"
             elif is_fresh:
-                extra_trader = f" · {_ru_plural_pm(n_acts, 'сделка', 'сделки', 'сделок')} / {_ru_plural_pm(n_mkts, 'рынок', 'рынка', 'рынков')}"
+                extra_trader = f" · {_ru_plural_pm(n_acts, 'сделка', 'сделки', 'сделок')} / {_ru_plural_pm(n_mkts, 'рынок', 'рынка', 'рынков')}{age_note}"
 
             act_verb = "ПРОДАЛ" if side == "SELL" else "КУПИЛ"
             size_line = (
@@ -1520,17 +1651,21 @@ class MacroRadarsEngine:
                 if side == "SELL"
                 else f"💰 <b>Сумма:</b> <b>{_fmt_usd(total_usd)}</b>{fills_note} → профит <b>+{_fmt_usd(profit_usd)}</b>"
             )
+            odds_bar = _prob_bar(avg_px, up=(side == "BUY"))
             bq_lines = [
                 f"📌 <b>Ставка:</b> {act_verb} <b>«{safe_out}»</b> по {avg_px * 100.0:.0f}¢ (шанс {prob_pct:.0f}% · ×{mult:.2f})",
                 size_line,
                 f"👤 <b>Трейдер:</b> <a href=\"{prof_url}\">{safe_trader}</a>{extra_trader}",
             ]
-            clob_line = await _fetch_clob_summary(client, item["token_id"], outcome_label=item["outcome"])
             if clob_line:
                 bq_lines.append(clob_line)
+            if side == "BUY" and ask_usd > 0.0 and (total_usd / ask_usd) >= 0.25:
+                impact_pct = min(999, int(round((total_usd / ask_usd) * 100.0)))
+                bq_lines.append(f"⚡ <b>Удар по стакану:</b> ставка ≈ <b>{impact_pct}%</b> от видимого стакана (±5¢)")
 
             text = (
                 f"{hdr}\n<b>{safe_title}</b>\n\n"
+                f"{odds_bar} <b>{prob_pct:.0f}%</b>\n\n"
                 "<blockquote>" + "\n".join(bq_lines) + "</blockquote>\n"
                 f"💡 <b>Суть:</b> {essence}"
             )

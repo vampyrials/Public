@@ -291,6 +291,8 @@ async def fetch_solana_deep_snapshot(
         "shadow_holders": [],
         "mint_active": False,
         "freeze_active": False,
+        "rugged": False,
+        "danger_risks": [],
         "lp_locked_pct": None,
         "has_toxic_ext": False,
         "toxic_reason": "",
@@ -327,6 +329,8 @@ async def fetch_solana_deep_snapshot(
         snap["creator"] = str(rc.get("creator") or "").strip()
         snap["mint_active"] = bool(rc.get("mint_active"))
         snap["freeze_active"] = bool(rc.get("freeze_active"))
+        snap["rugged"] = bool(rc.get("rugged"))
+        snap["danger_risks"] = list(rc.get("danger_risks") or [])
         snap["lp_locked_pct"] = rc.get("lp_locked_pct")
         snap["insider_holders"] = set(rc.get("insider_holders") or set())
         snap["insider_networks_pct"] = float(rc.get("insider_networks_pct") or 0.0)
@@ -672,6 +676,7 @@ async def detect_solana_bundles(
     4) Свежие одноразовые кошельки (1..6 транз, возраст <72ч) и ранние инсайдеры (<=120с от старта).
     """
     res: dict[str, Any] = {
+        "checked": False,
         "pct": 0.0,
         "wallets": 0,
         "reasons": [],
@@ -694,7 +699,7 @@ async def detect_solana_bundles(
     # Исключаем известных FOMO-китов из подозрения на бандл
     fomo_owners_set = {str(o) for o in (snap.get("fomo_holder_owners") or set()) if o}
     non_fomo_people = [h for h in people if str(h.get("owner") or "") not in fomo_owners_set]
-    top8 = non_fomo_people[:8]
+    top10 = non_fomo_people[:10]
     creator = str(snap.get("creator") or "").strip()
     bundled_owners: set[str] = {
         str(h.get("owner") or "")
@@ -705,14 +710,39 @@ async def detect_solana_bundles(
     if bundled_owners:
         reasons.append("инсайдеры")
 
+    # 0. Бесплатный ($0) детектор ферм равных долей (сибилы с одинаковыми пакетами)
+    farm_cands = [
+        (str(h.get("owner") or ""), float(h.get("pct") or 0.0))
+        for h in non_fomo_people[:15]
+        if str(h.get("owner") or "") and float(h.get("pct") or 0.0) >= 0.8
+    ]
+    if len(farm_cands) >= 3:
+        farm_cands.sort(key=lambda x: x[1])
+        i_f = 0
+        while i_f < len(farm_cands):
+            base_pct = farm_cands[i_f][1]
+            cluster = [farm_cands[i_f]]
+            j_f = i_f + 1
+            while j_f < len(farm_cands) and (farm_cands[j_f][1] - base_pct) <= max(0.08 * base_pct, 0.05):
+                cluster.append(farm_cands[j_f])
+                j_f += 1
+            if len(cluster) >= 3 and sum(x[1] for x in cluster) >= 4.5:
+                for o_pk, _ in cluster:
+                    bundled_owners.add(o_pk)
+                if "ферма долей" not in reasons:
+                    reasons.append("ферма долей")
+                i_f = j_f
+            else:
+                i_f += 1
+
     fresh_owners: set[str] = set()
     early_owners: set[str] = set()
 
-    if helius_api_key and top8 and can_spend_helius(len(top8) * 2):
+    if helius_api_key and top10 and can_spend_helius(len(top10) * 2):
         batch_reqs: list[dict[str, Any]] = []
         req_meta: list[tuple[str, str]] = []  # (kind: "ata"|"wallet", owner)
         idx_id = 1
-        for h in top8:
+        for h in top10:
             owner_pk = str(h.get("owner") or "").strip()
             ata_pk = str(h.get("ata") or "").strip()
             if ata_pk:
@@ -734,7 +764,8 @@ async def detect_solana_bundles(
         funding_sigs: list[tuple[str, str]] = []  # (sig, owner_pk)
         now_ts = time.time()
 
-        if isinstance(batch_resp, list):
+        if isinstance(batch_resp, list) and batch_resp:
+            res["checked"] = True
             by_id = {int(it.get("id") or 0): (it.get("result") or []) for it in batch_resp if isinstance(it, dict)}
             for pos, (kind, owner_pk) in enumerate(req_meta, 1):
                 sigs = by_id.get(pos)
@@ -755,7 +786,7 @@ async def detect_solana_bundles(
                     bt_old = _safe_int(oldest.get("blockTime"), 0)
                     if 1 <= len(sigs) <= 6 and bt_old > 0 and (now_ts - bt_old) <= 72 * 3600.0:
                         fresh_owners.add(owner_pk)
-                    if 1 <= len(sigs) < 10 and len(funding_sigs) < 6:
+                    if 1 <= len(sigs) < 10 and len(funding_sigs) < 8:
                         sig_s = str(oldest.get("signature") or "").strip()
                         if sig_s:
                             funding_sigs.append((sig_s, owner_pk))
