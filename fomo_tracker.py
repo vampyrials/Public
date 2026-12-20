@@ -1970,6 +1970,7 @@ class ElysiumFomoRadar:
         if event_id in self.seen_ws_events:
             return False
         self.seen_ws_events[event_id] = time.time()
+        self._dirty = True
         return True
 
     def can_alert_ws_buy(self, token_address: str, cooldown_sec: float = 7200.0) -> bool:
@@ -1994,6 +1995,7 @@ class ElysiumFomoRadar:
         ex_map = self.token_exited_pre_alert.get(ca)
         if ex_map:
             ex_map.pop(h.lower(), None)
+        self._dirty = True
 
     def record_pre_alert_exit(self, token_address: str, handle: str, ts: float | None = None) -> None:
         """Фиксирует продажу кита до выхода карточки, чтобы не собирать COMBO из вышедших китов."""
@@ -2083,6 +2085,7 @@ class ElysiumFomoRadar:
             "is_photo": bool(is_photo) if is_photo is not None else bool(prev.get("is_photo", False)),
         }
         self.alert_cache[key] = entry
+        self._dirty = True
         if len(self.alert_cache) > 80:
             for old_k in list(self.alert_cache.keys())[:-80]:
                 self.alert_cache.pop(old_k, None)
@@ -2359,6 +2362,7 @@ class ElysiumFomoRadar:
         w_key = buyer_wallet.lower()
         if rec is not None and w_key.startswith("0x") and len(w_key) == 42:
             rec["buyers_wallets"][w_key] = handle
+            self._dirty = True
 
     def get_primary_reply_targets(
         self,
@@ -2883,6 +2887,8 @@ class ElysiumFomoRadar:
                 receipt_cache[txh] = r_obj
 
         for tx_hash, token_addr, seller_addr, raw_out, rec, is_dev_seller, handle in pending_exits:
+            creator_w = str(rec.get("creator_wallet") or "").lower()
+            buyer_handle = str(rec.get("buyers_wallets", {}).get(seller_addr) or "")
             rcpt = receipt_cache.get(tx_hash)
             if not isinstance(rcpt, dict):
                 continue
@@ -2923,7 +2929,7 @@ class ElysiumFomoRadar:
                     dumped_pct = (net_out / supply_raw * 100.0) if has_supply else 0.0
                     rem_pct = 0.0
                     if has_supply:
-                        rem_raw = await self._get_token_balance_raw(client, token_addr, creator_w)
+                        rem_raw = await self._get_token_balance_raw(client, token_addr, creator_w or seller_addr)
                         rem_pct = rem_raw / supply_raw * 100.0
                     confirmed_exits.append(
                         {
@@ -2995,7 +3001,7 @@ class ElysiumFomoRadar:
                         break
                 if not target_eoa:
                     continue
-                rem_raw = await self._get_token_balance_raw(client, token_addr, creator_w)
+                rem_raw = await self._get_token_balance_raw(client, token_addr, creator_w or seller_addr)
                 rem_pct = rem_raw / supply_raw * 100.0
                 confirmed_exits.append(
                     {

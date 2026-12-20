@@ -47,7 +47,7 @@ def format_digest_tab_caption(
     alpha_hunter: AlphaHunter | None = None,
 ) -> str:
     """Компактная объединённая HTML-подпись отчёта по ВСЕМ сетям (EVM + Elysium + Solana)."""
-    date_str = str(digest.get("date_str") or datetime.now(timezone.utc).strftime("%d.%m.%Y"))
+    date_str = html.escape(str(digest.get("date_str") or datetime.now(timezone.utc).strftime("%d.%m.%Y")))
     total = int(digest.get("total_tokens") or 0)
     green = int(digest.get("green_count") or 0)
     rugs = int(digest.get("rugs") or 0)
@@ -88,6 +88,7 @@ def format_digest_tab_caption(
 
         sol_d = digest.get("solana") if isinstance(digest.get("solana"), dict) else None
         sol_snipers = (sol_d.get("top_snipers") or [])[:3] if sol_d else []
+        sol_muted = (sol_d.get("auto_muted") or [])[:2] if sol_d else []
         if sol_snipers:
             lines.append("")
             lines.append("<b>🟢 Solana:</b>")
@@ -102,10 +103,9 @@ def format_digest_tab_caption(
                     f'<code>×{float(t.get("avg_mult") or 0.0):.1f}</code> · '
                     f'{int(t.get("n") or 0)} calls{rug_s}'
                 )
-            sol_muted = (sol_d.get("auto_muted") or [])[:2]
-            if sol_muted:
-                sm_str = ", ".join(f'@{html.escape(str(t.get("handle") or ""))}' for t in sol_muted)
-                lines.append(f"🔇 <b>Auto-Mute SOL:</b> {sm_str}")
+        if sol_muted:
+            sm_str = ", ".join(f'@{html.escape(str(t.get("handle") or ""))}' for t in sol_muted)
+            lines.append(f"{_ui_emoji('mute')} <b>Auto-Mute SOL:</b> {sm_str}")
         return _trim_caption_html("\n".join(lines), limit=1000)
 
     # tab == "coins" (default) — unified report across ALL chains
@@ -132,8 +132,9 @@ def format_digest_tab_caption(
             is_rug = bool(item.get("is_rug"))
             end_mc = lm if (is_rug and lm > 0) else pk
             rug_tag = " ⚠️rug" if is_rug else ""
-            f_url = html.escape(_fomo_token_url(ch, addr), quote=True)
-            d_url = html.escape(f"https://dexscreener.com/{ch}/{addr}", quote=True)
+            dex_ch = {"eth": "ethereum", "sol": "solana", "bnb": "bsc"}.get(ch, ch)
+            f_url = html.escape(_fomo_token_url(dex_ch, addr), quote=True)
+            d_url = html.escape(f"https://dexscreener.com/{dex_ch}/{addr}", quote=True)
             lines.append(
                 f'{i}. <a href="{f_url}"><b>${sym}</b></a> <i>{ch_lbl}</i> <code>×{pm:.1f}</code> '
                 f'({format_usd(em)}→{format_usd(end_mc)}){rug_tag} · <a href="{d_url}">Dex</a>'

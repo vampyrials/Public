@@ -148,21 +148,62 @@ async def _helius_rpc_post(
     api_key: str,
     payload: dict[str, Any] | list[dict[str, Any]],
     timeout: float = 6.0,
+    max_retries: int = 2,
 ) -> Any | None:
     if not api_key:
         return None
-    try:
-        r = await client.post(
-            _helius_rpc_url(api_key),
-            json=payload,
-            timeout=timeout,
-        )
-        if r.status_code != 200:
+    url = _helius_rpc_url(api_key)
+    for attempt in range(1, max_retries + 2):
+        try:
+            r = await client.post(url, json=payload, timeout=timeout)
+            if r.status_code == 200:
+                return r.json()
+            if r.status_code == 429 or r.status_code >= 500:
+                if attempt <= max_retries:
+                    wait_s = min(4.0, 0.8 * attempt)
+                    raw_ra = r.headers.get("Retry-After")
+                    if raw_ra:
+                        try:
+                            wait_s = max(0.3, min(5.0, float(raw_ra)))
+                        except (TypeError, ValueError):
+                            pass
+                    await asyncio.sleep(wait_s)
+                    continue
             return None
-        return r.json()
-    except Exception as exc:
-        logger.debug("Helius RPC ошибка: %s", type(exc).__name__)
+        except Exception as exc:
+            logger.debug("Helius RPC ошибка: %s", type(exc).__name__)
+            if attempt <= max_retries:
+                await asyncio.sleep(min(2.5, 0.6 * attempt))
+                continue
+            return None
+    return None
+
+
+async def _helius_rpc_batch_chunked(
+    client: httpx.AsyncClient,
+    api_key: str,
+    reqs: list[dict[str, Any]],
+    chunk_size: int = 8,
+    timeout: float = 7.5,
+) -> list[dict[str, Any]] | None:
+    if not reqs or not api_key:
         return None
+    merged: list[dict[str, Any]] = []
+    any_ok = False
+    for i in range(0, len(reqs), chunk_size):
+        chunk = reqs[i : i + chunk_size]
+        resp = await _helius_rpc_post(client, api_key, chunk, timeout=timeout)
+        if isinstance(resp, list):
+            any_ok = True
+            for it in resp:
+                if isinstance(it, dict):
+                    merged.append(it)
+        elif isinstance(resp, dict) and resp.get("id") is not None:
+            any_ok = True
+            merged.append(resp)
+        if i + chunk_size < len(reqs):
+            await asyncio.sleep(0.15)
+    return merged if any_ok else None
 
 
 async def check_chain_dex_paid(
@@ -385,6 +426,14 @@ async def fetch_solana_deep_snapshot(
                 snap["has_toxic_ext"] = True
                 snap["toxic_reason"] = "NonTransferable"
                 break
+            if ext_name == "transferHook" and st.get("programId"):
+                snap["has_toxic_ext"] = True
+                snap["toxic_reason"] = "TransferHook"
+                break
+            if ext_name == "defaultAccountState" and str(st.get("state") or "").lower() == "frozen":
+                snap["has_toxic_ext"] = True
+                snap["toxic_reason"] = "DefaultFrozen"
+                break
             if ext_name == "transferFeeConfig":
                 newer = st.get("newerTransferFee") if isinstance(st.get("newerTransferFee"), dict) else {}
                 older = st.get("olderTransferFee") if isinstance(st.get("olderTransferFee"), dict) else {}
@@ -392,9 +441,14 @@ async def fetch_solana_deep_snapshot(
                     _safe_int(newer.get("transferFeeBasisPoints"), 0),
                     _safe_int(older.get("transferFeeBasisPoints"), 0),
                 )
+                fee_auth = str(st.get("transferFeeConfigAuthority") or "").strip()
                 if bps >= 500:
                     snap["has_toxic_ext"] = True
                     snap["toxic_reason"] = f"Tax {bps / 100.0:.0f}%"
+                    break
+                if fee_auth and fee_auth.lower() not in ("null", "none"):
+                    snap["has_toxic_ext"] = True
+                    snap["toxic_reason"] = "MutableTax"
                     break
 
     # Резолвим ATA -> owner_pubkey -> owner_program_id через Helius batch
@@ -560,18 +614,19 @@ async def extract_solana_early_winner_details(
     mint: str,
     helius_api_key: str,
     fomo_sol_set: set[str],
-) -> tuple[list[str], str]:
+) -> tuple[list[str], str, bool]:
     """
     Finds non-FOMO early human buyers (first 30m) and creator wallet on a confirmed Solana runner,
     filtering disposable <=2 tx wallets, HFT/wash bots, and 0-slot Jito bundles.
+    Returns (early_buyers, creator_wallet, rpc_ok).
     """
     clean_mint = str(mint or "").strip()
-    if not clean_mint or clean_mint.startswith("0x") or not helius_api_key or not can_spend_helius(26):
-        return [], ""
+    if not clean_mint or clean_mint.startswith("0x") or not helius_api_key or not has_helius_budget(26):
+        return [], "", False
 
     snap = await fetch_solana_deep_snapshot(client, clean_mint, None, helius_api_key)
     if not snap.get("ok"):
-        return [], ""
+        return [], "", False
 
     creator = str(snap.get("creator") or "").strip()
     candidates = [
@@ -584,7 +639,7 @@ async def extract_solana_early_winner_details(
         and str(h.get("owner") or "") != creator
     ][:20]
     if not candidates:
-        return [], creator
+        return [], creator, True
 
     batch_reqs: list[dict[str, Any]] = []
     req_meta: list[tuple[str, str]] = []
@@ -606,10 +661,12 @@ async def extract_solana_early_winner_details(
             idx_id += 1
 
     if not batch_reqs:
-        return [], creator
-    batch_resp = await _helius_rpc_post(client, helius_api_key, batch_reqs, timeout=7.5)
+        return [], creator, True
+    if not can_spend_helius(min(len(batch_reqs), 20)):
+        return [], creator, False
+    batch_resp = await _helius_rpc_batch_chunked(client, helius_api_key, batch_reqs, chunk_size=8, timeout=7.5)
     if not isinstance(batch_resp, list):
-        return [], creator
+        return [], creator, False
 
     by_id = {int(it.get("id") or 0): (it.get("result") or []) for it in batch_resp if isinstance(it, dict)}
     buy_slots: dict[str, int] = {}
@@ -626,7 +683,7 @@ async def extract_solana_early_winner_details(
         bt_new = _safe_int(newest.get("blockTime"), 0)
         bt_old = _safe_int(oldest.get("blockTime"), 0)
         if kind == "ata":
-            if len(sigs) >= 15 and bt_new > 0 and bt_old > 0 and (bt_new - bt_old) < 900:
+            if len(sigs) >= 15 and bt_new > 0 and bt_old > 0 and (bt_new - bt_old) < 180:
                 bad_bots.add(owner_pk)
                 continue
             slot_v = _safe_int(oldest.get("slot"), 0)
@@ -638,14 +695,16 @@ async def extract_solana_early_winner_details(
             if len(sigs) <= 2:
                 bad_bots.add(owner_pk)
                 continue
-            if len(sigs) >= 25 and bt_new > 0 and bt_old > 0 and (bt_new - bt_old) < 900:
+            if len(sigs) >= 25 and bt_new > 0 and bt_old > 0 and (bt_new - bt_old) < 180:
                 bad_bots.add(owner_pk)
 
     if not buy_times:
-        return [], creator
-    min_slot = min(buy_slots.values()) if buy_slots else 0
-    ref_ts = min(buy_times.values())
-    slot0_owners = {o for o, s in buy_slots.items() if min_slot > 0 and (s - min_slot) <= 1}
+        return [], creator, True
+    clean_slots = {o: s for o, s in buy_slots.items() if o not in bad_bots} or buy_slots
+    clean_times = {o: t for o, t in buy_times.items() if o not in bad_bots} or buy_times
+    min_slot = min(clean_slots.values()) if clean_slots else 0
+    ref_ts = min(clean_times.values())
+    slot0_owners = {o for o, s in clean_slots.items() if min_slot > 0 and (s - min_slot) <= 1}
     if len(slot0_owners) >= 3:
         bad_bots.update(slot0_owners)
 
@@ -657,7 +716,7 @@ async def extract_solana_early_winner_details(
         bt = buy_times.get(o_pk, 0)
         if bt > 0 and (bt - ref_ts) <= 1800:
             out.append(o_pk)
-    return out, creator
+    return out, creator, True
 
 
 async def extract_solana_early_winner_buyers(
@@ -667,7 +726,7 @@ async def extract_solana_early_winner_buyers(
     fomo_sol_set: set[str],
 ) -> list[str]:
     """Backwards-compatible wrapper returning only early buyer owner addresses."""
-    owners, _ = await extract_solana_early_winner_details(client, mint, helius_api_key, fomo_sol_set)
+    owners, _, _ = await extract_solana_early_winner_details(client, mint, helius_api_key, fomo_sol_set)
     return owners
 
 
@@ -769,7 +828,7 @@ async def detect_solana_bundles(
                 req_meta.append(("wallet", owner_pk))
                 idx_id += 1
 
-        batch_resp = await _helius_rpc_post(client, helius_api_key, batch_reqs, timeout=7.0)
+        batch_resp = await _helius_rpc_batch_chunked(client, helius_api_key, batch_reqs, chunk_size=8, timeout=7.0)
         buy_slots: dict[str, int] = {}
         buy_times: dict[str, int] = {}
         funding_sigs: list[tuple[str, str]] = []  # (sig, owner_pk)
@@ -802,29 +861,25 @@ async def detect_solana_bundles(
                         if sig_s:
                             funding_sigs.append((sig_s, owner_pk))
 
-        # 1. Same-slot / +-2 слота (Jito бандлы)
+        # 1. Same-slot near launch (<=3 slots from earliest observed launch slot)
         if len(buy_slots) >= 2:
             min_slot = min(buy_slots.values())
-            slot_items = list(buy_slots.items())
-            same_slot_set: set[str] = set()
-            for o1, s1 in slot_items:
-                if (s1 - min_slot) <= 3:
-                    same_slot_set.add(o1)
-                    continue
-                if any(o1 != o2 and abs(s1 - s2) <= 2 for o2, s2 in slot_items):
-                    same_slot_set.add(o1)
+            same_slot_set = {o1 for o1, s1 in buy_slots.items() if (s1 - min_slot) <= 3}
             if len(same_slot_set) >= 2:
                 bundled_owners.update(same_slot_set)
                 if "same slot" not in reasons:
                     reasons.append("same slot")
 
-        # 2. Ранние инсайдеры (<=120с от старта пула/первой покупки)
+        # 2. Early insiders (<=120s from actual token launch, avoiding post-migration pairCreatedAt bias)
         if buy_times:
-            ref_t = min(buy_times.values())
+            min_bt = min(buy_times.values())
             if pair_created_ms and pair_created_ms > 0:
-                ref_t = min(ref_t, int(pair_created_ms / 1000.0))
+                pair_s = int(pair_created_ms / 1000.0)
+                ref_t = min_bt if min_bt < (pair_s - 60) else min(min_bt, pair_s)
+            else:
+                ref_t = min_bt
             for o_pk, bt_v in buy_times.items():
-                if (bt_v - ref_t) <= 120:
+                if 0 <= (bt_v - ref_t) <= 120:
                     early_owners.add(o_pk)
 
         # 3. Общий фандер / прямое финансирование от дева через v0/transactions
@@ -1326,7 +1381,8 @@ async def get_solana_first_funder(
         return ""
     before_sig: str | None = None
     oldest_sig = ""
-    for _ in range(2):
+    exhausted_pages = False
+    for page_idx in range(2):
         params: dict[str, Any] = {"limit": 100}
         if before_sig:
             params["before"] = before_sig
@@ -1343,13 +1399,17 @@ async def get_solana_first_funder(
         )
         sigs = resp.get("result") if isinstance(resp, dict) else None
         if not isinstance(sigs, list) or not sigs:
+            if page_idx == 0:
+                oldest_sig = ""
             break
         oldest = sigs[-1] if isinstance(sigs[-1], dict) else {}
         oldest_sig = str(oldest.get("signature") or "").strip()
         if len(sigs) < 100 or not oldest_sig:
             break
+        if page_idx == 1:
+            exhausted_pages = True
         before_sig = oldest_sig
-    if not oldest_sig or not can_spend_helius(1):
+    if exhausted_pages or not oldest_sig or not can_spend_helius(1):
         return ""
     tx_resp = await _helius_rpc_post(
         client,

@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 import html
 import math
 import re
 import time
 from typing import Any
 from urllib.parse import urlparse
+
+from bs4 import BeautifulSoup
 
 _VALID_EVM_ADDR_RE = re.compile(r"^0x[0-9a-fA-F]{40}$")
 _VALID_SOL_MINT_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")

@@ -708,7 +708,7 @@ async def detect_elysium_bundles(
                 client,
                 {"module": "account", "action": "txlist", "address": f_addr, "page": 1, "offset": 110, "sort": "desc"},
             )
-            if not isinstance(txs, list) or len(txs) == 0 or len(txs) >= 100:
+            if not isinstance(txs, list) or len(txs) == 0:
                 return False
             # Отсекаем биржевые/мостовые/фаусетные EOA с рассылкой на 40+ разных получателей
             uniq_out = {

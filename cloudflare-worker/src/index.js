@@ -422,8 +422,8 @@ async function handleTelegramWebhook(request, env, ctx) {
       const caRaw = normCa(data.slice(4));
       const caDb = caRaw.toLowerCase();
       const [card, snap] = await Promise.all([
-        env.DB.prepare("SELECT * FROM alert_cards WHERE card_key = ?").bind(cardKey).first(),
-        env.DB.prepare("SELECT * FROM token_snapshots WHERE ca = ?").bind(caDb).first(),
+        env.DB.prepare("SELECT * FROM alert_cards WHERE card_key = ?").bind(cardKey).first().catch(() => null),
+        env.DB.prepare("SELECT * FROM token_snapshots WHERE ca = ?").bind(caDb).first().catch(() => null),
       ]);
       const targetBq = snap?.holders_html;
       if (card?.overview_html && targetBq && msgId) {
@@ -631,12 +631,12 @@ async function handleTelegramWebhook(request, env, ctx) {
         return jsonResp({ ok: true });
       }
       const [card, dossiers] = await Promise.all([
-        env.DB.prepare("SELECT * FROM alert_cards WHERE card_key = ?").bind(cardKey).first(),
+        env.DB.prepare("SELECT * FROM alert_cards WHERE card_key = ?").bind(cardKey).first().catch(() => null),
         getKvJson(env, "trader_dossiers", {}),
       ]);
       let dosHtml = dossiers && dossiers[handleLow] ? String(dossiers[handleLow]) : "";
       if (!dosHtml) {
-        const tr = await env.DB.prepare("SELECT handle, tier, calls, wins_2x, avg_mult, avg_buy_usd, pnl_30d, is_muted FROM traders WHERE handle_lower = ?").bind(handleLow).first();
+        const tr = await env.DB.prepare("SELECT handle, tier, calls, wins_2x, avg_mult, avg_buy_usd, pnl_30d, is_muted FROM traders WHERE handle_lower = ?").bind(handleLow).first().catch(() => null);
         if (tr) {
           const wr = tr.calls > 0 ? Math.round((Number(tr.wins_2x || 0) / Number(tr.calls)) * 100) : 0;
           dosHtml = `<blockquote><b>@${escHtml(tr.handle)}</b>\nCalls: ${Number(tr.calls || 0)} · 2x+: ${Number(tr.wins_2x || 0)} (${wr}%) · avg ×${Number(tr.avg_mult || 0).toFixed(1)}\nAvg Entry: ${fmtUsd(tr.avg_buy_usd)} · 30d PnL: ${fmtUsd(tr.pnl_30d)}</blockquote>`;

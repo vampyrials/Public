@@ -124,7 +124,6 @@ class TraderStatsEngine:
         self.path = path
         self.traders: dict[str, dict[str, Any]] = {}
         self.sol_traders: dict[str, dict[str, Any]] = {}
-        self.multi_traders: dict[str, dict[str, Any]] = {}
         self.evm_chain_traders: dict[str, dict[str, dict[str, Any]]] = {
             "base": {},
             "ethereum": {},
@@ -134,7 +133,6 @@ class TraderStatsEngine:
         self.recent_closed: list[dict[str, Any]] = []
         self.pair_stats: dict[str, dict[str, int]] = {}
         self.sol_pair_stats: dict[str, dict[str, int]] = {}
-        self.multi_pair_stats: dict[str, dict[str, int]] = {}
         self.evm_chain_pair_stats: dict[str, dict[str, dict[str, int]]] = {
             "base": {},
             "ethereum": {},
@@ -173,7 +171,6 @@ class TraderStatsEngine:
             if isinstance(raw, dict):
                 self.traders = raw.get("traders") or {}
                 self.sol_traders = raw.get("sol_traders") or {}
-                self.multi_traders = raw.get("multi_traders") or {}
                 loaded_evm_t = raw.get("evm_chain_traders") or {}
                 self.evm_chain_traders = {
                     ch: dict(loaded_evm_t.get(ch) or {})
@@ -183,7 +180,6 @@ class TraderStatsEngine:
                 self.recent_closed = raw.get("recent_closed") or []
                 self.pair_stats = raw.get("pair_stats") or {}
                 self.sol_pair_stats = raw.get("sol_pair_stats") or {}
-                self.multi_pair_stats = raw.get("multi_pair_stats") or {}
                 loaded_evm_p = raw.get("evm_chain_pair_stats") or {}
                 self.evm_chain_pair_stats = {
                     ch: dict(loaded_evm_p.get(ch) or {})
@@ -224,8 +220,8 @@ class TraderStatsEngine:
             self._dirty = True
             return
         try:
-            # Ограничиваем pair_stats, sol_pair_stats и multi_pair_stats топ-400 самых частых пар
-            for p_attr in ("pair_stats", "sol_pair_stats", "multi_pair_stats"):
+            # Ограничиваем pair_stats и sol_pair_stats топ-400 самых частых пар
+            for p_attr in ("pair_stats", "sol_pair_stats"):
                 pmap = getattr(self, p_attr)
                 if len(pmap) > 400:
                     top_p = sorted(
@@ -246,13 +242,11 @@ class TraderStatsEngine:
             payload = {
                 "traders": self.traders,
                 "sol_traders": self.sol_traders,
-                "multi_traders": self.multi_traders,
                 "evm_chain_traders": self.evm_chain_traders,
                 "active_trades": self.active_trades,
                 "recent_closed": self.recent_closed[-600:],
                 "pair_stats": self.pair_stats,
                 "sol_pair_stats": self.sol_pair_stats,
-                "multi_pair_stats": self.multi_pair_stats,
                 "evm_chain_pair_stats": self.evm_chain_pair_stats,
                 "last_digest_day": self.last_digest_day,
                 "updated_at": int(time.time()),
@@ -461,6 +455,9 @@ class TraderStatsEngine:
         )
         rec["handle"] = handle
         rec["total_calls"] = int(rec.get("total_calls", 0)) + 1
+        em_hist = list(rec.get("entry_mcaps") or [])
+        em_hist.append(round(entry_mcap, 1))
+        rec["entry_mcaps"] = em_hist[-12:]
         if mult >= 2.0:
             rec["wins_2x"] = int(rec.get("wins_2x", 0)) + 1
         if mult >= 3.0:
@@ -660,6 +657,9 @@ class TraderStatsEngine:
                                 entry["peak_mcap"] = max(cur_ep, now_mc)
             elif addr in fetched_addrs and trade.get("checked_once"):
                 trade["miss_count"] = int(trade.get("miss_count") or 0) + 1
+                if int(trade["miss_count"]) >= 3:
+                    now_liq = 0.0
+                    trade["last_liq"] = 0.0
             trade["last_checked_ts"] = now_ts
 
             checked_once = bool(trade.get("checked_once"))
@@ -866,14 +866,13 @@ class TraderStatsEngine:
                     return _store("core")
 
         mcaps: list[float] = []
-        for cl in self.recent_closed:
-            if not isinstance(cl, dict):
-                continue
-            buyers = [str(b).strip().lstrip("@").lower() for b in (cl.get("buyers") or [])]
-            if h in buyers:
-                em = float(cl.get("entry_mcap") or 0.0)
-                if em > 0.0:
-                    mcaps.append(em)
+        for ch_map in (self.traders, self.sol_traders, *(self.evm_chain_traders.values())):
+            rec = ch_map.get(h) if isinstance(ch_map, dict) else None
+            if isinstance(rec, dict):
+                for raw_em in (rec.get("entry_mcaps") or []):
+                    em_v = _safe_positive_float(raw_em)
+                    if em_v > 0.0:
+                        mcaps.append(em_v)
         for tr in self.active_trades.values():
             if not isinstance(tr, dict):
                 continue
@@ -883,6 +882,15 @@ class TraderStatsEngine:
                 em = float(e_rec.get("entry_mcap") or tr.get("alert_mcap") or 0.0)
                 if em > 0.0:
                     mcaps.append(em)
+        if len(mcaps) < 2:
+            for cl in self.recent_closed:
+                if not isinstance(cl, dict):
+                    continue
+                buyers = [str(b).strip().lstrip("@").lower() for b in (cl.get("buyers") or [])]
+                if h in buyers:
+                    em = float(cl.get("entry_mcap") or 0.0)
+                    if em > 0.0:
+                        mcaps.append(em)
 
         if len(mcaps) >= 2:
             med = float(statistics.median(mcaps))
@@ -922,6 +930,32 @@ class TraderStatsEngine:
         eff_muted = set() if is_ultra_chain else static_muted
         rec = traders_map.get(h)
         n = int((rec or {}).get("total_calls") or 0)
+        if is_multi_evm and n < 5:
+            agg_calls = 0
+            agg_w2 = 0
+            agg_w3 = 0
+            agg_rugs = 0
+            agg_sum_m = 0.0
+            agg_recent: list[Any] = []
+            for ch_k in ("base", "ethereum", "bsc"):
+                r_ch = (self.evm_chain_traders.get(ch_k) or {}).get(h)
+                if isinstance(r_ch, dict):
+                    agg_calls += int(r_ch.get("total_calls") or 0)
+                    agg_w2 += int(r_ch.get("wins_2x") or 0)
+                    agg_w3 += int(r_ch.get("wins_3x") or 0)
+                    agg_rugs += int(r_ch.get("rugs") or 0)
+                    agg_sum_m += float(r_ch.get("sum_peak_mult") or 0.0)
+                    agg_recent.extend(x for x in (r_ch.get("recent") or []) if isinstance(x, list) and len(x) >= 2)
+            if agg_calls > n:
+                rec = {
+                    "total_calls": agg_calls,
+                    "wins_2x": agg_w2,
+                    "wins_3x": agg_w3,
+                    "rugs": agg_rugs,
+                    "sum_peak_mult": agg_sum_m,
+                    "recent": agg_recent[-10:],
+                }
+                n = agg_calls
         rugs = int((rec or {}).get("rugs") or 0)
 
         if rec and n >= 5:

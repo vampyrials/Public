@@ -230,13 +230,27 @@ def _prob_bar(prob: float, up: bool = True, width: int = 10) -> str:
     return (char * filled) + ("⬜" * (width - filled))
 
 
+_PM_CAT_CRYPTO_RE = re.compile(
+    r"\b(bitcoin|btc|ethereum|eth|solana|sol|crypto|token|coinbase|binance|etf|hyperliquid|polymarket)\b",
+    re.IGNORECASE,
+)
+_PM_CAT_MACRO_RE = re.compile(
+    r"\b(fed|fomc|rate|rates|bps|inflation|cpi|gdp|recession|tariff|tariffs|treasury|oil|gold)\b",
+    re.IGNORECASE,
+)
+_PM_CAT_TECH_RE = re.compile(
+    r"\b(openai|gpt|claude|gemini|ai|nvidia|apple|tesla|spacex)\b",
+    re.IGNORECASE,
+)
+
+
 def _pm_category_badge(question: str, slug: str) -> str:
-    hay = f"{question} {slug}".lower()
-    if any(k in hay for k in ("bitcoin", "btc", "ethereum", "eth", "solana", "sol", "crypto", "token", "coinbase", "binance", "etf", "hyperliquid", "polymarket")):
+    hay = f"{question} {slug}"
+    if _PM_CAT_CRYPTO_RE.search(hay):
         return "🪙 CRYPTO"
-    if any(k in hay for k in ("fed", "fomc", "rate", "bps", "inflation", "cpi", "gdp", "recession", "tariff", "treasury", "oil", "gold")):
+    if _PM_CAT_MACRO_RE.search(hay):
         return "🏛 MACRO"
-    if any(k in hay for k in ("openai", "gpt", "claude", "gemini", "ai", "nvidia", "apple", "tesla", "spacex")):
+    if _PM_CAT_TECH_RE.search(hay):
         return "🤖 TECH"
     return "🌍 WORLD"
 
@@ -477,6 +491,7 @@ class MacroRadarsEngine:
         self.last_market_pulse_slot: str = ""
         self._pm_funder_ts: list[float] = []
         self._hl_mark_prices: dict[str, float] = {}
+        self._hl_mids_ts: float = 0.0
 
         self._dirty: bool = False
         self._last_save_mono: float = 0.0
@@ -489,6 +504,7 @@ class MacroRadarsEngine:
         self._busy_pm: bool = False
         self._busy_pm_whales: bool = False
         self._hl_pred_fund_cache: tuple[float, dict[str, dict[str, dict[str, Any]]]] = (0.0, {})
+        self._hl_pred_fund_fail_mono: float = 0.0
 
         self.load()
 
@@ -536,7 +552,7 @@ class MacroRadarsEngine:
                     if isinstance(v, list)
                 }
             if isinstance(raw.get("pm_wallet_funders"), dict):
-                self.pm_wallet_funders = {str(k).lower(): str(v).lower() for k, v in raw["pm_wallet_funders"].items() if k and v}
+                self.pm_wallet_funders = {str(k).lower(): str(v).lower() for k, v in raw["pm_wallet_funders"].items() if k and isinstance(v, str)}
             if isinstance(raw.get("pm_funder_wallets"), dict):
                 self.pm_funder_wallets = {
                     str(k).lower(): [str(w).lower() for w in v if isinstance(w, str)][:20]
@@ -585,6 +601,10 @@ class MacroRadarsEngine:
                 self.pm_recent_buys[ck] = fresh_b[-12:]
             else:
                 self.pm_recent_buys.pop(ck, None)
+
+        stale_oi = [c for c, rec in self.hl_oi_snapshots.items() if (now - float((rec or {}).get("ts") or 0.0)) > 6 * 3600.0]
+        for c in stale_oi:
+            self.hl_oi_snapshots.pop(c, None)
 
     def save(self, force: bool = False) -> None:
         now_m = time.monotonic()
@@ -640,6 +660,7 @@ class MacroRadarsEngine:
             },
             "last_market_pulse_slot": str(self.last_market_pulse_slot or ""),
             "pm_seen_txs": list(self.pm_seen_txs)[-150:],
+            "pm_last_trade_ts": int(self.pm_last_trade_ts or 0),
         }
 
     def merge_dedup_state(self, data: dict[str, Any]) -> None:
@@ -676,6 +697,13 @@ class MacroRadarsEngine:
             if added:
                 self.pm_seen_txs = existing[-300:]
                 self._dirty = True
+        try:
+            cloud_last_ts = int(data.get("pm_last_trade_ts") or 0)
+            if cloud_last_ts > int(self.pm_last_trade_ts or 0):
+                self.pm_last_trade_ts = cloud_last_ts
+                self._dirty = True
+        except (TypeError, ValueError):
+            pass
 
     async def _ensure_slot_topic(
         self,
@@ -744,7 +772,9 @@ class MacroRadarsEngine:
     async def _fetch_hl_cross_funding_data(self, client: httpx.AsyncClient, coin: str) -> dict[str, float]:
         now_m = time.monotonic()
         cached_ts, cached_map = self._hl_pred_fund_cache
-        if not cached_map or (now_m - cached_ts) >= 120.0:
+        if (not cached_map or (now_m - cached_ts) >= 120.0) and (
+            self._hl_pred_fund_fail_mono <= 0.0 or (now_m - self._hl_pred_fund_fail_mono) >= 60.0
+        ):
             try:
                 resp = await client.post(HL_INFO_URL, json={"type": "predictedFundings"}, timeout=6.0)
                 if resp.status_code == 200:
@@ -764,7 +794,13 @@ class MacroRadarsEngine:
                     if new_map:
                         cached_map = new_map
                         self._hl_pred_fund_cache = (now_m, new_map)
+                        self._hl_pred_fund_fail_mono = 0.0
+                    else:
+                        self._hl_pred_fund_fail_mono = now_m
+                else:
+                    self._hl_pred_fund_fail_mono = now_m
             except Exception:
+                self._hl_pred_fund_fail_mono = now_m
                 return {}
         venues = cached_map.get(coin.upper())
         if not venues:
@@ -776,9 +812,10 @@ class MacroRadarsEngine:
                 continue
             try:
                 rate = float(v_data.get("fundingRate") or 0.0)
-                interval_h = float(v_data.get("fundingIntervalHours") or 8.0)
+                default_iv = 1.0 if api_key == "HlPerp" else 8.0
+                interval_h = float(v_data.get("fundingIntervalHours") or default_iv)
                 if interval_h <= 0.0:
-                    interval_h = 8.0
+                    interval_h = default_iv
                 out[label] = rate * (24.0 / interval_h) * 365.0 * 100.0
             except (TypeError, ValueError):
                 continue
@@ -834,6 +871,8 @@ class MacroRadarsEngine:
                 m_vlm = float(month.get("vlm") or 0.0)
                 w_pnl = float(week.get("pnl") or 0.0)
                 if m_pnl < HL_WHALE_MIN_MONTH_PNL_USD or w_pnl <= 0.0 or m_roi < HL_WHALE_MIN_MONTH_ROI:
+                    continue
+                if m_vlm < max(500_000.0, av * 0.5):
                     continue
                 # Анти-HFT / маркет-мейкер фильтр по обороту относительно депозита
                 churn = m_vlm / max(av, 1.0)
@@ -986,8 +1025,9 @@ class MacroRadarsEngine:
             self.hl_coin_bias = new_bias
             self._dirty = True
 
-        # Ensure mark prices are populated for LIQ MAGNET proximity checks
-        if not self._hl_mark_prices:
+        # Refresh mark prices every ~40s for accurate LIQ MAGNET proximity checks
+        now_m_mids = time.monotonic()
+        if not self._hl_mark_prices or (now_m_mids - self._hl_mids_ts) >= 40.0:
             try:
                 mr = await client.post(HL_INFO_URL, json={"type": "allMids"}, timeout=6.0)
                 if mr.status_code == 200 and isinstance(mr.json(), dict):
@@ -998,6 +1038,7 @@ class MacroRadarsEngine:
                                 self._hl_mark_prices[str(ck).upper()] = fv
                         except (TypeError, ValueError):
                             continue
+                    self._hl_mids_ts = now_m_mids
             except Exception:
                 pass
 
@@ -1023,7 +1064,17 @@ class MacroRadarsEngine:
                 mk_lm = float(self._hl_mark_prices.get(coin) or 0.0)
                 if ntl_lm < HL_LIQ_MAGNET_MIN_USD or liq_lm <= 0.0 or mk_lm <= 0.0:
                     continue
-                dist_frac = abs(liq_lm - mk_lm) / mk_lm
+                side_lm = str(cur.get("side") or "").upper()
+                if side_lm == "LONG":
+                    if not (0.0 < liq_lm < mk_lm):
+                        continue
+                    dist_frac = (mk_lm - liq_lm) / mk_lm
+                elif side_lm == "SHORT":
+                    if liq_lm <= mk_lm:
+                        continue
+                    dist_frac = (liq_lm - mk_lm) / mk_lm
+                else:
+                    continue
                 if dist_frac > HL_LIQ_MAGNET_PCT:
                     continue
                 lm_cd = f"hl_lm:{addr}:{coin}"
@@ -1076,6 +1127,14 @@ class MacroRadarsEngine:
                         action_tag = "ADD"
 
                 if not action_tag:
+                    continue
+
+                # Apply major-coin size/equity filter BEFORE recording into hl_recent_opens
+                is_major = coin in HL_MAJOR_COINS
+                if is_major and (
+                    notional < HL_MAJOR_POS_MIN_USD
+                    or (margin_av > 0.0 and notional < margin_av * HL_MAJOR_PCT_ACCT_MIN and notional < HL_MAJOR_ABS_OVERRIDE_USD)
+                ):
                     continue
 
                 conf_key = f"{coin}:{side}"
@@ -1133,13 +1192,7 @@ class MacroRadarsEngine:
                     alerts_sent += 1
                     continue
 
-                # Анти-спам: фильтр мелких позиций на BTC/ETH/SOL и кулдаун на пару (кит, монета)
-                is_major = coin in HL_MAJOR_COINS
-                if is_major and (
-                    notional < HL_MAJOR_POS_MIN_USD
-                    or (margin_av > 0.0 and notional < margin_av * HL_MAJOR_PCT_ACCT_MIN and notional < HL_MAJOR_ABS_OVERRIDE_USD)
-                ):
-                    continue
+                # Анти-спам: кулдаун на пару (кит, монета)
                 whale_coin_cd = f"hl_wc:{addr}:{coin}"
                 whale_global_cd = f"hl_wg:{addr}"
                 if self._on_cooldown(whale_coin_cd, HL_WHALE_COIN_COOLDOWN_SEC, now):
@@ -1240,16 +1293,15 @@ class MacroRadarsEngine:
                 if not topic_ok:
                     continue
 
-                self.cooldowns[close_cd_key] = now
-                self._dirty = True
                 rem_ntl = 0.0 if cur is None else float(cur.get("notional") or 0.0)
                 closed_usd = max(0.0, prev_ntl - rem_ntl)
                 realized_pnl, exit_px, is_liq = await _fetch_hl_close_pnl(client, addr, coin, now)
 
-                # Анти-скальп фильтр: режем копеечные закрытия (например $5.5M -> +$2.4K)
-                pnl_pct_move = (abs(realized_pnl) / max(closed_usd, 1.0)) if realized_pnl != 0.0 else 0.0
-                if not is_liq and abs(realized_pnl) < HL_EXIT_MIN_PNL_USD and pnl_pct_move < HL_EXIT_MIN_PCT:
-                    continue
+                # Anti-scalp filter (skip only when we actually have fill/PnL data; API glitch falls through to WHALE CLOSED)
+                if not is_liq and (exit_px > 0.0 or realized_pnl != 0.0):
+                    pnl_pct_move = (abs(realized_pnl) / max(closed_usd, 1.0)) if realized_pnl != 0.0 else 0.0
+                    if abs(realized_pnl) < HL_EXIT_MIN_PNL_USD and pnl_pct_move < HL_EXIT_MIN_PCT:
+                        continue
                 whale_coin_cd = f"hl_wc:{addr}:{coin}"
                 whale_global_cd = f"hl_wg:{addr}"
                 if not is_liq and (
@@ -1257,9 +1309,11 @@ class MacroRadarsEngine:
                     or self._on_cooldown(whale_global_cd, HL_WHALE_GLOBAL_COOLDOWN_SEC, now)
                 ):
                     continue
+                self.cooldowns[close_cd_key] = now
                 self.cooldowns[whale_coin_cd] = now
                 if not is_liq:
                     self.cooldowns[whale_global_cd] = now
+                self._dirty = True
 
                 safe_coin = html.escape(coin)
                 trade_url = f"https://app.hyperliquid.xyz/trade/{quote(coin, safe='')}"
@@ -1301,7 +1355,7 @@ class MacroRadarsEngine:
                 await send_fn(client, cfg, HL_TOPIC_SLOT, text, reply_markup=kb)
                 alerts_sent += 1
 
-            if curr_positions != prev_positions:
+            if curr_positions != prev_positions and alerts_sent < 3:
                 self.hl_whale_positions[addr] = curr_positions
                 self._dirty = True
 
@@ -1658,6 +1712,7 @@ class MacroRadarsEngine:
                 timeout=6.0,
             )
             if r.status_code != 200:
+                logger.debug("PM funder Blockscout HTTP %s for %s", r.status_code, _short_addr(w_low))
                 return ""
             rows = (r.json() or {}).get("result") or []
             if not isinstance(rows, list):
@@ -1677,7 +1732,8 @@ class MacroRadarsEngine:
                     return from_a
             self.pm_wallet_funders[w_low] = ""
             self._dirty = True
-        except Exception:
+        except Exception as exc:
+            logger.debug("PM funder lookup error for %s: %s", _short_addr(w_low), exc)
             return ""
         return ""
 
@@ -1734,11 +1790,6 @@ class MacroRadarsEngine:
             if ts > max_seen_ts:
                 max_seen_ts = ts
             txh = str(r.get("transaction_hash") or "").strip().lower()
-            if txh:
-                if txh in seen_set:
-                    continue
-                seen_set.add(txh)
-                self.pm_seen_txs.append(txh)
             if ts < cutoff_ts or sz <= 0.0:
                 continue
             if not (PM_PRICE_MIN <= px <= PM_PRICE_MAX):
@@ -1751,6 +1802,12 @@ class MacroRadarsEngine:
             outcome = str(r.get("outcome") or "Yes").strip() or "Yes"
             if not _VALID_EVM_RE.match(wallet) or not cond_id or side not in ("BUY", "SELL"):
                 continue
+            if txh:
+                seen_k = f"{txh}:{wallet}:{cond_id}:{outcome}:{side}:{round(sz, 2)}"
+                if seen_k in seen_set:
+                    continue
+                seen_set.add(seen_k)
+                self.pm_seen_txs.append(seen_k)
 
             usd = sz * px
             key = (wallet, cond_id, outcome, side)
@@ -1809,7 +1866,7 @@ class MacroRadarsEngine:
             n_mkts = 0
             wallet_age_sec: float | None = None
 
-            if shark is None and activity_lookups < 4:
+            if shark is None and activity_lookups < 8:
                 activity_lookups += 1
                 try:
                     act_resp = await client.get(PM_ACTIVITY_URL, params={"user": wallet, "limit": 50}, timeout=6.0)
@@ -1844,7 +1901,23 @@ class MacroRadarsEngine:
             )
             if total_usd < PM_SMART_OR_FRESH_MIN_USD and not is_fresh_insider_sweep:
                 continue
-            if total_usd < PM_WHALE_MIN_USD and shark is None and not is_fresh:
+            avg_px_pre = max(0.01, min(0.99, total_usd / max(1e-9, float(item["shares"]))))
+            trader_name_pre = item["name"] or (shark.get("name") if shark else "") or _short_addr(wallet)
+            # Track $15K+ buys for POLYMARKET CLUSTER even before the $25K solo gate
+            cluster_fired = False
+            if side == "BUY":
+                cl_key_pre = f"{cond_id}:{item['outcome']}"
+                cl_rows_pre = [
+                    b for b in (self.pm_recent_buys.get(cl_key_pre) or [])
+                    if (now - float(b.get("ts") or 0.0)) <= 7200.0 and b.get("wallet") != wallet
+                ]
+                cl_rows_pre.append({"wallet": wallet, "name": trader_name_pre[:28], "usd": round(total_usd, 1), "px": round(avg_px_pre, 4), "ts": now})
+                self.pm_recent_buys[cl_key_pre] = cl_rows_pre[-12:]
+                self._dirty = True
+                cl_tot_pre = sum(float(b.get("usd") or 0.0) for b in cl_rows_pre)
+                if len(cl_rows_pre) >= 2 and cl_tot_pre >= 35_000.0 and not self._on_cooldown(f"pm_cluster:{cl_key_pre}", PM_COOLDOWN_SEC, now):
+                    cluster_fired = True
+            if not cluster_fired and total_usd < PM_WHALE_MIN_USD and shark is None and not is_fresh:
                 continue
 
             topic_ok = await self._ensure_slot_topic(client, cfg, group_ui, PM_TOPIC_SLOT, PM_TOPIC_TITLE)
@@ -1858,7 +1931,7 @@ class MacroRadarsEngine:
             profit_usd = total_usd * (mult - 1.0)
             prob_pct = avg_px * 100.0
             out_ru = _pm_outcome_ru(item["outcome"])
-            trader_name = item["name"] or (shark.get("name") if shark else "") or _short_addr(wallet)
+            trader_name = trader_name_pre
             pm_url = f"https://polymarket.com/event/{quote(ev_slug, safe='')}"
             prof_url = f"https://polymarket.com/profile/{quote(wallet, safe='')}"
             safe_title = html.escape(item["title"][:180])
@@ -1867,46 +1940,6 @@ class MacroRadarsEngine:
             clob_det = await _fetch_clob_details(client, item["token_id"], outcome_label=item["outcome"])
             clob_line = str(clob_det.get("line") or "")
             ask_usd = float(clob_det.get("ask_usd") or 0.0)
-
-            # КЛАСТЕР НА POLYMARKET (2+ крупных кошелька в одну сторону на >= $35K за 2ч)
-            if side == "BUY":
-                cl_key = f"{cond_id}:{item['outcome']}"
-                cl_rows = [
-                    b for b in (self.pm_recent_buys.get(cl_key) or [])
-                    if (now - float(b.get("ts") or 0.0)) <= 7200.0 and b.get("wallet") != wallet
-                ]
-                cl_rows.append({"wallet": wallet, "name": trader_name[:28], "usd": round(total_usd, 1), "px": round(avg_px, 4), "ts": now})
-                self.pm_recent_buys[cl_key] = cl_rows[-12:]
-                self._dirty = True
-                cl_tot_usd = sum(float(b.get("usd") or 0.0) for b in cl_rows)
-                if len(cl_rows) >= 2 and cl_tot_usd >= 35_000.0 and not self._on_cooldown(f"pm_cluster:{cl_key}", PM_COOLDOWN_SEC, now):
-                    self.cooldowns[f"pm_cluster:{cl_key}"] = now
-                    w_avg_px = max(0.01, min(0.99, sum(float(b["px"]) * float(b["usd"]) for b in cl_rows) / max(cl_tot_usd, 1.0)))
-                    w_mult = 1.0 / w_avg_px
-                    w_prof = cl_tot_usd * (w_mult - 1.0)
-                    cl_bar = _prob_bar(w_avg_px, up=True)
-                    cl_lines = [
-                        f"• <b>{html.escape(str(b.get('name') or _short_addr(str(b.get('wallet') or ''))))}</b>: {_fmt_usd(float(b['usd']))} at {float(b['px']) * 100.0:.0f}¢"
-                        for b in cl_rows[-4:]
-                    ]
-                    w_lbl = "whale" if len(cl_rows) == 1 else "whales"
-                    cl_bq = [
-                        f"💰 <b>Total:</b> <b>{_fmt_usd(cl_tot_usd)}</b> ({len(cl_rows)} {w_lbl}) → payout <b>+{_fmt_usd(w_prof)}</b>",
-                        "\n".join(cl_lines),
-                    ]
-                    if clob_line:
-                        cl_bq.append(clob_line)
-                    cl_text = (
-                        f"🔥 <b>POLYMARKET CLUSTER · {badge}</b>\n"
-                        f"<b>{safe_title}</b>\n\n"
-                        f"{cl_bar} <b>\"{safe_out}\" {w_avg_px * 100.0:.0f}%</b> (×{w_mult:.2f})\n\n"
-                        "<blockquote>" + "\n".join(cl_bq) + "</blockquote>\n"
-                        f"💡 <b>Takeaway:</b> {len(cl_rows)} large players stacked {_fmt_usd(cl_tot_usd)} on \"{out_ru}\" within 2h — strong collective signal."
-                    )
-                    cl_kb = {"inline_keyboard": [[{"text": "Open on Polymarket", "url": pm_url}, {"text": "Trader Profile", "url": prof_url}]]}
-                    await send_fn(client, cfg, PM_TOPIC_SLOT, cl_text, reply_markup=cl_kb)
-                    alerts_sent += 1
-                    continue
 
             is_true_insider = bool(
                 is_fresh
@@ -1917,10 +1950,43 @@ class MacroRadarsEngine:
             )
             pm_funder = ""
             pm_funder_linked = 0
-            if is_fresh_insider_sweep:
+            if is_fresh_insider_sweep or is_true_insider:
                 pm_funder = await self._fetch_polygon_first_funder(client, wallet)
                 if pm_funder:
                     pm_funder_linked = len(self.pm_funder_wallets.get(pm_funder) or [])
+
+            # КЛАСТЕР НА POLYMARKET (2+ крупных кошелька в одну сторону на >= $35K за 2ч)
+            if side == "BUY" and cluster_fired:
+                cl_key = f"{cond_id}:{item['outcome']}"
+                cl_rows = self.pm_recent_buys.get(cl_key) or []
+                cl_tot_usd = sum(float(b.get("usd") or 0.0) for b in cl_rows)
+                self.cooldowns[f"pm_cluster:{cl_key}"] = now
+                w_avg_px = max(0.01, min(0.99, sum(float(b["px"]) * float(b["usd"]) for b in cl_rows) / max(cl_tot_usd, 1.0)))
+                w_mult = 1.0 / w_avg_px
+                w_prof = cl_tot_usd * (w_mult - 1.0)
+                cl_bar = _prob_bar(w_avg_px, up=True)
+                cl_lines = [
+                    f"• <b>{html.escape(str(b.get('name') or _short_addr(str(b.get('wallet') or ''))))}</b>: {_fmt_usd(float(b['usd']))} at {float(b['px']) * 100.0:.0f}¢"
+                    for b in cl_rows[-4:]
+                ]
+                w_lbl = "whale" if len(cl_rows) == 1 else "whales"
+                cl_bq = [
+                    f"💰 <b>Total:</b> <b>{_fmt_usd(cl_tot_usd)}</b> ({len(cl_rows)} {w_lbl}) → payout <b>+{_fmt_usd(w_prof)}</b>",
+                    "\n".join(cl_lines),
+                ]
+                if clob_line:
+                    cl_bq.append(clob_line)
+                cl_text = (
+                    f"🔥 <b>POLYMARKET CLUSTER · {badge}</b>\n"
+                    f"<b>{safe_title}</b>\n\n"
+                    f"{cl_bar} <b>\"{safe_out}\" {w_avg_px * 100.0:.0f}%</b> (×{w_mult:.2f})\n\n"
+                    "<blockquote>" + "\n".join(cl_bq) + "</blockquote>\n"
+                    f"💡 <b>Takeaway:</b> {len(cl_rows)} large players stacked {_fmt_usd(cl_tot_usd)} on \"{out_ru}\" within 2h — strong collective signal."
+                )
+                cl_kb = {"inline_keyboard": [[{"text": "Open on Polymarket", "url": pm_url}, {"text": "Trader Profile", "url": prof_url}]]}
+                await send_fn(client, cfg, PM_TOPIC_SLOT, cl_text, reply_markup=cl_kb)
+                alerts_sent += 1
+                continue
 
             age_note = f" · {_fmt_wallet_age_ru(wallet_age_sec)}" if wallet_age_sec is not None else ""
             tr_lbl = "trade" if n_acts == 1 else "trades"
@@ -2075,18 +2141,27 @@ class MacroRadarsEngine:
                             _fetch_clob_details(client, str(clob_ids_arb[1]), outcome_label=str(outcomes[1] if len(outcomes) > 1 else "NO")),
                         )
                         ask0, ask1 = float(d0.get("best_ask") or 0.0), float(d1.get("best_ask") or 0.0)
-                        if 0.0 < ask0 < 1.0 and 0.0 < ask1 < 1.0 and (ask0 + ask1) <= 0.975:
+                        depth0, depth1 = float(d0.get("ask_usd") or 0.0), float(d1.get("ask_usd") or 0.0)
+                        if (
+                            0.0 < ask0 < 1.0
+                            and 0.0 < ask1 < 1.0
+                            and (ask0 + ask1) <= 0.975
+                            and depth0 >= 200.0
+                            and depth1 >= 200.0
+                        ):
                             topic_ok = await self._ensure_slot_topic(client, cfg, group_ui, PM_TOPIC_SLOT, PM_TOPIC_TITLE)
                             if topic_ok:
                                 self.cooldowns[arb_cd] = now
                                 self._dirty = True
                                 locked_pct = (1.0 - (ask0 + ask1)) * 100.0
+                                lbl0 = html.escape(str(outcomes[0] if outcomes else "YES")[:16])
+                                lbl1 = html.escape(str(outcomes[1] if len(outcomes) > 1 else "NO")[:16])
                                 pm_url_a = f"https://polymarket.com/event/{quote(slug, safe='')}"
                                 arb_txt = (
                                     f"💰 <b>POLYMARKET ARB · +{locked_pct:.1f}% LOCKED</b>\n"
                                     f"<b>{html.escape(question[:180])}</b>\n\n"
                                     f"<blockquote>"
-                                    f"<b>Legs:</b> YES ask <code>{ask0*100:.1f}¢</code> + NO ask <code>{ask1*100:.1f}¢</code> = <code>{(ask0+ask1)*100:.1f}¢</code>\n"
+                                    f"<b>Legs:</b> {lbl0} ask <code>{ask0*100:.1f}¢</code> ({_fmt_usd(depth0)}) + {lbl1} ask <code>{ask1*100:.1f}¢</code> ({_fmt_usd(depth1)}) = <code>{(ask0+ask1)*100:.1f}¢</code>\n"
                                     f"<b>Liq:</b> {_fmt_usd(liq)} · <b>24h Vol:</b> {_fmt_usd(vol24)}"
                                     f"</blockquote>\n"
                                     "💡 <b>Takeaway:</b> Binary mispricing — buying both sides locks profit if filled before repricing."
@@ -2136,19 +2211,21 @@ class MacroRadarsEngine:
             recent_shocks = [float(t) for t in (self.pm_shock_count_24h.get(mid) or []) if (now - float(t)) <= 86400.0]
             if len(recent_shocks) >= PM_MAX_SHOCKS_24H:
                 continue
+            is_refire = False
             if self._on_cooldown(cd_key, PM_COOLDOWN_SEC, now):
                 if last_alert_p is None or abs(p0 - last_alert_p) < PM_REFIRE_DELTA:
                     continue
+                is_refire = True
 
             if not slug or alerts_sent >= 3:
                 continue
 
-            # Anti-spam: event-level cooldown (3h) + crypto price-ladder dedup (4h)
+            # Anti-spam: event-level cooldown (3h) + crypto price-ladder dedup (4h) — bypassed on >=22pp continuation refire
             ev_cd_key = f"pm_ev:{ev_slug or slug}"
-            if self._on_cooldown(ev_cd_key, PM_EV_COOLDOWN_SEC, now):
+            if not is_refire and self._on_cooldown(ev_cd_key, PM_EV_COOLDOWN_SEC, now):
                 continue
             ladder_key = _pm_crypto_ladder_key(question)
-            if ladder_key and self._on_cooldown(ladder_key, PM_LADDER_COOLDOWN_SEC, now):
+            if not is_refire and ladder_key and self._on_cooldown(ladder_key, PM_LADDER_COOLDOWN_SEC, now):
                 continue
 
             topic_ok = await self._ensure_slot_topic(client, cfg, group_ui, PM_TOPIC_SLOT, PM_TOPIC_TITLE)

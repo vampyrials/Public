@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import datetime
 import asyncio
 import json
 import logging
@@ -12,7 +13,6 @@ import httpx
 
 from elysium_explorer import _explorer_get_raw
 from fomo_tracker import (
-    IGNORED_ELYSIUM_TOKENS,
     V4_POOL_MANAGER_ADDR,
     _parse_hex_uint,
     clean_fomo_kols_data,
@@ -433,11 +433,11 @@ class AlphaHunter:
                     await asyncio.sleep(0.6 * (attempt + 1))
         return out
 
-    async def _is_human_cadence(self, client: httpx.AsyncClient, wallet: str) -> bool:
+    async def _is_human_cadence(self, client: httpx.AsyncClient, wallet: str) -> bool | None:
         """
         Fail-closed анти-бот фильтр: проверяет последние 50 tx кошелька.
-        При сбое Explorer API возвращает False (не повышает кошелёк вслепую!).
-        Отсекает снайпер-ботов: >=40 tx за <6ч ИЛИ >=25 tx за <2ч.
+        Возвращает None при сбое Explorer API (не банить человека навсегда!),
+        False только при подтверждённой бот-частоте (>=40 tx за <6ч или >=25 tx за <2ч).
         """
         res = await self._explorer_get(
             client,
@@ -451,33 +451,31 @@ class AlphaHunter:
             },
         )
         if not isinstance(res, dict):
-            return False
+            return None
         status = str(res.get("status") or "")
         msg = str(res.get("message") or "").lower()
         txs = res.get("result")
         if status != "1":
             if "no transactions found" in msg:
                 return True
-            # API вернул ошибку / rate-limit — fail-closed!
-            return False
+            return None
         if not isinstance(txs, list):
-            return False
+            return None
         if len(txs) < 25:
             return True
         try:
             newest = int(txs[0].get("timeStamp") or 0)
             oldest = int(txs[-1].get("timeStamp") or 0)
             if newest <= 0 or oldest <= 0:
-                return False
+                return None
             span_s = max(0, newest - oldest)
-            # 40+ tx быстрее чем за 6ч (>160 tx/день) или 25+ tx быстрее чем за 2ч (>300 tx/день) -> бот
             if len(txs) >= 40 and span_s < 6 * 3600:
                 return False
             if len(txs) >= 25 and span_s < 2 * 3600:
                 return False
             return True
         except Exception:
-            return False
+            return None
 
     async def analyze_winner_token(
         self,
@@ -697,6 +695,8 @@ class AlphaHunter:
                     if len(wins) >= 2:
                         if w not in self.shadow_wallets:
                             is_human = await self._is_human_cadence(client, w)
+                            if is_human is None:
+                                continue
                             if not is_human or await self._is_fast_scalper(client, w):
                                 cand["rejected_bot"] = True
                                 continue
@@ -1029,15 +1029,14 @@ class AlphaHunter:
         rec["rugs"] = rugs[-12:]
         rec["count"] = len(rugs)
         rec["updated_at"] = now_ts
-        self.save()
         if rec["count"] >= 2:
             logger.info("🚨 Серийный рагер-дев в ЧС: %s (%d рагов, последний $%s · %s)", cw_raw[:10], rec["count"], symbol, reason)
-        if cw in self.winner_devs:
-            self.winner_devs.pop(cw, None)
-            self.save()
-        if is_sol and cw in self.sol_winner_devs:
+        self.winner_devs.pop(cw, None)
+        if not is_sol:
+            self.evm_winner_devs.pop(cw, None)
+        else:
             self.sol_winner_devs.pop(cw, None)
-            self.save()
+        self.save()
         return int(rec["count"])
 
     def record_winner_dev(
@@ -1180,9 +1179,10 @@ class AlphaHunter:
                     "sort": "asc",
                 },
             )
-            if not isinstance(res, list):
+            rows = res.get("result") if isinstance(res, dict) else (res if isinstance(res, list) else None)
+            if not isinstance(rows, list):
                 return ""
-            for tx in res:
+            for tx in rows:
                 if not isinstance(tx, dict):
                     continue
                 to_a = str(tx.get("to") or "").strip().lower()
@@ -1294,8 +1294,6 @@ class AlphaHunter:
             logger.debug("GeckoTerminal trending_pools error: %s", exc)
             return 0
 
-        from datetime import datetime, timezone
-
         now_ts = time.time()
         scanned = 0
         for p in pools:
@@ -1322,6 +1320,16 @@ class AlphaHunter:
                 continue
             if fdv < 150_000.0 or (liq > 0.0 and liq < 15_000.0):
                 continue
+            pc_obj = attrs.get("price_change_percentage") or {}
+            try:
+                chg_h24 = float(pc_obj.get("h24") or 0.0)
+                chg_h6 = float(pc_obj.get("h6") or 0.0)
+            except (TypeError, ValueError):
+                chg_h24, chg_h6 = 0.0, 0.0
+            best_chg = max(chg_h24, chg_h6)
+            if best_chg < 80.0:
+                continue
+            est_mult = round(max(2.0, 1.0 + best_chg / 100.0), 1)
             created_str = str(attrs.get("pool_created_at") or "").strip()
             if created_str:
                 try:
@@ -1336,7 +1344,7 @@ class AlphaHunter:
                 token_address=ca,
                 symbol=sym,
                 peak_mcap=fdv,
-                peak_mult=3.0,
+                peak_mult=est_mult,
                 fomo_dir=eff_fomo_dir,
                 on_winner_analyzed=on_winner_analyzed,
             )
@@ -1388,11 +1396,11 @@ class AlphaHunter:
                 return 0
             now_ts = time.time()
             fomo_sol_set = set(fomo_dir.by_solana.keys()) if (fomo_dir is not None and getattr(fomo_dir, "by_solana", None)) else set()
-            early_owners, detected_creator = await extract_solana_early_winner_details(client, clean_mint, helius_api_key, fomo_sol_set)
+            early_owners, detected_creator, rpc_ok = await extract_solana_early_winner_details(client, clean_mint, helius_api_key, fomo_sol_set)
             eff_creator = creator_wallet or detected_creator
             if eff_creator:
                 self.record_winner_dev("solana", eff_creator, clean_mint, symbol, peak_mcap, peak_mult)
-            if not early_owners and not has_helius_budget(1):
+            if not rpc_ok:
                 return 0
             self.sol_analyzed_winners[m_key] = now_ts
             for owner_pk in early_owners:
@@ -1468,8 +1476,6 @@ class AlphaHunter:
             logger.debug("GeckoTerminal Solana trending_pools error: %s", exc)
             return 0
 
-        from datetime import datetime, timezone
-
         now_ts = time.time()
         scanned = 0
         for p in pools:
@@ -1496,6 +1502,16 @@ class AlphaHunter:
                 continue
             if fdv < 120_000.0 or (liq > 0.0 and liq < 15_000.0):
                 continue
+            pc_obj = attrs.get("price_change_percentage") or {}
+            try:
+                chg_h24 = float(pc_obj.get("h24") or 0.0)
+                chg_h6 = float(pc_obj.get("h6") or 0.0)
+            except (TypeError, ValueError):
+                chg_h24, chg_h6 = 0.0, 0.0
+            best_chg = max(chg_h24, chg_h6)
+            if best_chg < 80.0:
+                continue
+            est_mult = round(max(2.0, 1.0 + best_chg / 100.0), 1)
             created_str = str(attrs.get("pool_created_at") or "").strip()
             if created_str:
                 try:
@@ -1509,13 +1525,14 @@ class AlphaHunter:
                 mint=mint,
                 symbol=sym,
                 peak_mcap=fdv,
-                peak_mult=max(3.0, round(fdv / 60_000.0, 1)),
+                peak_mult=est_mult,
                 helius_api_key=helius_api_key,
                 fomo_dir=fomo_dir,
                 on_winner_analyzed=on_winner_analyzed,
             )
-            scanned += 1
-            logger.info("🔥 GeckoTerminal SOL AlphaHunter: $%s (FDV $%.0fK) → +%d Shadow SOL", sym, fdv / 1000.0, promoted)
+            if mint.lower() in self.sol_analyzed_winners:
+                scanned += 1
+                logger.info("🔥 GeckoTerminal SOL AlphaHunter: $%s (FDV $%.0fK) → +%d Shadow SOL", sym, fdv / 1000.0, promoted)
         return scanned
 
 

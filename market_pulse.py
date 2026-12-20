@@ -11,7 +11,13 @@ import httpx
 
 logger = logging.getLogger("dexscreener-bot")
 
+_PULSE_INFLIGHT = False
+
 GT_TRENDING_URL = "https://api.geckoterminal.com/api/v2/networks/{network}/trending_pools"
+_PULSE_IGNORED_SYMS = {
+    "USDC", "USDT", "SOL", "WSOL", "WETH", "ETH", "WBNB", "BNB",
+    "WBTC", "CBETH", "CBBTC", "DAI", "USDS", "USD1",
+}
 PULSE_CHAINS: tuple[tuple[str, str], ...] = (
     ("solana", "SOL"),
     ("base", "BASE"),
@@ -64,20 +70,28 @@ async def fetch_trending_pools_all_chains(
     """Fetches free ($0) GeckoTerminal trending pools across SOL, BASE, BSC, ETH."""
 
     async def _one(slug: str) -> tuple[str, list[dict[str, Any]]]:
-        try:
-            r = await client.get(
-                GT_TRENDING_URL.format(network=slug),
-                params={"page": 1},
-                headers={"Accept": "application/json", "User-Agent": "hex-oracle/12.0"},
-                timeout=timeout,
-            )
-            if r.status_code != 200:
+        for attempt in range(2):
+            try:
+                r = await client.get(
+                    GT_TRENDING_URL.format(network=slug),
+                    params={"page": 1},
+                    headers={"Accept": "application/json", "User-Agent": "hex-oracle/12.0"},
+                    timeout=timeout,
+                )
+                if r.status_code == 200:
+                    rows = (r.json() or {}).get("data") or []
+                    return slug, [x for x in rows if isinstance(x, dict)]
+                if (r.status_code == 429 or r.status_code >= 500) and attempt == 0:
+                    await asyncio.sleep(1.5)
+                    continue
                 return slug, []
-            rows = (r.json() or {}).get("data") or []
-            return slug, [x for x in rows if isinstance(x, dict)]
-        except Exception as exc:
-            logger.debug("MarketPulse GeckoTerminal %s error: %s", slug, exc)
-            return slug, []
+            except Exception as exc:
+                logger.debug("MarketPulse GeckoTerminal %s error: %s", slug, exc)
+                if attempt == 0:
+                    await asyncio.sleep(1.0)
+                    continue
+                return slug, []
+        return slug, []
 
     results = await asyncio.gather(*(_one(slug) for slug, _ in PULSE_CHAINS))
     return {slug: rows for slug, rows in results}
@@ -158,7 +172,9 @@ def build_market_pulse_html(
     lines.append("<blockquote><b>Chain Rotation (24h trending vol)</b>\n" + "\n".join(rot_lines) + "</blockquote>")
 
     # 2. Hot Narratives (deterministic zero-LLM clusters across fresh <7d pools)
-    fresh_7d = [x for x in parsed_all if x["age_h"] <= 168.0] or parsed_all
+    fresh_7d_real = [x for x in parsed_all if x["age_h"] <= 168.0]
+    used_fallback = not bool(fresh_7d_real)
+    fresh_7d = fresh_7d_real or parsed_all
     nar_buckets: dict[str, list[dict[str, Any]]] = {}
     for item in fresh_7d:
         hay = f"{item['symbol']} {item['name']}"
@@ -168,11 +184,12 @@ def build_market_pulse_html(
     if nar_buckets:
         ranked_nar = sorted(
             nar_buckets.items(),
-            key=lambda kv: (len(kv[1]), sum(it["vol_h24"] for it in kv[1])),
+            key=lambda kv: (len({it["symbol"].upper() for it in kv[1]}), sum(it["vol_h24"] for it in kv[1])),
             reverse=True,
         )[:3]
         n_lines: list[str] = []
         for n_name, items in ranked_nar:
+            uniq_syms: set[str] = {it["symbol"].upper() for it in items}
             top_syms = []
             seen_s: set[str] = set()
             for it in sorted(items, key=lambda x: x["vol_h24"], reverse=True):
@@ -182,17 +199,34 @@ def build_market_pulse_html(
                     top_syms.append(f"${html.escape(it['symbol'])}")
                 if len(top_syms) >= 3:
                     break
-            n_lines.append(f"• <b>{html.escape(n_name)}</b> ({len(items)}): {', '.join(top_syms)}")
-        lines.append("\n<b>Hot Narratives (&lt;7d)</b>\n" + "\n".join(n_lines))
+            n_lines.append(f"• <b>{html.escape(n_name)}</b> ({len(uniq_syms)}): {', '.join(top_syms)}")
+        nar_hdr = "\n<b>Hot Narratives</b>\n" if used_fallback else "\n<b>Hot Narratives (&lt;7d)</b>\n"
+        lines.append(nar_hdr + "\n".join(n_lines))
 
-    # 3. Top-3 Fresh Runners (<48h)
-    runners_48h = [
-        x for x in parsed_all if x["age_h"] <= 48.0 and x["chg_h24"] >= 20.0 and x["fdv"] >= 50_000.0
+    # 3. Top-3 Fresh Runners (<48h), excluding majors/stables and low-liq pools
+    runners_raw = [
+        x
+        for x in parsed_all
+        if x["age_h"] <= 48.0
+        and x["chg_h24"] >= 20.0
+        and x["fdv"] >= 50_000.0
+        and x["liq"] >= 10_000.0
+        and x["symbol"].upper() not in _PULSE_IGNORED_SYMS
     ]
-    runners_48h.sort(key=lambda x: (x["vol_h24"] * max(1.0, min(5.0, x["chg_h24"] / 100.0))), reverse=True)
+    runners_raw.sort(key=lambda x: (x["vol_h24"] * max(1.0, min(5.0, x["chg_h24"] / 100.0))), reverse=True)
+    runners_48h: list[dict[str, Any]] = []
+    seen_runners: set[tuple[str, str]] = set()
+    for it in runners_raw:
+        rk = (it["chain"], it["symbol"].upper())
+        if rk in seen_runners:
+            continue
+        seen_runners.add(rk)
+        runners_48h.append(it)
+        if len(runners_48h) >= 3:
+            break
     if runners_48h:
         r_lines: list[str] = []
-        for it in runners_48h[:3]:
+        for it in runners_48h:
             age_s = f"{int(round(it['age_h']))}h" if it["age_h"] >= 1.0 else "<1h"
             r_lines.append(
                 f"• <b>${html.escape(it['symbol'])}</b> <i>{it['chain']}</i> · "
@@ -246,6 +280,7 @@ async def maybe_send_market_pulse(
     scanner_stats: dict[str, int] | None = None,
 ) -> bool:
     """Sends the silent 2x/day Market Map to FOMO COMBO (_4), deduplicated via macro_radar_state.json."""
+    global _PULSE_INFLIGHT
     if not group_ui or not getattr(group_ui, "group_chat_id", "") or macro_radars is None:
         return False
     slot_info = current_pulse_slot()
@@ -254,31 +289,37 @@ async def maybe_send_market_pulse(
     slot_id, slot_label = slot_info
     if str(getattr(macro_radars, "last_market_pulse_slot", "") or "") == slot_id:
         return False
+    if _PULSE_INFLIGHT:
+        return False
     tid = int((getattr(group_ui, "topics", None) or {}).get("combo") or 0)
     if tid <= 0:
         return False
-    pools_by_chain = await fetch_trending_pools_all_chains(client)
-    if not any(pools_by_chain.values()):
+    _PULSE_INFLIGHT = True
+    try:
+        pools_by_chain = await fetch_trending_pools_all_chains(client)
+        if sum(1 for rows in pools_by_chain.values() if rows) < 3:
+            return False
+        msg_html = build_market_pulse_html(
+            pools_by_chain,
+            hl_coin_bias=getattr(macro_radars, "hl_coin_bias", None),
+            pm_snapshots_count=len(getattr(macro_radars, "pm_snapshots", None) or {}),
+            slot_label=slot_label,
+            scanner_stats=scanner_stats,
+        )
+        msg_id = await send_text_fn(
+            client,
+            cfg,
+            msg_html,
+            chat_id=group_ui.group_chat_id,
+            message_thread_id=tid,
+            disable_notification=True,
+        )
+        if msg_id:
+            macro_radars.last_market_pulse_slot = slot_id
+            macro_radars._dirty = True
+            macro_radars.save(force=True)
+            logger.info("🗺 Market Pulse (%s) sent to FOMO COMBO", slot_id)
+            return True
         return False
-    msg_html = build_market_pulse_html(
-        pools_by_chain,
-        hl_coin_bias=getattr(macro_radars, "hl_coin_bias", None),
-        pm_snapshots_count=len(getattr(macro_radars, "pm_snapshots", None) or {}),
-        slot_label=slot_label,
-        scanner_stats=scanner_stats,
-    )
-    msg_id = await send_text_fn(
-        client,
-        cfg,
-        msg_html,
-        chat_id=group_ui.group_chat_id,
-        message_thread_id=tid,
-        disable_notification=True,
-    )
-    if msg_id:
-        macro_radars.last_market_pulse_slot = slot_id
-        macro_radars._dirty = True
-        macro_radars.save(force=True)
-        logger.info("🗺 Market Pulse (%s) sent to FOMO COMBO", slot_id)
-        return True
-    return False
+    finally:
+        _PULSE_INFLIGHT = False

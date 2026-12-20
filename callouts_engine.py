@@ -157,7 +157,7 @@ def _profile_url(handle: str, fomo_dir: Any = None, wallet: str = "", chain: str
         return f"https://pump.fun/profile/{wallet}"
     if h and not h.startswith(("0x", "SOL:")):
         return f"https://x.com/{h}"
-    return f"https://solscan.io/account/{wallet}" if (chain == "solana" and wallet) else f"https://gmgn.ai/"
+    return f"https://solscan.io/account/{wallet}" if (chain == "solana" and wallet) else "https://gmgn.ai/"
 
 
 def _is_pump_token(ca: str, pair: dict[str, Any] | None = None, is_migration: bool = False) -> bool:
@@ -691,7 +691,6 @@ class PrivateInsiderHunter:
             self.insiders[w_key] = rec
 
         whales_set = set(str(x).lower() for x in (rec.get("co_buy_whales") or []))
-        updated_graph = False
         for _, vh, _ in hot_hits:
             if not vh:
                 continue
@@ -714,7 +713,6 @@ class PrivateInsiderHunter:
                 g["tokens"] = toks[-20:]
                 g["hits"] = len(g["tokens"])
                 g["last_seen"] = int(now)
-                updated_graph = True
                 whales_set.add(vh)
 
         # Keep post-VIP buys strictly out of automatic promotion unless funder matches a VIP
@@ -1024,7 +1022,10 @@ class CalloutsEngine:
         return True
 
     def set_pinned_vips(self, handles: list[str]) -> None:
-        self.pinned_vips = {_norm_handle(h) for h in handles if _norm_handle(h)}
+        cleaned = {_norm_handle(h) for h in handles if _norm_handle(h)}
+        if not cleaned or cleaned == self.pinned_vips:
+            return
+        self.pinned_vips = cleaned
         self._dirty_rep = True
 
     def _vip_wallet_to_handle(self, fomo_dir: Any) -> dict[str, str]:
@@ -1125,7 +1126,7 @@ class CalloutsEngine:
     def _build_callout_markup(self, chain: str, ca: str, handle: str, cur_mcap: float, entry_mcap: float, tx_hash: str = "") -> dict[str, Any]:
         """Strictly 2 clean button rows: ⚡ GMGN always #1, Dossier truncated safely <= 64 bytes."""
         ca_norm = _norm_ca(ca)
-        h_cb = _norm_handle(handle)[:56]
+        h_cb = _norm_handle(handle).encode("utf-8")[:56].decode("utf-8", "ignore")
         mc_lbl = _fmt_usd(cur_mcap or entry_mcap) if (cur_mcap or entry_mcap) > 0 else "MC"
         mc_btn: dict[str, Any] = {"text": mc_lbl, "callback_data": f"ref:{ca_norm}"}
         if entry_mcap > 0 and cur_mcap > 0:
@@ -1320,10 +1321,12 @@ class CalloutsEngine:
         if elapsed_s < 0.0 or elapsed_s > self.FLIPPER_WINDOW_SEC:
             return None
         entry_usd = float(entry.get("buy_usd") or 0.0)
+        cum_sold = float(entry.get("sold_usd") or 0.0) + float(sell_usd or 0.0)
+        entry["sold_usd"] = cum_sold
         if entry_usd <= 0.0:
-            ratio = 1.0 if sell_usd >= 200.0 else 0.0
+            ratio = 1.0 if cum_sold >= 200.0 else 0.0
         else:
-            ratio = sell_usd / entry_usd
+            ratio = cum_sold / entry_usd
         if ratio < self.FLIPPER_SELL_RATIO:
             return None
 
@@ -1381,6 +1384,7 @@ class CalloutsEngine:
         trader_class: str = "normal",
         existing_tracked_mcap: float = 0.0,
         existing_reply_target: tuple[str, int, int | None] | None = None,
+        creator_wallet: str = "",
     ) -> dict[str, Any] | None:
         ch = str(chain or "elysium").lower()
         ca_norm = _norm_ca(ca)
@@ -1461,12 +1465,15 @@ class CalloutsEngine:
                 is_dip_add = True
             if mcap_val > float(active.get("peak_mcap") or 0.0):
                 active["peak_mcap"] = mcap_val
+        prev_in_window = bool(prev_entry and (now - float(prev_entry.get("ts") or 0.0)) <= self.FLIPPER_WINDOW_SEC)
+        new_buy_usd = (float(prev_entry.get("buy_usd") or 0.0) + usd_val) if prev_in_window else usd_val
         b_map[h_low] = {
             "handle": h_clean,
-            "buy_usd": max(usd_val, float((prev_entry or {}).get("buy_usd") or 0.0)),
-            "ts": now,
+            "buy_usd": new_buy_usd,
+            "sold_usd": float(prev_entry.get("sold_usd") or 0.0) if prev_in_window else 0.0,
+            "ts": float(prev_entry.get("ts") or now) if prev_in_window else now,
             "mcap": mcap_val or float((prev_entry or {}).get("mcap") or 0.0),
-            "had_thesis": bool(thesis_text.strip()) or bool((prev_entry or {}).get("had_thesis")),
+            "had_thesis": bool(thesis_text.strip()) or bool(prev_in_window and prev_entry.get("had_thesis")),
             "wallet": wallet or str((prev_entry or {}).get("wallet") or ""),
         }
         if len(self.recent_buys) > 600:
@@ -1583,10 +1590,10 @@ class CalloutsEngine:
         if not tid:
             return None
 
-        # Check serial rugger dev shield
+        # Check serial rugger dev shield (strictly against deployer/creator wallet, not buyer wallet)
         rugger_meta = None
-        if alpha_hunter is not None and wallet and hasattr(alpha_hunter, "get_rugger_dev"):
-            rugger_meta = alpha_hunter.get_rugger_dev(wallet, min_rugs=2)
+        if alpha_hunter is not None and creator_wallet and hasattr(alpha_hunter, "get_rugger_dev"):
+            rugger_meta = alpha_hunter.get_rugger_dev(creator_wallet, min_rugs=2)
         if rugger_meta is not None and h_low not in self.pinned_vips and reason != "consensus":
             return None
 
@@ -1613,14 +1620,23 @@ class CalloutsEngine:
 
         # UPDATE reply if card already exists in CALLOUTS
         if active and int(active.get("msg_id") or 0) > 0:
+            is_new_thesis = alert_type == "thesis" and bool(thesis_text.strip())
+            is_new_buyer = h_low not in (active.get("buyers") or set())
+            upd_cd = active.setdefault("update_cd", {})
+            if not is_dip_add and not is_new_thesis:
+                if usd_val < 500.0:
+                    return None
+                if (now - float(upd_cd.get(h_low) or 0.0)) < 1200.0:
+                    return None
+            upd_cd[h_low] = now
             em = float(active.get("entry_mcap") or 0.0)
             now_mc = mcap_val if mcap_val > 0.0 else em
             pnl_s = f"{((now_mc - em) / em * 100.0):+.0f}%" if (em > 0.0 and now_mc > 0.0) else "—"
             if is_dip_add:
                 tag_lbl = "💎 CONVICTION DIP ADD"
-            elif alert_type == "thesis" and thesis_text.strip():
+            elif is_new_thesis:
                 tag_lbl = "NEW THESIS"
-            elif h_low not in (active.get("buyers") or set()):
+            elif is_new_buyer:
                 active.setdefault("buyers", set()).add(h_low)
                 tag_lbl = f"+1 whale ({len(active['buyers'])} total)"
             else:
@@ -1638,6 +1654,7 @@ class CalloutsEngine:
                 if qt:
                     upd_lines.append(f"<blockquote>{html.escape(qt)}</blockquote>")
             upd_lines.append(f"MCAP: <b>{_fmt_usd(now_mc)}</b> · since callout: <b>{pnl_s}</b>")
+            silent_upd = (not is_dip_add) and (not (reason == "consensus" and is_new_buyer))
             await send_text_fn(
                 client,
                 cfg,
@@ -1645,7 +1662,7 @@ class CalloutsEngine:
                 chat_id=group_ui.group_chat_id,
                 message_thread_id=tid,
                 reply_to_message_id=int(active["msg_id"]),
-                disable_notification=(not is_dip_add and reason != "consensus"),
+                disable_notification=silent_upd,
             )
             return {"action": "update", "reason": reason}
 
@@ -1687,7 +1704,8 @@ class CalloutsEngine:
         photo_bytes: bytes | None
         used_quote_card = False
         if is_real_quote:
-            photo_bytes = render_callout_quote_card(
+            photo_bytes = await asyncio.to_thread(
+                render_callout_quote_card,
                 symbol=symbol,
                 chain_label=ch_badge,
                 source_label=src_badge,
@@ -1709,7 +1727,8 @@ class CalloutsEngine:
         elif candlestick_png is not None:
             photo_bytes = candlestick_png
         else:
-            photo_bytes = render_callout_quote_card(
+            photo_bytes = await asyncio.to_thread(
+                render_callout_quote_card,
                 symbol=symbol,
                 chain_label=ch_badge,
                 source_label=src_badge,
@@ -2051,11 +2070,15 @@ class CalloutsEngine:
         stale_keys = [k for k, v in self.active_callouts.items() if (now - float(v.get("entry_ts") or now)) > 86400.0]
         for sk in stale_keys:
             self.active_callouts.pop(sk, None)
-        candidates = [
-            (k, v)
-            for k, v in self.active_callouts.items()
-            if v.get("msg_id") and float(v.get("entry_mcap") or 0.0) > 0.0
-        ][:6]
+        candidates = sorted(
+            [
+                (k, v)
+                for k, v in self.active_callouts.items()
+                if v.get("msg_id") and float(v.get("entry_mcap") or 0.0) > 0.0
+            ],
+            key=lambda kv: float(kv[1].get("entry_ts") or 0.0),
+            reverse=True,
+        )[:10]
         if not candidates:
             return 0
 
@@ -2107,7 +2130,8 @@ class CalloutsEngine:
                 rec["last_reprice_mult"] = mult
                 mk = self._build_callout_markup(ch, ca, str(rec.get("lead_handle") or ""), cur_mc, em, tx_hash=str(rec.get("tx_hash") or ""))
                 if rec.get("used_quote_card"):
-                    png = render_callout_quote_card(
+                    png = await asyncio.to_thread(
+                        render_callout_quote_card,
                         symbol=str(rec.get("symbol") or "TOKEN"),
                         chain_label=str(rec.get("ch_badge") or ch.upper()),
                         source_label=str(rec.get("src_badge") or "FOMO"),
@@ -2176,7 +2200,8 @@ class CalloutsEngine:
         self._board_tabs_cache = tabs_html
         title_map = {"top": "VIP & TOP", "flippers": "FLIPPERS", "pump": "NEW PUMP"}
         total_tracked = len(getattr(fomo_dir, "by_handle", {}) or {}) if fomo_dir else len(self.pinned_vips)
-        png = render_live_traders_table(
+        png = await asyncio.to_thread(
+            render_live_traders_table,
             views.get(tab) or views["top"],
             tab_title=title_map.get(tab, "VIP & TOP"),
             total_tracked=total_tracked,
@@ -2211,6 +2236,8 @@ class CalloutsEngine:
                 )
                 if r.status_code == 200 and (r.json() or {}).get("ok"):
                     msg_id = old_msg_id
+                elif r.status_code == 400 and "message is not modified" in (r.text or "").lower():
+                    msg_id = old_msg_id
             except Exception as exc:
                 logger.debug("LIVE TRADERS editMessageMedia error: %s", _redact_err(exc, cfg.telegram_bot_token))
         if not msg_id:
@@ -2225,6 +2252,15 @@ class CalloutsEngine:
                 disable_notification=True,
             )
             if msg_id:
+                if old_msg_id > 0 and old_msg_id != int(msg_id):
+                    try:
+                        await client.post(
+                            f"https://api.telegram.org/bot{cfg.telegram_bot_token}/unpinChatMessage",
+                            json={"chat_id": group_ui.group_chat_id, "message_id": int(old_msg_id)},
+                            timeout=8.0,
+                        )
+                    except Exception:
+                        pass
                 group_ui.live_traders_msg_id = int(msg_id)
                 group_ui.save()
                 try:
@@ -2295,22 +2331,38 @@ class CalloutsEngine:
             if et > 0.0 and (now - et) > 24 * 3600.0:
                 continue
             buyers = rec.get("buyers") or set()
+            buyers_usd = rec.get("buyers_usd") if isinstance(rec.get("buyers_usd"), dict) else {}
+            growing_marks = rec.get("growing_marks") or set()
+            reprice_marks = rec.get("reprice_marks") or set()
             active_out[f"{ch}:{ca}"] = {
                 "msg_id": int(rec.get("msg_id") or 0),
                 "chat_id": str(rec.get("chat_id") or ""),
                 "symbol": str(rec.get("symbol") or "TOKEN"),
                 "chain": str(rec.get("chain") or ch),
+                "ca": str(rec.get("ca") or ca),
                 "entry_mcap": float(rec.get("entry_mcap") or 0.0),
                 "peak_mcap": float(rec.get("peak_mcap") or 0.0),
                 "entry_ts": round(et, 1),
+                "lead_handle": str(rec.get("lead_handle") or ""),
+                "lead_display": str(rec.get("lead_display") or rec.get("lead_handle") or ""),
+                "tx_hash": str(rec.get("tx_hash") or ""),
+                "last_reprice_mult": float(rec.get("last_reprice_mult") or 1.0),
+                "reprice_marks": sorted(int(m) for m in reprice_marks if str(m).isdigit()),
                 "buyers": sorted(str(b) for b in buyers)[:25],
+                "buyers_usd": {str(bh): float(bu) for bh, bu in list(buyers_usd.items())[:25]},
+                "growing_marks": sorted(int(m) for m in growing_marks if str(m).isdigit()),
+                "used_quote_card": False,
             }
         ct_out: dict[str, float] = {
             f"{ch}:{ca}": round(float(ts), 1)
             for (ch, ca), ts in self._crowd_top_alerted.items()
             if (now - float(ts or 0.0)) <= 12 * 3600.0
         }
-        return {"active_callouts": active_out, "crowd_top_alerted": ct_out}
+        return {
+            "active_callouts": active_out,
+            "crowd_top_alerted": ct_out,
+            "reconciled_outcomes": sorted(self._reconciled_outcomes)[-250:],
+        }
 
     def merge_dedup_state(self, data: dict[str, Any]) -> None:
         if not isinstance(data, dict):
@@ -2329,15 +2381,31 @@ class CalloutsEngine:
                 cur = self.active_callouts.get(pair_k)
                 if cur is None or et > float(cur.get("entry_ts") or 0.0):
                     buyers_raw = rec.get("buyers")
+                    buyers_usd_raw = rec.get("buyers_usd")
+                    reprice_raw = rec.get("reprice_marks")
+                    growing_raw = rec.get("growing_marks")
                     self.active_callouts[pair_k] = {
                         "msg_id": int(rec.get("msg_id") or 0),
                         "chat_id": str(rec.get("chat_id") or ""),
                         "symbol": str(rec.get("symbol") or "TOKEN"),
                         "chain": str(rec.get("chain") or ch),
+                        "ca": str(rec.get("ca") or ca),
                         "entry_mcap": float(rec.get("entry_mcap") or 0.0),
                         "peak_mcap": float(rec.get("peak_mcap") or 0.0),
                         "entry_ts": et,
+                        "lead_handle": str(rec.get("lead_handle") or ""),
+                        "lead_display": str(rec.get("lead_display") or rec.get("lead_handle") or ""),
+                        "tx_hash": str(rec.get("tx_hash") or ""),
+                        "last_reprice_mult": float(rec.get("last_reprice_mult") or 1.0),
+                        "reprice_marks": set(int(m) for m in (reprice_raw if isinstance(reprice_raw, list) else []) if str(m).isdigit()),
                         "buyers": set(str(b) for b in (buyers_raw if isinstance(buyers_raw, list) else [])),
+                        "buyers_usd": (
+                            {str(bh): float(bu) for bh, bu in buyers_usd_raw.items()}
+                            if isinstance(buyers_usd_raw, dict)
+                            else {}
+                        ),
+                        "growing_marks": set(int(m) for m in (growing_raw if isinstance(growing_raw, list) else []) if str(m).isdigit()),
+                        "used_quote_card": False,
                     }
         ct = data.get("crowd_top_alerted")
         if isinstance(ct, dict):
@@ -2354,6 +2422,14 @@ class CalloutsEngine:
                 pair_k = (ch.lower(), ca.lower())
                 if ts > float(self._crowd_top_alerted.get(pair_k) or 0.0):
                     self._crowd_top_alerted[pair_k] = ts
+        rec_out = data.get("reconciled_outcomes")
+        if isinstance(rec_out, list):
+            for ok_item in rec_out:
+                s_ok = str(ok_item or "").strip()
+                if s_ok:
+                    self._reconciled_outcomes.add(s_ok)
+            if len(self._reconciled_outcomes) > 500:
+                self._reconciled_outcomes = set(sorted(self._reconciled_outcomes)[-250:])
 
     async def maintenance_tick(
         self,

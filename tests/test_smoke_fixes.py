@@ -1,0 +1,517 @@
+from __future__ import annotations
+
+import asyncio
+import importlib
+from datetime import datetime, timedelta, timezone
+from email.utils import format_datetime
+from pathlib import Path
+import sys
+import tempfile
+import time
+import types
+import unittest
+from unittest.mock import AsyncMock, patch
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+
+class TestSmokeAndRegressions(unittest.TestCase):
+    def test_01_all_modules_import_cleanly(self) -> None:
+        modules = [
+            "config",
+            "formatting_ui",
+            "web_intel",
+            "telegram_io",
+            "digest_ui",
+            "chart_renderer",
+            "cloud_bridge",
+            "elysium_explorer",
+            "solana_explorer",
+            "fomo_tracker",
+            "fomo_ws",
+            "alpha_hunter",
+            "trader_stats",
+            "callouts_engine",
+            "macro_radars",
+            "market_pulse",
+            "main",
+        ]
+        for mod_name in modules:
+            with self.subTest(module=mod_name):
+                mod = importlib.import_module(mod_name)
+                self.assertIsNotNone(mod)
+
+    def test_02_formatting_ui_missing_imports_fixed(self) -> None:
+        import formatting_ui
+
+        cleaned = formatting_ui._extract_clean_html_text(
+            "<html><script>alert(1)</script><style>body{}</style><body><p>Hello <b>World</b></p></body></html>"
+        )
+        self.assertEqual(cleaned, "Hello World")
+
+        self.assertAlmostEqual(formatting_ui._parse_retry_after("7", 3.0), 7.0, places=2)
+        future_dt = datetime.now(timezone.utc) + timedelta(seconds=12)
+        parsed = formatting_ui._parse_retry_after(format_datetime(future_dt), 3.0, max_wait=25.0)
+        self.assertGreaterEqual(parsed, 8.0)
+        self.assertLessEqual(parsed, 15.0)
+
+    def test_03_web_intel_run_ai_audit_calls_quant_forensics(self) -> None:
+        import web_intel
+
+        async def _run() -> str:
+            cfg = types.SimpleNamespace(
+                enable_ai_audit=True,
+                openai_api_key="test-key",
+                openai_base_url="https://example.invalid/v1",
+                openai_model="m1",
+                openai_fallback_model="m2",
+            )
+            stats = types.SimpleNamespace(last_model_used="-")
+            pair = {
+                "chainId": "elysium",
+                "dexId": "uniswap",
+                "baseToken": {"address": "0x1111111111111111111111111111111111111111", "symbol": "TST", "name": "Test"},
+                "liquidity": {"usd": 50000},
+                "marketCap": 200000,
+                "volume": {"h1": 25000, "m5": 5000},
+                "priceChange": {"m5": 10, "h1": 25},
+                "txns": {"h1": {"buys": 20, "sells": 10}, "m5": {"buys": 5, "sells": 2}},
+            }
+            with patch.object(web_intel, "call_llm_with_fallback", new=AsyncMock(return_value="Clean narrative.")) as mock_llm:
+                res = await web_intel.run_ai_audit(None, cfg, {}, pair, {}, 30.0, stats, "")
+                mock_llm.assert_awaited_once()
+                return res
+
+        self.assertEqual(asyncio.run(_run()), "Clean narrative.")
+
+    def test_04_main_heavy_bundle_and_dos_regex_safety(self) -> None:
+        import main
+
+        sample = (
+            "<b>BUY · $TST</b>\n"
+            "<blockquote><b>MC</b> <code>$50K</code>\n<b>AGE</b> <code>10m</code></blockquote>\n"
+            "<code>0x1111111111111111111111111111111111111111</code>"
+        )
+        patched = main._patch_overview_html_with_enrichment(
+            sample,
+            sec_compact="Dev 2% · Top-10 15% · ⚠️ Bundle 25%",
+            heavy_bundle=True,
+            ca_line="<code>0x1111111111111111111111111111111111111111</code>",
+        )
+        self.assertIn("Bundle 25%", patched)
+
+        # Ensure backslash sequence in dossier HTML never raises re.error
+        import re
+        dos_html = r"<blockquote>@alice \1 \g<0></blockquote>"
+        out = re.sub(r"<blockquote>[\s\S]*?</blockquote>", lambda _m: dos_html, sample, count=1)
+        self.assertIn(r"\1 \g<0>", out)
+
+    def test_05_alpha_hunter_get_elysium_first_funder_unwraps_dict(self) -> None:
+        from alpha_hunter import AlphaHunter
+
+        target = "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        funder = "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        with tempfile.TemporaryDirectory() as tmp:
+            ah = AlphaHunter(Path(tmp) / "alpha.json")
+            fake_resp = {
+                "status": "1",
+                "result": [
+                    {"from": funder, "to": target, "value": "1000000000000000000"},
+                ],
+            }
+            with patch.object(ah, "_explorer_get", new=AsyncMock(return_value=fake_resp)):
+                got = asyncio.run(ah.get_elysium_first_funder(None, target))
+            self.assertEqual(got, funder)
+
+    def test_06_callouts_pinned_vips_dedup_reconcile_and_utf8_cb(self) -> None:
+        from callouts_engine import CalloutsEngine
+
+        eng = CalloutsEngine()
+        eng.pinned_vips = {"alice", "bob"}
+        eng._dirty_rep = False
+
+        # Empty list must NOT wipe or dirty
+        eng.set_pinned_vips([])
+        self.assertEqual(eng.pinned_vips, {"alice", "bob"})
+        self.assertFalse(eng._dirty_rep)
+
+        # Unchanged list must NOT dirty
+        eng.set_pinned_vips(["Bob", "@alice"])
+        self.assertFalse(eng._dirty_rep)
+
+        # Changed non-empty list updates & dirties
+        eng.set_pinned_vips(["alice", "charlie"])
+        self.assertEqual(eng.pinned_vips, {"alice", "charlie"})
+        self.assertTrue(eng._dirty_rep)
+
+        # UTF-8 callback_data stays <= 64 bytes
+        mk = eng._build_callout_markup("solana", "So11111111111111111111111111111111111111112", "тест" * 20, 100000, 50000)
+        dos_cb = mk["inline_keyboard"][1][1]["callback_data"]
+        self.assertLessEqual(len(dos_cb.encode("utf-8")), 64)
+
+        # Dedup state preserves ca, buyers_usd, reconciled_outcomes; reconcile is idempotent
+        now_ts = int(time.time())
+        ts_obj = types.SimpleNamespace(
+            recent_closed=[
+                {
+                    "raw_address": "0x1111111111111111111111111111111111111111",
+                    "closed_at": now_ts,
+                    "peak_mult": 3.0,
+                    "entry_mcap": 50000.0,
+                    "is_rug": False,
+                    "buyers": ["alice"],
+                }
+            ]
+        )
+        self.assertEqual(eng.reconcile_outcomes(ts_obj), 1)
+        eng.active_callouts[("elysium", "0x1111111111111111111111111111111111111111")] = {
+            "msg_id": 42,
+            "chat_id": "-1001",
+            "symbol": "TST",
+            "chain": "elysium",
+            "ca": "0x1111111111111111111111111111111111111111",
+            "entry_mcap": 50000.0,
+            "peak_mcap": 60000.0,
+            "entry_ts": float(now_ts),
+            "buyers": {"alice"},
+            "buyers_usd": {"alice": 1500.0},
+            "growing_marks": {50000},
+            "reprice_marks": {15},
+            "last_reprice_mult": 1.2,
+            "lead_handle": "alice",
+            "lead_display": "Alice",
+            "tx_hash": "0xabc",
+        }
+        exported = eng.export_dedup_state()
+        eng2 = CalloutsEngine()
+        eng2.merge_dedup_state(exported)
+        restored = eng2.active_callouts[("elysium", "0x1111111111111111111111111111111111111111")]
+        self.assertEqual(restored["ca"], "0x1111111111111111111111111111111111111111")
+        self.assertEqual(restored["buyers_usd"], {"alice": 1500.0})
+        self.assertEqual(restored["growing_marks"], {50000})
+        # Second reconcile after handover must apply 0 duplicate deltas
+        self.assertEqual(eng2.reconcile_outcomes(ts_obj), 0)
+
+    def test_07_fomo_tracker_poll_new_exits_no_stale_loop_vars(self) -> None:
+        from fomo_tracker import ERC20_TRANSFER_TOPIC, ElysiumFomoRadar, V4_POOL_MANAGER_ADDR
+
+        tok_a = "0x1111111111111111111111111111111111111111"
+        tok_b = "0x2222222222222222222222222222222222222222"
+        dev_a = "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        dev_b = "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        tx_a = "0x" + "1" * 64
+        tx_b = "0x" + "2" * 64
+        swap_topic = "0xc42079f94a6350d7e6235f29174924f928cc2ac818eb64fed8004e115fbcca67"
+
+        def _pad(addr: str) -> str:
+            return "0x" + "0" * 24 + addr[2:]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            radar = ElysiumFomoRadar(Path(tmp) / "state.json")
+            radar.last_exit_block = 99
+            radar.last_block = 100
+            radar.tracked_alerts = {
+                tok_a: {
+                    "chain": "elysium",
+                    "symbol": "TOKA",
+                    "alerted_at_ts": time.time(),
+                    "creator_wallet": dev_a,
+                    "buyers_wallets": {dev_a: "DevHolderA"},
+                    "total_supply_raw": 1000,
+                    "dev_dump_alerted_txs": [],
+                    "exited_handles": set(),
+                },
+                tok_b: {
+                    "chain": "elysium",
+                    "symbol": "TOKB",
+                    "alerted_at_ts": time.time(),
+                    "creator_wallet": dev_b,
+                    "buyers_wallets": {dev_b: "DevHolderB"},
+                    "total_supply_raw": 1000,
+                    "dev_dump_alerted_txs": [],
+                    "exited_handles": set(),
+                },
+            }
+            queried_balances: list[tuple[str, str]] = []
+
+            async def _fake_rpc(_client, method, params):
+                if method == "eth_blockNumber":
+                    return hex(100)
+                if method == "eth_getLogs":
+                    return [
+                        {
+                            "transactionHash": tx_a,
+                            "address": tok_a,
+                            "topics": [ERC20_TRANSFER_TOPIC, _pad(dev_a), _pad(V4_POOL_MANAGER_ADDR)],
+                            "data": hex(100),
+                        },
+                        {
+                            "transactionHash": tx_b,
+                            "address": tok_b,
+                            "topics": [ERC20_TRANSFER_TOPIC, _pad(dev_b), _pad(V4_POOL_MANAGER_ADDR)],
+                            "data": hex(100),
+                        },
+                    ]
+                if method == "eth_getTransactionReceipt":
+                    return {"logs": [{"topics": [swap_topic]}]}
+                return None
+
+            async def _fake_bal(_client, token_addr, wallet_addr):
+                queried_balances.append((token_addr, wallet_addr))
+                return 500
+
+            with (
+                patch.object(radar, "_rpc_call", side_effect=_fake_rpc),
+                patch.object(radar, "_get_decimals", new=AsyncMock(return_value=0)),
+                patch.object(radar, "_get_token_balance_raw", side_effect=_fake_bal),
+                patch.object(radar, "save_state", return_value=None),
+            ):
+                exits = asyncio.run(radar.poll_new_exits(None))
+
+            self.assertEqual(len(exits), 2)
+            by_tok = {e["token_address"]: e for e in exits}
+            self.assertEqual(by_tok[tok_a]["also_buyer_handle"], "DevHolderA")
+            self.assertEqual(by_tok[tok_b]["also_buyer_handle"], "DevHolderB")
+            self.assertIn((tok_a, dev_a), queried_balances)
+            self.assertIn((tok_b, dev_b), queried_balances)
+
+    def test_08_market_pulse_prevents_concurrent_duplicates(self) -> None:
+        import market_pulse
+
+        async def _run() -> tuple[bool, bool, int]:
+            calls = 0
+
+            async def _slow_fetch(_client):
+                await asyncio.sleep(0.05)
+                row = [{"attributes": {"name": "TST / SOL", "reserve_in_usd": "50000", "volume_usd": {"h24": "100000"}, "price_change_percentage": {"h24": "20"}}}]
+                return {"solana": row, "base": row, "bsc": row}
+
+            async def _fake_send(*_args, **_kwargs):
+                nonlocal calls
+                calls += 1
+                await asyncio.sleep(0.05)
+                return 123
+
+            macro = types.SimpleNamespace(
+                last_market_pulse_slot="",
+                hl_coin_bias={},
+                pm_snapshots={},
+                _dirty=False,
+                save=lambda force=False: None,
+            )
+            group_ui = types.SimpleNamespace(group_chat_id="-1001", topics={"combo": 4})
+            with (
+                patch.object(market_pulse, "current_pulse_slot", return_value=("2026-12-21:AM", "AM")),
+                patch.object(market_pulse, "fetch_trending_pools_all_chains", side_effect=_slow_fetch),
+            ):
+                r1, r2 = await asyncio.gather(
+                    market_pulse.maybe_send_market_pulse(
+                        client=None, cfg=None, group_ui=group_ui, macro_radars=macro, send_text_fn=_fake_send
+                    ),
+                    market_pulse.maybe_send_market_pulse(
+                        client=None, cfg=None, group_ui=group_ui, macro_radars=macro, send_text_fn=_fake_send
+                    ),
+                )
+            return r1, r2, calls
+
+        r1, r2, calls = asyncio.run(_run())
+        self.assertEqual(calls, 1)
+        self.assertEqual(sum([r1, r2]), 1)
+
+    def test_09_solana_token2022_and_funder_overflow(self) -> None:
+        import solana_explorer
+
+        mint = "So11111111111111111111111111111111111111112"
+        wallet = "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin"
+
+        async def _check_ext(ext: dict) -> dict:
+            async def _fake_post(_client, _key, payload, timeout=6.0, max_retries=2):
+                if isinstance(payload, list):
+                    return [
+                        {"id": 1, "result": {"value": {"data": {"parsed": {"info": {
+                            "supply": "1000000", "decimals": 6,
+                            "mintAuthority": None, "freezeAuthority": None,
+                            "extensions": [ext],
+                        }}}}}},
+                        {"id": 2, "result": {"value": []}},
+                    ]
+                return None
+
+            with (
+                patch.object(solana_explorer, "can_spend_helius", return_value=True),
+                patch.object(solana_explorer, "_helius_rpc_post", side_effect=_fake_post),
+            ):
+                return await solana_explorer.fetch_solana_deep_snapshot(None, mint, None, "test-key")
+
+        s_hook = asyncio.run(_check_ext({"extension": "transferHook", "state": {"programId": "Hook111"}}))
+        self.assertTrue(s_hook["has_toxic_ext"])
+        self.assertEqual(s_hook["toxic_reason"], "TransferHook")
+
+        s_frozen = asyncio.run(_check_ext({"extension": "defaultAccountState", "state": {"state": "frozen"}}))
+        self.assertTrue(s_frozen["has_toxic_ext"])
+        self.assertEqual(s_frozen["toxic_reason"], "DefaultFrozen")
+
+        s_mut_tax = asyncio.run(_check_ext({"extension": "transferFeeConfig", "state": {
+            "newerTransferFee": {"transferFeeBasisPoints": 100},
+            "transferFeeConfigAuthority": "Auth111",
+        }}))
+        self.assertTrue(s_mut_tax["has_toxic_ext"])
+        self.assertEqual(s_mut_tax["toxic_reason"], "MutableTax")
+
+        # get_solana_first_funder must return "" when page 2 is still full (100 sigs -> >200 txs)
+        page100 = [{"signature": f"sig{i}"} for i in range(100)]
+        with (
+            patch.object(solana_explorer, "can_spend_helius", return_value=True),
+            patch.object(solana_explorer, "_helius_rpc_post", new=AsyncMock(return_value={"result": page100})),
+        ):
+            got = asyncio.run(solana_explorer.get_solana_first_funder(None, wallet, "test-key"))
+        self.assertEqual(got, "")
+
+    def test_10_alpha_hunter_cadence_none_and_evm_rugger_eviction(self) -> None:
+        from alpha_hunter import AlphaHunter
+
+        w = "0xcccccccccccccccccccccccccccccccccccccccc"
+        ca = "0xdddddddddddddddddddddddddddddddddddddddd"
+        with tempfile.TemporaryDirectory() as tmp:
+            ah = AlphaHunter(Path(tmp) / "alpha.json")
+            with patch.object(ah, "_explorer_get", new=AsyncMock(return_value=None)):
+                res = asyncio.run(ah._is_human_cadence(None, w))
+            self.assertIsNone(res)
+
+            ah.evm_winner_devs[w] = {"chain": "base", "symbol": "WIN", "peak_mcap": 1_000_000.0}
+            ah.record_rugger_dev(w, ca, "RUG", "dev_dump")
+            self.assertNotIn(w, ah.evm_winner_devs)
+
+    def test_11_trader_stats_multichain_tier_delisted_rug_and_entry_class(self) -> None:
+        from trader_stats import TraderStatsEngine
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ts = TraderStatsEngine(Path(tmp) / "ts.json")
+            # 2 calls on base + 2 on ethereum + 2 on bsc = 6 calls, 4 wins 2x, 0 rugs -> vip
+            ts.evm_chain_traders["base"]["alice"] = {"handle": "alice", "total_calls": 2, "wins_2x": 2, "wins_3x": 1, "rugs": 0, "sum_peak_mult": 6.0, "entry_mcaps": [1_500_000.0, 2_000_000.0]}
+            ts.evm_chain_traders["ethereum"]["alice"] = {"handle": "alice", "total_calls": 2, "wins_2x": 1, "wins_3x": 0, "rugs": 0, "sum_peak_mult": 3.5, "entry_mcaps": [1_200_000.0]}
+            ts.evm_chain_traders["bsc"]["alice"] = {"handle": "alice", "total_calls": 2, "wins_2x": 1, "wins_3x": 0, "rugs": 0, "sum_peak_mult": 3.5}
+            self.assertEqual(ts.get_tier("alice", set(), set(), chain_id="base"), "vip")
+            # Per-buyer entry_mcaps override low token-level entry_mcap in recent_closed
+            ts.recent_closed.append({"buyers": ["alice"], "entry_mcap": 20_000.0})
+            self.assertEqual(ts.get_trader_entry_class("alice"), "late_kol")
+
+            # Delisted rug (miss_count >= 3) zeroes liquidity and finalizes as rug
+            addr = "0x9999999999999999999999999999999999999999"
+            ts.active_trades[f"elysium:{addr}"] = {
+                "chain_id": "elysium",
+                "token_address": addr,
+                "raw_address": addr,
+                "symbol": "DELIST",
+                "peak_mcap": 100_000.0,
+                "last_mcap": 50_000.0,
+                "last_liq": 20_000.0,
+                "checked_once": True,
+                "miss_count": 2,
+                "alerted": False,
+                "entries": {
+                    "bob": {
+                        "handle": "bob",
+                        "entry_mcap": 100_000.0,
+                        "peak_mcap": 100_000.0,
+                        "buy_usd": 1000.0,
+                        "entry_ts": time.time() - 1200.0,
+                        "finalized": False,
+                    }
+                },
+            }
+            fake_resp = types.SimpleNamespace(status_code=200, json=lambda: {"pairs": []})
+            fake_client = types.SimpleNamespace(get=AsyncMock(return_value=fake_resp))
+            res = asyncio.run(ts.evaluate_active_trades(fake_client, force=True))
+            self.assertEqual(res, 1)
+            self.assertEqual(ts.traders["bob"]["rugs"], 1)
+
+    def test_12_macro_radars_pm_badge_and_market_pulse_filters(self) -> None:
+        from macro_radars import _pm_category_badge
+        import market_pulse
+
+        self.assertEqual(_pm_category_badge("Whether Ukraine will win in 2026?", "ukraine-win"), "🌍 WORLD")
+        self.assertEqual(_pm_category_badge("Resolution on EU trade agreement", "eu-trade"), "🌍 WORLD")
+        self.assertEqual(_pm_category_badge("Will Bitcoin hit $150k?", "btc-150k"), "🪙 CRYPTO")
+        self.assertEqual(_pm_category_badge("Fed rate cut in June?", "fed-rate"), "🏛 MACRO")
+        self.assertEqual(_pm_category_badge("Will OpenAI release GPT-6?", "openai-gpt6"), "🤖 TECH")
+
+        now_iso = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        pools = {
+            "solana": [
+                {"attributes": {"name": "SOL / USDC", "reserve_in_usd": "500000", "market_cap_usd": "50000000", "volume_usd": {"h24": "999999"}, "price_change_percentage": {"h24": "50"}, "pool_created_at": now_iso}},
+                {"attributes": {"name": "SCAM / SOL", "reserve_in_usd": "500", "market_cap_usd": "200000", "volume_usd": {"h24": "99999"}, "price_change_percentage": {"h24": "200"}, "pool_created_at": now_iso}},
+                {"attributes": {"name": "REAL / SOL", "reserve_in_usd": "25000", "market_cap_usd": "300000", "volume_usd": {"h24": "150000"}, "price_change_percentage": {"h24": "120"}, "pool_created_at": now_iso}},
+            ],
+            "base": [],
+            "bsc": [],
+            "eth": [],
+        }
+        html_out = market_pulse.build_market_pulse_html(pools)
+        self.assertIn("$REAL", html_out)
+        self.assertNotIn("$SCAM", html_out)
+        self.assertNotIn("$SOL</b>", html_out)
+
+    def test_13_callouts_split_sell_flipper_and_update_throttle(self) -> None:
+        from callouts_engine import CalloutsEngine
+
+        eng = CalloutsEngine()
+        now_t = time.time()
+        ca = "0x5555555555555555555555555555555555555555"
+        eng.recent_buys[("elysium", ca)] = {
+            "alice": {"handle": "alice", "buy_usd": 1000.0, "sold_usd": 0.0, "ts": now_t - 300.0, "mcap": 50000.0, "had_thesis": True, "wallet": ""}
+        }
+        # First 50% sell -> below 60% ratio, accumulated
+        self.assertIsNone(eng.check_flipper_on_sell(chain="elysium", ca=ca, handle="alice", sell_usd=500.0, cur_mcap=55000.0, now_ts=now_t - 60.0))
+        # Second 50% sell -> cumulative 100% -> caught!
+        exp = eng.check_flipper_on_sell(chain="elysium", ca=ca, handle="alice", sell_usd=500.0, cur_mcap=55000.0, now_ts=now_t)
+        self.assertIsNotNone(exp)
+        self.assertEqual(exp["sold_pct"], 100)
+
+        # Consensus UPDATE spam throttling (< $500 ignored, repeat within 20m ignored)
+        sent: list[str] = []
+
+        async def _fake_send(_client, _cfg, text, **_kw):
+            sent.append(text)
+            return 99
+
+        eng.active_callouts[("elysium", ca)] = {
+            "msg_id": 77,
+            "chat_id": "-1001",
+            "symbol": "TST",
+            "chain": "elysium",
+            "ca": ca,
+            "entry_mcap": 50000.0,
+            "peak_mcap": 50000.0,
+            "entry_ts": now_t - 60.0,
+            "buyers": {"bob"},
+            "update_cd": {},
+        }
+        eng.pinned_vips = {"bob"}
+        group_ui = types.SimpleNamespace(group_chat_id="-1001", topics={"callouts": 1088})
+        cfg = types.SimpleNamespace(telegram_bot_token="t", helius_api_key="")
+        r_small = asyncio.run(eng.process_event(
+            client=None, cfg=cfg, group_ui=group_ui, fomo_dir=None, trader_stats=None, alpha_hunter=None,
+            send_photo_fn=_fake_send, send_text_fn=_fake_send,
+            chain="elysium", ca=ca, symbol="TST", handle="bob", alert_type="buy", usd_val=200.0, mcap_val=52000.0,
+        ))
+        self.assertIsNone(r_small)
+        r_first = asyncio.run(eng.process_event(
+            client=None, cfg=cfg, group_ui=group_ui, fomo_dir=None, trader_stats=None, alpha_hunter=None,
+            send_photo_fn=_fake_send, send_text_fn=_fake_send,
+            chain="elysium", ca=ca, symbol="TST", handle="bob", alert_type="buy", usd_val=1500.0, mcap_val=52000.0,
+        ))
+        self.assertEqual((r_first or {}).get("action"), "update")
+        r_spam = asyncio.run(eng.process_event(
+            client=None, cfg=cfg, group_ui=group_ui, fomo_dir=None, trader_stats=None, alpha_hunter=None,
+            send_photo_fn=_fake_send, send_text_fn=_fake_send,
+            chain="elysium", ca=ca, symbol="TST", handle="bob", alert_type="buy", usd_val=1500.0, mcap_val=52000.0,
+        ))
+        self.assertIsNone(r_spam)
+        self.assertEqual(len(sent), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

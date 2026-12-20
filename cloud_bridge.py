@@ -123,9 +123,9 @@ class CloudBridge:
             if changed_rows:
                 payload[name] = changed_rows
                 pending_row_hashes[name] = new_hashes
+        pending_kv_hashes: dict[str, str] = {}
         if kv:
             changed_kv: dict[str, Any] = {}
-            pending_kv_hashes: dict[str, str] = {}
             for kk, vv in kv.items():
                 try:
                     raw_k = json.dumps(vv, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
@@ -139,7 +139,6 @@ class CloudBridge:
                 pending_kv_hashes[kk] = dg_k
             if changed_kv:
                 payload["kv"] = changed_kv
-                self._pending_kv_hashes = pending_kv_hashes
         if not payload:
             return True
         try:
@@ -152,9 +151,8 @@ class CloudBridge:
             if r.status_code == 200:
                 data = r.json() if r.content else {}
                 if isinstance(data, dict) and data.get("kv_synced"):
-                    for kk, dg_k in (getattr(self, "_pending_kv_hashes", None) or {}).items():
+                    for kk, dg_k in pending_kv_hashes.items():
                         self._kv_key_hashes[kk] = dg_k
-                    self._pending_kv_hashes = {}
                 if isinstance(data, dict) and data.get("quota_exceeded"):
                     self._quota_backoff_until = time.monotonic() + 600.0
                     logger.info("CloudBridge D1 daily write cap reached — backing off 10m")
@@ -165,10 +163,9 @@ class CloudBridge:
                     if len(dst) > 1500:
                         for old_k in list(dst.keys())[:400]:
                             dst.pop(old_k, None)
-                for kk, dg_k in (getattr(self, "_pending_kv_hashes", None) or {}).items():
+                for kk, dg_k in pending_kv_hashes.items():
                     if kk in (payload.get("kv") or {}):
                         self._kv_key_hashes[kk] = dg_k
-                self._pending_kv_hashes = {}
                 self.last_sync_mono = time.monotonic()
                 return True
             logger.debug("CloudBridge push_sync HTTP %d", r.status_code)
@@ -357,7 +354,7 @@ class CloudBridge:
                 group_ui.save()
         self._known_cloud_muted_traders = active_cloud_traders
         cloud_pv = state.get("pinned_vips")
-        if callouts_engine is not None and isinstance(cloud_pv, list):
+        if callouts_engine is not None and isinstance(cloud_pv, list) and len(cloud_pv) > 0:
             callouts_engine.set_pinned_vips(cloud_pv)
         cloud_ds = state.get("dedup_state")
         if not self._dedup_bootstrapped and isinstance(cloud_ds, dict):

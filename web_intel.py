@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timezone
-from email.utils import parsedate_to_datetime
 import html
 import ipaddress
 import logging
@@ -14,14 +13,13 @@ from typing import Any, Callable
 from urllib.parse import urljoin, urlparse
 
 import httpx
-from bs4 import BeautifulSoup
 
 from config import Config
 from formatting_ui import (
     _extract_clean_html_text,
     _parse_retry_after,
+    compute_quant_forensics,
     format_compact_num,
-    format_usd,
 )
 
 logger = logging.getLogger("dexscreener-bot")
@@ -124,7 +122,8 @@ async def request_json_safe(
                     attempt,
                     max_retries + 1,
                 )
-                await asyncio.sleep(retry_after)
+                if attempt <= max_retries:
+                    await asyncio.sleep(retry_after)
                 continue
 
             if resp.status_code >= 500:
@@ -135,7 +134,8 @@ async def request_json_safe(
                     attempt,
                     max_retries + 1,
                 )
-                await asyncio.sleep(2 * attempt)
+                if attempt <= max_retries:
+                    await asyncio.sleep(2 * attempt)
                 continue
 
             if resp.status_code == 400 and ignore_not_modified:
@@ -210,11 +210,12 @@ async def fetch_dex_token_cached(
 
     task = asyncio.create_task(_do_fetch())
     _DEX_TOKEN_INFLIGHT[cache_k] = task
-    try:
-        return await asyncio.shield(task)
-    finally:
-        if _DEX_TOKEN_INFLIGHT.get(cache_k) is task and task.done():
-            _DEX_TOKEN_INFLIGHT.pop(cache_k, None)
+    task.add_done_callback(
+        lambda t: _DEX_TOKEN_INFLIGHT.pop(cache_k, None)
+        if _DEX_TOKEN_INFLIGHT.get(cache_k) is t
+        else None
+    )
+    return await asyncio.shield(task)
 
 
 async def _is_safe_public_url(url: str) -> bool:
@@ -337,7 +338,10 @@ async def inspect_website_and_larp(
 
         raw_lower = raw_html.lower()
 
-        has_ca = token_address.lower() in raw_lower or token_address[:10].lower() in raw_lower
+        tok_low = token_address.lower().strip()
+        has_ca = bool(tok_low) and len(tok_low) >= 12 and (
+            tok_low in raw_lower or tok_low[:14] in raw_lower
+        )
         has_symbol = bool(symbol) and symbol.lower() in raw_lower
         has_name = bool(name) and len(name) >= 4 and name.lower() in raw_lower
 
@@ -461,7 +465,8 @@ async def fetch_twitter_info(
                 followers = format_compact_num(u.get("followers"))
                 tweets_cnt = format_compact_num(u.get("tweets"))
                 bio = re.sub(r"\s+", " ", str(u.get("description") or "")).strip()
-                has_ca_in_bio = token_address.lower() in bio.lower()
+                tok_low_bio = token_address.lower().strip()
+                has_ca_in_bio = bool(tok_low_bio) and len(tok_low_bio) >= 12 and (tok_low_bio in bio.lower())
                 ca_badge = f" · {_ui_emoji('ok')} CA in bio" if has_ca_in_bio else ""
 
                 posts_en = f"{tweets_cnt} post" if str(tweets_cnt) == "1" else f"{tweets_cnt} posts"
@@ -530,7 +535,7 @@ async def call_llm_with_fallback(
     cfg: Config,
     system_prompt: str,
     user_prompt: str,
-    stats: BotRuntimeStats,
+    stats: Any,
 ) -> str:
     """
     Каскадный вызов ИИ: сначала умная reasoning-модель (gemini-3-flash-preview),
@@ -586,7 +591,7 @@ async def run_ai_audit(
     pair: dict[str, Any],
     links: dict[str, str],
     age_minutes: float,
-    stats: BotRuntimeStats,
+    stats: Any,
     twitter_ai_info: str,
 ) -> str:
     """Нейтральная сводка фактов: сайт + возраст домена (RDAP) + живые данные X/Twitter + метрики пула."""
@@ -647,7 +652,7 @@ async def _translate_thesis_to_ru(
     client: httpx.AsyncClient,
     cfg: Config,
     thesis_text: str,
-    stats: BotRuntimeStats,
+    stats: Any,
 ) -> str:
     """Translates non-English thesis to English via LLM (4.5s timeout, fail-open)."""
     if not cfg.enable_ai_audit or not cfg.openai_api_key:

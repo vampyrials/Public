@@ -11,7 +11,7 @@ from typing import Any
 import httpx
 
 from config import Config
-from formatting_ui import _trim_caption_html, _visible_html_len
+from formatting_ui import _parse_retry_after, _trim_caption_html, _visible_html_len
 from web_intel import _redact_secrets, request_json_safe
 
 logger = logging.getLogger("dexscreener-bot")
@@ -186,7 +186,7 @@ def _get_active_tab(
     """Определяет текущую открытую вкладку карточки: 'overview' | 'holders'."""
     key = (str(chat_id), int(message_id))
     cached_tab = _ALERT_TAB_CACHE.get(key)
-    if cached_tab in ("overview", "holders"):
+    if cached_tab in ("overview", "holders", "dossier"):
         return cached_tab
     mk = markup if isinstance(markup, dict) else _get_cached_alert_markup(chat_id, message_id)
     if isinstance(mk, dict):

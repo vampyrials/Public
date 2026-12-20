@@ -362,12 +362,13 @@ async def fetch_elysium_ohlcv(
 
     task = asyncio.create_task(_fetch_ohlcv())
     _OHLCV_INFLIGHT[cache_k] = task
-    try:
-        c_rows, t_lbl = await asyncio.shield(task)
-        return [list(c) for c in c_rows], t_lbl
-    finally:
-        if _OHLCV_INFLIGHT.get(cache_k) is task and task.done():
-            _OHLCV_INFLIGHT.pop(cache_k, None)
+    task.add_done_callback(
+        lambda t: _OHLCV_INFLIGHT.pop(cache_k, None)
+        if _OHLCV_INFLIGHT.get(cache_k) is t
+        else None
+    )
+    c_rows, t_lbl = await asyncio.shield(task)
+    return [list(c) for c in c_rows], t_lbl
 
 
 def _rects_overlap(
