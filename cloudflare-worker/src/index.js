@@ -493,8 +493,12 @@ async function handleTelegramWebhook(request, env, ctx) {
           });
           pairs.sort((a, b) => Number(b.liquidity?.usd || 0) - Number(a.liquidity?.usd || 0));
           if (pairs[0]) { curMc = Number(pairs[0].marketCap || pairs[0].fdv || 0); liqUsd = Number(pairs[0].liquidity?.usd || 0); pairFound = curMc > 0; }
+        } else {
+          console.error(JSON.stringify({ event: "ref_fetch_status", provider: "dexscreener", status: dsRes.status }));
         }
-      } catch {}
+      } catch (err) {
+        console.error(JSON.stringify({ event: "ref_fetch_status", provider: "dexscreener", err: String(err) }));
+      }
       if (!pairFound) {
         const hint = `${card?.overview_html || ""} ${msg.caption || msg.text || ""}`;
         const primaryNet = guessGeckoNetwork(isSol, hint);
@@ -514,8 +518,12 @@ async function handleTelegramWebhook(request, env, ctx) {
                 pairFound = true;
                 break;
               }
+            } else {
+              console.error(JSON.stringify({ event: "ref_fetch_status", provider: `geckoterminal:${net}`, status: gtRes.status }));
             }
-          } catch {}
+          } catch (err) {
+            console.error(JSON.stringify({ event: "ref_fetch_status", provider: `geckoterminal:${net}`, err: String(err) }));
+          }
         }
       }
 
@@ -555,7 +563,9 @@ async function handleTelegramWebhook(request, env, ctx) {
         }
         await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: toast });
         // Persist to D1 only when card exists and owner taps or >=60s elapsed since last card write (protects D1 Free Tier quota).
-        if (pairFound && card && (isOwner || (nowSec - Number(card.updated_at || 0)) >= 60)) {
+        if (!pairFound) {
+          ctx.waitUntil(enqueueCommand(env, "refresh_card", { ca: caRaw, chat_id: chatId, msg_id: msgId, is_photo: isPhoto }));
+        } else if (card && (isOwner || (nowSec - Number(card.updated_at || 0)) >= 60)) {
           ctx.waitUntil(Promise.all([
             env.DB.prepare("UPDATE alert_cards SET active_tab = 'overview', markup_json = ?, updated_at = ? WHERE card_key = ?").bind(JSON.stringify(newMk), nowSec, cardKey).run().catch(() => {}),
             env.DB.prepare("UPDATE signals SET cur_mcap = ?, peak_mcap = MAX(peak_mcap, ?), liq_usd = ?, updated_at = ? WHERE ca = ?").bind(curMc, curMc, liqUsd, nowSec, caDb).run().catch(() => {}),
@@ -725,6 +735,7 @@ async function handleApiSync(request, env) {
   if (body.heartbeat && typeof body.heartbeat === "object") {
     stmts.push(env.DB.prepare("INSERT INTO kv_state (key, value_json, updated_at) VALUES ('bot_heartbeat', ?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at").bind(JSON.stringify({ ...body.heartbeat, ts: nowSec }), nowSec));
   }
+  let hotKvSynced = false;
   if (body.kv && typeof body.kv === "object") {
     const kvWrites = [];
     for (const [k, v] of Object.entries(body.kv)) {
@@ -732,7 +743,10 @@ async function handleApiSync(request, env) {
       if (isHotKvKey(k)) kvWrites.push(putHotKv(env, k, v));
       stmts.push(env.DB.prepare("INSERT INTO kv_state (key, value_json, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at").bind(String(k), JSON.stringify(v), nowSec));
     }
-    if (kvWrites.length) await Promise.all(kvWrites);
+    if (kvWrites.length) {
+      const results = await Promise.all(kvWrites);
+      hotKvSynced = results.some(Boolean);
+    }
   }
   if (Array.isArray(body.signals)) {
     for (const s of body.signals.slice(0, 120)) {
@@ -804,6 +818,9 @@ async function handleApiSync(request, env) {
     return jsonResp({ ok: true, applied: stmts.length, ts: nowSec });
   } catch (err) {
     if (isD1QuotaErr(err)) {
+      if (hotKvSynced) {
+        return jsonResp({ ok: true, kv_synced: true, quota_exceeded: true, ts: nowSec });
+      }
       return jsonResp({ ok: false, quota_exceeded: true, error: "d1_daily_write_limit" });
     }
     console.error(JSON.stringify({ event: "api_sync_error", err: String(err) }));
@@ -1026,19 +1043,20 @@ async function handleApiPrivateSync(request, env) {
     stmts.push(kvUpsert("trader_rep_summary_v1", trimmed));
   }
 
+  let hotKvSynced = false;
   if (Array.isArray(body.pinned_vips)) {
     const cleanVips = Array.from(new Set(body.pinned_vips.map((x) => String(x || "").trim().toLowerCase().replace(/^@/, "")).filter(Boolean))).sort();
-    await putHotKv(env, "pinned_vips", cleanVips);
+    if (await putHotKv(env, "pinned_vips", cleanVips)) hotKvSynced = true;
     stmts.push(kvUpsert("pinned_vips", cleanVips));
   }
 
   if (body.live_traders_board && typeof body.live_traders_board === "object") {
-    await putHotKv(env, "live_traders_board", body.live_traders_board);
+    if (await putHotKv(env, "live_traders_board", body.live_traders_board)) hotKvSynced = true;
     stmts.push(kvUpsert("live_traders_board", body.live_traders_board));
   }
 
   if (body.trader_dossiers && typeof body.trader_dossiers === "object") {
-    await putHotKv(env, "trader_dossiers", body.trader_dossiers);
+    if (await putHotKv(env, "trader_dossiers", body.trader_dossiers)) hotKvSynced = true;
     stmts.push(kvUpsert("trader_dossiers", body.trader_dossiers));
   }
 
@@ -1052,6 +1070,9 @@ async function handleApiPrivateSync(request, env) {
     return jsonResp({ ok: true, applied: stmts.length, ts: nowSec });
   } catch (err) {
     if (isD1QuotaErr(err)) {
+      if (hotKvSynced) {
+        return jsonResp({ ok: true, kv_synced: true, quota_exceeded: true, ts: nowSec });
+      }
       return jsonResp({ ok: false, quota_exceeded: true, error: "d1_daily_write_limit" });
     }
     console.error(JSON.stringify({ event: "private_sync_error", err: String(err) }));

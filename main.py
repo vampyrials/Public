@@ -1952,6 +1952,18 @@ async def handle_callback_query(
                     force_is_photo=msg_is_photo,
                     update_canonical=False,
                 )
+            if _CLOUD_BRIDGE is not None and _CLOUD_BRIDGE.is_enabled and digest_data:
+                date_str_d = str(digest_data.get("date_str") or "")
+                digest_tabs = {
+                    "coins": format_digest_tab_caption("coins", digest_data, _ALPHA_HUNTER),
+                    "traders": format_digest_tab_caption("traders", digest_data, _ALPHA_HUNTER),
+                }
+                kv_d: dict[str, Any] = {
+                    "digest_latest": {"date_str": date_str_d, "msg_ids": [int(msg_id)] if msg_id else [], "tabs": digest_tabs}
+                }
+                if msg_id:
+                    kv_d[f"digest_msg:{int(msg_id)}"] = {"date_str": date_str_d, "tabs": digest_tabs}
+                _spawn_bg(_CLOUD_BRIDGE.push_sync(client, kv=kv_d))
             await answer_callback_query(client, cfg, cb_id, tab_toast)
             return
 
@@ -8007,6 +8019,45 @@ async def main() -> None:
                     ),
                 )
             )
+            # Warm EDGE_KV hot keys on boot so Daily Report / LIVE TRADERS / Dossier switch in <150ms even during D1 quota limits.
+            warm_kv: dict[str, Any] = {}
+            pinned_dig_id = int(getattr(_GROUP_UI, "last_digest_pin_msg_id", 0) or 0)
+            boot_snap = (
+                (fomo_radar.get_digest_snapshot(pinned_dig_id) if (pinned_dig_id and hasattr(fomo_radar, "get_digest_snapshot")) else None)
+                or fomo_radar.last_digest_snapshot
+            )
+            if isinstance(boot_snap, dict) and boot_snap:
+                b_date = str(boot_snap.get("date_str") or "")
+                b_tabs = {
+                    "coins": format_digest_tab_caption("coins", boot_snap, _ALPHA_HUNTER),
+                    "traders": format_digest_tab_caption("traders", boot_snap, _ALPHA_HUNTER),
+                }
+                warm_kv["digest_latest"] = {
+                    "date_str": b_date,
+                    "msg_ids": [pinned_dig_id] if pinned_dig_id else [],
+                    "tabs": b_tabs,
+                }
+                if pinned_dig_id:
+                    warm_kv[f"digest_msg:{pinned_dig_id}"] = {"date_str": b_date, "tabs": b_tabs}
+            if warm_kv:
+                _spawn_bg(_CLOUD_BRIDGE.push_sync(client, kv=warm_kv))
+            if _CALLOUTS is not None:
+                try:
+                    _, boot_board_tabs = _CALLOUTS.build_board_views(_FOMO_DIR, _TRADER_STATS, _ALPHA_HUNTER)
+                    _spawn_bg(
+                        _CLOUD_BRIDGE.push_private_sync(
+                            client,
+                            live_traders_board={
+                                "msg_id": int(getattr(_GROUP_UI, "live_traders_msg_id", 0) or 0),
+                                "tabs": boot_board_tabs,
+                                "updated_at": int(time.time()),
+                            },
+                            trader_dossiers=dict(list(_CALLOUTS._dossiers_cache.items())[:120]),
+                            pinned_vips=sorted(_CALLOUTS.pinned_vips),
+                        )
+                    )
+                except Exception as exc:
+                    logger.debug("Warm EDGE_KV board/dossiers error: %s", _redact_secrets(exc))
         tg_task = asyncio.create_task(
             telegram_commands_loop(client, cfg, stats, stop_event)
         )

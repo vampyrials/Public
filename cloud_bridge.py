@@ -74,8 +74,18 @@ class CloudBridge:
     ) -> bool:
         if not self.is_enabled:
             return False
-        if time.monotonic() < self._quota_backoff_until:
-            return False
+        d1_backoff = time.monotonic() < self._quota_backoff_until
+        if d1_backoff:
+            # During D1 daily write backoff, still allow hot `kv` keys to sync into EDGE_KV.
+            if not kv:
+                return False
+            heartbeat = None
+            signals = None
+            cards = None
+            snapshots = None
+            traders = None
+            alpha = None
+            outcomes = None
         payload: dict[str, Any] = {}
         if heartbeat is not None:
             payload["heartbeat"] = heartbeat
@@ -171,8 +181,18 @@ class CloudBridge:
     ) -> bool:
         if not self.is_enabled:
             return False
-        if time.monotonic() < self._quota_backoff_until:
-            return False
+        d1_backoff = time.monotonic() < self._quota_backoff_until
+        if d1_backoff:
+            # During D1 daily write backoff, still push EDGE_KV hot keys (board, dossiers, pinned VIPs).
+            if live_traders_board is None and trader_dossiers is None and pinned_vips is None:
+                return False
+            private_insiders = None
+            co_buy_graph = None
+            dev_insider_graph = None
+            pre_dexpaid_graph = None
+            trader_rep_summary = None
+            trader_rep_events = None
+            last_private_csv_ts = None
         payload: dict[str, Any] = {}
         if private_insiders is not None:
             payload["private_insiders"] = private_insiders
