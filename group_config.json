@@ -5,12 +5,14 @@
     "solana": 817,
     "multichain": 923,
     "hyperliquid": 926,
-    "polymarket": 927
+    "polymarket": 927,
+    "callouts": 1088
   },
   "send_to_dm": false,
   "fomo_ref": "",
   "use_preset_emojis": false,
   "custom_emojis": {},
   "muted_traders": [],
-  "last_digest_pin_msg_id": 1075
+  "last_digest_pin_msg_id": 1075,
+  "live_traders_msg_id": 0
 }
