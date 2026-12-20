@@ -8044,6 +8044,7 @@ async def main() -> None:
             if _CALLOUTS is not None:
                 try:
                     _, boot_board_tabs = _CALLOUTS.build_board_views(_FOMO_DIR, _TRADER_STATS, _ALPHA_HUNTER)
+                    _dossiers_boot = dict(list(_CALLOUTS._dossiers_cache.items())[:120])
                     _spawn_bg(
                         _CLOUD_BRIDGE.push_private_sync(
                             client,
@@ -8052,7 +8053,7 @@ async def main() -> None:
                                 "tabs": boot_board_tabs,
                                 "updated_at": int(time.time()),
                             },
-                            trader_dossiers=dict(list(_CALLOUTS._dossiers_cache.items())[:120]),
+                            trader_dossiers=_dossiers_boot if _dossiers_boot else None,
                             pinned_vips=sorted(_CALLOUTS.pinned_vips),
                         )
                     )
