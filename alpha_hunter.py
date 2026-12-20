@@ -55,7 +55,7 @@ _SOL_IGNORED_DEV_ADDRS = {
     "39azuyfwpz3vhgkcf3vchuwbpurdchrxjwvowf5jujjg",
     "ce6tqqehc9p8ketsn6jsjhk7utzk7nasjjnr7xxxp9f1",
     "pammbay6oceh9fjkbrhgp5d4bd4swpmswmn52fmfxea",
-    "5q544fkrfoe6tsebd7s8emxgtjyaktvhaw5q5pge4j1",
+    "5q544fkrfoe6tsebd7s8emxgtjyakttvhaw5q5pge4j1",
     "675kpx9mhtjs2zt1qfr1nyhuzelxfqm9h24wfsut1mp8",
     "cpmmoo8l3f4nbtegbeckvnunggl7h1zpdthkxqb5qkp1c",
     "gpmzbsm2ggvtkhjirzegfmfoaz8ur2x7f4v8vhtvxfbl",
@@ -101,6 +101,8 @@ class AlphaHunter:
     def __init__(self, state_path: Path) -> None:
         self.state_path = state_path
         self.winner_devs: dict[str, dict[str, Any]] = {}
+        self.sol_winner_devs: dict[str, dict[str, Any]] = {}
+        self.evm_winner_devs: dict[str, dict[str, Any]] = {}
         self.rugger_devs: dict[str, dict[str, Any]] = {}
         self.known_factories: set[str] = set()
         self.early_candidates: dict[str, dict[str, Any]] = {}
@@ -177,6 +179,34 @@ class AlphaHunter:
                         continue
                     cleaned_winners[k_low] = dict(v)
                 self.winner_devs = cleaned_winners
+                cleaned_sol_winners: dict[str, dict[str, Any]] = {}
+                for k, v in (raw.get("sol_winner_devs") or {}).items():
+                    if not isinstance(v, dict):
+                        continue
+                    k_low = str(k).lower()
+                    raw_w = str(v.get("raw_wallet") or k).strip()
+                    if (
+                        _SOL_B58_RE.match(raw_w)
+                        and k_low not in _SOL_IGNORED_DEV_ADDRS
+                        and k_low not in self.rugger_devs
+                    ):
+                        cleaned_sol_winners[k_low] = dict(v)
+                self.sol_winner_devs = cleaned_sol_winners
+                cleaned_evm_winners: dict[str, dict[str, Any]] = {}
+                for k, v in (raw.get("evm_winner_devs") or {}).items():
+                    if not isinstance(v, dict):
+                        continue
+                    k_low = str(k).lower()
+                    if (
+                        k_low.startswith("0x")
+                        and len(k_low) == 42
+                        and k_low not in BURN_AND_SYSTEM_ADDRS
+                        and k_low not in IGNORED_PROTOCOL_DEPLOYERS
+                        and k_low not in IGNORED_FACTORIES
+                        and k_low not in self.rugger_devs
+                    ):
+                        cleaned_evm_winners[k_low] = dict(v)
+                self.evm_winner_devs = cleaned_evm_winners
                 self.known_factories = {
                     str(x).lower()
                     for x in (raw.get("known_factories") or [])
@@ -261,6 +291,20 @@ class AlphaHunter:
                     reverse=True,
                 )
                 self.winner_devs = dict(sorted_d[:80])
+            if len(self.sol_winner_devs) > 80:
+                sorted_sd = sorted(
+                    self.sol_winner_devs.items(),
+                    key=lambda kv: float(kv[1].get("added_at") or 0.0),
+                    reverse=True,
+                )
+                self.sol_winner_devs = dict(sorted_sd[:80])
+            if len(self.evm_winner_devs) > 80:
+                sorted_ed = sorted(
+                    self.evm_winner_devs.items(),
+                    key=lambda kv: float(kv[1].get("added_at") or 0.0),
+                    reverse=True,
+                )
+                self.evm_winner_devs = dict(sorted_ed[:80])
             for k in [k for k, ts in self.alerted_dev_deploys.items() if now_ts - ts > 7 * 86400.0]:
                 self.alerted_dev_deploys.pop(k, None)
             # Пруним analyzed_winners старше 30 дней и ограничиваем 500 записями
@@ -309,6 +353,8 @@ class AlphaHunter:
             tmp = self.state_path.with_suffix(".tmp")
             payload = {
                 "winner_devs": self.winner_devs,
+                "sol_winner_devs": self.sol_winner_devs,
+                "evm_winner_devs": self.evm_winner_devs,
                 "rugger_devs": self.rugger_devs,
                 "known_factories": sorted(f for f in self.known_factories if f not in IGNORED_FACTORIES),
                 "early_candidates": self.early_candidates,
@@ -798,7 +844,7 @@ class AlphaHunter:
         if not self.winner_devs:
             return []
         now_mono = time.monotonic()
-        if now_mono - self._last_dev_poll_mono < 60.0:
+        if now_mono - self._last_dev_poll_mono < 30.0:
             return []
         self._last_dev_poll_mono = now_mono
 
@@ -988,6 +1034,127 @@ class AlphaHunter:
             self.save()
         return int(rec["count"])
 
+    def record_winner_dev(
+        self,
+        chain: str,
+        creator_wallet: str,
+        token_address: str,
+        symbol: str,
+        peak_mcap: float,
+        peak_mult: float,
+    ) -> bool:
+        """Запоминает проверенного дева-победителя по любой сети (Elysium / Solana / BSC / Base / ETH)."""
+        ch = str(chain or "").strip().lower()
+        cw_raw = str(creator_wallet or "").strip()
+        ca_raw = str(token_address or "").strip()
+        cw = cw_raw.lower()
+        ca = ca_raw.lower()
+        if not cw or not ca or cw in self.rugger_devs:
+            return False
+        if is_ignored_token(ca_raw, symbol):
+            return False
+        now_ts = int(time.time())
+        pm = round(float(peak_mult or 0.0), 2)
+        pk = round(float(peak_mcap or 0.0), 1)
+        if ch == "solana":
+            if not _SOL_B58_RE.match(cw_raw) or cw in _SOL_IGNORED_DEV_ADDRS:
+                return False
+            if pm < 2.5 and pk < 400_000.0:
+                return False
+            prev = self.sol_winner_devs.get(cw)
+            if prev and pk <= float(prev.get("peak_mcap") or 0.0) and pm <= float(prev.get("peak_mult") or 0.0):
+                return False
+            self.sol_winner_devs[cw] = {
+                "raw_wallet": cw_raw,
+                "symbol": str(symbol or "TOKEN")[:16],
+                "token_address": ca_raw,
+                "peak_mcap": pk,
+                "peak_mult": pm,
+                "chain": "solana",
+                "added_at": now_ts,
+            }
+            self.save()
+            logger.info("🏆 Новый SOL WINNER DEV: %s ($%s ×%.1f)", cw_raw[:10], symbol, pm)
+            return True
+        if ch in ("base", "bsc", "ethereum"):
+            if (
+                not cw.startswith("0x")
+                or len(cw) != 42
+                or cw in BURN_AND_SYSTEM_ADDRS
+                or cw in IGNORED_PROTOCOL_DEPLOYERS
+                or cw in IGNORED_FACTORIES
+                or cw in self.known_factories
+            ):
+                return False
+            if pm < 2.0 and pk < 800_000.0:
+                return False
+            prev = self.evm_winner_devs.get(cw)
+            if prev and pk <= float(prev.get("peak_mcap") or 0.0) and pm <= float(prev.get("peak_mult") or 0.0):
+                return False
+            self.evm_winner_devs[cw] = {
+                "chain": ch,
+                "symbol": str(symbol or "TOKEN")[:16],
+                "token_address": ca,
+                "peak_mcap": pk,
+                "peak_mult": pm,
+                "added_at": now_ts,
+            }
+            self.save()
+            logger.info("🏆 Новый EVM WINNER DEV (%s): %s ($%s ×%.1f)", ch.upper(), cw[:10], symbol, pm)
+            return True
+        if ch == "elysium":
+            if (
+                not cw.startswith("0x")
+                or len(cw) != 42
+                or cw in BURN_AND_SYSTEM_ADDRS
+                or cw in IGNORED_PROTOCOL_DEPLOYERS
+                or cw in IGNORED_FACTORIES
+                or cw in self.known_factories
+            ):
+                return False
+            if pm < 2.0 and pk < 400_000.0:
+                return False
+            prev = self.winner_devs.get(cw)
+            if prev and pk <= float(prev.get("peak_mcap") or 0.0) and pm <= float(prev.get("peak_mult") or 0.0):
+                return False
+            self.winner_devs[cw] = {
+                "symbol": str(symbol or "TOKEN")[:16],
+                "token_address": ca,
+                "peak_mcap": pk,
+                "peak_mult": pm,
+                "factory": "",
+                "added_at": now_ts,
+            }
+            self.save()
+            logger.info("🏆 Новый ELYSIUM WINNER DEV: %s ($%s ×%.1f)", cw[:10], symbol, pm)
+            return True
+        return False
+
+    def get_winner_dev(self, creator_wallet: str, chain: str = "") -> dict[str, Any] | None:
+        """Возвращает запись проверенного дева-победителя (никогда не возвращает рагера из ЧС)."""
+        cw = str(creator_wallet or "").strip().lower()
+        if not cw or cw in self.rugger_devs:
+            return None
+        ch = str(chain or "").strip().lower()
+        if ch == "solana":
+            rec = self.sol_winner_devs.get(cw)
+            return rec if isinstance(rec, dict) else None
+        if ch in ("base", "bsc", "ethereum"):
+            rec = self.evm_winner_devs.get(cw)
+            return rec if isinstance(rec, dict) else None
+        if ch == "elysium":
+            rec = self.winner_devs.get(cw)
+            return rec if isinstance(rec, dict) else None
+        for mp in (self.winner_devs, self.evm_winner_devs, self.sol_winner_devs):
+            rec = mp.get(cw)
+            if isinstance(rec, dict):
+                return rec
+        return None
+
+    def sol_winner_dev_wallets(self) -> dict[str, dict[str, Any]]:
+        """Возвращает проверенных Solana winner-девов для Helius WS мониторинга."""
+        return dict(self.sol_winner_devs)
+
     def get_rugger_dev(self, creator_wallet: str, min_rugs: int = 2) -> dict[str, Any] | None:
         """Возвращает запись ЧС, если дев засветился минимум в min_rugs подтверждённых рагах."""
         cw = str(creator_wallet or "").strip().lower()
@@ -1092,6 +1259,7 @@ class AlphaHunter:
         peak_mult: float,
         helius_api_key: str,
         fomo_dir: Any = None,
+        creator_wallet: str = "",
     ) -> int:
         """
         Разбирает подтверждённую 3x+ ракету Solana через Helius и повышает скрытых не-FOMO
@@ -1107,6 +1275,8 @@ class AlphaHunter:
         ):
             return 0
 
+        if creator_wallet:
+            self.record_winner_dev("solana", creator_wallet, clean_mint, symbol, peak_mcap, peak_mult)
         from solana_explorer import extract_solana_early_winner_buyers, has_helius_budget
 
         promoted_cnt = 0
@@ -1345,6 +1515,8 @@ async def clean_json_databases(
             }
             out_aw = {
                 "winner_devs": clean_devs,
+                "sol_winner_devs": raw_aw.get("sol_winner_devs") or {},
+                "evm_winner_devs": raw_aw.get("evm_winner_devs") or {},
                 "rugger_devs": raw_aw.get("rugger_devs") or {},
                 "known_factories": clean_facs,
                 "early_candidates": clean_cands,

@@ -206,15 +206,50 @@ _GECKO_NETWORK_SLUGS = {
 }
 
 _CHART_NETWORK_LABELS = {
-    "solana": "SOLANA",
-    "sol": "SOLANA",
+    "solana": "SOL",
+    "sol": "SOL",
     "base": "BASE",
     "ethereum": "ETH",
     "eth": "ETH",
     "bsc": "BSC",
     "bnb": "BSC",
-    "elysium": "ELYSIUM",
+    "elysium": "ELYS",
 }
+
+_CHAIN_COLORS = {
+    "bsc": GOLD,
+    "bnb": GOLD,
+    "base": CYAN,
+    "ethereum": (129, 140, 248),
+    "eth": (129, 140, 248),
+    "elysium": EMERALD,
+    "solana": (167, 139, 250),
+    "sol": (167, 139, 250),
+}
+
+
+def _chain_pill_style(network: str) -> tuple[str, tuple[int, int, int]]:
+    k = str(network or "elysium").strip().lower()
+    return _CHART_NETWORK_LABELS.get(k, "ELYS"), _CHAIN_COLORS.get(k, EMERALD)
+
+
+def _draw_chain_pill(
+    draw: ImageDraw.ImageDraw,
+    x: int,
+    y: int,
+    network: str,
+    font: ImageFont.FreeTypeFont | ImageFont.ImageFont,
+    height: int = 24,
+) -> int:
+    """Рисует компактную цветную пилюлю сети и возвращает её ширину."""
+    lbl, col = _chain_pill_style(network)
+    tw = int(draw.textlength(lbl, font=font))
+    pw = max(46, tw + 16)
+    bg_tint = (col[0] // 5 + 8, col[1] // 5 + 8, col[2] // 5 + 10)
+    draw.rounded_rectangle([x, y, x + pw, y + height], radius=6, fill=bg_tint, outline=col, width=1)
+    ty = y + max(2, (height - 15) // 2)
+    draw.text((x + (pw - tw) // 2, ty), lbl, font=font, fill=col)
+    return pw
 
 
 def _gecko_network_slug(network: str) -> str:
@@ -226,6 +261,7 @@ async def fetch_elysium_ohlcv(
     pool_address: str,
     age_min: float = 0.0,
     network: str = "elysium",
+    allow_fallback: bool = False,
 ) -> tuple[list[list[float]], str]:
     """
     Загружает бесплатные реальные свечи OHLCV для пула (Elysium, Solana, Base, ETH, BSC) с GeckoTerminal ($0, без ключа).
@@ -269,18 +305,18 @@ async def fetch_elysium_ohlcv(
             r = await client.get(
                 GECKOTERMINAL_OHLCV_URL.format(network=net, pool=pool, timeframe="minute"),
                 params={"aggregate": agg, "limit": 48, "currency": "usd"},
-                timeout=2.8,
+                timeout=1.5,
             )
             if r.status_code != 200:
                 return [], ""
             raw_ohlcv = (((r.json() or {}).get("data") or {}).get("attributes") or {}).get("ohlcv_list") or []
             candles = _parse_ohlcv_rows(raw_ohlcv)
-            if len(candles) < 4 and agg != 1:
-                # Фоллбэк на 1m если 5m/15m ещё мало свечей
+            if len(candles) < 4 and agg != 1 and allow_fallback:
+                # Фоллбэк на 1m если 5m/15m ещё мало свечей (только при фоновых обновлениях!)
                 r2 = await client.get(
                     GECKOTERMINAL_OHLCV_URL.format(network=net, pool=pool, timeframe="minute"),
                     params={"aggregate": 1, "limit": 48, "currency": "usd"},
-                    timeout=2.5,
+                    timeout=1.8,
                 )
                 if r2.status_code == 200:
                     raw_ohlcv2 = (((r2.json() or {}).get("data") or {}).get("attributes") or {}).get("ohlcv_list") or []
@@ -388,13 +424,23 @@ def render_token_chart_png(
     last_c_mc = mc_candles[-1][4]
     if last_c_mc <= 0.0 or (cur_mcap / last_c_mc) > 10.0 or (last_c_mc / cur_mcap) > 10.0:
         return None
+    # Если свечи плоские / неликвидные — отдаём None, чтобы показалась чёткая Splash Card вместо тёмной пустоты
+    candle_lo_chk = min(x[3] for x in mc_candles)
+    candle_hi_chk = max(x[2] for x in mc_candles)
+    uniq_closes = len({round(x[4], 12) for x in mc_candles})
+    if uniq_closes <= 2:
+        return None
+    if candle_lo_chk > 0.0 and ((candle_hi_chk - candle_lo_chk) / candle_lo_chk) < 0.002 and vol_h1 < 2500.0:
+        return None
 
     W, H = 960, 480
     img = Image.new("RGB", (W, H), BG)
     draw = ImageDraw.Draw(img)
 
-    # Внешняя тонкая рамка терминала
+    # Внешняя тонкая рамка терминала + мягкая верхняя HUD-панель
     draw.rounded_rectangle([10, 10, W - 11, H - 11], radius=16, fill=BG, outline=BORDER, width=2)
+    draw.rounded_rectangle([12, 12, W - 13, 68], radius=14, fill=PANEL)
+    draw.rectangle([12, 54, W - 13, 69], fill=PANEL)
 
     # Верхний HUD-бар с динамической защитой от коллизий (DejaVu Linux vs Segoe/Arial)
     f_title = _get_font("bold", 28)
@@ -416,26 +462,26 @@ def render_token_chart_png(
     draw.text((right_start, 26), mc_str, font=f_mono_lg, fill=TEXT_HI)
 
     raw_sym = f"${_clean_symbol_text(str(symbol or 'TOKEN').upper(), 12)}"
-    max_sym_w = max(120, right_start - 30 - 20)
+    max_sym_w = max(120, right_start - 30 - 90)
     sym_clean = _fit_text_width(draw, raw_sym, f_title, max_sym_w)
     draw.text((30, 24), sym_clean, font=f_title, fill=TEXT_HI)
     sym_w = int(draw.textlength(sym_clean, font=f_title))
 
-    # Подзаголовок слева — ужимаем пошагово, чтобы никогда не налезать на правую капу
-    net_lbl = _CHART_NETWORK_LABELS.get(str(network or "").strip().lower(), "ELYSIUM")
-    sub_x = 30 + sym_w + 18
+    # Цветная пилюля сети рядом с тикером + подзаголовок
+    pill_x = 30 + sym_w + 14
+    pill_w = _draw_chain_pill(draw, pill_x, 28, network, f_mono_sm, height=24)
+    sub_x = pill_x + pill_w + 14
     avail_sub_w = right_start - 16 - sub_x
     if avail_sub_w >= 40:
         sub_candidates = []
         if liq_usd > 0.0 and buys_pct is not None:
             sub_candidates.append(
-                f"{tf_label}  ·  {net_lbl}  ·  LIQ {_fmt_compact_usd(liq_usd)}  ·  BUYS {buys_pct}%"
+                f"{tf_label}  ·  LIQ {_fmt_compact_usd(liq_usd)}  ·  BUYS {buys_pct}%"
             )
         if buys_pct is not None:
-            sub_candidates.append(f"{tf_label}  ·  {net_lbl}  ·  BUYS {buys_pct}%")
+            sub_candidates.append(f"{tf_label}  ·  BUYS {buys_pct}%")
         if liq_usd > 0.0:
-            sub_candidates.append(f"{tf_label}  ·  {net_lbl}  ·  LIQ {_fmt_compact_usd(liq_usd)}")
-        sub_candidates.append(f"{tf_label}  ·  {net_lbl}")
+            sub_candidates.append(f"{tf_label}  ·  LIQ {_fmt_compact_usd(liq_usd)}")
         sub_candidates.append(tf_label)
         chosen_sub = ""
         for cand in sub_candidates:
@@ -690,6 +736,8 @@ def render_token_splash_png(
     img = Image.new("RGB", (W, H), BG)
     draw = ImageDraw.Draw(img)
     draw.rounded_rectangle([10, 10, W - 11, H - 11], radius=16, fill=BG, outline=BORDER, width=2)
+    draw.rounded_rectangle([12, 12, W - 13, 72], radius=14, fill=PANEL)
+    draw.rectangle([12, 58, W - 13, 73], fill=PANEL)
 
     f_title = _get_font("bold", 28)
     f_sub = _get_font("reg", 16)
@@ -716,22 +764,23 @@ def render_token_splash_png(
     draw.text((right_start, 26), mc_str, font=f_mono_lg, fill=TEXT_HI)
 
     raw_sym = f"${_clean_symbol_text(str(symbol or 'TOKEN').upper(), 12)}"
-    max_sym_w = max(120, right_start - 30 - 20)
+    max_sym_w = max(120, right_start - 30 - 90)
     sym_clean = _fit_text_width(draw, raw_sym, f_title, max_sym_w)
     draw.text((30, 24), sym_clean, font=f_title, fill=TEXT_HI)
     sym_w = int(draw.textlength(sym_clean, font=f_title))
 
-    net_lbl = _CHART_NETWORK_LABELS.get(str(network or "").strip().lower(), "ELYSIUM")
     age_part = ""
     if age_min is not None and math.isfinite(age_min) and age_min >= 0.0:
         if age_min < 60.0:
             age_part = f"  ·  AGE {int(round(age_min))}m"
         else:
             age_part = f"  ·  AGE {age_min / 60.0:.1f}h"
-    sub_x = 30 + sym_w + 18
+    pill_x = 30 + sym_w + 14
+    pill_w = _draw_chain_pill(draw, pill_x, 28, network, f_mono_sm, height=24)
+    sub_x = pill_x + pill_w + 14
     avail_sub_w = right_start - 16 - sub_x
     if avail_sub_w >= 40:
-        sub_cand = _fit_text_width(draw, f"{net_lbl}  ·  NEW POOL{age_part}", f_sub, avail_sub_w)
+        sub_cand = _fit_text_width(draw, f"LIVE POOL{age_part}", f_sub, avail_sub_w)
         draw.text((sub_x, 32), sub_cand, font=f_sub, fill=TEXT_MID)
 
     draw.line([(26, 74), (W - 26, 74)], fill=BORDER, width=1)
@@ -896,11 +945,12 @@ def render_digest_card_png(
 
         max_m = max([max(0.0, _fin_float(r.get("peak_mult"), 1.0)) for r in runners] + [2.0])
         sqrt_max = math.sqrt(max_m)
-        bar_x0 = 176
-        bar_max_w = 434
-        sym_max_w = bar_x0 - 44
+        bar_x0 = 248
+        bar_max_w = 362
+        sym_max_w = bar_x0 - 104
         for i, item in enumerate(runners):
             yy = 200 + i * 44
+            ch_item = str(item.get("chain_id") or "elysium").strip().lower()
             raw_sym = f"${_clean_symbol_text(str(item.get('symbol') or 'TOKEN'), 10)}"
             sym = _fit_text_width(draw, raw_sym, f_bar_sym, sym_max_w)
             pm = max(0.0, _fin_float(item.get("peak_mult"), 1.0))
@@ -910,7 +960,8 @@ def render_digest_card_png(
             is_rug = bool(item.get("is_rug"))
 
             bar_col = CRIMSON if is_rug else (GOLD if pm >= 2.5 else (EMERALD if pm >= 1.3 else TEXT_MID))
-            draw.text((34, yy + 6), sym, font=f_bar_sym, fill=TEXT_HI)
+            _draw_chain_pill(draw, 32, yy + 5, ch_item, f_bar_meta, height=22)
+            draw.text((92, yy + 6), sym, font=f_bar_sym, fill=TEXT_HI)
 
             # Подложка трека + sqrt-масштаб бара
             draw.rounded_rectangle([bar_x0, yy + 4, bar_x0 + bar_max_w, yy + 30], radius=7, fill=PANEL)
@@ -942,28 +993,27 @@ def render_digest_card_png(
         ew = int(draw.textlength(empty_txt, font=f_sub))
         draw.text((int((W - ew) / 2), 305), empty_txt, font=f_sub, fill=TEXT_MID)
 
-    # Clean bottom footer (with compact Solana summary if any SOL signals in 24h)
+    # Clean bottom footer with REAL per-chain breakdown across ALL chains
     draw.line([(32, H - 48), (W - 32, H - 48)], fill=BORDER, width=1)
     foot_r = "HEX // ORACLE"
     foot_rw = int(draw.textlength(foot_r, font=f_bar_meta))
+    multi_d = digest.get("multichain") if isinstance(digest.get("multichain"), dict) else None
+    elys_d = digest.get("elysium") if isinstance(digest.get("elysium"), dict) else None
     sol_d = digest.get("solana") if isinstance(digest.get("solana"), dict) else None
-    sol_tot = int((sol_d or {}).get("total_tokens") or 0)
-    if sol_tot > 0 and sol_d is not None:
-        s_grn = int(sol_d.get("green_count") or 0)
-        s_rug = int(sol_d.get("rugs") or 0)
-        s_avg = float(sol_d.get("avg_peak_mult") or 0.0)
-        foot_l = "ELYSIUM + SOLANA"
-        foot_lw = int(draw.textlength(foot_l, font=f_bar_meta))
-        draw.text((32, H - 35), foot_l, font=f_bar_meta, fill=TEXT_DIM)
-        sol_line = f"SOL 24H: {sol_tot} SIG  ·  {s_grn}/{s_rug} WIN/RUG  ·  PEAK ×{s_avg:.1f}"
-        sol_max_w = (W - 32 - foot_rw) - (32 + foot_lw) - 36
-        if sol_max_w >= 120:
-            sol_fit = _fit_text_width(draw, sol_line, f_bar_meta, sol_max_w)
-            sol_w = int(draw.textlength(sol_fit, font=f_bar_meta))
-            sol_x = 32 + foot_lw + max(18, (sol_max_w - sol_w) // 2 + 18)
-            draw.text((sol_x, H - 35), sol_fit, font=f_bar_meta, fill=CYAN)
-    else:
-        draw.text((32, H - 35), "ELYSIUM · 24H REPORT", font=f_bar_meta, fill=TEXT_DIM)
+    evm_ext_d = digest.get("multichain_ext") if isinstance(digest.get("multichain_ext"), dict) else None
+    evm_cnt = int((evm_ext_d or multi_d or {}).get("total_tokens") or 0)
+    elys_cnt = int((elys_d or {}).get("total_tokens") or 0)
+    sol_cnt = int((sol_d or {}).get("total_tokens") or 0)
+    parts_foot: list[str] = []
+    if evm_cnt > 0:
+        parts_foot.append(f"EVM: {evm_cnt}")
+    if sol_cnt > 0:
+        parts_foot.append(f"SOL: {sol_cnt}")
+    if elys_cnt > 0:
+        parts_foot.append(f"ELYS: {elys_cnt}")
+    foot_l = "  ·  ".join(parts_foot) if parts_foot else "ALL CHAINS · 24H REPORT"
+    max_foot_l_w = (W - 32 - foot_rw) - 48
+    draw.text((32, H - 35), _fit_text_width(draw, foot_l, f_bar_meta, max_foot_l_w), font=f_bar_meta, fill=TEXT_MID if parts_foot else TEXT_DIM)
     draw.text((W - 32 - foot_rw, H - 35), foot_r, font=f_bar_meta, fill=TEXT_DIM)
 
     buf = io.BytesIO()

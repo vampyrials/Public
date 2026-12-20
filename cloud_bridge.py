@@ -246,7 +246,7 @@ def build_full_sync_payload(
                 "ca": ca,
                 "symbol": str(item.get("symbol") or "TOKEN"),
                 "tier": "",
-                "topic": "combo" if len(buyers) >= 2 else "feed",
+                "topic": "combo" if len(buyers) >= 2 else "multichain",
                 "entry_mcap": em,
                 "cur_mcap": lm,
                 "peak_mcap": pm,
@@ -289,7 +289,7 @@ def build_full_sync_payload(
                 "ca": ca,
                 "symbol": str(tr.get("symbol") or "TOKEN"),
                 "tier": "",
-                "topic": "combo" if len(handles) >= 2 else "feed",
+                "topic": "combo" if len(handles) >= 2 else "multichain",
                 "entry_mcap": em,
                 "cur_mcap": lm,
                 "peak_mcap": pm,
@@ -312,11 +312,11 @@ def build_full_sync_payload(
             ca_l = str(ca).lower()
             buyers = fomo_radar.token_buyers.get(ca_l) or {}
             ranked_w = [h for h, _ in sorted(buyers.items(), key=lambda x: x[1], reverse=True)]
-            topic = "feed"
+            topic = "multichain"
             for t in rec.get("targets") or []:
                 if len(t) >= 3 and t[2] is not None and int(t[2]) in rev_topics:
                     cand = rev_topics[int(t[2])]
-                    if cand == "combo" or (cand == "vip" and topic != "combo"):
+                    if cand in ("multichain", "solana", "combo"):
                         topic = cand
             prev = sig_map.get(ca_l) or {}
             em = float(rec.get("entry_mcap") or prev.get("entry_mcap") or 0.0)

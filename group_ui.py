@@ -274,9 +274,10 @@ class GroupUIConfig:
         """Автоматически создаёт 3 чистые ветки в приватной супергруппе с Topics."""
         base_tg = f"https://api.telegram.org/bot{bot_token}"
         topic_specs = [
-            ("combo", "🔥 FOMO КОМБО"),
-            ("vip", "⭐️ VIP Smart Money"),
-            ("feed", "📡 Общий поток"),
+            ("multichain", "🌐 EVM MULTICHAIN"),
+            ("solana", "🟢 SOLANA"),
+            ("hyperliquid", "📈 HYPERLIQUID"),
+            ("polymarket", "🎯 POLYMARKET"),
         ]
 
         created: dict[str, int] = {}
@@ -318,12 +319,39 @@ class GroupUIConfig:
         self.save()
         return (
             True,
-            "✅ <b>Закрытая группа подключена!</b> Созданы 3 ветки:\n"
-            "• 🔥 <b>FOMO КОМБО</b> — главные сигналы (2+ кита) и утренний дайджест\n"
-            "• ⭐️ <b>VIP Smart Money</b> — входы лучших трейдеров, Conviction Size, FOMO Thesis и Shadow Smart\n"
-            "• 📡 <b>Общий поток</b> — одиночные входы FOMO от $500+\n\n"
-            "<i>Управление ботом (/pause, /addfomo, /chains, /setref, /setemoji, /digest) остаётся доступным тебе в личке.</i>",
+            "✅ <b>Закрытая группа подключена!</b> Созданы 4 ветки:\n"
+            "• 🌐 <b>EVM MULTICHAIN</b> — BSC, Base, ETH и Elysium + утренний дайджест\n"
+            "• 🟢 <b>SOLANA</b> — сигналы смарт-денег, миграции и инсайдеры Solana\n"
+            "• 📈 <b>HYPERLIQUID</b> — киты, сквизы, перекосы и всплески OI\n"
+            "• 🎯 <b>POLYMARKET</b> — крупные ставки, свежие кошельки и скачки шансов",
         )
+
+    async def delete_forum_topic(
+        self,
+        client: httpx.AsyncClient,
+        bot_token: str,
+        thread_id: int,
+    ) -> bool:
+        """Удаляет неактивный топик из супергруппы."""
+        if not self.group_chat_id or not bot_token or not thread_id:
+            return False
+        base_tg = f"https://api.telegram.org/bot{bot_token}"
+        try:
+            resp = await client.post(
+                f"{base_tg}/deleteForumTopic",
+                json={"chat_id": self.group_chat_id, "message_thread_id": int(thread_id)},
+                timeout=10.0,
+            )
+            data = resp.json()
+            if data.get("ok"):
+                logger.info("🗑 Удалён топик thread_id=%d", int(thread_id))
+                return True
+            desc = _redact_bot_token(str(data.get("description", resp.status_code)), bot_token)
+            logger.warning("Не удалось удалить топик %d: %s", int(thread_id), desc)
+        except Exception as exc:
+            safe_err = _redact_bot_token(f"{type(exc).__name__}: {exc}", bot_token)
+            logger.warning("Ошибка удаления топика %d: %s", int(thread_id), safe_err)
+        return False
 
     async def ensure_topic(
         self,

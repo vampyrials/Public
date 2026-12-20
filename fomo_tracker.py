@@ -2235,7 +2235,7 @@ class ElysiumFomoRadar:
             return []
         prio_by_thread: dict[int, int] = {}
         if isinstance(topics_map, dict):
-            for slot, score in (("feed", 1), ("vip", 2), ("combo", 3)):
+            for slot, score in (("combo", 1), ("multichain", 3), ("solana", 3)):
                 tid = topics_map.get(slot)
                 if tid is not None:
                     try:
@@ -2358,9 +2358,9 @@ class ElysiumFomoRadar:
         cur_from = scan_start
         scanned_to: int | None = None
 
-        # Сканируем чанками <= 400 блоков и <= 300 адресов (параллельно до 3 чанков адресов);
+        # Сканируем чанками <= 400 блоков и <= 300 адресов (параллельно до 6 чанков адресов);
         # last_block сдвигаем ТОЛЬКО после успеха всех чанков блока
-        log_sem = asyncio.Semaphore(3)
+        log_sem = asyncio.Semaphore(6)
 
         async def _fetch_chunk_logs(f_blk: int, t_blk: int, t_chunk: list[str]) -> list[dict[str, Any]]:
             async with log_sem:
@@ -2477,7 +2477,7 @@ class ElysiumFomoRadar:
                 txs_to_fetch.append(tx_hash)
 
         if txs_to_fetch:
-            rcpt_sem = asyncio.Semaphore(5)
+            rcpt_sem = asyncio.Semaphore(10)
 
             async def _fetch_rcpt(txh: str) -> tuple[str, dict[str, Any] | None]:
                 async with rcpt_sem:
@@ -2614,25 +2614,33 @@ class ElysiumFomoRadar:
         seen_log_keys: set[tuple[str, str]] = set()
         cur_from = scan_start
 
+        exit_log_sem = asyncio.Semaphore(4)
+
+        async def _fetch_exit_chunk(f_blk: int, t_blk: int, t_chunk: list[str]) -> list[dict[str, Any]]:
+            async with exit_log_sem:
+                res = await self._rpc_call(
+                    client,
+                    "eth_getLogs",
+                    [
+                        {
+                            "fromBlock": hex(f_blk),
+                            "toBlock": hex(t_blk),
+                            "address": token_addrs,
+                            "topics": [ERC20_TRANSFER_TOPIC, t_chunk, None],
+                        }
+                    ],
+                )
+                return res if isinstance(res, list) else []
+
         while cur_from <= target_head:
             cur_to = min(target_head, cur_from + 399)
             chunk_logs: list[dict[str, Any]] = []
             try:
-                for t_chunk in topic_chunks:
-                    res = await self._rpc_call(
-                        client,
-                        "eth_getLogs",
-                        [
-                            {
-                                "fromBlock": hex(cur_from),
-                                "toBlock": hex(cur_to),
-                                "address": token_addrs,
-                                "topics": [ERC20_TRANSFER_TOPIC, t_chunk, None],
-                            }
-                        ],
-                    )
-                    if isinstance(res, list):
-                        chunk_logs.extend(res)
+                chunk_results = await asyncio.gather(
+                    *(_fetch_exit_chunk(cur_from, cur_to, tc) for tc in topic_chunks)
+                )
+                for res_list in chunk_results:
+                    chunk_logs.extend(res_list)
             except Exception as exc:
                 logger.debug("ElysiumFomoRadar poll_new_exits eth_getLogs error (%d-%d): %s", cur_from, cur_to, exc)
                 break
@@ -2720,7 +2728,7 @@ class ElysiumFomoRadar:
                 txs_to_fetch.append(tx_hash)
 
         if txs_to_fetch:
-            rcpt_sem = asyncio.Semaphore(5)
+            rcpt_sem = asyncio.Semaphore(10)
 
             async def _fetch_exit_rcpt(txh: str) -> tuple[str, dict[str, Any] | None]:
                 async with rcpt_sem:
@@ -2905,38 +2913,42 @@ class ElysiumFomoRadar:
         seen_keys: set[tuple[str, str]] = set()
         cur_from = scan_start
 
+        lp_log_sem = asyncio.Semaphore(4)
+
+        async def _fetch_lp_chunk(f_blk: int, t_blk: int, c_pids: list[str]) -> list[dict[str, Any]]:
+            async with lp_log_sem:
+                res = await self._rpc_call(
+                    client,
+                    "eth_getLogs",
+                    [
+                        {
+                            "fromBlock": hex(f_blk),
+                            "toBlock": hex(t_blk),
+                            "address": V4_POOL_MANAGER_ADDR,
+                            "topics": [V4_MODIFY_LIQUIDITY_TOPIC, c_pids],
+                        }
+                    ],
+                )
+                return res if isinstance(res, list) else []
+
+        pid_chunks = [pool_ids[idx : idx + 150] for idx in range(0, len(pool_ids), 150)]
         while cur_from <= target_head:
             cur_to = min(target_head, cur_from + 399)
-            had_err = False
-            for idx in range(0, len(pool_ids), 150):
-                chunk_pids = pool_ids[idx : idx + 150]
-                try:
-                    res = await self._rpc_call(
-                        client,
-                        "eth_getLogs",
-                        [
-                            {
-                                "fromBlock": hex(cur_from),
-                                "toBlock": hex(cur_to),
-                                "address": V4_POOL_MANAGER_ADDR,
-                                "topics": [V4_MODIFY_LIQUIDITY_TOPIC, chunk_pids],
-                            }
-                        ],
-                    )
-                except Exception as exc:
-                    logger.debug("poll_new_lp_removals eth_getLogs error (%d-%d): %s", cur_from, cur_to, exc)
-                    had_err = True
-                    break
-                if isinstance(res, list):
-                    for lg in res:
-                        if not isinstance(lg, dict):
-                            continue
-                        lk = (str(lg.get("transactionHash") or "").lower(), str(lg.get("logIndex") or ""))
-                        if lk not in seen_keys:
-                            seen_keys.add(lk)
-                            all_logs.append(lg)
-            if had_err:
+            try:
+                chunk_results = await asyncio.gather(
+                    *(_fetch_lp_chunk(cur_from, cur_to, cp) for cp in pid_chunks)
+                )
+            except Exception as exc:
+                logger.debug("poll_new_lp_removals eth_getLogs error (%d-%d): %s", cur_from, cur_to, exc)
                 break
+            for res in chunk_results:
+                for lg in res:
+                    if not isinstance(lg, dict):
+                        continue
+                    lk = (str(lg.get("transactionHash") or "").lower(), str(lg.get("logIndex") or ""))
+                    if lk not in seen_keys:
+                        seen_keys.add(lk)
+                        all_logs.append(lg)
             self.last_lp_block = cur_to
             cur_from = cur_to + 1
 

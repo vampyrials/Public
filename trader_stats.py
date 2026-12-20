@@ -982,10 +982,11 @@ class TraderStatsEngine:
         self,
         min_calls: int = 5,
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-        """Агрегирует рейтинг снайперов и авто-мутов по Base, Ethereum и BSC."""
+        """Агрегирует рейтинг снайперов и авто-мутов по Base, Ethereum, BSC и Elysium."""
         agg: dict[str, dict[str, Any]] = {}
-        for ch in ("base", "ethereum", "bsc"):
-            for h_key, rec in (self.evm_chain_traders.get(ch) or {}).items():
+        maps_to_agg = [self.traders] + [self.evm_chain_traders.get(ch) or {} for ch in ("base", "ethereum", "bsc")]
+        for tmap in maps_to_agg:
+            for h_key, rec in tmap.items():
                 if not isinstance(rec, dict):
                     continue
                 cur = agg.setdefault(
@@ -1196,47 +1197,46 @@ class TraderStatsEngine:
             )
 
         raw_all_items = list(items_by_key.values())
-        all_items = [x for x in raw_all_items if str(x.get("chain_id") or "elysium").lower() == "elysium"]
+        elys_items = [x for x in raw_all_items if str(x.get("chain_id") or "elysium").lower() == "elysium"]
         sol_items = [x for x in raw_all_items if str(x.get("chain_id") or "").lower() == "solana"]
-        multi_items = [
+        multi_ext_items = [
             x
             for x in raw_all_items
             if str(x.get("chain_id") or "").lower() in ("base", "ethereum", "bsc")
         ]
+        evm_all_items = elys_items + multi_ext_items
 
-        top_runners = sorted(all_items, key=lambda x: float(x.get("peak_mult") or 0.0), reverse=True)[:7]
-        rugs_cnt = sum(1 for x in all_items if x.get("is_rug"))
-        green_cnt = sum(
-            1 for x in all_items if (not x.get("is_rug")) and float(x.get("peak_mult") or 0.0) >= 1.30
-        )
-        avg_peak = (
-            sum(float(x.get("peak_mult") or 0.0) for x in all_items) / len(all_items)
-            if all_items
-            else 0.0
-        )
+        def _summarize_bucket(items: list[dict[str, Any]], top_n: int = 5) -> dict[str, Any]:
+            top_r = sorted(items, key=lambda x: float(x.get("peak_mult") or 0.0), reverse=True)[:top_n]
+            rugs_c = sum(1 for x in items if x.get("is_rug"))
+            green_c = sum(
+                1 for x in items if (not x.get("is_rug")) and float(x.get("peak_mult") or 0.0) >= 1.30
+            )
+            avg_p = (
+                sum(float(x.get("peak_mult") or 0.0) for x in items) / len(items)
+                if items
+                else 0.0
+            )
+            return {
+                "total_tokens": len(items),
+                "green_count": green_c,
+                "rugs": rugs_c,
+                "avg_peak_mult": round(avg_p, 2),
+                "top_runners": top_r,
+            }
 
-        sol_top_runners = sorted(sol_items, key=lambda x: float(x.get("peak_mult") or 0.0), reverse=True)[:3]
-        sol_rugs_cnt = sum(1 for x in sol_items if x.get("is_rug"))
-        sol_green_cnt = sum(
-            1 for x in sol_items if (not x.get("is_rug")) and float(x.get("peak_mult") or 0.0) >= 1.30
-        )
-        sol_avg_peak = (
-            sum(float(x.get("peak_mult") or 0.0) for x in sol_items) / len(sol_items)
-            if sol_items
-            else 0.0
-        )
+        combined = _summarize_bucket(raw_all_items, top_n=6)
+        elys_sum = _summarize_bucket(elys_items, top_n=5)
+        sol_sum = _summarize_bucket(sol_items, top_n=5)
+        evm_ext_sum = _summarize_bucket(multi_ext_items, top_n=5)
+        evm_all_sum = _summarize_bucket(evm_all_items, top_n=5)
+
+        top_runners = combined["top_runners"]
+        rugs_cnt = combined["rugs"]
+        green_cnt = combined["green_count"]
+        avg_peak = combined["avg_peak_mult"]
+
         sol_top_snipers, sol_auto_muted = self.get_leaderboard(min_calls=5, chain_id="solana")
-
-        multi_top_runners = sorted(multi_items, key=lambda x: float(x.get("peak_mult") or 0.0), reverse=True)[:2]
-        multi_rugs_cnt = sum(1 for x in multi_items if x.get("is_rug"))
-        multi_green_cnt = sum(
-            1 for x in multi_items if (not x.get("is_rug")) and float(x.get("peak_mult") or 0.0) >= 1.30
-        )
-        multi_avg_peak = (
-            sum(float(x.get("peak_mult") or 0.0) for x in multi_items) / len(multi_items)
-            if multi_items
-            else 0.0
-        )
         multi_top_snipers, multi_auto_muted = self.get_multichain_leaderboard(min_calls=5)
 
         # Пульс рынка Elysium за полные 24ч: учитываем И активные, И закрытые сделки без двойного счёта
@@ -1289,10 +1289,10 @@ class TraderStatsEngine:
         }
 
         return {
-            "total_tokens": len(all_items),
+            "total_tokens": combined["total_tokens"],
             "green_count": green_cnt,
             "rugs": rugs_cnt,
-            "avg_peak_mult": round(avg_peak, 2),
+            "avg_peak_mult": avg_peak,
             "best_runner": top_runners[0] if top_runners else None,
             "top_runners": top_runners,
             "top_snipers": top_snipers[:5],
@@ -1301,22 +1301,16 @@ class TraderStatsEngine:
             "active_whales_24h": len(whales_24h),
             "active_tracking": active_tracking_cnt,
             "score_calibration": score_calibration,
+            "elysium": elys_sum,
+            "multichain_ext": evm_ext_sum,
             "solana": {
-                "total_tokens": len(sol_items),
-                "green_count": sol_green_cnt,
-                "rugs": sol_rugs_cnt,
-                "avg_peak_mult": round(sol_avg_peak, 2),
-                "top_runners": sol_top_runners,
+                **sol_sum,
                 "top_snipers": sol_top_snipers[:3],
                 "auto_muted": sol_auto_muted[:2],
             },
             "multichain": {
-                "total_tokens": len(multi_items),
-                "green_count": multi_green_cnt,
-                "rugs": multi_rugs_cnt,
-                "avg_peak_mult": round(multi_avg_peak, 2),
-                "top_runners": multi_top_runners,
-                "top_snipers": multi_top_snipers[:3],
-                "auto_muted": multi_auto_muted[:2],
+                **evm_all_sum,
+                "top_snipers": multi_top_snipers[:5],
+                "auto_muted": multi_auto_muted[:3],
             },
         }

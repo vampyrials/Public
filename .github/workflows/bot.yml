@@ -54,7 +54,7 @@ jobs:
           CLOUD_BRIDGE_URL: ${{ secrets.CLOUD_BRIDGE_URL }}
           CLOUD_BRIDGE_SECRET: ${{ secrets.CLOUD_BRIDGE_SECRET }}
           CHAINS: ${{ vars.CHAINS || 'elysium' }}
-          POLL_INTERVAL_SECONDS: "5"
+          POLL_INTERVAL_SECONDS: "2"
           MAX_RUNTIME_MINUTES: "325"
         run: python main.py
 
