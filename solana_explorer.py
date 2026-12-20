@@ -530,7 +530,7 @@ async def fetch_solana_deep_snapshot(
             c_pct = await check_solana_creator_balance_pct(client, clean_mint, creator, total_supply_raw, helius_api_key)
             if c_pct is not None:
                 snap["creator_pct"] = round(c_pct, 1)
-        snap["dev_status"] = "держит" if float(snap["creator_pct"] or 0.0) >= 0.5 else "продал всё"
+        snap["dev_status"] = "holding" if float(snap["creator_pct"] or 0.0) >= 0.5 else "sold all"
 
     # Скрещиваем живых людей с FOMO Solana кошельками и SHADOW SOL ($0)
     fomo_list: list[tuple[str, float]] = []
@@ -708,7 +708,7 @@ async def detect_solana_bundles(
     }
     reasons: list[str] = []
     if bundled_owners:
-        reasons.append("инсайдеры")
+        reasons.append("insiders")
 
     # 0. Бесплатный ($0) детектор ферм равных долей (сибилы с одинаковыми пакетами)
     farm_cands = [
@@ -729,8 +729,8 @@ async def detect_solana_bundles(
             if len(cluster) >= 3 and sum(x[1] for x in cluster) >= 4.5:
                 for o_pk, _ in cluster:
                     bundled_owners.add(o_pk)
-                if "ферма долей" not in reasons:
-                    reasons.append("ферма долей")
+                if "equal-slice farm" not in reasons:
+                    reasons.append("equal-slice farm")
                 i_f = j_f
             else:
                 i_f += 1
@@ -804,8 +804,8 @@ async def detect_solana_bundles(
                     same_slot_set.add(o1)
             if len(same_slot_set) >= 2:
                 bundled_owners.update(same_slot_set)
-                if "один слот" not in reasons:
-                    reasons.append("один слот")
+                if "same slot" not in reasons:
+                    reasons.append("same slot")
 
         # 2. Ранние инсайдеры (<=120с от старта пула/первой покупки)
         if buy_times:
@@ -859,16 +859,16 @@ async def detect_solana_bundles(
                             continue
                         if creator and funder_found == creator:
                             bundled_owners.add(target_owner)
-                            if "от дева" not in reasons:
-                                reasons.append("от дева")
+                            if "from dev" not in reasons:
+                                reasons.append("from dev")
                         elif funder_found not in KNOWN_CEX_AND_ROUTERS:
                             funder_groups.setdefault(funder_found, set()).add(target_owner)
 
                     for _, grp_owners in funder_groups.items():
                         if len(grp_owners) >= 2:
                             bundled_owners.update(grp_owners)
-                            if "общий фандер" not in reasons:
-                                reasons.append("общий фандер")
+                            if "shared funder" not in reasons:
+                                reasons.append("shared funder")
             except Exception as exc:
                 logger.debug("Helius v0/transactions ошибка: %s", type(exc).__name__)
 

@@ -100,8 +100,8 @@ function patchActionRow(markup, ca, { newMcBtn = null, tab = null } = {}) {
       const cbLow = cb.toLowerCase();
       const isTabBtn = cbLow === `hld:${caLow}` || cbLow === `flw:${caLow}` || (cbLow === `ref:${caLow}` && (copy.text === "Обзор" || copy.text === "Overview"));
       if (isTabBtn && tab) {
-        if (tab === "overview") return { text: "Холдеры", callback_data: `hld:${caRaw}` };
-        return { text: "Обзор", callback_data: `ref:${caRaw}` };
+        if (tab === "overview") return { text: "Holders", callback_data: `hld:${caRaw}` };
+        return { text: "Overview", callback_data: `ref:${caRaw}` };
       } else if (newMcBtn && cbLow === `ref:${caLow}` && copy.text !== "Обзор" && copy.text !== "Overview") {
         return { ...newMcBtn };
       }
@@ -203,7 +203,7 @@ async function handleTelegramWebhook(request, env, ctx) {
 
     // 1. Mute Trader: mt:<handle>
     if (data.startsWith("mt:")) {
-      if (!isOwner) { await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: "Только для владельца" }); return jsonResp({ ok: true }); }
+      if (!isOwner) { await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: "Owner only" }); return jsonResp({ ok: true }); }
       const handle = data.slice(3).trim().toLowerCase().replace(/^@/, "");
       const nowMuted = await toggleMuteTraderDb(env, handle);
       const mk = msg.reply_markup;
@@ -211,7 +211,7 @@ async function handleTelegramWebhook(request, env, ctx) {
         const newMk = {
           inline_keyboard: mk.inline_keyboard.map((row) => row.map((btn) =>
             btn.callback_data === data
-              ? { ...btn, text: nowMuted ? "В муте" : "Кит" }
+              ? { ...btn, text: nowMuted ? "Muted" : "Whale" }
               : btn
           )),
         };
@@ -222,14 +222,14 @@ async function handleTelegramWebhook(request, env, ctx) {
       }
       await tgCall(env, "answerCallbackQuery", {
         callback_query_id: cbId,
-        text: nowMuted ? `🔇 @${handle} убран из соло-ленты` : `🔔 @${handle} возвращён в соло-ленту`,
+        text: nowMuted ? `🔇 @${handle} muted from solo feed` : `🔔 @${handle} unmuted`,
       });
       return jsonResp({ ok: true });
     }
 
     // 2. Mute Token: mute:<ca>
     if (data.startsWith("mute:")) {
-      if (!isOwner) { await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: "Только для владельца" }); return jsonResp({ ok: true }); }
+      if (!isOwner) { await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: "Owner only" }); return jsonResp({ ok: true }); }
       const ca = data.slice(5).trim().toLowerCase();
       const nowMuted = await toggleMuteTokenDb(env, ca);
       const mk = msg.reply_markup;
@@ -237,7 +237,7 @@ async function handleTelegramWebhook(request, env, ctx) {
         const newMk = {
           inline_keyboard: mk.inline_keyboard.map((row) => row.map((btn) =>
             btn.callback_data === data
-              ? { ...btn, text: nowMuted ? "В муте" : "Мут" }
+              ? { ...btn, text: nowMuted ? "Muted" : "Mute" }
               : btn
           )),
         };
@@ -248,7 +248,7 @@ async function handleTelegramWebhook(request, env, ctx) {
       }
       await tgCall(env, "answerCallbackQuery", {
         callback_query_id: cbId,
-        text: nowMuted ? "🔕 Токен в муте на 24ч" : "🔔 Мут снят — сигналы активны",
+        text: nowMuted ? "🔕 Token muted for 24h" : "🔔 Token unmuted — alerts active",
       });
       return jsonResp({ ok: true });
     }
@@ -269,18 +269,18 @@ async function handleTelegramWebhook(request, env, ctx) {
       }
       const tabHtml = digestState?.tabs?.[tab];
       if (tabHtml && msgId) {
-        const specs = [["coins", "Монеты"], ["traders", "Трейдеры"]];
+        const specs = [["coins", "Coins"], ["traders", "Traders"]];
         const kb = { inline_keyboard: [specs.map(([k, lbl]) => { const b = { text: lbl, callback_data: `dig:${k}` }; if (k === tab) b.style = "primary"; return b; })] };
         const method = isPhoto ? "editMessageCaption" : "editMessageText";
         const body = isPhoto
           ? { chat_id: chatId, message_id: msgId, caption: tabHtml, parse_mode: "HTML", reply_markup: kb }
           : { chat_id: chatId, message_id: msgId, text: tabHtml, parse_mode: "HTML", disable_web_page_preview: true, reply_markup: kb };
         await tgCall(env, method, body);
-        await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: tab === "coins" ? "Монеты 24ч" : "Топ трейдеров" });
+        await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: tab === "coins" ? "24h Coins" : "Top Traders" });
         return jsonResp({ ok: true });
       }
       await enqueueCommand(env, "callback_query", update);
-      await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: "⏳ Загружаю вкладку…" });
+      await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: "⏳ Loading tab..." });
       return jsonResp({ ok: true });
     }
 
@@ -310,11 +310,11 @@ async function handleTelegramWebhook(request, env, ctx) {
           env.DB.prepare("UPDATE alert_cards SET active_tab = 'holders', markup_json = ?, updated_at = ? WHERE card_key = ?")
             .bind(JSON.stringify(newMk), nowSec, cardKey).run()
         );
-        await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: "Холдеры ⚡" });
+        await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: "Holders ⚡" });
         return jsonResp({ ok: true });
       }
       await enqueueCommand(env, "callback_query", update);
-      await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: "⏳ Сканирую холдеров…" });
+      await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: "⏳ Scanning holders..." });
       return jsonResp({ ok: true });
     }
 
@@ -376,7 +376,7 @@ async function handleTelegramWebhook(request, env, ctx) {
         return jsonResp({ ok: true });
       }
       await enqueueCommand(env, "callback_query", update);
-      await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: "⏳ Обновляю карточку…" });
+      await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: "⏳ Refreshing card..." });
       return jsonResp({ ok: true });
     }
 

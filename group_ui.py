@@ -308,10 +308,10 @@ class GroupUIConfig:
             safe_errs = html.escape("; ".join(errors[:2]))
             return (
                 False,
-                "⚠️ Не удалось создать ветки. Проверь 2 вещи:\n"
-                "1. В настройках группы включены <b>Темы (Topics)</b>.\n"
-                "2. Бот добавлен как <b>Администратор</b> с правом <b>Управление темами (Manage Topics)</b>.\n\n"
-                f"Ответ Telegram: <code>{safe_errs}</code>",
+                "⚠️ Could not create topics. Check 2 things:\n"
+                "1. <b>Topics</b> are enabled in group settings.\n"
+                "2. Bot is an <b>Admin</b> with <b>Manage Topics</b> permission.\n\n"
+                f"Telegram error: <code>{safe_errs}</code>",
             )
 
         self.group_chat_id = group_chat_id
@@ -319,11 +319,11 @@ class GroupUIConfig:
         self.save()
         return (
             True,
-            "✅ <b>Закрытая группа подключена!</b> Созданы 4 ветки:\n"
-            "• 🌐 <b>EVM MULTICHAIN</b> — BSC, Base, ETH и Elysium + утренний дайджест\n"
-            "• 🟢 <b>SOLANA</b> — сигналы смарт-денег, миграции и инсайдеры Solana\n"
-            "• 📈 <b>HYPERLIQUID</b> — киты, сквизы, перекосы и всплески OI\n"
-            "• 🎯 <b>POLYMARKET</b> — крупные ставки, свежие кошельки и скачки шансов",
+            "✅ <b>Private group connected!</b> Created 4 topics:\n"
+            "• 🌐 <b>EVM MULTICHAIN</b> — BSC, Base, ETH & Elysium + daily report\n"
+            "• 🟢 <b>SOLANA</b> — smart money signals, migrations & insiders\n"
+            "• 📈 <b>HYPERLIQUID</b> — whales, squeezes, basis & OI surges\n"
+            "• 🎯 <b>POLYMARKET</b> — whale bets, fresh wallets & odds spikes",
         )
 
     async def delete_forum_topic(

@@ -373,13 +373,13 @@ async def check_solana_rugcheck(
             if dn not in reasons:
                 reasons.append(dn)
         if mint_active:
-            reasons.append("Mint включён")
+            reasons.append("Mint enabled")
         if freeze_active:
-            reasons.append("Freeze включён")
+            reasons.append("Freeze enabled")
         if lp_locked_pct is not None and lp_locked_pct < 80.0:
             reasons.append(f"LP lock {lp_locked_pct:.0f}%")
         if top10_pct is not None and top10_pct > 35.0:
-            reasons.append(f"Топ-10 {top10_pct:.0f}%")
+            reasons.append(f"Top-10 {top10_pct:.0f}%")
 
         if reasons:
             res["blocked"] = True
@@ -389,7 +389,7 @@ async def check_solana_rugcheck(
             if lp_locked_pct is not None:
                 sec_parts.append(f"LP {lp_locked_pct:.0f}%")
             if top10_pct is not None:
-                sec_parts.append(f"Топ-10 {top10_pct:.0f}%")
+                sec_parts.append(f"Top-10 {top10_pct:.0f}%")
             res["sec_text"] = " · ".join(sec_parts)
         if res.get("ok"):
             if len(_RUGCHECK_CACHE) > 300:
@@ -548,40 +548,40 @@ async def check_evm_multichain_security(
             res["reason"] = "Honeypot"
         elif cannot_buy:
             res["blocked"] = True
-            res["reason"] = "Нельзя купить"
+            res["reason"] = "Cannot buy"
         elif cannot_sell_all:
             res["blocked"] = True
-            res["reason"] = "Нельзя продать всё"
+            res["reason"] = "Cannot sell all"
         elif owner_change_balance:
             res["blocked"] = True
-            res["reason"] = "Владелец меняет балансы"
+            res["reason"] = "Owner modifies balances"
         elif selfdestruct:
             res["blocked"] = True
             res["reason"] = "Selfdestruct"
         elif transfer_pausable:
             res["blocked"] = True
-            res["reason"] = "Пауза торгов"
+            res["reason"] = "Trading pausable"
         elif sell_tax >= 10.0:
             res["blocked"] = True
-            res["reason"] = f"Налог продажи {sell_tax:.0f}%"
+            res["reason"] = f"Sell tax {sell_tax:.0f}%"
         elif buy_tax >= 10.0:
             res["blocked"] = True
-            res["reason"] = f"Налог покупки {buy_tax:.0f}%"
+            res["reason"] = f"Buy tax {buy_tax:.0f}%"
         elif top10_pct >= 38.0:
             res["blocked"] = True
-            res["reason"] = f"Топ-10 {top10_pct:.0f}%"
+            res["reason"] = f"Top-10 {top10_pct:.0f}%"
         elif top1_pct >= 12.0:
             res["blocked"] = True
-            res["reason"] = f"Топ-1 {top1_pct:.0f}%"
+            res["reason"] = f"Top-1 {top1_pct:.0f}%"
         elif lp_locked_pct is not None and lp_locked_pct < 50.0 and holder_count < 1500:
             res["blocked"] = True
-            res["reason"] = f"LP лок {lp_locked_pct:.0f}%"
+            res["reason"] = f"LP lock {lp_locked_pct:.0f}%"
 
         flags: list[str] = []
         if buy_tax >= 2.0 or sell_tax >= 2.0:
-            flags.append(f"Налог {buy_tax:.0f}/{sell_tax:.0f}%")
+            flags.append(f"Tax {buy_tax:.0f}/{sell_tax:.0f}%")
         if slippage_modifiable:
-            flags.append("Сменный налог")
+            flags.append("Modifiable tax")
         if is_blacklisted:
             flags.append("Blacklist")
         if is_mintable:
@@ -589,19 +589,19 @@ async def check_evm_multichain_security(
         if can_reclaim:
             flags.append("Reclaim")
         if hidden_owner:
-            flags.append("Скрытый владелец")
+            flags.append("Hidden owner")
         if is_proxy:
             flags.append("Proxy")
         if top1_pct >= 6.0:
-            flags.append(f"Топ-1 {top1_pct:.0f}%")
+            flags.append(f"Top-1 {top1_pct:.0f}%")
 
         if flags:
-            t10_tail = f" · Топ-10 {top10_pct:.0f}%" if top10_pct > 0.0 else ""
+            t10_tail = f" · Top-10 {top10_pct:.0f}%" if top10_pct > 0.0 else ""
             res["sec_text"] = "⚠️ " + " · ".join(flags[:3]) + t10_tail
         elif dev_pct > 0.0 or top10_pct > 0.0:
-            res["sec_text"] = f"Дев {dev_pct:.0f}% · Топ-10 {top10_pct:.0f}%"
+            res["sec_text"] = f"Dev {dev_pct:.0f}% · Top-10 {top10_pct:.0f}%"
         else:
-            res["sec_text"] = "Чисто"
+            res["sec_text"] = "Clean"
         if res.get("ok"):
             if len(_GOPLUS_CACHE) > 300:
                 for old_k in list(_GOPLUS_CACHE.keys())[:100]:
@@ -940,7 +940,7 @@ class FomoDirectory:
         m = re.search(r"fomo\.family/profile/([A-Za-z0-9_.-]+)", clean, re.IGNORECASE)
         handle = m.group(1) if m else clean.lstrip("@").split("?")[0].strip()
         if not handle:
-            return False, "Не удалось распознать ник FOMO."
+            return False, "Could not parse FOMO handle."
 
         safe_h = html.escape(handle)
         existing = self.by_handle.get(handle.lower())
@@ -948,16 +948,16 @@ class FomoDirectory:
             ex_h = html.escape(str(existing["handle"]))
             return (
                 True,
-                f"Уже в базе: <b>@{ex_h}</b>\n"
+                f"Already tracked: <b>@{ex_h}</b>\n"
                 f"• EVM: <code>{html.escape(str(existing['evm']))}</code>\n"
                 f"• SOL: <code>{html.escape(str(existing['solana']))}</code>",
             )
 
         if not fomo_api_key:
-            return False, "Не задан FOMO_API_KEY для онлайн-поиска новых профилей."
+            return False, "FOMO_API_KEY is not set for online profile lookup."
 
         if radar is not None and not radar.can_spend_fomo_credits(credits=250):
-            return False, "FOMO API временно на паузе по лимиту кредитов — попробуй позже."
+            return False, "FOMO API temporarily paused due to credit limit — try later."
 
         headers = {"Authorization": f"Bearer {fomo_api_key}"}
         q_handle = quote(handle, safe="")
@@ -967,22 +967,22 @@ class FomoDirectory:
             (f"https://api.fomoapi.io/v2/users/{q_handle}", 2500),
         ):
             if radar is not None and not radar.can_spend_fomo_credits(credits=est_credits):
-                return False, "Превышен месячный/временный лимит кредитов FOMO API."
+                return False, "FOMO API monthly/temporary credit limit exceeded."
             try:
                 resp = await client.get(url, headers=headers, timeout=35.0)
                 if resp.status_code == 402:
                     if radar is not None:
                         radar.mark_fomo_credits_exhausted(hours=6.0)
-                    return False, "FOMO API кредиты исчерпаны (402)."
+                    return False, "FOMO API credits exhausted (402)."
                 if resp.status_code in (401, 403):
                     if radar is not None:
                         radar.mark_fomo_credits_exhausted(hours=6.0)
                     logger.warning("FOMO API auth error (%d) при /addfomo", resp.status_code)
-                    return False, f"Ошибка авторизации FOMO API ({resp.status_code})."
+                    return False, f"FOMO API auth error ({resp.status_code})."
                 if resp.status_code == 429:
                     if radar is not None:
                         radar.mark_fomo_credits_exhausted(hours=0.25)
-                    return False, "FOMO API rate-limit (429) — повтори через несколько минут."
+                    return False, "FOMO API rate-limit (429) — retry in a few minutes."
                 if resp.status_code != 200:
                     continue
                 if radar is not None:
@@ -1017,14 +1017,14 @@ class FomoDirectory:
                 res_h = html.escape(resolved_handle)
                 return (
                     True,
-                    f"✅ Добавлен в радар: <b>@{res_h}</b>\n"
-                    f"• EVM: <code>{html.escape(str(evm or 'нет'))}</code>\n"
-                    f"• SOL: <code>{html.escape(str(sol or 'нет'))}</code>",
+                    f"✅ Added to radar: <b>@{res_h}</b>\n"
+                    f"• EVM: <code>{html.escape(str(evm or 'none'))}</code>\n"
+                    f"• SOL: <code>{html.escape(str(sol or 'none'))}</code>",
                 )
             except Exception as exc:
                 logger.warning("Ошибка запроса FOMO API (%s): %s", url, _redact_fomo_secrets(exc, fomo_api_key))
 
-        return False, f"Не удалось найти кошельки для <code>@{safe_h}</code> через FOMO API."
+        return False, f"Could not find wallets for <code>@{safe_h}</code> via FOMO API."
 
     async def refresh_leaderboard_from_fomo_api(
         self,

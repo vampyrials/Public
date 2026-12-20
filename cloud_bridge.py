@@ -389,7 +389,7 @@ def build_full_sync_payload(
                 {
                     "kind": "shadow",
                     "address": str(w_addr).lower(),
-                    "label": f"{len(wins)} хитов",
+                    "label": f"{len(wins)} hits",
                     "hits": len(wins),
                     "tokens": toks[-8:],
                     "peak_mcap": pk,
@@ -420,7 +420,7 @@ def build_full_sync_payload(
                 {
                     "kind": "rugger_dev",
                     "address": str(r_addr).lower(),
-                    "label": f"{cnt} рагов",
+                    "label": f"{cnt} rugs",
                     "hits": cnt,
                     "tokens": syms,
                     "peak_mcap": 0.0,

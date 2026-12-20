@@ -233,13 +233,13 @@ async def _fetch_v4_pool_hook(
     risks: list[str] = []
     # Bits 2 & 3: AFTER_SWAP_RETURNS_DELTA (0x4) | BEFORE_SWAP_RETURNS_DELTA (0x8) -> скрытый налог / списание на свапе
     if flags & 0x000C:
-        risks.append("налог/дельта свапа")
+        risks.append("swap tax/delta")
     # Bit 7: BEFORE_SWAP_FLAG (0x80) -> перехват / возможный блок продаж
     if flags & 0x0080:
-        risks.append("контроль свапов")
+        risks.append("swap control")
     # Bits 0 & 9: AFTER_REMOVE_LIQUIDITY_RETURNS_DELTA (0x1) | BEFORE_REMOVE_LIQUIDITY (0x200) -> контроль LP
     if flags & 0x0201:
-        risks.append("контроль LP")
+        risks.append("LP control")
     return hook_addr, flags, risks
 
 
@@ -370,10 +370,10 @@ async def fetch_elysium_deep_snapshot(
                     dev_direct_recipients.append(to_t)
 
         if creator_pct >= 0.05:
-            dev_status = "держит"
+            dev_status = "holding"
         elif dev_ttx_list is not None:
             if not dev_ttx_list:
-                dev_status = "не брал"
+                dev_status = "didn't buy"
             else:
                 out_tos = [
                     str(tx.get("to") or "").lower()
@@ -387,7 +387,7 @@ async def fetch_elysium_deep_snapshot(
                     and str(tx.get("to") or "").lower() == creator_addr
                 )
                 if out_tos and len(dev_ttx_list) < 25 and all(t in BURN_ADDRESSES for t in out_tos):
-                    dev_status = "сжёг"
+                    dev_status = "burned"
                 elif (
                     out_tos
                     and len(dev_ttx_list) < 25
@@ -395,9 +395,9 @@ async def fetch_elysium_deep_snapshot(
                     and in_from_zero >= int(total_supply * 0.90)
                     and all(t in pools_set for t in out_tos)
                 ):
-                    dev_status = "в пул"
+                    dev_status = "to LP"
                 else:
-                    dev_status = "продал всё"
+                    dev_status = "sold all"
 
         if isinstance(dev_tx_res, list):
             creator_txs = len(dev_tx_res)
@@ -740,8 +740,8 @@ async def detect_elysium_bundles(
                 continue
 
             bundled_wallets.update(ws)
-            if "1 фандер" not in reasons:
-                reasons.append("1 фандер")
+            if "1 funder" not in reasons:
+                reasons.append("1 funder")
             clusters.append({"kind": "same_funder", "funder": f_addr, "wallets": ws, "pct": round(c_pct, 1)})
 
     # ── 2. БАНДЛ В ОДНОМ БЛОКЕ НА СТАРТЕ + 3. ПРЯМОЙ EOA-СПЛИТ + РАННИЕ ИНСАЙДЕРЫ (2м) ─
@@ -786,8 +786,8 @@ async def detect_elysium_bundles(
                 c_pct = sum(top_pct.get(w, 0.0) for w in ws)
                 if (len(ws) >= 3 and c_pct >= 7.0) or (len(ws) >= 2 and c_pct >= 8.0):
                     bundled_wallets.update(ws)
-                    if "1 блок" not in reasons:
-                        reasons.append("1 блок")
+                    if "1 block" not in reasons:
+                        reasons.append("1 block")
                     clusters.append({"kind": "same_block", "block": blk, "wallets": ws, "pct": round(c_pct, 1)})
 
         # 3a. Прямой EOA-сплит: один живой кошелёк (НЕ роутер/пул!) раскидал токены на 2+ топ-холдеров
@@ -801,8 +801,8 @@ async def detect_elysium_bundles(
                 c_pct = sum(top_pct.get(w, 0.0) for w in ws)
                 if c_pct >= 4.0:
                     bundled_wallets.update(ws)
-                    if "сплит" not in reasons:
-                        reasons.append("сплит")
+                    if "split" not in reasons:
+                        reasons.append("split")
                     clusters.append({"kind": "direct_split", "sender": frm, "wallets": ws, "pct": round(c_pct, 1)})
 
     # 3b. Прямой перевод от дева на топ-холдера (ловит сброс сапплая на бёрнер, даже если перевод был позже первых 100 tx!)
@@ -825,8 +825,8 @@ async def detect_elysium_bundles(
             c_pct = sum(top_pct.get(w, 0.0) for w in dev_to_top)
             if (len(dev_to_top) >= 2 and c_pct >= 3.0) or (len(dev_to_top) == 1 and c_pct >= 5.0):
                 bundled_wallets.update(dev_to_top)
-                if "от дева" not in reasons:
-                    reasons.append("от дева")
+                if "from dev" not in reasons:
+                    reasons.append("from dev")
                 clusters.append({"kind": "dev_transfer", "sender": creator, "wallets": dev_to_top, "pct": round(c_pct, 1)})
 
     # ── 4. ФЕРМА ОДИНАКОВЫХ ДОЛЕЙ (3+ не-FOMO кошелька с разбросом <=4% + защита от max-wallet) ─
@@ -857,8 +857,8 @@ async def detect_elysium_bundles(
                     continue
             used_farm.update(group)
             bundled_wallets.update(group)
-            if "ферма" not in reasons:
-                reasons.append("ферма")
+            if "farm" not in reasons:
+                reasons.append("farm")
             clusters.append({"kind": "equal_farm", "wallets": group, "pct": round(c_pct, 1)})
 
     early_insiders = (

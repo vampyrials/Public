@@ -175,22 +175,22 @@ def _ru_plural_pm(n: int, one: str, few: str, many: str) -> str:
 
 
 def _fmt_wallet_age_ru(age_sec: float) -> str:
-    """Форматирует возраст аккаунта Polymarket на русском."""
+    """Formats Polymarket account age."""
     s = max(0.0, float(age_sec or 0.0))
     if s < 3600.0:
-        return f"аккаунту {max(1, int(round(s / 60.0)))}м"
+        return f"age {max(1, int(round(s / 60.0)))}m"
     if s < 48 * 3600.0:
-        return f"аккаунту {max(1, int(round(s / 3600.0)))}ч"
-    return f"аккаунту {max(1, int(round(s / 86400.0)))}д"
+        return f"age {max(1, int(round(s / 3600.0)))}h"
+    return f"age {max(1, int(round(s / 86400.0)))}d"
 
 
 def _pm_outcome_ru(outcome: str) -> str:
     o = str(outcome or "Yes").strip()
     ol = o.lower()
     if ol == "yes":
-        return "ДА"
+        return "YES"
     if ol == "no":
-        return "НЕТ"
+        return "NO"
     return o[:32]
 
 
@@ -211,12 +211,12 @@ def _prob_bar(prob: float, up: bool = True, width: int = 10) -> str:
 def _pm_category_badge(question: str, slug: str) -> str:
     hay = f"{question} {slug}".lower()
     if any(k in hay for k in ("bitcoin", "btc", "ethereum", "eth", "solana", "sol", "crypto", "token", "coinbase", "binance", "etf", "hyperliquid", "polymarket")):
-        return "🪙 КРИПТО"
+        return "🪙 CRYPTO"
     if any(k in hay for k in ("fed", "fomc", "rate", "bps", "inflation", "cpi", "gdp", "recession", "tariff", "treasury", "oil", "gold")):
-        return "🏛 МАКРО"
+        return "🏛 MACRO"
     if any(k in hay for k in ("openai", "gpt", "claude", "gemini", "ai", "nvidia", "apple", "tesla", "spacex")):
-        return "🤖 ТЕХНО"
-    return "🌍 МИР"
+        return "🤖 TECH"
+    return "🌍 WORLD"
 
 
 def _parse_json_list(val: Any) -> list[Any]:
@@ -280,7 +280,7 @@ def _format_hours_to_end(raw: Any, now_ts: float | None = None) -> str:
         hours = (dt.timestamp() - now_val) / 3600.0
         if 0.0 < hours <= 48.0:
             h_int = max(1, int(round(hours)))
-            return f"⏳ {h_int}ч"
+            return f"⏳ {h_int}h"
     except Exception:
         pass
     return ""
@@ -289,7 +289,7 @@ def _format_hours_to_end(raw: Any, now_ts: float | None = None) -> str:
 async def _fetch_clob_details(
     client: httpx.AsyncClient,
     token_id: str,
-    outcome_label: str = "ДА",
+    outcome_label: str = "YES",
 ) -> dict[str, Any]:
     out: dict[str, Any] = {"line": "", "bid_usd": 0.0, "ask_usd": 0.0, "spread_c": 0.0}
     tid = str(token_id or "").strip()
@@ -337,8 +337,8 @@ async def _fetch_clob_details(
         out["ask_usd"] = ask_5c
         out["spread_c"] = spread_c
         out["line"] = (
-            f"📖 <b>Стакан («{safe_out}»):</b> {bid_pct}% покупают ({_fmt_usd(bid_5c)}) / "
-            f"{ask_pct}% продают ({_fmt_usd(ask_5c)}) · спред {spread_c:.1f}¢"
+            f"📖 <b>Orderbook (\"{safe_out}\"):</b> <code>{bid_pct}% bids ({_fmt_usd(bid_5c)}) · "
+            f"{ask_pct}% asks ({_fmt_usd(ask_5c)}) · spread {spread_c:.1f}¢</code>"
         )
         return out
     except Exception:
@@ -348,7 +348,7 @@ async def _fetch_clob_details(
 async def _fetch_clob_summary(
     client: httpx.AsyncClient,
     token_id: str,
-    outcome_label: str = "ДА",
+    outcome_label: str = "YES",
 ) -> str:
     det = await _fetch_clob_details(client, token_id, outcome_label=outcome_label)
     return str(det.get("line") or "")
@@ -627,11 +627,11 @@ class MacroRadarsEngine:
             g_tiles = max(1, min(7, g_tiles))
         bar = ("🟩" * g_tiles) + ("🟥" * (8 - g_tiles))
         if lu >= su:
-            dom = f"{int(round(long_pct_v))}% лонг"
+            dom = f"{int(round(long_pct_v))}% long"
         else:
-            dom = f"{int(round((su / tot) * 100.0))}% шорт"
-        lbl = "Другие Топ-25 киты" if is_excluded else "Топ-25 киты"
-        return f"🧭 <b>{lbl}:</b> {bar} {dom} · {ln}Л ({_fmt_usd(lu)}) vs {sn}Ш ({_fmt_usd(su)})"
+            dom = f"{int(round((su / tot) * 100.0))}% short"
+        lbl = "Other Top-25 whales" if is_excluded else "Top-25 whales"
+        return f"🧭 <b>{lbl}:</b> {bar} {dom} · {ln}L ({_fmt_usd(lu)}) vs {sn}S ({_fmt_usd(su)})"
 
     async def _fetch_hl_cross_funding(self, client: httpx.AsyncClient, coin: str) -> str:
         now_m = time.monotonic()
@@ -679,7 +679,7 @@ class MacroRadarsEngine:
                 continue
         if len(parts) < 2 or (max(aprs) - min(aprs)) < 15.0:
             return ""
-        return f"🌐 <b>Прогноз APR по биржам:</b> {' · '.join(parts)}"
+        return f"🌐 <b>Cross-venue APR forecast:</b> {' · '.join(parts)}"
 
     async def _refresh_hl_leaderboard(self, client: httpx.AsyncClient) -> bool:
         try:
@@ -934,28 +934,28 @@ class MacroRadarsEngine:
                 safe_coin = html.escape(coin)
                 trade_url = f"https://app.hyperliquid.xyz/trade/{quote(coin, safe='')}"
                 bias_line = self._format_hl_bias_line(coin, exclude_side=side, exclude_ntl=notional)
-                kb = {"inline_keyboard": [[{"text": f"Открыть {coin} на HL", "url": trade_url}, {"text": "Кошелёк кита", "url": scan_url}]]}
+                kb = {"inline_keyboard": [[{"text": f"Open {coin} on HL", "url": trade_url}, {"text": "Whale Wallet", "url": scan_url}]]}
 
                 if len(entries) >= 2 and not self._on_cooldown(f"hl_conf:{conf_key}", HL_POS_COOLDOWN_SEC, now):
                     self.cooldowns[f"hl_conf:{conf_key}"] = now
                     total_ntl = sum(float(e.get("notional") or 0.0) for e in entries)
                     side_icon = "🟢" if side == "LONG" else "🔴"
-                    side_ru = "ЛОНГ" if side == "LONG" else "ШОРТ"
                     whale_lines = "\n".join(
-                        f"• <b>{html.escape(str(e['name']))}</b>: {_fmt_usd(float(e['notional']))} по {_fmt_price(float(e['entry_px']))}"
+                        f"• <b>{html.escape(str(e['name']))}</b>: {_fmt_usd(float(e['notional']))} at {_fmt_price(float(e['entry_px']))}"
                         for e in entries[-4:]
                     )
+                    w_lbl = "whale" if len(entries) == 1 else "whales"
                     body_lines = [
-                        f"<b>За 2ч:</b> {_ru_plural_pm(len(entries), 'кит', 'кита', 'китов')} · Всего <b>{_fmt_usd(total_ntl)}</b>",
+                        f"<b>Last 2h:</b> {len(entries)} {w_lbl} · Total <b>{_fmt_usd(total_ntl)}</b>",
                         whale_lines,
                     ]
                     conf_bias = self._format_hl_bias_line(coin)
                     if conf_bias:
                         body_lines.append(conf_bias)
                     text = (
-                        f"🔥 <b>СИНХРОННЫЙ ВХОД КИТОВ · {side_icon} {side_ru} ${safe_coin}</b>\n\n"
+                        f"🔥 <b>WHALE CLUSTER · {side_icon} {side} ${safe_coin}</b>\n\n"
                         "<blockquote>" + "\n".join(body_lines) + "</blockquote>\n"
-                        f"💡 <b>Суть:</b> Сразу {len(entries)} прибыльных кита встали в одну сторону за 2ч — сильный сигнал."
+                        f"💡 <b>Takeaway:</b> {len(entries)} profitable whales piled into the same side within 2h — strong confluence."
                     )
                     await send_fn(client, cfg, HL_TOPIC_SLOT, text, reply_markup=kb)
                     alerts_sent += 1
@@ -978,16 +978,15 @@ class MacroRadarsEngine:
                 self.cooldowns[whale_coin_cd] = now
 
                 side_icon = "🟢" if side == "LONG" else "🔴"
-                side_ru = "ЛОНГ" if side == "LONG" else "ШОРТ"
                 if action_tag == "ADD":
-                    hdr_act = f"КИТ ДОБРАЛ {side_ru}"
-                    essence = f"Прибыльный кит усилил позицию в {side_ru.lower()}."
+                    hdr_act = f"WHALE ADDED {side}"
+                    essence = f"Profitable whale increased its {side.lower()} position."
                 elif action_tag == "FLIP":
-                    hdr_act = f"КИТ РАЗВЕРНУЛСЯ В {side_ru}"
-                    essence = f"Кит перевернул позицию в {side_ru.lower()} — возможна смена тренда."
+                    hdr_act = f"WHALE FLIPPED TO {side}"
+                    essence = f"Whale reversed into {side.lower()} — potential trend shift."
                 else:
-                    hdr_act = f"КИТ ОТКРЫЛ {side_ru}"
-                    essence = f"Крупный прибыльный трейдер ставит на {'рост' if side == 'LONG' else 'падение'} ${safe_coin}."
+                    hdr_act = f"WHALE OPENED {side}"
+                    essence = f"Large profitable trader betting on {'upside' if side == 'LONG' else 'downside'} for ${safe_coin}."
 
                 eff_lev = (notional / margin_av) if margin_av > 0.0 else 0.0
                 margin_used = notional / max(float(cur["lev"] or 1), 1.0)
@@ -995,11 +994,11 @@ class MacroRadarsEngine:
                 lev_bits: list[str] = []
                 if cur["lev"] > 0:
                     lt = f" {html.escape(cur['lev_type'])}" if cur["lev_type"] else ""
-                    lev_bits.append(f"плечо {cur['lev']}x{lt}")
+                    lev_bits.append(f"lev {cur['lev']}x{lt}")
                 if eff_lev >= 0.05:
-                    lev_bits.append(f"факт. {eff_lev:.1f}x")
+                    lev_bits.append(f"eff. {eff_lev:.1f}x")
                 if margin_share_pct >= 10.0:
-                    lev_bits.append(f"~{margin_share_pct:.0f}% депо")
+                    lev_bits.append(f"~{margin_share_pct:.0f}% equity")
                 lev_str = f" ({' · '.join(lev_bits)})" if lev_bits else ""
 
                 liq_px_v = float(cur["liq_px"] or 0.0)
@@ -1010,22 +1009,22 @@ class MacroRadarsEngine:
                 elif liq_px_v > 0.0:
                     liq_str = _fmt_price(liq_px_v)
                 else:
-                    liq_str = "нет / далеко"
+                    liq_str = "none / far"
                 roi_pct = float(whale.get("month_roi") or 0.0) * 100.0
 
                 bq_lines = [
-                    f"<b>Позиция:</b> {_fmt_usd(notional)}{lev_str}",
-                    f"<b>Вход:</b> {_fmt_price(ent_px_v)} · <b>Ликвидация:</b> {liq_str}",
+                    f"<b>Position:</b> {_fmt_usd(notional)}{lev_str}",
+                    f"<b>Entry:</b> {_fmt_price(ent_px_v)} · <b>Liq:</b> {liq_str}",
                 ]
                 if action_tag == "ADD":
                     upnl_v = float(cur.get("upnl") or 0.0)
                     if abs(upnl_v) >= 5_000.0:
                         u_sign = "+" if upnl_v > 0 else ""
-                        bq_lines.append(f"<b>Текущий PnL:</b> {u_sign}{_fmt_usd(upnl_v)}")
+                        bq_lines.append(f"<b>Unrealized PnL:</b> {u_sign}{_fmt_usd(upnl_v)}")
                 bq_lines.extend(
                     [
-                        f"<b>Кит:</b> <a href=\"{scan_url}\">{safe_whale}</a> · <b>Депо:</b> {_fmt_usd(margin_av)}",
-                        f"<b>Профит 30д:</b> +{_fmt_usd(float(whale.get('month_pnl') or 0.0))} ({roi_pct:+.0f}%)",
+                        f"<b>Whale:</b> <a href=\"{scan_url}\">{safe_whale}</a> · <b>Equity:</b> {_fmt_usd(margin_av)}",
+                        f"<b>30d PnL:</b> +{_fmt_usd(float(whale.get('month_pnl') or 0.0))} ({roi_pct:+.0f}%)",
                     ]
                 )
                 if bias_line:
@@ -1034,7 +1033,7 @@ class MacroRadarsEngine:
                 text = (
                     f"{side_icon} <b>{hdr_act} · ${safe_coin}</b>\n\n"
                     "<blockquote>" + "\n".join(bq_lines) + "</blockquote>\n"
-                    f"💡 <b>Суть:</b> {essence}"
+                    f"💡 <b>Takeaway:</b> {essence}"
                 )
                 await send_fn(client, cfg, HL_TOPIC_SLOT, text, reply_markup=kb)
                 alerts_sent += 1
@@ -1081,43 +1080,42 @@ class MacroRadarsEngine:
                 self.cooldowns[whale_coin_cd] = now
 
                 safe_coin = html.escape(coin)
-                prev_side_ru = "ЛОНГ" if prev_side == "LONG" else "ШОРТ"
                 trade_url = f"https://app.hyperliquid.xyz/trade/{quote(coin, safe='')}"
                 if is_liq:
-                    hdr = f"💀 <b>КИТА ЛИКВИДИРОВАЛО · {prev_side_ru} ${safe_coin}</b>"
-                    essence = "Принудительное закрытие позиции — резкий вынос ликвидности."
+                    hdr = f"💀 <b>WHALE LIQUIDATED · {prev_side} ${safe_coin}</b>"
+                    essence = "Forced liquidation — sharp liquidity sweep."
                 elif realized_pnl > 0.0:
-                    hdr = f"💰 <b>КИТ ЗАФИКСИРОВАЛ ПРОФИТ · {prev_side_ru} ${safe_coin}</b>"
-                    essence = "Трейдер забрал прибыль — возможна пауза или откат движения."
+                    hdr = f"💰 <b>WHALE TOOK PROFIT · {prev_side} ${safe_coin}</b>"
+                    essence = "Trader locked in gains — potential pause or pullback."
                 elif realized_pnl < 0.0:
-                    hdr = f"✂️ <b>КИТ ЗАКРЫЛ В МИНУС · {prev_side_ru} ${safe_coin}</b>"
-                    essence = "Трейдер порезал убыток и вышел из позиции."
+                    hdr = f"✂️ <b>WHALE CUT LOSS · {prev_side} ${safe_coin}</b>"
+                    essence = "Trader cut the losing trade and exited."
                 else:
-                    hdr = f"🏁 <b>КИТ ЗАКРЫЛ {prev_side_ru} · ${safe_coin}</b>"
-                    essence = "Крупная позиция закрыта полностью или почти полностью."
+                    hdr = f"🏁 <b>WHALE CLOSED {prev_side} · ${safe_coin}</b>"
+                    essence = "Large position closed fully or nearly fully."
 
-                rem_label = "закрыл всё" if rem_ntl < 1_000.0 else f"ост. {_fmt_usd(rem_ntl)}"
+                rem_label = "closed all" if rem_ntl < 1_000.0 else f"rem. {_fmt_usd(rem_ntl)}"
                 entry_px = float(prev.get("entry_px") or 0.0)
                 if exit_px > 0.0:
                     ep_s, ex_s = _fmt_price_pair(entry_px, exit_px)
-                    px_line = f"<b>Вход → Выход:</b> {ep_s} → {ex_s}"
+                    px_line = f"<b>Entry → Exit:</b> {ep_s} → {ex_s}"
                 else:
-                    px_line = f"<b>Вход:</b> {_fmt_price(entry_px)}"
+                    px_line = f"<b>Entry:</b> {_fmt_price(entry_px)}"
                 bq_lines = [
-                    f"<b>Закрыл:</b> {_fmt_usd(closed_usd)} ({rem_label})",
+                    f"<b>Closed:</b> {_fmt_usd(closed_usd)} ({rem_label})",
                     px_line,
                 ]
                 if realized_pnl != 0.0:
                     pnl_sign = "+" if realized_pnl > 0 else ""
                     signed_pct = (realized_pnl / max(closed_usd, 1.0)) * 100.0
-                    bq_lines.append(f"<b>Итог:</b> {pnl_sign}{_fmt_usd(realized_pnl)} ({signed_pct:+.2f}%)")
-                bq_lines.append(f"<b>Кит:</b> <a href=\"{scan_url}\">{safe_whale}</a> · <b>Депо:</b> {_fmt_usd(margin_av)}")
+                    bq_lines.append(f"<b>Result:</b> {pnl_sign}{_fmt_usd(realized_pnl)} ({signed_pct:+.2f}%)")
+                bq_lines.append(f"<b>Whale:</b> <a href=\"{scan_url}\">{safe_whale}</a> · <b>Equity:</b> {_fmt_usd(margin_av)}")
                 bias_line = self._format_hl_bias_line(coin)
                 if bias_line:
                     bq_lines.append(bias_line)
 
-                text = f"{hdr}\n\n<blockquote>" + "\n".join(bq_lines) + f"</blockquote>\n💡 <b>Суть:</b> {essence}"
-                kb = {"inline_keyboard": [[{"text": f"Открыть {coin} на HL", "url": trade_url}, {"text": "Кошелёк кита", "url": scan_url}]]}
+                text = f"{hdr}\n\n<blockquote>" + "\n".join(bq_lines) + f"</blockquote>\n💡 <b>Takeaway:</b> {essence}"
+                kb = {"inline_keyboard": [[{"text": f"Open {coin} on HL", "url": trade_url}, {"text": "Whale Wallet", "url": scan_url}]]}
                 await send_fn(client, cfg, HL_TOPIC_SLOT, text, reply_markup=kb)
                 alerts_sent += 1
 
@@ -1191,15 +1189,15 @@ class MacroRadarsEngine:
                 trade_url = f"https://app.hyperliquid.xyz/trade/{quote(coin, safe='')}"
                 lev_lbl = f"{max_lev}x" if max_lev > 0 else "—"
                 text = (
-                    f"🆕 <b>НОВЫЙ ЛИСТИНГ НА HYPERLIQUID · ${safe_coin}</b>\n\n"
+                    f"🆕 <b>NEW HYPERLIQUID LISTING · ${safe_coin}</b>\n\n"
                     "<blockquote>"
-                    f"<b>Цена:</b> {_fmt_price(m_px)} · <b>Макс. плечо:</b> {lev_lbl}\n"
-                    f"<b>OI:</b> {_fmt_usd(oi_u)} · <b>Объём 24ч:</b> {_fmt_usd(v24)}\n"
-                    f"<b>Фандинг:</b> {_fmt_apr(f_apr)} годовых"
+                    f"<b>Price:</b> {_fmt_price(m_px)} · <b>Max Lev:</b> {lev_lbl}\n"
+                    f"<b>OI:</b> {_fmt_usd(oi_u)} · <b>24h Vol:</b> {_fmt_usd(v24)}\n"
+                    f"<b>Funding:</b> {_fmt_apr(f_apr)} APR"
                     "</blockquote>\n"
-                    "💡 <b>Суть:</b> Свежий фьючерс только появился на бирже — высокая волатильность."
+                    "💡 <b>Takeaway:</b> Fresh perp just listed — expect high volatility."
                 )
-                kb = {"inline_keyboard": [[{"text": f"Открыть {coin} на HL", "url": trade_url}]]}
+                kb = {"inline_keyboard": [[{"text": f"Open {coin} on HL", "url": trade_url}]]}
                 await send_fn(client, cfg, HL_TOPIC_SLOT, text, reply_markup=kb)
                 alerts_sent += 1
 
@@ -1231,7 +1229,7 @@ class MacroRadarsEngine:
             chg24 = ((mark_px - prev_px) / prev_px * 100.0) if prev_px > 0.0 else 0.0
             safe_coin = html.escape(coin)
             trade_url = f"https://app.hyperliquid.xyz/trade/{quote(coin, safe='')}"
-            kb = {"inline_keyboard": [[{"text": f"Открыть {coin} на HL", "url": trade_url}]]}
+            kb = {"inline_keyboard": [[{"text": f"Open {coin} on HL", "url": trade_url}]]}
             bias_line = self._format_hl_bias_line(coin)
             coin_bias_rec = self.hl_coin_bias.get(coin.upper()) or {}
             whales_lu = float(coin_bias_rec.get("long_usd") or 0.0)
@@ -1251,32 +1249,32 @@ class MacroRadarsEngine:
                         cross_line = await self._fetch_hl_cross_funding(client, coin)
                         if funding_apr > 0:
                             if whales_tot >= 500_000.0 and (100.0 - w_long_pct) >= 65.0:
-                                hdr = f"🔥 <b>ИДЕАЛЬНЫЙ СЛИВ-СЕТАП · ${safe_coin}</b>"
-                                essence = "Толпа переплачивает за лонги, а Топ-25 киты стоят в ШОРТ против неё — высокий риск пролива!"
+                                hdr = f"🔥 <b>PRIME DUMP SETUP · ${safe_coin}</b>"
+                                essence = "Crowd is overpaying to long while Top-25 whales are SHORT against them — high dump risk."
                             else:
-                                hdr = f"⚡ <b>ПЕРЕГРЕВ ЛОНГОВ · ${safe_coin}</b>"
-                                essence = "Толпа сильно в лонгах и переплачивает шортам — риск резкого слива."
+                                hdr = f"⚡ <b>CROWDED LONGS · ${safe_coin}</b>"
+                                essence = "Crowd is heavily long and paying shorts — sharp flush risk."
                                 if whales_lu > whales_su * 1.5 and whales_lu > 0:
-                                    essence += " Но Топ-25 киты пока держат лонги."
+                                    essence += " Top-25 whales are still holding longs."
                         else:
                             if whales_tot >= 500_000.0 and w_long_pct >= 65.0:
-                                hdr = f"🔥 <b>ИДЕАЛЬНЫЙ СКВИЗ-СЕТАП · ${safe_coin}</b>"
-                                essence = "Толпа перегружена в шортах и платит лонгам, а Топ-25 киты стоят в ЛОНГ — сильный риск выноса вверх!"
+                                hdr = f"🔥 <b>PRIME SQUEEZE SETUP · ${safe_coin}</b>"
+                                essence = "Crowd is crowded short paying longs while Top-25 whales are LONG — strong squeeze risk."
                             else:
-                                hdr = f"🧲 <b>РИСК ШОРТ-СКВИЗА · ${safe_coin}</b>"
-                                essence = "Толпа перегружена в шортах и платит лонгам — риск резкого выноса вверх."
+                                hdr = f"🧲 <b>SHORT SQUEEZE RISK · ${safe_coin}</b>"
+                                essence = "Crowd is crowded short and paying longs — risk of sharp move up."
                                 if whales_su > whales_lu * 1.5 and whales_su > 0:
-                                    essence += " Но Топ-25 киты пока в шорте."
+                                    essence += " Top-25 whales are still short."
                         bq = [
-                            f"<b>Текущий фандинг:</b> {funding_hr * 100:+.4f}%/ч (за сутки {daily_fund_pct:.2f}% · <b>{_fmt_apr(funding_apr)}</b>)",
-                            f"<b>Цена:</b> {_fmt_price(mark_px)} ({chg24:+.1f}% за 24ч) · <b>OI:</b> {_fmt_usd(oi_usd)}",
-                            f"<b>Объём 24ч:</b> {_fmt_usd(vol24)}",
+                            f"<b>Funding:</b> {funding_hr * 100:+.4f}%/h ({daily_fund_pct:.2f}%/day · <b>{_fmt_apr(funding_apr)}</b>)",
+                            f"<b>Price:</b> {_fmt_price(mark_px)} ({chg24:+.1f}% 24h) · <b>OI:</b> {_fmt_usd(oi_usd)}",
+                            f"<b>24h Vol:</b> {_fmt_usd(vol24)}",
                         ]
                         if cross_line:
                             bq.append(cross_line)
                         if bias_line:
                             bq.append(bias_line)
-                        text = f"{hdr}\n\n<blockquote>" + "\n".join(bq) + f"</blockquote>\n💡 <b>Суть:</b> {essence}"
+                        text = f"{hdr}\n\n<blockquote>" + "\n".join(bq) + f"</blockquote>\n💡 <b>Takeaway:</b> {essence}"
                         await send_fn(client, cfg, HL_TOPIC_SLOT, text, reply_markup=kb)
                         alerts_sent += 1
 
@@ -1292,23 +1290,23 @@ class MacroRadarsEngine:
                         cross_line = await self._fetch_hl_cross_funding(client, coin)
                         mark_s, oracle_s = _fmt_price_pair(mark_px, oracle_px)
                         if prem_pct > 0:
-                            side_txt = "Фьючерс ДОРОЖЕ спота"
-                            essence = "Агрессивные покупки на фьючерсах — перегрев лонгов или памп."
+                            side_txt = "Perp ABOVE spot"
+                            essence = "Aggressive perp buying — crowded longs or pump."
                         else:
-                            side_txt = "Фьючерс ДЕШЕВЛЕ спота"
-                            essence = "Агрессивные продажи на фьючерсах — перегрев шортов или паника."
+                            side_txt = "Perp BELOW spot"
+                            essence = "Aggressive perp selling — crowded shorts or panic."
                         bq = [
-                            f"<b>Перекос:</b> {side_txt} (<b>{prem_pct:+.2f}%</b>)",
-                            f"<b>Фьючерс (Mark):</b> {mark_s} · <b>Спот (Oracle):</b> {oracle_s}",
-                            f"<b>Фандинг:</b> {_fmt_apr(funding_apr)} · <b>OI:</b> {_fmt_usd(oi_usd)} · <b>Объём:</b> {_fmt_usd(vol24)}",
+                            f"<b>Basis:</b> {side_txt} (<b>{prem_pct:+.2f}%</b>)",
+                            f"<b>Perp (Mark):</b> {mark_s} · <b>Spot (Oracle):</b> {oracle_s}",
+                            f"<b>Funding:</b> {_fmt_apr(funding_apr)} · <b>OI:</b> {_fmt_usd(oi_usd)} · <b>24h Vol:</b> {_fmt_usd(vol24)}",
                         ]
                         if cross_line:
                             bq.append(cross_line)
                         if bias_line:
                             bq.append(bias_line)
                         text = (
-                            f"⚖️ <b>ПЕРЕКОС ЦЕНЫ (BASIS) · ${safe_coin} ({prem_pct:+.2f}%)</b>\n\n"
-                            "<blockquote>" + "\n".join(bq) + f"</blockquote>\n💡 <b>Суть:</b> {essence}"
+                            f"⚖️ <b>BASIS DISLOCATION · ${safe_coin} ({prem_pct:+.2f}%)</b>\n\n"
+                            "<blockquote>" + "\n".join(bq) + f"</blockquote>\n💡 <b>Takeaway:</b> {essence}"
                         )
                         await send_fn(client, cfg, HL_TOPIC_SLOT, text, reply_markup=kb)
                         alerts_sent += 1
@@ -1336,16 +1334,16 @@ class MacroRadarsEngine:
                             snap_px = float(snap.get("mark_px") or 0.0)
                             px_move = ((mark_px - snap_px) / snap_px * 100.0) if snap_px > 0 else chg24
                             bq = [
-                                f"<b>Открытый интерес:</b> {_fmt_usd(snap_oi)} → <b>{_fmt_usd(oi_usd)}</b> (+{_fmt_usd(oi_delta)})",
-                                f"<b>Цена:</b> {_fmt_price(mark_px)} ({px_move:+.1f}%)",
-                                f"<b>Фандинг:</b> {_fmt_apr(funding_apr)} · <b>Объём 24ч:</b> {_fmt_usd(vol24)}",
+                                f"<b>Open Interest:</b> {_fmt_usd(snap_oi)} → <b>{_fmt_usd(oi_usd)}</b> (+{_fmt_usd(oi_delta)})",
+                                f"<b>Price:</b> {_fmt_price(mark_px)} ({px_move:+.1f}%)",
+                                f"<b>Funding:</b> {_fmt_apr(funding_apr)} · <b>24h Vol:</b> {_fmt_usd(vol24)}",
                             ]
                             if bias_line:
                                 bq.append(bias_line)
                             text = (
-                                f"📈 <b>РЕЗКИЙ ПРИТОК ДЕНЕГ (OI) · ${safe_coin} (+{oi_pct:.0f}% за {mins}м)</b>\n\n"
+                                f"📈 <b>OI SURGE · ${safe_coin} (+{oi_pct:.0f}% in {mins}m)</b>\n\n"
                                 "<blockquote>" + "\n".join(bq) + "</blockquote>\n"
-                                "💡 <b>Суть:</b> В монету зашли крупные новые позиции — возможен сильный импульс."
+                                "💡 <b>Takeaway:</b> Heavy new positions entered — strong move may follow."
                             )
                             await send_fn(client, cfg, HL_TOPIC_SLOT, text, reply_markup=kb)
                             alerts_sent += 1
@@ -1591,23 +1589,24 @@ class MacroRadarsEngine:
                     w_prof = cl_tot_usd * (w_mult - 1.0)
                     cl_bar = _prob_bar(w_avg_px, up=True)
                     cl_lines = [
-                        f"• <b>{html.escape(str(b.get('name') or _short_addr(str(b.get('wallet') or ''))))}</b>: {_fmt_usd(float(b['usd']))} по {float(b['px']) * 100.0:.0f}¢"
+                        f"• <b>{html.escape(str(b.get('name') or _short_addr(str(b.get('wallet') or ''))))}</b>: {_fmt_usd(float(b['usd']))} at {float(b['px']) * 100.0:.0f}¢"
                         for b in cl_rows[-4:]
                     ]
+                    w_lbl = "whale" if len(cl_rows) == 1 else "whales"
                     cl_bq = [
-                        f"💰 <b>Всего:</b> <b>{_fmt_usd(cl_tot_usd)}</b> ({_ru_plural_pm(len(cl_rows), 'кит', 'кита', 'китов')}) → профит <b>+{_fmt_usd(w_prof)}</b>",
+                        f"💰 <b>Total:</b> <b>{_fmt_usd(cl_tot_usd)}</b> ({len(cl_rows)} {w_lbl}) → payout <b>+{_fmt_usd(w_prof)}</b>",
                         "\n".join(cl_lines),
                     ]
                     if clob_line:
                         cl_bq.append(clob_line)
                     cl_text = (
-                        f"🔥 <b>КЛАСТЕР НА POLYMARKET · {badge}</b>\n"
+                        f"🔥 <b>POLYMARKET CLUSTER · {badge}</b>\n"
                         f"<b>{safe_title}</b>\n\n"
-                        f"{cl_bar} <b>«{safe_out}» {w_avg_px * 100.0:.0f}%</b> (×{w_mult:.2f})\n\n"
+                        f"{cl_bar} <b>\"{safe_out}\" {w_avg_px * 100.0:.0f}%</b> (×{w_mult:.2f})\n\n"
                         "<blockquote>" + "\n".join(cl_bq) + "</blockquote>\n"
-                        f"💡 <b>Суть:</b> Сразу {len(cl_rows)} крупных игроков синхронно поставили {_fmt_usd(cl_tot_usd)} на «{out_ru}» за 2ч — сильный коллективный сигнал."
+                        f"💡 <b>Takeaway:</b> {len(cl_rows)} large players stacked {_fmt_usd(cl_tot_usd)} on \"{out_ru}\" within 2h — strong collective signal."
                     )
-                    cl_kb = {"inline_keyboard": [[{"text": "Открыть на Polymarket", "url": pm_url}, {"text": "Профиль трейдера", "url": prof_url}]]}
+                    cl_kb = {"inline_keyboard": [[{"text": "Open on Polymarket", "url": pm_url}, {"text": "Trader Profile", "url": prof_url}]]}
                     await send_fn(client, cfg, PM_TOPIC_SLOT, cl_text, reply_markup=cl_kb)
                     alerts_sent += 1
                     continue
@@ -1620,56 +1619,59 @@ class MacroRadarsEngine:
                 and 0.10 <= avg_px <= 0.75
             )
             age_note = f" · {_fmt_wallet_age_ru(wallet_age_sec)}" if wallet_age_sec is not None else ""
+            tr_lbl = "trade" if n_acts == 1 else "trades"
+            mkt_lbl = "market" if n_mkts == 1 else "markets"
             if side == "SELL" and shark is not None:
                 rank_v = int(shark.get("rank") or 0)
-                hdr = f"💰 <b>АКУЛА ТОП-{rank_v} ВЫХОДИТ (ПРОДАЖА) · {badge}</b>"
-                essence = "Прибыльный игрок фиксирует или сокращает ставку."
+                hdr = f"💰 <b>TOP-{rank_v} SHARK EXITING (SELL) · {badge}</b>"
+                essence = "Profitable trader is locking in profits or trimming."
             elif is_true_insider:
-                hdr = f"🕵️ <b>СВЕЖИЙ ИНСАЙДЕР · {badge}</b>"
-                essence = f"Совсем новый кошелёк ({_ru_plural_pm(n_acts, 'сделка', 'сделки', 'сделок')}{age_note}) ставит {_fmt_usd(total_usd)} строго на «{out_ru}» — частый признак инсайда."
+                hdr = f"🕵️ <b>FRESH INSIDER · {badge}</b>"
+                essence = f"Brand-new wallet ({n_acts} {tr_lbl}{age_note}) put {_fmt_usd(total_usd)} solely on \"{out_ru}\" — classic insider pattern."
             elif is_fresh:
-                hdr = f"🕵️ <b>НОВЫЙ КОШЕЛЁК · {badge}</b>"
-                essence = f"Свежий аккаунт ({_ru_plural_pm(n_acts, 'сделка', 'сделки', 'сделок')} на {_ru_plural_pm(n_mkts, 'рынке', 'рынках', 'рынках')}) занёс крупную сумму в «{out_ru}»."
+                hdr = f"🕵️ <b>FRESH WALLET · {badge}</b>"
+                essence = f"Fresh account ({n_acts} {tr_lbl} across {n_mkts} {mkt_lbl}) placed a large bet on \"{out_ru}\"."
             elif shark is not None:
                 rank_v = int(shark.get("rank") or 0)
-                hdr = f"🏆 <b>ТОП-{rank_v} АКУЛА POLYMARKET · {badge}</b>"
-                essence = f"Один из лучших трейдеров месяца ставит {_fmt_usd(total_usd)} на «{out_ru}»."
+                hdr = f"🏆 <b>TOP-{rank_v} POLYMARKET SHARK · {badge}</b>"
+                essence = f"One of the month's top traders bet {_fmt_usd(total_usd)} on \"{out_ru}\"."
             else:
-                hdr = f"🐋 <b>КРУПНАЯ СТАВКА КИТА · {badge}</b>"
-                essence = f"Крупный игрок поставил на «{out_ru}» с потенциальной прибылью +{_fmt_usd(profit_usd)}."
+                hdr = f"🐋 <b>WHALE BET · {badge}</b>"
+                essence = f"Large player bet on \"{out_ru}\" for potential +{_fmt_usd(profit_usd)} upside."
 
-            fills_note = f" ({_ru_plural_pm(item['fills'], 'ордер', 'ордера', 'ордеров')})" if item["fills"] > 1 else ""
+            ord_lbl = "order" if item["fills"] == 1 else "orders"
+            fills_note = f" ({item['fills']} {ord_lbl})" if item["fills"] > 1 else ""
             extra_trader = ""
             if shark is not None:
-                extra_trader = f" · 30д +{_fmt_usd(float(shark.get('pnl') or 0.0))}"
+                extra_trader = f" · 30d +{_fmt_usd(float(shark.get('pnl') or 0.0))}"
             elif is_fresh:
-                extra_trader = f" · {_ru_plural_pm(n_acts, 'сделка', 'сделки', 'сделок')} / {_ru_plural_pm(n_mkts, 'рынок', 'рынка', 'рынков')}{age_note}"
+                extra_trader = f" · {n_acts} {tr_lbl} / {n_mkts} {mkt_lbl}{age_note}"
 
-            act_verb = "ПРОДАЛ" if side == "SELL" else "КУПИЛ"
+            act_verb = "SOLD" if side == "SELL" else "BOUGHT"
             size_line = (
-                f"💰 <b>Сумма:</b> <b>{_fmt_usd(total_usd)}</b>{fills_note}"
+                f"💰 <b>Size:</b> <b>{_fmt_usd(total_usd)}</b>{fills_note}"
                 if side == "SELL"
-                else f"💰 <b>Сумма:</b> <b>{_fmt_usd(total_usd)}</b>{fills_note} → профит <b>+{_fmt_usd(profit_usd)}</b>"
+                else f"💰 <b>Size:</b> <b>{_fmt_usd(total_usd)}</b>{fills_note} → payout <b>+{_fmt_usd(profit_usd)}</b>"
             )
             odds_bar = _prob_bar(avg_px, up=(side == "BUY"))
             bq_lines = [
-                f"📌 <b>Ставка:</b> {act_verb} <b>«{safe_out}»</b> по {avg_px * 100.0:.0f}¢ (шанс {prob_pct:.0f}% · ×{mult:.2f})",
+                f"📌 <b>Pick:</b> {act_verb} <b>\"{safe_out}\"</b> at {avg_px * 100.0:.0f}¢ ({prob_pct:.0f}% odds · ×{mult:.2f})",
                 size_line,
-                f"👤 <b>Трейдер:</b> <a href=\"{prof_url}\">{safe_trader}</a>{extra_trader}",
+                f"👤 <b>Trader:</b> <a href=\"{prof_url}\">{safe_trader}</a>{extra_trader}",
             ]
             if clob_line:
                 bq_lines.append(clob_line)
             if side == "BUY" and ask_usd > 0.0 and (total_usd / ask_usd) >= 0.25:
                 impact_pct = min(999, int(round((total_usd / ask_usd) * 100.0)))
-                bq_lines.append(f"⚡ <b>Удар по стакану:</b> ставка ≈ <b>{impact_pct}%</b> от видимого стакана (±5¢)")
+                bq_lines.append(f"⚡ <b>Book Impact:</b> bet ≈ <b>{impact_pct}%</b> of visible asks (±5¢)")
 
             text = (
                 f"{hdr}\n<b>{safe_title}</b>\n\n"
                 f"{odds_bar} <b>{prob_pct:.0f}%</b>\n\n"
                 "<blockquote>" + "\n".join(bq_lines) + "</blockquote>\n"
-                f"💡 <b>Суть:</b> {essence}"
+                f"💡 <b>Takeaway:</b> {essence}"
             )
-            kb = {"inline_keyboard": [[{"text": "Открыть на Polymarket", "url": pm_url}, {"text": "Профиль трейдера", "url": prof_url}]]}
+            kb = {"inline_keyboard": [[{"text": "Open on Polymarket", "url": pm_url}, {"text": "Trader Profile", "url": prof_url}]]}
             await send_fn(client, cfg, PM_TOPIC_SLOT, text, reply_markup=kb)
             alerts_sent += 1
 
@@ -1801,7 +1803,7 @@ class MacroRadarsEngine:
             badge = _pm_category_badge(question, slug)
             up = best_delta > 0
             arrow = "📈" if up else "📉"
-            hdr_txt = "РЕЗКИЙ РОСТ ШАНСА" if up else "РЕЗКОЕ ПАДЕНИЕ ШАНСА"
+            hdr_txt = "ODDS SPIKE" if up else "ODDS DROP"
             old_pct = best_ref_p * 100.0
             new_pct = p0 * 100.0
             diff_pp = best_delta * 100.0
@@ -1820,8 +1822,8 @@ class MacroRadarsEngine:
             clob_line = await _fetch_clob_summary(client, str(clob_ids[0]), outcome_label=outcome_label) if clob_ids else ""
 
             bq_lines = [
-                f"📊 <b>Шанс «{safe_out}»:</b> {old_pct:.0f}% → <b>{new_pct:.0f}%</b>",
-                f"💧 <b>Объём 24ч:</b> {_fmt_usd(vol24)} · <b>Ликв:</b> {_fmt_usd(liq)} · <b>Финал:</b> {end_str}",
+                f"📊 <b>Odds \"{safe_out}\":</b> {old_pct:.0f}% → <b>{new_pct:.0f}%</b>",
+                f"💧 <b>24h Vol:</b> {_fmt_usd(vol24)} · <b>Liq:</b> {_fmt_usd(liq)} · <b>Ends:</b> {end_str}",
             ]
             if clob_line:
                 bq_lines.append(clob_line)
@@ -1829,11 +1831,11 @@ class MacroRadarsEngine:
             text = (
                 f"{arrow} <b>{hdr_txt} · {badge}</b>\n"
                 f"<b>{safe_q}</b>\n\n"
-                f"{bar} <b>{new_pct:.0f}%</b> ({diff_pp:+.0f}% за {mins}м)\n\n"
+                f"{bar} <b>{new_pct:.0f}%</b> ({diff_pp:+.0f}% in {mins}m)\n\n"
                 "<blockquote>" + "\n".join(bq_lines) + "</blockquote>\n"
-                "💡 <b>Суть:</b> Рынок резко переоценил событие — вероятна новость или крупный инсайд."
+                "💡 <b>Takeaway:</b> Market sharply repriced this event — likely news or insider flow."
             )
-            kb = {"inline_keyboard": [[{"text": "Открыть на Polymarket", "url": pm_url}]]}
+            kb = {"inline_keyboard": [[{"text": "Open on Polymarket", "url": pm_url}]]}
             await send_fn(client, cfg, PM_TOPIC_SLOT, text, reply_markup=kb)
             alerts_sent += 1
 
