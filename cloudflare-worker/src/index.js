@@ -155,10 +155,69 @@ async function tgCall(env, method, body) {
   }
 }
 
+const HOT_KV_EXACT = new Set([
+  "digest_latest",
+  "live_traders_board",
+  "trader_dossiers",
+  "pinned_vips",
+  "muted_tokens",
+  "muted_traders",
+]);
+function isHotKvKey(key) {
+  const k = String(key || "");
+  return HOT_KV_EXACT.has(k) || k.startsWith("digest_msg:");
+}
+async function putHotKv(env, key, val, ttlSec = 172800) {
+  if (!env.EDGE_KV || !isHotKvKey(key)) return false;
+  try {
+    await env.EDGE_KV.put("kv:" + String(key), JSON.stringify(val), { expirationTtl: ttlSec });
+    return true;
+  } catch (err) {
+    console.error(JSON.stringify({ event: "edge_kv_write_error", key, err: String(err) }));
+    return false;
+  }
+}
+
+function stripHtmlPlain(s) {
+  return String(s || "")
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<\/(p|div|blockquote)>/gi, "\n")
+    .replace(/<[^>]+>/g, "")
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, "\"")
+    .replace(/&#39;/g, "'")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+function guessGeckoNetwork(isSol, textHint) {
+  if (isSol) return "solana";
+  const t = String(textHint || "").toUpperCase();
+  if (/\bBASE\b/.test(t)) return "base";
+  if (/\bBSC\b|\bBNB\b/.test(t)) return "bsc";
+  if (/\bETH(?:EREUM)?\b/.test(t)) return "eth";
+  return "elysium";
+}
+
 async function getKvJson(env, key, fallback = null) {
-  const row = await env.DB.prepare("SELECT value_json FROM kv_state WHERE key = ?").bind(key).first();
-  if (!row || !row.value_json) return fallback;
-  try { return JSON.parse(row.value_json); } catch { return fallback; }
+  if (env.EDGE_KV && isHotKvKey(key)) {
+    try {
+      const kvVal = await env.EDGE_KV.get("kv:" + String(key), "json");
+      if (kvVal !== null && kvVal !== undefined) return kvVal;
+    } catch (err) {
+      console.error(JSON.stringify({ event: "edge_kv_read_error", key, err: String(err) }));
+    }
+  }
+  try {
+    const row = await env.DB.prepare("SELECT value_json FROM kv_state WHERE key = ?").bind(key).first();
+    if (!row || !row.value_json) return fallback;
+    try { return JSON.parse(row.value_json); } catch { return fallback; }
+  } catch (err) {
+    console.error(JSON.stringify({ event: "kv_read_error", key, err: String(err) }));
+    return fallback;
+  }
 }
 
 function isD1QuotaErr(err) {
@@ -168,14 +227,17 @@ function isD1QuotaErr(err) {
 
 async function setKvJson(env, key, val) {
   const now = Math.floor(Date.now() / 1000);
+  const kvOk = await putHotKv(env, key, val);
   try {
     await env.DB.prepare(
       "INSERT INTO kv_state (key, value_json, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at"
     ).bind(key, JSON.stringify(val), now).run();
     return true;
   } catch (err) {
-    console.error(JSON.stringify({ event: "kv_write_error", key, err: String(err) }));
-    return false;
+    if (!isD1QuotaErr(err) || !kvOk) {
+      console.error(JSON.stringify({ event: "kv_write_error", key, err: String(err) }));
+    }
+    return kvOk;
   }
 }
 
@@ -187,6 +249,18 @@ async function enqueueCommand(env, kind, payload) {
     return true;
   } catch (err) {
     console.error(JSON.stringify({ event: "enqueue_error", kind, err: String(err) }));
+  }
+  if (!env.EDGE_KV) return false;
+  try {
+    const cur = (await env.EDGE_KV.get("pending_cmds", "json")) || [];
+    const list = Array.isArray(cur) ? cur : [];
+    const id = Date.now() * 10 + Math.floor(Math.random() * 10);
+    list.push({ id, kind, payload, status: "pending", created_at: now });
+    const trimmed = list.slice(-40);
+    await env.EDGE_KV.put("pending_cmds", JSON.stringify(trimmed), { expirationTtl: 3600 });
+    return true;
+  } catch (kvErr) {
+    console.error(JSON.stringify({ event: "enqueue_kv_error", kind, err: String(kvErr) }));
     return false;
   }
 }
@@ -333,8 +407,8 @@ async function handleTelegramWebhook(request, env, ctx) {
         await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: tab === "coins" ? "24h Coins" : "Top Traders" });
         return jsonResp({ ok: true });
       }
-      await enqueueCommand(env, "callback_query", update);
-      await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: "⏳ Loading tab..." });
+      const enqOk = await enqueueCommand(env, "callback_query", update);
+      await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: enqOk ? "⏳ Loading tab..." : "⏳ Temporarily busy — retry in a moment" });
       return jsonResp({ ok: true });
     }
 
@@ -363,8 +437,8 @@ async function handleTelegramWebhook(request, env, ctx) {
         await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: "Holders ⚡" });
         return jsonResp({ ok: true });
       }
-      await enqueueCommand(env, "callback_query", update);
-      await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: "⏳ Scanning holders..." });
+      const enqOk = await enqueueCommand(env, "callback_query", update);
+      await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: enqOk ? "⏳ Scanning holders..." : "⏳ Temporarily busy — retry in a moment" });
       return jsonResp({ ok: true });
     }
 
@@ -398,12 +472,14 @@ async function handleTelegramWebhook(request, env, ctx) {
       const isSol = !caDb.startsWith("0x");
       const allowedChains = isSol ? ["solana"] : ["elysium", "base", "ethereum", "bsc"];
       const [card, sig] = await Promise.all([
-        env.DB.prepare("SELECT * FROM alert_cards WHERE card_key = ?").bind(cardKey).first(),
-        env.DB.prepare("SELECT entry_mcap FROM signals WHERE ca = ?").bind(caDb).first(),
+        env.DB.prepare("SELECT * FROM alert_cards WHERE card_key = ?").bind(cardKey).first().catch(() => null),
+        env.DB.prepare("SELECT entry_mcap FROM signals WHERE ca = ?").bind(caDb).first().catch(() => null),
       ]);
       let curMc = 0, liqUsd = 0, pairFound = false;
       try {
-        const dsRes = await fetch(`https://api.dexscreener.com/latest/dex/tokens/${caRaw}`, { headers: { "User-Agent": "hex-oracle-edge/2.0" } });
+        const dsRes = await fetch(`https://api.dexscreener.com/latest/dex/tokens/${caRaw}`, {
+          headers: { "Accept": "application/json", "User-Agent": "hex-oracle-edge/2.0" },
+        });
         if (dsRes.ok) {
           const dsJson = await dsRes.json();
           const pairs = (dsJson?.pairs || []).filter((p) => {
@@ -419,14 +495,37 @@ async function handleTelegramWebhook(request, env, ctx) {
           if (pairs[0]) { curMc = Number(pairs[0].marketCap || pairs[0].fdv || 0); liqUsd = Number(pairs[0].liquidity?.usd || 0); pairFound = curMc > 0; }
         }
       } catch {}
+      if (!pairFound) {
+        const hint = `${card?.overview_html || ""} ${msg.caption || msg.text || ""}`;
+        const primaryNet = guessGeckoNetwork(isSol, hint);
+        const nets = isSol ? ["solana"] : Array.from(new Set([primaryNet, "elysium", "base", "eth", "bsc"]));
+        for (const net of nets.slice(0, isSol ? 1 : 2)) {
+          try {
+            const gtRes = await fetch(`https://api.geckoterminal.com/api/v2/networks/${net}/tokens/${caRaw}`, {
+              headers: { "Accept": "application/json", "User-Agent": "hex-oracle-edge/2.0" },
+            });
+            if (gtRes.ok) {
+              const attrs = (await gtRes.json())?.data?.attributes || {};
+              const mc = Number(attrs.market_cap_usd || attrs.fdv_usd || 0);
+              const liq = Number(attrs.total_reserve_in_usd || 0);
+              if (Number.isFinite(mc) && mc > 0 && mc <= 5e9) {
+                curMc = mc;
+                liqUsd = Number.isFinite(liq) && liq > 0 ? liq : 0;
+                pairFound = true;
+                break;
+              }
+            }
+          } catch {}
+        }
+      }
 
-      if (pairFound && card?.overview_html && msgId) {
-        const entryMc = Number(card.entry_mcap || sig?.entry_mcap || 0);
-        const newMcBtn = buildLiveMcBtn(caRaw, curMc, entryMc);
-        const curMk = msg.reply_markup || (card.markup_json ? JSON.parse(card.markup_json) : null);
+      if (msgId && (pairFound || (clickedOverview && card?.overview_html))) {
+        const entryMc = Number(card?.entry_mcap || sig?.entry_mcap || 0);
+        const newMcBtn = pairFound ? buildLiveMcBtn(caRaw, curMc, entryMc) : null;
+        const curMk = msg.reply_markup || (card?.markup_json ? JSON.parse(card.markup_json) : null);
         let storedDossierHandle = null;
         try {
-          const origMk = card.markup_json ? JSON.parse(card.markup_json) : null;
+          const origMk = card?.markup_json ? JSON.parse(card.markup_json) : null;
           for (const row of (origMk?.inline_keyboard || [])) {
             for (const b of row) {
               const bcb = String(b?.callback_data || "");
@@ -436,31 +535,37 @@ async function handleTelegramWebhook(request, env, ctx) {
             }
           }
         } catch {}
-        const newMk = patchActionRow(curMk, caRaw, { newMcBtn, tab: "overview", dossierHandle: storedDossierHandle }) || curMk;
-        const [deltaS] = fmtMcDelta(curMc, entryMc);
-        const toast = `⚡ MC ${fmtUsd(curMc)}${deltaS ? ` (${deltaS})` : ""} · Liq ${fmtUsd(liqUsd)}`;
-        if (clickedOverview || (card.active_tab && card.active_tab !== "overview")) {
+        const newMk = patchActionRow(curMk, caRaw, {
+          newMcBtn,
+          tab: card?.overview_html ? "overview" : null,
+          dossierHandle: storedDossierHandle,
+        }) || curMk;
+        const [deltaS] = pairFound ? fmtMcDelta(curMc, entryMc) : ["", ""];
+        const toast = pairFound
+          ? `⚡ MC ${fmtUsd(curMc)}${deltaS ? ` (${deltaS})` : ""} · Liq ${fmtUsd(liqUsd)}`
+          : "Overview";
+        if (card?.overview_html && (clickedOverview || (card.active_tab && card.active_tab !== "overview"))) {
           const method = isPhoto ? "editMessageCaption" : "editMessageText";
           const body = isPhoto
             ? { chat_id: chatId, message_id: msgId, caption: card.overview_html, parse_mode: "HTML", reply_markup: newMk }
             : { chat_id: chatId, message_id: msgId, text: card.overview_html, parse_mode: "HTML", disable_web_page_preview: true, reply_markup: newMk };
           await tgCall(env, method, body);
-        } else {
+        } else if (newMcBtn) {
           await tgCall(env, "editMessageReplyMarkup", { chat_id: chatId, message_id: msgId, reply_markup: newMk });
         }
         await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: toast });
-        // Persist to D1 only when owner taps or >=60s elapsed since last card write (protects D1 Free Tier quota).
-        if (isOwner || (nowSec - Number(card.updated_at || 0)) >= 60) {
+        // Persist to D1 only when card exists and owner taps or >=60s elapsed since last card write (protects D1 Free Tier quota).
+        if (pairFound && card && (isOwner || (nowSec - Number(card.updated_at || 0)) >= 60)) {
           ctx.waitUntil(Promise.all([
-            env.DB.prepare("UPDATE alert_cards SET active_tab = 'overview', markup_json = ?, updated_at = ? WHERE card_key = ?").bind(JSON.stringify(newMk), nowSec, cardKey).run(),
-            env.DB.prepare("UPDATE signals SET cur_mcap = ?, peak_mcap = MAX(peak_mcap, ?), liq_usd = ?, updated_at = ? WHERE ca = ?").bind(curMc, curMc, liqUsd, nowSec, caDb).run(),
+            env.DB.prepare("UPDATE alert_cards SET active_tab = 'overview', markup_json = ?, updated_at = ? WHERE card_key = ?").bind(JSON.stringify(newMk), nowSec, cardKey).run().catch(() => {}),
+            env.DB.prepare("UPDATE signals SET cur_mcap = ?, peak_mcap = MAX(peak_mcap, ?), liq_usd = ?, updated_at = ? WHERE ca = ?").bind(curMc, curMc, liqUsd, nowSec, caDb).run().catch(() => {}),
             enqueueCommand(env, "refresh_card", { ca: caRaw, chat_id: chatId, msg_id: msgId, is_photo: isPhoto }),
           ]));
         }
         return jsonResp({ ok: true });
       }
-      await enqueueCommand(env, "callback_query", update);
-      await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: "⏳ Refreshing card..." });
+      const enqOk = await enqueueCommand(env, "callback_query", update);
+      await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: enqOk ? "⏳ Refreshing card..." : "⏳ Temporarily busy — retry in a moment" });
       return jsonResp({ ok: true });
     }
 
@@ -474,8 +579,8 @@ async function handleTelegramWebhook(request, env, ctx) {
           return jsonResp({ ok: true });
         }
         await setKvJson(env, "live_traders_refresh_ts", nowSec);
-        await enqueueCommand(env, "callback_query", update);
-        await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: "⏳ Updating board..." });
+        const enqOk = await enqueueCommand(env, "callback_query", update);
+        await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: enqOk ? "⏳ Updating board..." : "⏳ Temporarily busy — retry in a moment" });
         return jsonResp({ ok: true });
       }
       if (tab !== "top" && tab !== "flippers" && tab !== "pump") {
@@ -502,8 +607,8 @@ async function handleTelegramWebhook(request, env, ctx) {
         await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: labelMap[tab] || tab });
         return jsonResp({ ok: true });
       }
-      await enqueueCommand(env, "callback_query", update);
-      await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: "⏳ Updating board..." });
+      const enqOk = await enqueueCommand(env, "callback_query", update);
+      await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: enqOk ? "⏳ Updating board..." : "⏳ Temporarily busy — retry in a moment" });
       return jsonResp({ ok: true });
     }
 
@@ -538,8 +643,13 @@ async function handleTelegramWebhook(request, env, ctx) {
         await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: `Dossier @${handleLow}` });
         return jsonResp({ ok: true });
       }
-      await enqueueCommand(env, "callback_query", update);
-      await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: "⏳ Loading dossier..." });
+      if (dosHtml) {
+        const alertTxt = stripHtmlPlain(dosHtml).slice(0, 195);
+        await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: alertTxt || `@${handleLow}`, show_alert: true });
+        return jsonResp({ ok: true });
+      }
+      const enqOk = await enqueueCommand(env, "callback_query", update);
+      await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: enqOk ? "⏳ Loading dossier..." : "⏳ Temporarily busy — retry in a moment" });
       return jsonResp({ ok: true });
     }
 
@@ -616,10 +726,13 @@ async function handleApiSync(request, env) {
     stmts.push(env.DB.prepare("INSERT INTO kv_state (key, value_json, updated_at) VALUES ('bot_heartbeat', ?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at").bind(JSON.stringify({ ...body.heartbeat, ts: nowSec }), nowSec));
   }
   if (body.kv && typeof body.kv === "object") {
+    const kvWrites = [];
     for (const [k, v] of Object.entries(body.kv)) {
       if (k === "muted_tokens" || k === "muted_traders") continue;
+      if (isHotKvKey(k)) kvWrites.push(putHotKv(env, k, v));
       stmts.push(env.DB.prepare("INSERT INTO kv_state (key, value_json, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at").bind(String(k), JSON.stringify(v), nowSec));
     }
+    if (kvWrites.length) await Promise.all(kvWrites);
   }
   if (Array.isArray(body.signals)) {
     for (const s of body.signals.slice(0, 120)) {
@@ -915,14 +1028,17 @@ async function handleApiPrivateSync(request, env) {
 
   if (Array.isArray(body.pinned_vips)) {
     const cleanVips = Array.from(new Set(body.pinned_vips.map((x) => String(x || "").trim().toLowerCase().replace(/^@/, "")).filter(Boolean))).sort();
+    await putHotKv(env, "pinned_vips", cleanVips);
     stmts.push(kvUpsert("pinned_vips", cleanVips));
   }
 
   if (body.live_traders_board && typeof body.live_traders_board === "object") {
+    await putHotKv(env, "live_traders_board", body.live_traders_board);
     stmts.push(kvUpsert("live_traders_board", body.live_traders_board));
   }
 
   if (body.trader_dossiers && typeof body.trader_dossiers === "object") {
+    await putHotKv(env, "trader_dossiers", body.trader_dossiers);
     stmts.push(kvUpsert("trader_dossiers", body.trader_dossiers));
   }
 
@@ -968,18 +1084,50 @@ async function handleApiPrivateState(env) {
 
 async function handleApiCommands(env) {
   const nowSec = Math.floor(Date.now() / 1000);
-  await env.DB.prepare("UPDATE pending_commands SET status = 'pending' WHERE status = 'processing' AND created_at < ?").bind(nowSec - 90).run();
-  const rows = await env.DB.prepare("SELECT id, kind, payload_json, created_at FROM pending_commands WHERE status = 'pending' ORDER BY id ASC LIMIT 20").all();
-  const items = rows.results || [];
-  if (items.length > 0) {
-    const ids = items.map((r) => r.id);
-    await env.DB.prepare(`UPDATE pending_commands SET status = 'processing' WHERE id IN (${ids.map(() => "?").join(",")})`).bind(...ids).run();
-  }
   const commands = [];
-  for (const r of items) {
+  try {
+    await env.DB.prepare("UPDATE pending_commands SET status = 'pending' WHERE status = 'processing' AND created_at < ?").bind(nowSec - 90).run().catch(() => {});
+    const rows = await env.DB.prepare("SELECT id, kind, payload_json, created_at FROM pending_commands WHERE status = 'pending' ORDER BY id ASC LIMIT 20").all();
+    const items = rows.results || [];
+    if (items.length > 0) {
+      const ids = items.map((r) => r.id);
+      await env.DB.prepare(`UPDATE pending_commands SET status = 'processing' WHERE id IN (${ids.map(() => "?").join(",")})`).bind(...ids).run().catch(() => {});
+    }
+    for (const r of items) {
+      try {
+        commands.push({ id: r.id, kind: r.kind, payload: JSON.parse(r.payload_json), created_at: r.created_at });
+      } catch {}
+    }
+  } catch (err) {
+    console.error(JSON.stringify({ event: "commands_d1_error", err: String(err) }));
+  }
+  if (env.EDGE_KV) {
     try {
-      commands.push({ id: r.id, kind: r.kind, payload: JSON.parse(r.payload_json), created_at: r.created_at });
-    } catch {}
+      const raw = await env.EDGE_KV.get("pending_cmds", "json");
+      if (Array.isArray(raw) && raw.length > 0) {
+        let changed = false;
+        const nextList = [];
+        for (const item of raw) {
+          if (!item || (nowSec - Number(item.created_at || 0)) > 21600) {
+            changed = true;
+            continue;
+          }
+          const refTs = Number(item.processing_at || item.created_at || 0);
+          if (item.status === "pending" || (item.status === "processing" && (nowSec - refTs) > 45)) {
+            commands.push({ id: item.id, kind: item.kind, payload: item.payload, created_at: item.created_at });
+            nextList.push({ ...item, status: "processing", processing_at: nowSec });
+            changed = true;
+          } else {
+            nextList.push(item);
+          }
+        }
+        if (changed) {
+          await env.EDGE_KV.put("pending_cmds", JSON.stringify(nextList), { expirationTtl: 3600 });
+        }
+      }
+    } catch (kvErr) {
+      console.error(JSON.stringify({ event: "commands_kv_error", err: String(kvErr) }));
+    }
   }
   return jsonResp({ ok: true, commands });
 }
@@ -987,11 +1135,27 @@ async function handleApiCommands(env) {
 async function handleApiCommandsAck(request, env) {
   const body = await request.json().catch(() => ({}));
   const ids = Array.isArray(body.ids) ? body.ids.map(Number).filter(Number.isFinite) : [];
-  for (let i = 0; i < ids.length; i += 50) {
-    const chunk = ids.slice(i, i + 50);
-    await env.DB.prepare(`DELETE FROM pending_commands WHERE id IN (${chunk.map(() => "?").join(",")})`).bind(...chunk).run();
+  const idSet = new Set(ids);
+  try {
+    for (let i = 0; i < ids.length; i += 50) {
+      const chunk = ids.slice(i, i + 50);
+      await env.DB.prepare(`DELETE FROM pending_commands WHERE id IN (${chunk.map(() => "?").join(",")})`).bind(...chunk).run();
+    }
+    await env.DB.prepare("DELETE FROM pending_commands WHERE created_at < ?").bind(Math.floor(Date.now() / 1000) - 21600).run();
+  } catch {}
+  if (env.EDGE_KV && ids.length > 0) {
+    try {
+      const raw = await env.EDGE_KV.get("pending_cmds", "json");
+      if (Array.isArray(raw) && raw.length > 0) {
+        const cutoff = Math.floor(Date.now() / 1000) - 21600;
+        const filtered = raw.filter((item) => item && !idSet.has(Number(item.id)) && Number(item.created_at || 0) >= cutoff);
+        if (filtered.length !== raw.length) {
+          if (filtered.length === 0) await env.EDGE_KV.delete("pending_cmds");
+          else await env.EDGE_KV.put("pending_cmds", JSON.stringify(filtered), { expirationTtl: 3600 });
+        }
+      }
+    } catch {}
   }
-  await env.DB.prepare("DELETE FROM pending_commands WHERE created_at < ?").bind(Math.floor(Date.now() / 1000) - 21600).run();
   return jsonResp({ ok: true, acked: ids.length });
 }
 

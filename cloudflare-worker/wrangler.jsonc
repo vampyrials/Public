@@ -15,5 +15,11 @@
       "database_name": "hex-oracle-db",
       "database_id": "3f901c3f-d7c4-4198-ba52-7b08597f2a82"
     }
+  ],
+  "kv_namespaces": [
+    {
+      "binding": "EDGE_KV",
+      "id": "7f5bcb75b4654198b7264f573670842a"
+    }
   ]
 }
