@@ -13,6 +13,23 @@ const BTN_ICON_BACK = "5875082500023258804";
 const BTN_ICON_MUTE = "5890838600433536921";
 const BTN_ICON_CROSS = "5778527486270770928";
 
+// Zero-D1-write per-card cooldown cache for public `ref:` (live MC refresh) clicks.
+const _REF_COOLDOWN_MS = new Map();
+const REF_PUBLIC_COOLDOWN_MS = 15_000;
+function checkAndTouchRefCooldown(cardKey, nowMs) {
+  const prev = _REF_COOLDOWN_MS.get(cardKey) || 0;
+  if (nowMs - prev < REF_PUBLIC_COOLDOWN_MS) {
+    return Math.ceil((REF_PUBLIC_COOLDOWN_MS - (nowMs - prev)) / 1000);
+  }
+  if (_REF_COOLDOWN_MS.size > 800) {
+    for (const [k, ts] of _REF_COOLDOWN_MS) {
+      if (nowMs - ts > 60_000) _REF_COOLDOWN_MS.delete(k);
+    }
+  }
+  _REF_COOLDOWN_MS.set(cardKey, nowMs);
+  return 0;
+}
+
 async function timingSafeEqualStr(a, b) {
   if (typeof a !== "string" || typeof b !== "string" || !a || !b) return false;
   const enc = new TextEncoder();
@@ -343,10 +360,6 @@ async function handleTelegramWebhook(request, env, ctx) {
           ? { chat_id: chatId, message_id: msgId, caption: updatedHtml, parse_mode: "HTML", reply_markup: newMk }
           : { chat_id: chatId, message_id: msgId, text: updatedHtml, parse_mode: "HTML", disable_web_page_preview: true, reply_markup: newMk };
         await tgCall(env, method, body);
-        ctx.waitUntil(
-          env.DB.prepare("UPDATE alert_cards SET active_tab = 'holders', markup_json = ?, updated_at = ? WHERE card_key = ?")
-            .bind(JSON.stringify(newMk), nowSec, cardKey).run()
-        );
         await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: "Holders ⚡" });
         return jsonResp({ ok: true });
       }
@@ -361,6 +374,25 @@ async function handleTelegramWebhook(request, env, ctx) {
       if (!/^(?:0x[0-9a-fA-F]{40}|[1-9A-HJ-NP-Za-km-z]{32,44})$/.test(caRaw)) {
         await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: "Invalid token address" });
         return jsonResp({ ok: true });
+      }
+      const clickedOverview = (() => {
+        const rows = msg.reply_markup?.inline_keyboard || [];
+        for (const r of rows) {
+          for (const b of r) {
+            if (String(b?.callback_data || "").toLowerCase() === data.toLowerCase()) {
+              const t = String(b?.text || "");
+              if (t === "Overview" || t === "Обзор") return true;
+            }
+          }
+        }
+        return false;
+      })();
+      if (!isOwner && !clickedOverview) {
+        const waitSec = checkAndTouchRefCooldown(cardKey, Date.now());
+        if (waitSec > 0) {
+          await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: `Updated recently · wait ${waitSec}s` });
+          return jsonResp({ ok: true });
+        }
       }
       const caDb = caRaw.toLowerCase();
       const isSol = !caDb.startsWith("0x");
@@ -407,7 +439,7 @@ async function handleTelegramWebhook(request, env, ctx) {
         const newMk = patchActionRow(curMk, caRaw, { newMcBtn, tab: "overview", dossierHandle: storedDossierHandle }) || curMk;
         const [deltaS] = fmtMcDelta(curMc, entryMc);
         const toast = `⚡ MC ${fmtUsd(curMc)}${deltaS ? ` (${deltaS})` : ""} · Liq ${fmtUsd(liqUsd)}`;
-        if (card.active_tab && card.active_tab !== "overview") {
+        if (clickedOverview || (card.active_tab && card.active_tab !== "overview")) {
           const method = isPhoto ? "editMessageCaption" : "editMessageText";
           const body = isPhoto
             ? { chat_id: chatId, message_id: msgId, caption: card.overview_html, parse_mode: "HTML", reply_markup: newMk }
@@ -417,11 +449,14 @@ async function handleTelegramWebhook(request, env, ctx) {
           await tgCall(env, "editMessageReplyMarkup", { chat_id: chatId, message_id: msgId, reply_markup: newMk });
         }
         await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: toast });
-        ctx.waitUntil(Promise.all([
-          env.DB.prepare("UPDATE alert_cards SET active_tab = 'overview', markup_json = ?, updated_at = ? WHERE card_key = ?").bind(JSON.stringify(newMk), nowSec, cardKey).run(),
-          env.DB.prepare("UPDATE signals SET cur_mcap = ?, peak_mcap = MAX(peak_mcap, ?), liq_usd = ?, updated_at = ? WHERE ca = ?").bind(curMc, curMc, liqUsd, nowSec, caDb).run(),
-          enqueueCommand(env, "refresh_card", { ca: caRaw, chat_id: chatId, msg_id: msgId, is_photo: isPhoto }),
-        ]));
+        // Persist to D1 only when owner taps or >=60s elapsed since last card write (protects D1 Free Tier quota).
+        if (isOwner || (nowSec - Number(card.updated_at || 0)) >= 60) {
+          ctx.waitUntil(Promise.all([
+            env.DB.prepare("UPDATE alert_cards SET active_tab = 'overview', markup_json = ?, updated_at = ? WHERE card_key = ?").bind(JSON.stringify(newMk), nowSec, cardKey).run(),
+            env.DB.prepare("UPDATE signals SET cur_mcap = ?, peak_mcap = MAX(peak_mcap, ?), liq_usd = ?, updated_at = ? WHERE ca = ?").bind(curMc, curMc, liqUsd, nowSec, caDb).run(),
+            enqueueCommand(env, "refresh_card", { ca: caRaw, chat_id: chatId, msg_id: msgId, is_photo: isPhoto }),
+          ]));
+        }
         return jsonResp({ ok: true });
       }
       await enqueueCommand(env, "callback_query", update);
@@ -500,10 +535,6 @@ async function handleTelegramWebhook(request, env, ctx) {
           ? { chat_id: chatId, message_id: msgId, caption: updatedHtml, parse_mode: "HTML", reply_markup: newMk }
           : { chat_id: chatId, message_id: msgId, text: updatedHtml, parse_mode: "HTML", disable_web_page_preview: true, reply_markup: newMk };
         await tgCall(env, method, body);
-        ctx.waitUntil(
-          env.DB.prepare("UPDATE alert_cards SET active_tab = 'dossier', markup_json = ?, updated_at = ? WHERE card_key = ?")
-            .bind(JSON.stringify(newMk), nowSec, cardKey).run()
-        );
         await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: `Dossier @${handleLow}` });
         return jsonResp({ ok: true });
       }

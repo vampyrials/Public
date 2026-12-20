@@ -1228,13 +1228,6 @@ class CalloutsEngine:
                 return (True, True, "pinned_vip_solo", max(1, co_cnt))
             if co_cnt >= 2:
                 return (True, True, "consensus", co_cnt)
-            if (
-                liq_usd >= 12_000.0
-                and usd_val >= 2_500.0
-                and (usd_val / liq_usd) >= 0.015
-                and (mcap_usd <= 0.0 or mcap_usd <= 5_000_000.0)
-            ):
-                return (True, False, "lp_impact", max(1, co_cnt))
         return (False, False, "", co_cnt)
 
     def check_crowd_top(
@@ -1737,10 +1730,16 @@ class CalloutsEngine:
             used_quote_card = True
 
         prof_url = html.escape(_profile_url(h_clean, fomo_dir=fomo_dir, wallet=wallet, chain=ch), quote=True)
-        rep_badge = "⚠️ FLIPPER" if is_flip else (f"Rep {rep_v:+d}" if rep_v != 0 else "New")
-        vip_mark = "★ " if is_vip else ""
-        header_line = f"<b>{vip_mark}${html.escape(symbol)}</b> · <i>{ch_badge} · {src_badge}</i>"
-        trader_line = f'<a href="{prof_url}"><b>@{html.escape(h_clean)}</b></a> · {rep_badge}'
+        reason_meta = {
+            "vip_thesis": ("★ VIP THESIS", "Pinned VIP shared a thesis on this token."),
+            "thesis": ("THESIS", "Trader posted a thesis — verify volume & liquidity."),
+            "pinned_vip_solo": ("★ VIP BUY", "Pinned VIP entered this token directly."),
+            "consensus": (f"{max(2, co_cnt)} WHALES", f"{max(2, co_cnt)} tracked traders bought within the same window."),
+        }
+        r_badge, r_note = reason_meta.get(reason, ("SIGNAL", ""))
+        rep_part = " · ⚠️ FLIPPER" if is_flip else (f" · Rep {rep_v:+d}" if rep_v != 0 else "")
+        header_line = f"<b>{r_badge} · ${html.escape(symbol)}</b> · <i>{ch_badge}</i>"
+        trader_line = f'<a href="{prof_url}"><b>@{html.escape(h_clean)}</b></a>{rep_part}'
 
         bq_rows: list[str] = []
         if is_real_quote and len(real_quote) > 260:
@@ -1753,7 +1752,7 @@ class CalloutsEngine:
         if usd_val >= 100.0:
             stat_bits.append(f"<b>Buy</b> <code>{_fmt_usd(usd_val)}</code>")
         else:
-            stat_bits.append("<b>Mode</b> <code>Thesis</code>")
+            stat_bits.append("<i>Thesis only (no buy tracked)</i>")
         if mcap_val > 0.0:
             stat_bits.append(f"<b>MC</b> <code>{_fmt_usd(mcap_val)}</code>")
         if liq_usd > 0.0:
@@ -1762,12 +1761,14 @@ class CalloutsEngine:
 
         cap_lines: list[str] = [header_line, trader_line]
         if is_real_quote and flips_cnt >= 2 and 0.0 < mcap_val < 2_000_000.0:
-            cap_lines.append(f"🚨 <b>EXIT LIQ RISK</b> <i>(@{html.escape(h_clean)} flipped {flips_cnt}x)</i>")
+            cap_lines.append(f"🚨 <b>Quick-flip warning</b> <i>(@{html.escape(h_clean)} flipped {flips_cnt}x)</i>")
         if rugger_meta is not None:
-            cap_lines.append(f"🚨 <b>SERIAL RUGGER</b> <i>({int(rugger_meta.get('count') or 2)} rugs)</i>")
+            cap_lines.append(f"🚨 <b>Serial rugger</b> <i>({int(rugger_meta.get('count') or 2)} rugs)</i>")
         if stealth_insider_hit:
-            cap_lines.append("🕵️ <b>STEALTH INSIDER CO-BUY</b>")
+            cap_lines.append("🕵️ <b>Stealth insider co-buy</b>")
         cap_lines.append("<blockquote>" + "\n".join(bq_rows) + "</blockquote>")
+        if r_note:
+            cap_lines.append(f"<i>{html.escape(r_note)}</i>")
         cap_lines.append(f"<code>{html.escape(ca_norm)}</code>")
         caption = "\n".join(cap_lines)
 

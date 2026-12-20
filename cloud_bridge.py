@@ -27,6 +27,7 @@ class CloudBridge:
         self._known_cloud_muted_traders: set[str] = set()
         self._state_bootstrapped: bool = False
         self._slice_hashes: dict[str, str] = {}
+        self._row_hashes: dict[str, dict[str, str]] = {}
         self._quota_backoff_until: float = 0.0
 
     @property
@@ -39,6 +40,24 @@ class CloudBridge:
             "Content-Type": "application/json",
             "User-Agent": "hex-oracle-bot/8.0",
         }
+
+    @staticmethod
+    def _row_key(slice_name: str, item: Any) -> str | None:
+        if not isinstance(item, dict):
+            return None
+        if slice_name == "signals":
+            return str(item.get("ca") or "").lower() or None
+        if slice_name == "cards":
+            return str(item.get("card_key") or "") or None
+        if slice_name == "snapshots":
+            return str(item.get("ca") or "").lower() or None
+        if slice_name == "traders":
+            return str(item.get("handle") or "").lower() or None
+        if slice_name == "alpha":
+            return f"{item.get('kind')}:{str(item.get('address') or '').lower()}"
+        if slice_name == "outcomes":
+            return f"{str(item.get('ca') or '').lower()}:{int(item.get('closed_at') or 0)}:{int(bool(item.get('alerted')))}"
+        return None
 
     async def push_sync(
         self,
@@ -60,6 +79,7 @@ class CloudBridge:
         payload: dict[str, Any] = {}
         if heartbeat is not None:
             payload["heartbeat"] = heartbeat
+        pending_row_hashes: dict[str, dict[str, str]] = {}
         for name, val in (
             ("signals", signals),
             ("cards", cards),
@@ -67,23 +87,41 @@ class CloudBridge:
             ("traders", traders),
             ("alpha", alpha),
             ("outcomes", outcomes),
-            ("kv", kv),
         ):
             if not val:
                 continue
-            try:
-                raw_s = json.dumps(val, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
-                digest = hashlib.sha256(raw_s.encode("utf-8")).hexdigest()
-                if self._slice_hashes.get(name) == digest:
+            prev_map = self._row_hashes.get(name, {})
+            changed_rows: list[Any] = []
+            new_hashes: dict[str, str] = {}
+            for item in val:
+                rk = self._row_key(name, item)
+                if not rk:
+                    changed_rows.append(item)
                     continue
-                payload[name] = val
-                pending_hashes = getattr(self, "_pending_hashes", None)
-                if pending_hashes is None:
-                    self._pending_hashes = {}
-                    pending_hashes = self._pending_hashes
-                pending_hashes[name] = digest
+                try:
+                    raw_r = json.dumps(item, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+                    dg = hashlib.sha256(raw_r.encode("utf-8")).hexdigest()
+                except Exception:
+                    changed_rows.append(item)
+                    continue
+                if prev_map.get(rk) == dg:
+                    continue
+                changed_rows.append(item)
+                new_hashes[rk] = dg
+            if changed_rows:
+                payload[name] = changed_rows
+                pending_row_hashes[name] = new_hashes
+        if kv:
+            try:
+                raw_s = json.dumps(kv, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+                digest = hashlib.sha256(raw_s.encode("utf-8")).hexdigest()
+                if self._slice_hashes.get("kv") != digest:
+                    payload["kv"] = kv
+                    pending_hashes = getattr(self, "_pending_hashes", None) or {}
+                    pending_hashes["kv"] = digest
+                    self._pending_hashes = pending_hashes
             except Exception:
-                payload[name] = val
+                payload["kv"] = kv
         if not payload:
             return True
         try:
@@ -99,6 +137,12 @@ class CloudBridge:
                     self._quota_backoff_until = time.monotonic() + 600.0
                     logger.info("CloudBridge D1 daily write cap reached — backing off 10m")
                     return False
+                for s_name, h_map in pending_row_hashes.items():
+                    dst = self._row_hashes.setdefault(s_name, {})
+                    dst.update(h_map)
+                    if len(dst) > 1500:
+                        for old_k in list(dst.keys())[:400]:
+                            dst.pop(old_k, None)
                 for k_h, d_h in (getattr(self, "_pending_hashes", None) or {}).items():
                     if k_h in payload:
                         self._slice_hashes[k_h] = d_h

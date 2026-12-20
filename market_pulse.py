@@ -124,6 +124,7 @@ def build_market_pulse_html(
     hl_coin_bias: dict[str, dict[str, Any]] | None = None,
     pm_snapshots_count: int = 0,
     slot_label: str = "AM",
+    scanner_stats: dict[str, int] | None = None,
     now_ts: float | None = None,
 ) -> str:
     """Builds a crisp, zero-fluff 2x/day Market Map message in Telegram HTML."""
@@ -223,6 +224,14 @@ def build_market_pulse_html(
         macro_bits.append(f"PM: {int(pm_snapshots_count)} mkts")
     if macro_bits:
         lines.append("\n<i>" + html.escape(" | ".join(macro_bits)) + "</i>")
+    if isinstance(scanner_stats, dict):
+        ws_n = int(scanner_stats.get("ws_events") or 0)
+        tok_n = int(scanner_stats.get("tokens_seen") or 0)
+        al_n = int(scanner_stats.get("alerts_sent") or 0)
+        if ws_n or tok_n or al_n:
+            lines.append(
+                f"<i>Scanner alive: {ws_n} events · {tok_n} tokens watched · {al_n} alerts (strict filters)</i>"
+            )
 
     return "\n".join(lines)
 
@@ -234,6 +243,7 @@ async def maybe_send_market_pulse(
     group_ui: Any,
     macro_radars: Any,
     send_text_fn: Callable[..., Awaitable[int | None]],
+    scanner_stats: dict[str, int] | None = None,
 ) -> bool:
     """Sends the silent 2x/day Market Map to FOMO COMBO (_4), deduplicated via macro_radar_state.json."""
     if not group_ui or not getattr(group_ui, "group_chat_id", "") or macro_radars is None:
@@ -255,6 +265,7 @@ async def maybe_send_market_pulse(
         hl_coin_bias=getattr(macro_radars, "hl_coin_bias", None),
         pm_snapshots_count=len(getattr(macro_radars, "pm_snapshots", None) or {}),
         slot_label=slot_label,
+        scanner_stats=scanner_stats,
     )
     msg_id = await send_text_fn(
         client,

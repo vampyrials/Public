@@ -7575,6 +7575,11 @@ async def _maintenance_loop(
                                 group_ui=_GROUP_UI,
                                 macro_radars=_MACRO_RADARS,
                                 send_text_fn=send_telegram_message,
+                                scanner_stats={
+                                    "ws_events": len(fomo_radar.seen_ws_events),
+                                    "tokens_seen": len(fomo_radar.token_buyers),
+                                    "alerts_sent": int(getattr(stats, "alerts_sent", 0)),
+                                },
                             )
                         )
                     if _FOMO_DIR is not None and cfg.fomo_api_key:
