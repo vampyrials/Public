@@ -2198,6 +2198,64 @@ class TestSmokeAndRegressions(unittest.TestCase):
         self.assertIsNotNone(ch_png)
         self.assertTrue(ch_png[:8] == b"\x89PNG\r\n\x1a\n")
 
+    def test_hl_stale_snapshot_guard_and_honest_close_card(self) -> None:
+        from macro_radars import MacroRadarsEngine
+
+        now = time.time()
+        addr = "0xb695651daa495f59dd2725c6fe98322d8b51a92d"
+        with tempfile.TemporaryDirectory() as td:
+            mr = MacroRadarsEngine(Path(td) / "macro_state.json")
+            mr.hl_leaderboard_ts = now
+            mr.hl_whales = [
+                {"addr": addr, "name": "", "account_value": 16_800_000.0, "month_pnl": 7_000_000.0, "month_roi": 0.45, "tier": "top_30d"}
+            ]
+            # 1. Stale snapshot (2h old after restart) must NOT fire a delayed WHALE CLOSED alert
+            mr.hl_whale_positions[addr] = {
+                "BTC": {"side": "SHORT", "notional": 5_400_000.0, "entry_px": 70691.2, "upnl": 3_000_000.0, "liq_px": 60924.0, "lev": 20, "lev_type": "cross", "ts": now - 7200.0}
+            }
+            sent_hl: list[str] = []
+
+            async def _fake_send(_c, _cfg, _slot, txt, **_kw):
+                sent_hl.append(txt)
+                return []
+
+            class _FakeHlClient:
+                async def post(self, _url, json=None, **_kw):
+                    t = (json or {}).get("type")
+                    if t == "clearinghouseState":
+                        return types.SimpleNamespace(
+                            status_code=200,
+                            json=lambda: {
+                                "marginSummary": {"accountValue": "2130000"},
+                                "assetPositions": [
+                                    {"position": {"coin": "BTC", "szi": "-29.7", "entryPx": "70691.2", "positionValue": "1330000", "unrealizedPnl": "769000", "leverage": {"type": "cross", "value": 20}}}
+                                ],
+                            },
+                        )
+                    if t == "allMids":
+                        return types.SimpleNamespace(status_code=200, json=lambda: {"BTC": "44867.5"})
+                    if t == "userFillsByTime":
+                        return types.SimpleNamespace(status_code=200, json=lambda: [])
+                    return types.SimpleNamespace(status_code=200, json=lambda: {})
+
+            fake_gui = types.SimpleNamespace(group_chat_id="-1001", topics={"hyperliquid": 926})
+            asyncio.run(mr._poll_hl_whales(_FakeHlClient(), types.SimpleNamespace(), fake_gui, _fake_send))
+            self.assertEqual(len(sent_hl), 0)
+            self.assertAlmostEqual(mr.hl_whale_positions[addr]["BTC"]["notional"], 1_330_000.0, places=0)
+
+            # 2. Fresh snapshot (<20m old) closing fires clean card with Entry -> Mark, Perp + Acct equity, rank #1, and #perps URL
+            mr.hl_whale_positions[addr]["BTC"]["notional"] = 5_400_000.0
+            mr.hl_whale_positions[addr]["BTC"]["ts"] = now - 60.0
+            asyncio.run(mr._poll_hl_whales(_FakeHlClient(), types.SimpleNamespace(), fake_gui, _fake_send))
+            self.assertEqual(len(sent_hl), 1)
+            self.assertIn("Entry → Mark:", sent_hl[0])
+            self.assertIn("$70,691", sent_hl[0])
+            self.assertIn("$44,868", sent_hl[0])
+            self.assertIn("Perp:", sent_hl[0])
+            self.assertIn("Acct:", sent_hl[0])
+            self.assertIn("#1 ", sent_hl[0])
+            self.assertIn("#perps", sent_hl[0])
+
 
 if __name__ == "__main__":
     unittest.main()

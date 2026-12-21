@@ -758,7 +758,7 @@ async def _fetch_hl_close_pnl(
     now_ts: float,
 ) -> tuple[float, float, bool]:
     try:
-        start_ms = int((now_ts - 900.0) * 1000.0)
+        start_ms = int((now_ts - 3600.0) * 1000.0)
         resp = await client.post(
             HL_INFO_URL,
             json={"type": "userFillsByTime", "user": addr, "startTime": start_ms},
@@ -1569,7 +1569,7 @@ class MacroRadarsEngine:
                 pass
 
         alerts_sent = 0
-        for whale, margin_av, curr_positions in parsed_whales:
+        for whale_idx, (whale, margin_av, curr_positions) in enumerate(parsed_whales, 1):
             addr = whale["addr"]
             if addr not in self.hl_whale_positions:
                 self.hl_whale_positions[addr] = curr_positions
@@ -1577,9 +1577,29 @@ class MacroRadarsEngine:
                 continue
 
             prev_positions = self.hl_whale_positions.get(addr) or {}
-            whale_label = whale.get("name") or _short_addr(addr)
+            # Guard against stale snapshots loaded from Git after worker restarts (>20m old):
+            # silently re-baseline instead of firing hours-old WHALE CLOSED / OPENED alerts.
+            max_prev_ts = max(
+                (float(p.get("ts") or 0.0) for p in prev_positions.values() if isinstance(p, dict)),
+                default=0.0,
+            )
+            if prev_positions and max_prev_ts > 0.0 and (now - max_prev_ts) > 1200.0:
+                self.hl_whale_positions[addr] = curr_positions
+                self._dirty = True
+                continue
+
+            raw_w_name = str(whale.get("name") or "").strip()
+            whale_label = f"#{whale_idx} {raw_w_name}" if raw_w_name else f"#{whale_idx} {_short_addr(addr)}"
             safe_whale = html.escape(whale_label)
-            scan_url = f"https://hypurrscan.io/address/{quote(addr, safe='')}"
+            scan_url = f"https://hypurrscan.io/address/{quote(addr, safe='')}#perps"
+            lb_av = float(whale.get("account_value") or 0.0)
+            total_eq = max(margin_av, lb_av)
+            if margin_av >= 100.0 and total_eq > margin_av * 1.5:
+                eq_tag = f" · <b>Perp:</b> {_fmt_usd(margin_av)} (<b>Acct:</b> {_fmt_usd(total_eq)})"
+            elif total_eq >= 100.0:
+                eq_tag = f" · <b>Acct:</b> {_fmt_usd(total_eq)}"
+            else:
+                eq_tag = ""
 
             # 0. ULTRA-RISKY LIQ MAGNET: Top-25 whale >= $1M within 4.5% of liquidation
             for coin, cur in curr_positions.items():
@@ -1621,11 +1641,10 @@ class MacroRadarsEngine:
                 bias_lm = self._format_hl_bias_line(coin)
                 orders_lm = await _fetch_hl_whale_orders(client, addr, coin, side_lm, float(cur.get("entry_px") or mk_lm))
                 orders_lm_line = _format_hl_orders_line(orders_lm, float(cur.get("entry_px") or mk_lm), side_lm)
-                eq_lm = f" · <b>Equity:</b> {_fmt_usd(margin_av)}" if margin_av >= 100.0 else ""
                 bq_lm = [
                     f"{danger_bar} <b>{abs(signed_dist_pct):.1f}% to liq</b>",
                     f"<b>Position:</b> {_fmt_usd(ntl_lm)} {side_lm} · <b>Mark:</b> {mk_s} · <b>Liq:</b> {liq_s}",
-                    f"<b>Whale:</b> <a href=\"{scan_url}\">{safe_whale}</a>{eq_lm}",
+                    f"<b>Whale:</b> <a href=\"{scan_url}\">{safe_whale}</a>{eq_tag}",
                 ]
                 if orders_lm_line:
                     bq_lm.append(orders_lm_line)
@@ -1815,10 +1834,9 @@ class MacroRadarsEngine:
                         u_sign = "+" if upnl_v > 0 else ""
                         bq_lines.append(f"<b>Unrealized PnL:</b> {u_sign}{_fmt_usd(upnl_v)}")
                 tier_tag = " · 🔥 Hot 7d" if whale.get("tier") == "hot_7d" else ""
-                eq_open = f" · <b>Equity:</b> {_fmt_usd(margin_av)}" if margin_av >= 100.0 else ""
                 bq_lines.extend(
                     [
-                        f"<b>Whale:</b> <a href=\"{scan_url}\">{safe_whale}</a>{tier_tag}{eq_open}",
+                        f"<b>Whale:</b> <a href=\"{scan_url}\">{safe_whale}</a>{tier_tag}{eq_tag}",
                         f"<b>30d PnL:</b> +{_fmt_usd(float(whale.get('month_pnl') or 0.0))} ({roi_pct:+.0f}%)",
                     ]
                 )
@@ -1963,9 +1981,14 @@ class MacroRadarsEngine:
 
                 rem_label = "closed all" if rem_ntl < 1_000.0 else f"rem. {_fmt_usd(rem_ntl)}"
                 entry_px = float(prev.get("entry_px") or 0.0)
+                mark_px_ex = float(self._hl_mark_prices.get(coin) or 0.0)
                 if exit_px > 0.0:
                     ep_s, ex_s = _fmt_price_pair(entry_px, exit_px)
                     px_line = f"<b>Entry → Exit:</b> {ep_s} → {ex_s}"
+                elif entry_px > 0.0 and mark_px_ex > 0.0:
+                    ep_s, mk_s = _fmt_price_pair(entry_px, mark_px_ex)
+                    mv_pct = ((mark_px_ex - entry_px) / entry_px) * 100.0 * (1.0 if prev_side == "LONG" else -1.0)
+                    px_line = f"<b>Entry → Mark:</b> {ep_s} → {mk_s} ({mv_pct:+.1f}%)"
                 else:
                     px_line = f"<b>Entry:</b> {_fmt_price(entry_px)}"
                 bq_lines = [
@@ -1980,8 +2003,7 @@ class MacroRadarsEngine:
                 if realized_pnl != 0.0:
                     pnl_sign = "+" if realized_pnl > 0 else ""
                     bq_lines.append(f"<b>Result:</b> {pnl_sign}{_fmt_usd(realized_pnl)} ({roe_ex:+.0f}% ROE)")
-                eq_close = f" · <b>Equity:</b> {_fmt_usd(margin_av)}" if margin_av >= 100.0 else ""
-                bq_lines.append(f"<b>Whale:</b> <a href=\"{scan_url}\">{safe_whale}</a>{eq_close}")
+                bq_lines.append(f"<b>Whale:</b> <a href=\"{scan_url}\">{safe_whale}</a>{eq_tag}")
                 bias_line = self._format_hl_bias_line(coin)
                 if bias_line:
                     bq_lines.append(bias_line)
@@ -2016,7 +2038,7 @@ class MacroRadarsEngine:
                 )
                 alerts_sent += 1
 
-            if curr_positions != prev_positions and alerts_sent < 3:
+            if curr_positions != prev_positions:
                 self.hl_whale_positions[addr] = curr_positions
                 self._dirty = True
 
