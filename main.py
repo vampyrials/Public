@@ -86,7 +86,12 @@ from web_intel import (
     run_ai_audit,
     _translate_thesis_to_ru,
 )
-from market_pulse import maybe_send_market_pulse
+from market_pulse import (
+    compute_hl_liq_magnets,
+    fetch_hl_mids_fast,
+    fetch_top_funding_carry,
+    maybe_send_market_pulse,
+)
 from telegram_io import (
     _ALERT_RENDERED_TEXT_CACHE,
     _ALERT_META_CACHE,
@@ -1811,12 +1816,13 @@ async def handle_callback_query(
 
         if data.startswith("dig:"):
             tab = data[4:].strip().lower()
-            if tab not in ("coins", "traders"):
+            if tab not in ("coins", "traders", "macro"):
                 await answer_callback_query(client, cfg, cb_id, "Tab removed")
                 return
             tab_toast = {
                 "coins": "Top coins (peak from alert)",
                 "traders": "Top traders by winrate",
+                "macro": "Hyperliquid & Polymarket",
             }.get(tab, "Digest updated")
             # Проверяем, не нажата ли уже активная вкладка (убирает лишние 400 message is not modified)
             cur_mk = msg.get("reply_markup") if isinstance(msg.get("reply_markup"), dict) else None
@@ -1872,6 +1878,7 @@ async def handle_callback_query(
                 digest_tabs = {
                     "coins": format_digest_tab_caption("coins", digest_data, _ALPHA_HUNTER),
                     "traders": format_digest_tab_caption("traders", digest_data, _ALPHA_HUNTER),
+                    "macro": format_digest_tab_caption("macro", digest_data, _ALPHA_HUNTER),
                 }
                 kv_d: dict[str, Any] = {
                     "digest_latest": {"date_str": date_str_d, "msg_ids": [int(msg_id)] if msg_id else [], "tabs": digest_tabs}
@@ -2355,13 +2362,35 @@ async def post_and_pin_digest(
     date_str = now_utc.strftime("%d.%m.%Y")
     snap = dict(digest_data)
     snap["date_str"] = date_str
-    # По воскресеньям подтягиваем 7-дневный итог самообучения из вечной таблицы trade_outcomes в D1
-    if now_utc.weekday() == 6 and _CLOUD_BRIDGE is not None and _CLOUD_BRIDGE.is_enabled:
+    # Daily Brutal Edge Advisor: pull 7d D1 learning summary every morning (not Sunday-only)
+    if _CLOUD_BRIDGE is not None and _CLOUD_BRIDGE.is_enabled:
         learn_7d = await _CLOUD_BRIDGE.fetch_learning_summary(client, days=7)
         if learn_7d:
             snap["learning_7d"] = learn_7d
-    if _MACRO_RADARS is not None and hasattr(_MACRO_RADARS, "get_pm_summary"):
-        snap["pm_summary"] = _MACRO_RADARS.get_pm_summary(days=7)
+    if _MACRO_RADARS is not None:
+        if hasattr(_MACRO_RADARS, "get_pm_summary"):
+            snap["pm_summary"] = _MACRO_RADARS.get_pm_summary(days=7)
+        hl_mids_d: dict[str, float] = dict(getattr(_MACRO_RADARS, "_hl_mark_prices", None) or {})
+        hl_oi_d = getattr(_MACRO_RADARS, "hl_oi_snapshots", None) or {}
+        for c_k, c_v in hl_oi_d.items():
+            if isinstance(c_v, dict) and c_k not in hl_mids_d and float(c_v.get("mark_px") or 0.0) > 0.0:
+                hl_mids_d[str(c_k).upper()] = float(c_v["mark_px"])
+        fetched_mids_d, top_carry_d = await asyncio.gather(
+            fetch_hl_mids_fast(client),
+            fetch_top_funding_carry(client, hl_oi_snapshots=hl_oi_d),
+        )
+        hl_mids_d.update(fetched_mids_d)
+        open_pm = sorted(
+            [b for b in (getattr(_MACRO_RADARS, "pm_tracked_bets", None) or {}).values() if isinstance(b, dict) and not b.get("resolved")],
+            key=lambda x: float(x.get("entry_ts") or 0.0),
+            reverse=True,
+        )[:4]
+        snap["macro_snap"] = {
+            "hl_coin_bias": getattr(_MACRO_RADARS, "hl_coin_bias", None) or {},
+            "hl_liq_magnets": compute_hl_liq_magnets(getattr(_MACRO_RADARS, "hl_whale_positions", None), hl_mids_d, max_items=3),
+            "top_carry": top_carry_d,
+            "pm_open_bets": open_pm,
+        }
 
     if _GROUP_UI is not None and _GROUP_UI.group_chat_id and not _GROUP_UI.topics.get("digest"):
         new_dtid = await _GROUP_UI.ensure_topic(client, cfg.telegram_bot_token, "digest", "📊 PULSE & DIGEST")
@@ -2407,6 +2436,7 @@ async def post_and_pin_digest(
         digest_tabs = {
             "coins": format_digest_tab_caption("coins", snap, _ALPHA_HUNTER),
             "traders": format_digest_tab_caption("traders", snap, _ALPHA_HUNTER),
+            "macro": format_digest_tab_caption("macro", snap, _ALPHA_HUNTER),
         }
         msg_ids = [int(m) for _, m, _ in sent if m]
         kv_updates: dict[str, Any] = {
@@ -7876,6 +7906,7 @@ async def _maintenance_loop(
                                 group_ui=_GROUP_UI,
                                 macro_radars=_MACRO_RADARS,
                                 send_text_fn=send_telegram_message,
+                                send_photo_fn=send_telegram_photo,
                                 scanner_stats={
                                     "ws_events": len(fomo_radar.seen_ws_events),
                                     "tokens_seen": len(fomo_radar.token_buyers),

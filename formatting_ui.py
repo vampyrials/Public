@@ -869,10 +869,11 @@ def _check_anti_chase(
 
 
 def build_digest_keyboard(active_tab: str = "coins") -> dict[str, Any]:
-    """Чистые 2 вкладки утреннего отчёта: Монеты и Трейдеры."""
+    """Чистые 3 вкладки утреннего отчёта: Coins, Traders, Macro & PM."""
     specs = [
         ("coins", "Coins"),
         ("traders", "Traders"),
+        ("macro", "Macro & PM"),
     ]
     row: list[dict[str, Any]] = []
     for key, label in specs:

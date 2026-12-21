@@ -1345,6 +1345,146 @@ class TestSmokeAndRegressions(unittest.TestCase):
             self.assertTrue(ok_p)
             self.assertEqual(sent_threads, [1234])
 
+    def test_ultra_market_pulse_png_and_digest_macro_tab(self) -> None:
+        from chart_renderer import render_digest_card_png, render_market_pulse_png
+        from digest_ui import format_digest_tab_caption
+        from formatting_ui import build_digest_keyboard
+        import market_pulse
+
+        # 1. Schedule: 06:00 UTC (09:00 MSK) does NOT overlap Pulse; 10:00 UTC = 13:00 MSK; 18:00 UTC = 21:00 MSK
+        self.assertIsNone(market_pulse.current_pulse_slot(datetime(2026, 12, 21, 6, 15, tzinfo=timezone.utc)))
+        self.assertEqual(
+            market_pulse.current_pulse_slot(datetime(2026, 12, 21, 10, 5, tzinfo=timezone.utc)),
+            ("2026-12-21:DAY", "13:00 MSK"),
+        )
+        self.assertEqual(
+            market_pulse.current_pulse_slot(datetime(2026, 12, 21, 18, 5, tzinfo=timezone.utc)),
+            ("2026-12-21:PM", "21:00 MSK"),
+        )
+
+        # 2. Whale Liq Magnet computation
+        hl_pos = {
+            "0xw1": {
+                "BTC": {"side": "SHORT", "notional": 50_000_000.0, "liq_px": 55_000.0},
+                "ETH": {"side": "LONG", "notional": 10_000_000.0, "liq_px": 1_200.0},
+            }
+        }
+        mags = market_pulse.compute_hl_liq_magnets(hl_pos, {"BTC": 46_000.0, "ETH": 1_500.0})
+        self.assertEqual(len(mags), 2)
+        self.assertEqual(mags[0]["coin"], "BTC")
+        self.assertEqual(mags[0]["side"], "SHORT")
+        self.assertAlmostEqual(mags[0]["dist_pct"], 19.6, places=1)
+
+        # 3. Ultra Plays: Velocity Breakout + V-Reversal Dip + clickable GMGN/Dex links
+        now_iso = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        pools = {
+            "solana": [
+                {
+                    "attributes": {
+                        "name": "VELO / SOL",
+                        "reserve_in_usd": "40000",
+                        "market_cap_usd": "200000",
+                        "volume_usd": {"h24": "100000", "h1": "20000"},
+                        "price_change_percentage": {"h24": "30", "h1": "18"},
+                        "transactions": {"h1": {"buys": 120, "sells": 60}},
+                        "pool_created_at": now_iso,
+                    },
+                    "relationships": {"base_token": {"data": {"id": "solana_VELOADDR123"}}},
+                },
+                {
+                    "attributes": {
+                        "name": "REBOUND / SOL",
+                        "reserve_in_usd": "35000",
+                        "market_cap_usd": "300000",
+                        "volume_usd": {"h24": "250000", "h1": "15000"},
+                        "price_change_percentage": {"h24": "-52", "h1": "12"},
+                        "transactions": {"h1": {"buys": 90, "sells": 40}},
+                        "pool_created_at": now_iso,
+                    },
+                    "relationships": {"base_token": {"data": {"id": "solana_REBOUND456"}}},
+                },
+            ],
+            "base": [],
+            "bsc": [],
+            "eth": [],
+        }
+        parsed = [
+            market_pulse._parse_pool_entry("SOL", p, time.time())
+            for p in pools["solana"]
+        ]
+        vel, dip = market_pulse.select_ultra_plays([x for x in parsed if x])
+        self.assertEqual([x["symbol"] for x in vel], ["VELO"])
+        self.assertEqual([x["symbol"] for x in dip], ["REBOUND"])
+
+        html_pulse = market_pulse.build_market_pulse_html(
+            pools,
+            hl_coin_bias={"BTC": {"long_usd": 10_000_000.0, "short_usd": 90_000_000.0}},
+            hl_liq_magnets=mags,
+            top_carry={"coin": "HYPE", "spread_apr": 82.0, "short_v": "HL", "long_v": "Bybit"},
+            slot_label="13:00 MSK",
+        )
+        self.assertIn("$VELO", html_pulse)
+        self.assertIn("$REBOUND", html_pulse)
+        self.assertIn("gmgn.ai/sol/token/VELOADDR123", html_pulse)
+        self.assertIn("Liq Magnets:", html_pulse)
+        self.assertIn("82% APR", html_pulse)
+
+        # 4. Both Obsidian PNGs render cleanly
+        p_png = render_market_pulse_png(
+            slot_label="13:00 MSK",
+            regime={"label": "BEARISH WHALES", "color_key": "crimson"},
+            chain_vols={"SOL": 5_000_000.0, "BASE": 2_000_000.0, "BSC": 1_000_000.0, "ETH": 500_000.0},
+            hl_coin_bias={"BTC": {"long_usd": 10_000_000.0, "short_usd": 90_000_000.0}},
+            hl_liq_magnets=mags,
+            velocity_plays=vel,
+            dip_plays=dip,
+            top_carry={"coin": "HYPE", "spread_apr": 82.0, "short_v": "HL", "long_v": "Bybit"},
+            hot_narratives=[("AI / Agents", 4), ("Memes", 6)],
+            pm_snapshots_count=30,
+        )
+        self.assertTrue(p_png.startswith(b"\x89PNG"))
+        d_png = render_digest_card_png(
+            date_str="21.12.2026",
+            digest={
+                "total_tokens": 5,
+                "green_count": 3,
+                "rugs": 1,
+                "avg_peak_mult": 2.4,
+                "pm_summary": {"wins": 4, "losses": 1, "open": 2, "avg_roi": 42.0},
+                "top_runners": [{"symbol": "TEST", "chain_id": "solana", "peak_mult": 3.5, "entry_mcap": 50000, "peak_mcap": 175000, "is_rug": False}],
+            },
+        )
+        self.assertTrue(d_png.startswith(b"\x89PNG"))
+
+        # 5. 3-tab Digest keyboard + Macro & PM tab caption + daily Brutal Edge Advisor
+        kb = build_digest_keyboard("macro")
+        btns = kb["inline_keyboard"][0]
+        self.assertEqual([b["callback_data"] for b in btns], ["dig:coins", "dig:traders", "dig:macro"])
+        self.assertEqual(btns[2].get("style"), "primary")
+
+        macro_cap = format_digest_tab_caption(
+            "macro",
+            {
+                "date_str": "21.12.2026",
+                "pm_summary": {"wins": 4, "losses": 1, "open": 2, "avg_roi": 42.0},
+                "macro_snap": {
+                    "hl_coin_bias": {"BTC": {"long_usd": 10_000_000.0, "short_usd": 90_000_000.0}},
+                    "hl_liq_magnets": mags,
+                    "top_carry": {"coin": "HYPE", "spread_apr": 82.0, "short_v": "HL", "long_v": "Bybit"},
+                    "pm_open_bets": [{"title": "Fed cut Jan?", "outcome": "Yes", "entry_px": 0.35}],
+                },
+                "learning_7d": {
+                    "alerted_total": 25,
+                    "alerted_2x": 4,
+                    "buckets": {"<$50K": {"n": 20, "w2": 4}, "$300K+": {"n": 50, "w2": 1}},
+                },
+            },
+        )
+        self.assertIn("MACRO &amp; POLYMARKET", macro_cap)
+        self.assertIn("4W / 1L", macro_cap)
+        self.assertIn("HYPE", macro_cap)
+        self.assertIn("Best MC", macro_cap)
+
 
 if __name__ == "__main__":
     unittest.main()

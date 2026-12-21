@@ -947,16 +947,37 @@ def render_digest_card_png(
     draw.text((W - tw - 43, 32), temp_txt, font=f_bar_meta, fill=temp_col)
 
     kpis = [
-        ("24H SIGNALS", str(total), TEXT_HI),
-        ("GREEN / RUGS", f"{green} / {rugs}", EMERALD if green >= rugs else CRIMSON),
-        ("AVG PEAK", f"×{avg_peak:.1f}" if total else "-", GOLD if avg_peak >= 1.5 else TEXT_HI),
+        ("24H SIGNALS", str(total), TEXT_HI, CYAN),
+        (
+            "WIN / RUG",
+            f"{green} / {rugs}",
+            EMERALD if green >= rugs else CRIMSON,
+            EMERALD if green >= rugs else CRIMSON,
+        ),
+        ("AVG PEAK", f"×{avg_peak:.1f}" if total else "-", GOLD if avg_peak >= 1.5 else TEXT_HI, GOLD),
     ]
-    tile_w = (W - 64 - 28) // 3
-    for idx, (lbl, val, col) in enumerate(kpis):
+    pm_sum = digest.get("pm_summary") if isinstance(digest.get("pm_summary"), dict) else None
+    pm_w = int((pm_sum or {}).get("wins") or 0)
+    pm_l = int((pm_sum or {}).get("losses") or 0)
+    pm_o = int((pm_sum or {}).get("open") or 0)
+    if (pm_w + pm_l) > 0:
+        pm_val = f"{pm_w}W / {pm_l}L"
+        pm_col = EMERALD if pm_w >= pm_l else CRIMSON
+    elif pm_o > 0:
+        pm_val = f"{pm_o} OPEN"
+        pm_col = CYAN
+    else:
+        pm_val = "-"
+        pm_col = TEXT_MID
+    kpis.append(("POLYMARKET 7D", pm_val, pm_col, pm_col))
+
+    tile_w = (W - 64 - 42) // 4
+    for idx, (lbl, val, col, accent) in enumerate(kpis):
         x0 = 32 + idx * (tile_w + 14)
         draw.rounded_rectangle([x0, 74, x0 + tile_w, 150], radius=12, fill=PANEL, outline=BORDER, width=1)
-        draw.text((x0 + 18, 86), _fit_text_width(draw, lbl, f_kpi_lbl, tile_w - 32), font=f_kpi_lbl, fill=TEXT_DIM)
-        draw.text((x0 + 18, 109), _fit_text_width(draw, val, f_kpi_val, tile_w - 32), font=f_kpi_val, fill=col)
+        draw.rounded_rectangle([x0, 86, x0 + 4, 138], radius=2, fill=accent)
+        draw.text((x0 + 16, 86), _fit_text_width(draw, lbl, f_kpi_lbl, tile_w - 28), font=f_kpi_lbl, fill=TEXT_DIM)
+        draw.text((x0 + 16, 109), _fit_text_width(draw, val, f_kpi_val, tile_w - 28), font=f_kpi_val, fill=col)
 
     # Horizontal bar chart of Top-6 coins (sqrt scale prevents a single 40x+ outlier from flattening others)
     draw.text((32, 170), "TOP COINS (PEAK FROM ALERT)", font=f_kpi_lbl, fill=TEXT_DIM)
@@ -1414,6 +1435,211 @@ def render_live_traders_table(
     draw.text((32, H - 30), foot_l, font=f_hdr, fill=TEXT_DIM)
     rw = int(draw.textlength(foot_r, font=f_hdr))
     draw.text((W - 32 - rw, H - 30), foot_r, font=f_hdr, fill=TEXT_DIM)
+
+    buf = io.BytesIO()
+    img.save(buf, format="PNG", compress_level=1)
+    return buf.getvalue()
+
+
+def render_market_pulse_png(
+    *,
+    slot_label: str,
+    regime: dict[str, Any] | None = None,
+    chain_vols: dict[str, float] | None = None,
+    hl_coin_bias: dict[str, dict[str, Any]] | None = None,
+    hl_liq_magnets: list[dict[str, Any]] | None = None,
+    velocity_plays: list[dict[str, Any]] | None = None,
+    dip_plays: list[dict[str, Any]] | None = None,
+    top_carry: dict[str, Any] | None = None,
+    hot_narratives: list[tuple[str, int]] | None = None,
+    pm_snapshots_count: int = 0,
+) -> bytes:
+    """Renders the Obsidian Pro-Terminal Market Pulse radar PNG (960x540)."""
+    W, H = 960, 540
+    img = Image.new("RGB", (W, H), BG)
+    draw = ImageDraw.Draw(img)
+    draw.rounded_rectangle([10, 10, W - 11, H - 11], radius=16, fill=BG, outline=BORDER, width=2)
+
+    f_title = _get_font("bold", 26)
+    f_sub = _get_font("reg", 15)
+    f_sec = _get_font("bold", 12)
+    f_lbl = _get_font("bold", 14)
+    f_mono = _get_font("mono", 14)
+    f_small = _get_font("reg", 13)
+
+    # Header
+    brand = "HEX // 00"
+    draw.text((32, 24), brand, font=f_title, fill=TEXT_HI)
+    bw = int(draw.textlength(brand, font=f_title))
+    draw.text((32 + bw + 18, 30), f"MARKET PULSE  ·  {slot_label}", font=f_sub, fill=TEXT_MID)
+
+    reg_d = regime if isinstance(regime, dict) else {}
+    reg_lbl = str(reg_d.get("label") or "CHOP").upper()[:18]
+    reg_key = str(reg_d.get("color_key") or "cyan").lower()
+    if reg_key == "emerald":
+        rc, rbg = EMERALD, (10, 44, 32)
+    elif reg_key == "crimson":
+        rc, rbg = CRIMSON, (52, 16, 26)
+    elif reg_key == "gold":
+        rc, rbg = GOLD, (46, 34, 12)
+    else:
+        rc, rbg = CYAN, (14, 34, 48)
+    rw = int(draw.textlength(reg_lbl, font=f_mono))
+    draw.rounded_rectangle([W - rw - 56, 24, W - 30, 52], radius=8, fill=rbg, outline=rc, width=1)
+    draw.text((W - rw - 43, 30), reg_lbl, font=f_mono, fill=rc)
+
+    # 2x2 Panel Grid
+    pad = 32
+    gap = 16
+    pw = (W - 2 * pad - gap) // 2
+    ph1 = 192
+    y_row1 = 72
+    y_row2 = y_row1 + ph1 + gap
+    ph2 = H - 52 - y_row2
+
+    # --- Panel 1 (Top Left): Chain Rotation ---
+    px1 = pad
+    draw.rounded_rectangle([px1, y_row1, px1 + pw, y_row1 + ph1], radius=12, fill=PANEL, outline=BORDER, width=1)
+    draw.text((px1 + 18, y_row1 + 14), "CHAIN ROTATION (24H TRENDING VOL)", font=f_sec, fill=TEXT_DIM)
+    cvols = chain_vols if isinstance(chain_vols, dict) else {}
+    tot_v = sum(max(0.0, float(v or 0.0)) for v in cvols.values())
+    ordered_c = sorted(
+        [
+            ("SOL", float(cvols.get("SOL") or 0.0)),
+            ("BASE", float(cvols.get("BASE") or 0.0)),
+            ("BSC", float(cvols.get("BSC") or 0.0)),
+            ("ETH", float(cvols.get("ETH") or 0.0)),
+        ],
+        key=lambda x: x[1],
+        reverse=True,
+    )
+    chain_cols = {"SOL": EMERALD, "BASE": CYAN, "BSC": GOLD, "ETH": (167, 139, 250)}
+    for idx, (clbl, cv) in enumerate(ordered_c):
+        yy = y_row1 + 48 + idx * 34
+        sh = (cv / tot_v) if tot_v > 0.0 else 0.0
+        col = chain_cols.get(clbl, EMERALD)
+        draw.text((px1 + 18, yy + 2), clbl, font=f_lbl, fill=TEXT_HI)
+        bx0 = px1 + 78
+        bmw = pw - 210
+        draw.rounded_rectangle([bx0, yy + 4, bx0 + bmw, yy + 20], radius=5, fill=BG)
+        bar_w = max(8, int(round(sh * bmw))) if cv > 0 else 0
+        if bar_w > 0:
+            draw.rounded_rectangle([bx0, yy + 4, bx0 + bar_w, yy + 20], radius=5, fill=col)
+        meta = f"{int(round(sh * 100)):>2d}%  {_fmt_compact_usd(cv)}" if tot_v > 0 else "—"
+        draw.text((bx0 + bmw + 12, yy + 2), meta, font=f_mono, fill=TEXT_MID)
+
+    # --- Panel 2 (Top Right): HL Top-25 Whale Bias ---
+    px2 = pad + pw + gap
+    draw.rounded_rectangle([px2, y_row1, px2 + pw, y_row1 + ph1], radius=12, fill=PANEL, outline=BORDER, width=1)
+    draw.text((px2 + 18, y_row1 + 14), "HL TOP-25 WHALE BIAS", font=f_sec, fill=TEXT_DIM)
+    hb = hl_coin_bias if isinstance(hl_coin_bias, dict) else {}
+    shown_hb = 0
+    for coin in ("BTC", "ETH", "SOL", "HYPE"):
+        rec = hb.get(coin)
+        if not isinstance(rec, dict) or shown_hb >= 3:
+            continue
+        lu = max(0.0, float(rec.get("long_usd") or 0.0))
+        su = max(0.0, float(rec.get("short_usd") or 0.0))
+        tot = lu + su
+        if tot <= 0.0:
+            continue
+        yy = y_row1 + 52 + shown_hb * 44
+        l_pct = lu / tot
+        dom_col = EMERALD if lu >= su else CRIMSON
+        dom_txt = f"{int(round(l_pct * 100))}% L" if lu >= su else f"{int(round((1.0 - l_pct) * 100))}% S"
+        draw.text((px2 + 18, yy), coin, font=f_lbl, fill=TEXT_HI)
+        draw.text((px2 + 78, yy), f"{dom_txt}  ·  {_fmt_compact_usd(tot)}", font=f_mono, fill=dom_col)
+        bx0 = px2 + 18
+        bmw = pw - 36
+        draw.rounded_rectangle([bx0, yy + 22, bx0 + bmw, yy + 32], radius=4, fill=CRIMSON)
+        lw = int(round(l_pct * bmw))
+        if lw > 4:
+            draw.rounded_rectangle([bx0, yy + 22, bx0 + lw, yy + 32], radius=4, fill=EMERALD)
+        shown_hb += 1
+    if shown_hb == 0:
+        draw.text((px2 + 18, y_row1 + 88), "No whale snapshot loaded yet", font=f_small, fill=TEXT_DIM)
+
+    # --- Panel 3 (Bottom Left): Whale Liq Magnets ---
+    draw.rounded_rectangle([px1, y_row2, px1 + pw, y_row2 + ph2], radius=12, fill=PANEL, outline=BORDER, width=1)
+    draw.text((px1 + 18, y_row2 + 14), "WHALE LIQ MAGNETS (CLOSEST CLUSTERS)", font=f_sec, fill=TEXT_DIM)
+    mags = [m for m in (hl_liq_magnets or []) if isinstance(m, dict)][:3]
+    if mags:
+        for idx, m in enumerate(mags):
+            yy = y_row2 + 48 + idx * 46
+            coin = str(m.get("coin") or "").upper()
+            side = str(m.get("side") or "SHORT").upper()
+            ntl = float(m.get("notional") or 0.0)
+            liq_px = float(m.get("liq_px") or 0.0)
+            dist = float(m.get("dist_pct") or 0.0)
+            sc = CRIMSON if side == "SHORT" else EMERALD
+            px_s = f"${liq_px:,.0f}" if liq_px >= 100 else (f"${liq_px:,.2f}" if liq_px >= 1 else f"${liq_px:.4f}")
+            arrow = "+" if side == "SHORT" else "-"
+            draw.rounded_rectangle([px1 + 18, yy + 2, px1 + 23, yy + 30], radius=2, fill=sc)
+            draw.text((px1 + 32, yy + 2), f"${coin}  {side}S", font=f_lbl, fill=TEXT_HI)
+            draw.text((px1 + 32, yy + 20), f"{_fmt_compact_usd(ntl)} liq @ {px_s}", font=f_small, fill=TEXT_MID)
+            d_txt = f"{arrow}{dist:.1f}%"
+            dw = int(draw.textlength(d_txt, font=f_mono))
+            draw.rounded_rectangle([px1 + pw - dw - 34, yy + 4, px1 + pw - 16, yy + 28], radius=6, fill=BG, outline=sc, width=1)
+            draw.text((px1 + pw - dw - 25, yy + 8), d_txt, font=f_mono, fill=sc)
+    else:
+        draw.text((px1 + 18, y_row2 + 86), "No whale liq clusters within 35%", font=f_small, fill=TEXT_DIM)
+
+    # --- Panel 4 (Bottom Right): Ultra Plays & Carry ---
+    draw.rounded_rectangle([px2, y_row2, px2 + pw, y_row2 + ph2], radius=12, fill=PANEL, outline=BORDER, width=1)
+    draw.text((px2 + 18, y_row2 + 14), "ULTRA PLAYS & TOP CARRY", font=f_sec, fill=TEXT_DIM)
+    py = y_row2 + 46
+    vel_list = [x for x in (velocity_plays or []) if isinstance(x, dict)][:2]
+    dip_list = [x for x in (dip_plays or []) if isinstance(x, dict)][:1]
+    for it in vel_list:
+        sym = _clean_symbol_text(str(it.get("symbol") or ""), 10)
+        ch = str(it.get("chain") or "").upper()
+        vr = float(it.get("vel_ratio") or 0.0)
+        c1 = float(it.get("chg_h1") or 0.0)
+        draw.rounded_rectangle([px2 + 18, py + 2, px2 + 54, py + 22], radius=4, fill=(10, 44, 32), outline=EMERALD, width=1)
+        draw.text((px2 + 23, py + 4), "VEL", font=f_sec, fill=EMERALD)
+        draw.text((px2 + 64, py + 2), _fit_text_width(draw, f"${sym} ({ch})", f_lbl, 175), font=f_lbl, fill=TEXT_HI)
+        rtxt = f"{vr:.1f}x  {c1:+.0f}% 1h"
+        rw2 = int(draw.textlength(rtxt, font=f_mono))
+        draw.text((px2 + pw - 18 - rw2, py + 2), rtxt, font=f_mono, fill=EMERALD)
+        py += 34
+    for it in dip_list:
+        sym = _clean_symbol_text(str(it.get("symbol") or ""), 10)
+        ch = str(it.get("chain") or "").upper()
+        c24 = float(it.get("chg_h24") or 0.0)
+        c1 = float(it.get("chg_h1") or 0.0)
+        draw.rounded_rectangle([px2 + 18, py + 2, px2 + 54, py + 22], radius=4, fill=(52, 16, 26), outline=CRIMSON, width=1)
+        draw.text((px2 + 24, py + 4), "DIP", font=f_sec, fill=CRIMSON)
+        draw.text((px2 + 64, py + 2), _fit_text_width(draw, f"${sym} ({ch})", f_lbl, 175), font=f_lbl, fill=TEXT_HI)
+        rtxt = f"{c24:+.0f}% -> {c1:+.0f}%"
+        rw2 = int(draw.textlength(rtxt, font=f_mono))
+        draw.text((px2 + pw - 18 - rw2, py + 2), rtxt, font=f_mono, fill=GOLD)
+        py += 34
+    if isinstance(top_carry, dict) and float(top_carry.get("spread_apr") or 0.0) >= 20.0:
+        draw.line([(px2 + 18, y_row2 + ph2 - 52), (px2 + pw - 18, y_row2 + ph2 - 52)], fill=BORDER, width=1)
+        cc = str(top_carry.get("coin") or "").upper()
+        apr = float(top_carry.get("spread_apr") or 0.0)
+        sv = str(top_carry.get("short_v") or "")
+        lv = str(top_carry.get("long_v") or "")
+        draw.text((px2 + 18, y_row2 + ph2 - 38), f"TOP CARRY: ${cc}  ({sv}/{lv})", font=f_small, fill=TEXT_MID)
+        atxt = f"{apr:.0f}% APR"
+        aw = int(draw.textlength(atxt, font=f_mono))
+        draw.text((px2 + pw - 18 - aw, y_row2 + ph2 - 40), atxt, font=f_mono, fill=GOLD)
+    elif not vel_list and not dip_list:
+        draw.text((px2 + 18, y_row2 + 86), "No extreme velocity or dip setups", font=f_small, fill=TEXT_DIM)
+
+    # Footer
+    draw.line([(32, H - 44), (W - 32, H - 44)], fill=BORDER, width=1)
+    foot_bits: list[str] = []
+    if hot_narratives:
+        nar_s = "  ·  ".join(f"{n} ({cnt})" for n, cnt in hot_narratives[:3])
+        foot_bits.append(f"Narratives: {nar_s}")
+    if pm_snapshots_count > 0:
+        foot_bits.append(f"PM: {int(pm_snapshots_count)} mkts")
+    foot_l = "   |   ".join(foot_bits) if foot_bits else "HEX // 00 PRO-TERMINAL RADAR"
+    draw.text((32, H - 30), _fit_text_width(draw, foot_l, f_small, W - 210), font=f_small, fill=TEXT_MID)
+    foot_r = "HEX // ORACLE"
+    frw = int(draw.textlength(foot_r, font=f_mono))
+    draw.text((W - 32 - frw, H - 31), foot_r, font=f_mono, fill=TEXT_DIM)
 
     buf = io.BytesIO()
     img.save(buf, format="PNG", compress_level=1)

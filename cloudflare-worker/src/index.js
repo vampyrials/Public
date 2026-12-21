@@ -382,10 +382,10 @@ async function handleTelegramWebhook(request, env, ctx) {
       return jsonResp({ ok: true });
     }
 
-    // 3. Digest Tabs: dig:<coins|traders>
+    // 3. Digest Tabs: dig:<coins|traders|macro>
     if (data.startsWith("dig:")) {
       const tab = data.slice(4).trim();
-      if (tab !== "coins" && tab !== "traders") {
+      if (tab !== "coins" && tab !== "traders" && tab !== "macro") {
         await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: "Tab removed" });
         return jsonResp({ ok: true });
       }
@@ -398,14 +398,15 @@ async function handleTelegramWebhook(request, env, ctx) {
       }
       const tabHtml = digestState?.tabs?.[tab];
       if (tabHtml && msgId) {
-        const specs = [["coins", "Coins"], ["traders", "Traders"]];
+        const specs = [["coins", "Coins"], ["traders", "Traders"], ["macro", "Macro & PM"]];
         const kb = { inline_keyboard: [specs.map(([k, lbl]) => { const b = { text: lbl, callback_data: `dig:${k}` }; if (k === tab) b.style = "primary"; return b; })] };
         const method = isPhoto ? "editMessageCaption" : "editMessageText";
         const body = isPhoto
           ? { chat_id: chatId, message_id: msgId, caption: tabHtml, parse_mode: "HTML", reply_markup: kb }
           : { chat_id: chatId, message_id: msgId, text: tabHtml, parse_mode: "HTML", disable_web_page_preview: true, reply_markup: kb };
         await tgCall(env, method, body);
-        await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: tab === "coins" ? "24h Coins" : "Top Traders" });
+        const toast = tab === "coins" ? "24h Coins" : (tab === "traders" ? "Top Traders" : "Hyperliquid & Polymarket");
+        await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: toast });
         return jsonResp({ ok: true });
       }
       const enqOk = await enqueueCommand(env, "callback_query", update);

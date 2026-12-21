@@ -108,6 +108,90 @@ def format_digest_tab_caption(
             lines.append(f"{_ui_emoji('mute')} <b>Auto-Mute SOL:</b> {sm_str}")
         return _trim_caption_html("\n".join(lines), limit=1000)
 
+    if tab == "macro":
+        macro_s = digest.get("macro_snap") if isinstance(digest.get("macro_snap"), dict) else {}
+        pm_sum = digest.get("pm_summary") if isinstance(digest.get("pm_summary"), dict) else {}
+        lines = [
+            f"🌐 <b>REPORT · MACRO &amp; POLYMARKET ({date_str})</b>",
+            "",
+        ]
+        # 1. Hyperliquid Top-25 Whales
+        hl_bias = macro_s.get("hl_coin_bias") if isinstance(macro_s.get("hl_coin_bias"), dict) else {}
+        hl_lines: list[str] = []
+        for coin in ("BTC", "ETH", "SOL"):
+            rec = hl_bias.get(coin)
+            if not isinstance(rec, dict):
+                continue
+            lu = float(rec.get("long_usd") or 0.0)
+            su = float(rec.get("short_usd") or 0.0)
+            tot = lu + su
+            if tot <= 0.0:
+                continue
+            dom_s = f"{int(round(lu / tot * 100))}% L" if lu >= su else f"{int(round(su / tot * 100))}% S"
+            hl_lines.append(f"• <b>{coin}:</b> <code>{dom_s}</code> · <code>{format_usd(tot)}</code>")
+        mags = macro_s.get("hl_liq_magnets") if isinstance(macro_s.get("hl_liq_magnets"), list) else []
+        if mags and isinstance(mags[0], dict):
+            m0 = mags[0]
+            px_s = f"${float(m0.get('liq_px') or 0.0):,.0f}" if float(m0.get("liq_px") or 0.0) >= 100 else f"${float(m0.get('liq_px') or 0.0):.2f}"
+            hl_lines.append(
+                f"🧲 <b>Magnet:</b> {html.escape(str(m0.get('coin') or ''))} {format_usd(float(m0.get('notional') or 0.0))} "
+                f"{str(m0.get('side') or '').lower()}s @ <code>{px_s}</code>"
+            )
+        carry = macro_s.get("top_carry") if isinstance(macro_s.get("top_carry"), dict) else None
+        if carry and float(carry.get("spread_apr") or 0.0) >= 20.0:
+            hl_lines.append(
+                f"⚡ <b>Carry:</b> ${html.escape(str(carry.get('coin') or ''))} "
+                f"<code>{float(carry.get('spread_apr') or 0.0):.0f}% APR</code> "
+                f"({html.escape(str(carry.get('short_v') or ''))}/{html.escape(str(carry.get('long_v') or ''))})"
+            )
+        if hl_lines:
+            lines.append("<blockquote><b>Hyperliquid Top-25 Whales</b>\n" + "\n".join(hl_lines) + "</blockquote>")
+        else:
+            lines.append("<blockquote><b>Hyperliquid:</b> <i>No snapshot cached yet.</i></blockquote>")
+
+        # 2. Polymarket 7d Tracker
+        pm_w = int(pm_sum.get("wins") or 0)
+        pm_l = int(pm_sum.get("losses") or 0)
+        pm_o = int(pm_sum.get("open") or 0)
+        pm_avg = float(pm_sum.get("avg_roi") or 0.0)
+        pm_lines: list[str] = []
+        if (pm_w + pm_l) > 0:
+            pm_wr = int(round(100.0 * pm_w / (pm_w + pm_l)))
+            pm_lines.append(f"<b>7d Record:</b> <code>{pm_w}W / {pm_l}L</code> ({pm_wr}% WR · avg <code>{pm_avg:+.0f}%</code>)")
+        pm_lines.append(f"<b>Open Tracked:</b> <code>{pm_o}</code> bets")
+        open_bets = macro_s.get("pm_open_bets") if isinstance(macro_s.get("pm_open_bets"), list) else []
+        for b in open_bets[:3]:
+            if not isinstance(b, dict):
+                continue
+            bt = html.escape(str(b.get("title") or "")[:36])
+            bo = html.escape(str(b.get("outcome") or "YES").upper()[:6])
+            be = int(round(float(b.get("entry_px") or 0.5) * 100.0))
+            pm_lines.append(f"• {bt} · <code>{bo} {be}¢</code>")
+        lines.append("")
+        lines.append("<blockquote><b>🎯 Polymarket</b>\n" + "\n".join(pm_lines) + "</blockquote>")
+
+        # 3. Brutal Edge Advisor (D1 7d)
+        learn = digest.get("learning_7d") if isinstance(digest.get("learning_7d"), dict) else None
+        if learn and isinstance(learn.get("buckets"), dict):
+            scored_b = []
+            for bk, bval in learn["buckets"].items():
+                if not isinstance(bval, dict):
+                    continue
+                bn = int(bval.get("n") or 0)
+                bw = int(bval.get("w2") or 0)
+                if bn >= 5:
+                    scored_b.append((bw / bn, bn, bw, str(bk)))
+            if scored_b:
+                scored_b.sort(reverse=True)
+                best = scored_b[0]
+                worst = scored_b[-1]
+                edge_msg = f"Best MC <b>{html.escape(best[3])}</b> ({int(round(best[0]*100))}% 2x, {best[2]}/{best[1]})"
+                if worst[3] != best[3]:
+                    edge_msg += f" · Avoid <b>{html.escape(worst[3])}</b> ({int(round(worst[0]*100))}%)"
+                lines.append("")
+                lines.append(f"🧠 <b>7d Edge:</b> {edge_msg}")
+        return _trim_caption_html("\n".join(lines), limit=1000)
+
     # tab == "coins" (default) — unified report across ALL chains
     bq_lines = [
         f"<b>All Chains 24h:</b> <code>{total} calls</code> · <b>Win/Rug:</b> <code>{green}/{rugs}</code>",
@@ -177,7 +261,7 @@ def format_digest_tab_caption(
         elif pm_o > 0:
             lines.append(f"🎯 <b>Polymarket:</b> <code>{pm_o}</code> active tracked bets")
 
-    # Sunday 7d self-learning summary
+    # Daily Brutal Edge Advisor (7d D1 learning summary)
     learn = digest.get("learning_7d") if isinstance(digest.get("learning_7d"), dict) else None
     if learn and int(learn.get("alerted_total") or 0) >= 3:
         al_tot = int(learn.get("alerted_total") or 0)
@@ -186,13 +270,13 @@ def format_digest_tab_caption(
         b_bk = str(learn.get("best_bucket") or "")
         b_wr = int(learn.get("best_bucket_wr") or 0)
         r_devs = int(learn.get("rugger_devs_count") or 0)
-        bits: list[str] = [f"calls <code>{al_tot}</code>", f"2x+ <b>{al_2x} ({al_wr}%)</b>"]
+        bits: list[str] = [f"2x+ <b>{al_2x}/{al_tot} ({al_wr}%)</b>"]
         if b_bk:
-            bits.append(f"best MC <code>{html.escape(b_bk)}</code> ({b_wr}%)")
+            bits.append(f"best <code>{html.escape(b_bk)}</code> ({b_wr}%)")
         if r_devs > 0:
             bits.append(f"ruggers <code>{r_devs}</code>")
         lines.append("")
-        lines.append(f"{_ui_emoji('brain')} <b>7d Learning:</b> " + " · ".join(bits))
+        lines.append(f"🧠 <b>7d Edge:</b> " + " · ".join(bits))
 
     cal = digest.get("score_calibration") if isinstance(digest.get("score_calibration"), dict) else None
     if cal:

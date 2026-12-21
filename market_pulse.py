@@ -4,16 +4,21 @@ import asyncio
 from datetime import datetime, timezone
 import html
 import logging
+import math
 import re
 from typing import Any, Awaitable, Callable
 
 import httpx
+
+from chart_renderer import render_market_pulse_png
+from formatting_ui import _trim_caption_html
 
 logger = logging.getLogger("dexscreener-bot")
 
 _PULSE_INFLIGHT = False
 
 GT_TRENDING_URL = "https://api.geckoterminal.com/api/v2/networks/{network}/trending_pools"
+HL_INFO_URL = "https://api.hyperliquid.xyz/info"
 _PULSE_IGNORED_SYMS = {
     "USDC", "USDT", "SOL", "WSOL", "WETH", "ETH", "WBNB", "BNB",
     "WBTC", "CBETH", "CBBTC", "DAI", "USDS", "USD1",
@@ -54,13 +59,223 @@ def _vol_bar(share: float, width: int = 8) -> str:
 
 
 def current_pulse_slot(now_utc: datetime | None = None) -> tuple[str, str] | None:
-    """Returns (slot_id, label) at 06:00 UTC (AM / 09:00 MSK) or 18:00 UTC (PM / 21:00 MSK)."""
+    """Returns (slot_id, label) at 10:00 UTC (13:00 MSK) or 18:00 UTC (21:00 MSK) — zero overlap with 09:00 MSK Digest."""
     dt = now_utc or datetime.now(timezone.utc)
-    if dt.hour in (6, 7):
-        return (f"{dt.strftime('%Y-%m-%d')}:AM", "09:00 MSK")
+    if dt.hour in (10, 11):
+        return (f"{dt.strftime('%Y-%m-%d')}:DAY", "13:00 MSK")
     if dt.hour in (18, 19):
         return (f"{dt.strftime('%Y-%m-%d')}:PM", "21:00 MSK")
     return None
+
+
+def _fmt_px_short(px: float) -> str:
+    p = float(px or 0.0)
+    if p <= 0:
+        return "—"
+    if p >= 1_000:
+        return f"${p:,.0f}"
+    if p >= 1.0:
+        return f"${p:,.2f}"
+    return f"${p:.4f}"
+
+
+def _token_links_html(chain_label: str, token_addr: str) -> str:
+    ta = str(token_addr or "").strip()
+    if not ta:
+        return ""
+    cl = str(chain_label or "").upper()
+    gmgn_ch = {"SOL": "sol", "BASE": "base", "BSC": "bsc", "ETH": "eth"}.get(cl, "")
+    dex_ch = {"SOL": "solana", "BASE": "base", "BSC": "bsc", "ETH": "ethereum"}.get(cl, "")
+    if not gmgn_ch or not dex_ch:
+        return ""
+    g_url = html.escape(f"https://gmgn.ai/{gmgn_ch}/token/{ta}", quote=True)
+    d_url = html.escape(f"https://dexscreener.com/{dex_ch}/{ta}", quote=True)
+    return f'<a href="{g_url}">GMGN</a> · <a href="{d_url}">Dex</a>'
+
+
+def compute_hl_liq_magnets(
+    hl_whale_positions: dict[str, dict[str, dict[str, Any]]] | None,
+    hl_mark_prices: dict[str, float] | None,
+    max_items: int = 3,
+) -> list[dict[str, Any]]:
+    """Groups closest Top-25 Hyperliquid whale liquidation levels (3%..35% from mark)."""
+    if not isinstance(hl_whale_positions, dict) or not isinstance(hl_mark_prices, dict):
+        return []
+    buckets: dict[tuple[str, str], dict[str, Any]] = {}
+    for coins_map in hl_whale_positions.values():
+        if not isinstance(coins_map, dict):
+            continue
+        for coin_raw, pos in coins_map.items():
+            if not isinstance(pos, dict):
+                continue
+            coin = str(coin_raw or "").upper()
+            mark_px = float(hl_mark_prices.get(coin) or 0.0)
+            if mark_px <= 0.0:
+                continue
+            try:
+                ntl = float(pos.get("notional") or 0.0)
+                liq_px = float(pos.get("liq_px") or 0.0)
+            except (TypeError, ValueError):
+                continue
+            side = str(pos.get("side") or "").upper()
+            if ntl < 500_000.0 or liq_px <= 0.0 or side not in ("LONG", "SHORT"):
+                continue
+            if side == "SHORT" and liq_px <= mark_px:
+                continue
+            if side == "LONG" and liq_px >= mark_px:
+                continue
+            dist_pct = abs(liq_px - mark_px) / mark_px * 100.0
+            if not (3.0 <= dist_pct <= 35.0):
+                continue
+            key = (coin, side)
+            b = buckets.get(key)
+            if b is None:
+                buckets[key] = {"coin": coin, "side": side, "notional": ntl, "w_liq": liq_px * ntl, "mark_px": mark_px}
+            else:
+                b["notional"] += ntl
+                b["w_liq"] += liq_px * ntl
+    out: list[dict[str, Any]] = []
+    for b in buckets.values():
+        ntl = float(b["notional"])
+        if ntl < 1_000_000.0:
+            continue
+        avg_liq = b["w_liq"] / max(ntl, 1.0)
+        mark_px = float(b["mark_px"])
+        dist_pct = abs(avg_liq - mark_px) / mark_px * 100.0
+        out.append({
+            "coin": b["coin"],
+            "side": b["side"],
+            "notional": round(ntl, 2),
+            "liq_px": avg_liq,
+            "mark_px": mark_px,
+            "dist_pct": round(dist_pct, 1),
+        })
+    out.sort(key=lambda x: x["notional"] / max(x["dist_pct"], 3.0), reverse=True)
+    return out[:max_items]
+
+
+async def fetch_top_funding_carry(
+    client: httpx.AsyncClient,
+    hl_oi_snapshots: dict[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    """Returns the single widest APR funding dislocation across HL / Binance / Bybit ($0)."""
+    try:
+        r = await client.post(HL_INFO_URL, json={"type": "predictedFundings"}, timeout=5.0)
+        if r.status_code != 200:
+            return None
+        raw = r.json()
+        if not isinstance(raw, list):
+            return None
+        focus = {str(k).upper() for k in (hl_oi_snapshots or {}).keys()} | {"BTC", "ETH", "SOL", "HYPE", "XRP", "ZEC", "SUI", "ENA", "DOGE", "VVV"}
+        best: dict[str, Any] | None = None
+        for item in raw:
+            if not (isinstance(item, list) and len(item) >= 2 and isinstance(item[1], list)):
+                continue
+            coin = str(item[0] or "").strip().upper()
+            if focus and coin not in focus:
+                continue
+            aprs: dict[str, float] = {}
+            for ve in item[1]:
+                if not (isinstance(ve, list) and len(ve) >= 2 and isinstance(ve[1], dict)):
+                    continue
+                vn = str(ve[0])
+                lbl = {"HlPerp": "HL", "BinPerp": "Bin", "BybitPerp": "Bybit"}.get(vn)
+                if not lbl:
+                    continue
+                try:
+                    fr = float(ve[1].get("fundingRate"))
+                except (TypeError, ValueError):
+                    continue
+                aprs[lbl] = fr * 24.0 * 365.0 * 100.0
+            if "HL" not in aprs:
+                continue
+            hl_a = aprs["HL"]
+            for alt_v in ("Bin", "Bybit"):
+                if alt_v not in aprs:
+                    continue
+                alt_a = aprs[alt_v]
+                sp = abs(hl_a - alt_a)
+                if sp >= 20.0 and (best is None or sp > best["spread_apr"]):
+                    short_v = "HL" if hl_a > alt_a else alt_v
+                    long_v = alt_v if hl_a > alt_a else "HL"
+                    best = {
+                        "coin": coin,
+                        "spread_apr": round(sp, 1),
+                        "short_v": short_v,
+                        "long_v": long_v,
+                        "short_apr": round(max(hl_a, alt_a), 1),
+                        "long_apr": round(min(hl_a, alt_a), 1),
+                    }
+        return best
+    except Exception:
+        return None
+
+
+async def fetch_hl_mids_fast(client: httpx.AsyncClient) -> dict[str, float]:
+    try:
+        r = await client.post(HL_INFO_URL, json={"type": "allMids"}, timeout=4.5)
+        if r.status_code != 200:
+            return {}
+        data = r.json()
+        if not isinstance(data, dict):
+            return {}
+        out: dict[str, float] = {}
+        for k, v in data.items():
+            try:
+                f = float(v)
+                if f > 0:
+                    out[str(k).upper()] = f
+            except (TypeError, ValueError):
+                continue
+        return out
+    except Exception:
+        return {}
+
+
+def compute_market_regime(
+    hl_coin_bias: dict[str, dict[str, Any]] | None,
+    velocity_count: int = 0,
+    dip_count: int = 0,
+) -> dict[str, str]:
+    lu_tot = 0.0
+    su_tot = 0.0
+    if isinstance(hl_coin_bias, dict):
+        for coin in ("BTC", "ETH", "SOL"):
+            rec = hl_coin_bias.get(coin)
+            if isinstance(rec, dict):
+                lu_tot += float(rec.get("long_usd") or 0.0)
+                su_tot += float(rec.get("short_usd") or 0.0)
+    tot = lu_tot + su_tot
+    short_pct = (su_tot / tot * 100.0) if tot > 0.0 else 50.0
+    if tot >= 5_000_000.0 and short_pct >= 68.0:
+        return {
+            "label": "BEARISH WHALES",
+            "color_key": "crimson",
+            "summary": f"Top-25 HL whales are {int(round(short_pct))}% short on majors — keep sizes tight, favor fast dips & squeeze plays.",
+        }
+    if tot >= 5_000_000.0 and short_pct <= 32.0:
+        return {
+            "label": "RISK-ON",
+            "color_key": "emerald",
+            "summary": f"Top-25 HL whales are {int(round(100.0 - short_pct))}% long on majors — trend favors momentum & fresh breakouts.",
+        }
+    if velocity_count >= 2:
+        return {
+            "label": "DEGEN ROTATION",
+            "color_key": "gold",
+            "summary": "Majors are balanced while fresh DEX pools are accelerating — focus on velocity breakouts with hard stops.",
+        }
+    if dip_count >= 1:
+        return {
+            "label": "CHOP / REVERSAL",
+            "color_key": "cyan",
+            "summary": "Choppy tape with capitulation bounces — snipe liquid V-reversals only, avoid chasing late candles.",
+        }
+    return {
+        "label": "CHOP / NEUTRAL",
+        "color_key": "cyan",
+        "summary": "Mixed whale positioning — be selective and wait for confirmed volume before sizing up.",
+    }
 
 
 async def fetch_trending_pools_all_chains(
@@ -103,15 +318,28 @@ def _parse_pool_entry(chain_label: str, pool: dict[str, Any], now_ts: float) -> 
     sym = raw_name.split("/")[0].strip().lstrip("$") if "/" in raw_name else raw_name.lstrip("$")
     if not sym:
         return None
+    vol_d = attrs.get("volume_usd") or {}
+    chg_d = attrs.get("price_change_percentage") or {}
+    tx_h1 = (attrs.get("transactions") or {}).get("h1") or {}
     try:
-        vol_h24 = float(((attrs.get("volume_usd") or {}).get("h24")) or 0.0)
+        vol_h24 = float(vol_d.get("h24") or 0.0)
+        vol_h1 = float(vol_d.get("h1") or 0.0)
         fdv = float(attrs.get("market_cap_usd") or attrs.get("fdv_usd") or 0.0)
         liq = float(attrs.get("reserve_in_usd") or 0.0)
-        chg_h24 = float(((attrs.get("price_change_percentage") or {}).get("h24")) or 0.0)
+        chg_h24 = float(chg_d.get("h24") or 0.0)
+        chg_h1 = float(chg_d.get("h1") or 0.0)
+        buys_h1 = int(tx_h1.get("buys") or 0)
+        sells_h1 = int(tx_h1.get("sells") or 0)
     except (TypeError, ValueError):
         return None
     if vol_h24 < 0.0:
         vol_h24 = 0.0
+    if vol_h1 < 0.0:
+        vol_h1 = 0.0
+    token_addr = ""
+    rel_bt = (((pool.get("relationships") or {}).get("base_token") or {}).get("data") or {}).get("id")
+    if isinstance(rel_bt, str) and "_" in rel_bt:
+        token_addr = rel_bt.split("_", 1)[1].strip()
     age_h = 9999.0
     created_str = str(attrs.get("pool_created_at") or "").strip()
     if created_str:
@@ -120,28 +348,114 @@ def _parse_pool_entry(chain_label: str, pool: dict[str, Any], now_ts: float) -> 
             age_h = max(0.0, (now_ts - dt.timestamp()) / 3600.0)
         except Exception:
             pass
+    vel_ratio = (vol_h1 * 24.0) / max(vol_h24, 1.0) if vol_h1 > 0.0 and vol_h24 > 0.0 else 0.0
     return {
         "chain": chain_label,
         "symbol": sym[:14],
         "name": raw_name,
         "vol_h24": vol_h24,
+        "vol_h1": vol_h1,
+        "vel_ratio": vel_ratio,
         "fdv": fdv,
         "liq": liq,
         "chg_h24": chg_h24,
+        "chg_h1": chg_h1,
+        "buys_h1": buys_h1,
+        "sells_h1": sells_h1,
         "age_h": age_h,
+        "token_addr": token_addr,
     }
+
+
+def select_ultra_plays(parsed_all: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Selects Top-2 Velocity Breakouts (h1 surge) and Top-1 V-Reversal Dip Snipe."""
+    vel_raw = [
+        x
+        for x in parsed_all
+        if x["age_h"] <= 48.0
+        and x["liq"] >= 15_000.0
+        and x["fdv"] >= 50_000.0
+        and x["vol_h1"] >= 8_000.0
+        and x["vol_h24"] >= 25_000.0
+        and x["vel_ratio"] >= 2.0
+        and x["chg_h1"] >= 0.0
+        and x["buys_h1"] >= x["sells_h1"]
+        and x["symbol"].upper() not in _PULSE_IGNORED_SYMS
+    ]
+    vel_raw.sort(key=lambda x: x["vel_ratio"] * math.log10(max(x["vol_h1"], 10.0)), reverse=True)
+    vel_plays: list[dict[str, Any]] = []
+    seen_keys: set[tuple[str, str]] = set()
+    for it in vel_raw:
+        k = (it["chain"], it["symbol"].upper())
+        if k in seen_keys:
+            continue
+        seen_keys.add(k)
+        vel_plays.append(it)
+        if len(vel_plays) >= 2:
+            break
+
+    dip_raw = [
+        x
+        for x in parsed_all
+        if -78.0 <= x["chg_h24"] <= -35.0
+        and x["liq"] >= 25_000.0
+        and x["vol_h24"] >= 100_000.0
+        and x["chg_h1"] >= 5.0
+        and x["buys_h1"] > x["sells_h1"]
+        and x["symbol"].upper() not in _PULSE_IGNORED_SYMS
+        and (x["chain"], x["symbol"].upper()) not in seen_keys
+    ]
+    dip_raw.sort(
+        key=lambda x: x["chg_h1"] * (x["buys_h1"] / max(1, x["buys_h1"] + x["sells_h1"])),
+        reverse=True,
+    )
+    return vel_plays, dip_raw[:1]
+
+
+def _extract_narratives(parsed_all: list[dict[str, Any]]) -> list[tuple[str, int, list[str]]]:
+    fresh_7d = [x for x in parsed_all if x["age_h"] <= 168.0] or parsed_all
+    nar_buckets: dict[str, list[dict[str, Any]]] = {}
+    for item in fresh_7d:
+        hay = f"{item['symbol']} {item['name']}"
+        for n_name, pat in _NARRATIVE_PATTERNS:
+            if pat.search(hay):
+                nar_buckets.setdefault(n_name, []).append(item)
+    if not nar_buckets:
+        return []
+    ranked = sorted(
+        nar_buckets.items(),
+        key=lambda kv: (len({it["symbol"].upper() for it in kv[1]}), sum(it["vol_h24"] for it in kv[1])),
+        reverse=True,
+    )[:3]
+    out: list[tuple[str, int, list[str]]] = []
+    for n_name, items in ranked:
+        uniq = {it["symbol"].upper() for it in items}
+        top_syms: list[str] = []
+        seen_s: set[str] = set()
+        for it in sorted(items, key=lambda x: x["vol_h24"], reverse=True):
+            sl = it["symbol"].upper()
+            if sl not in seen_s:
+                seen_s.add(sl)
+                top_syms.append(f"${html.escape(it['symbol'])}")
+            if len(top_syms) >= 3:
+                break
+        out.append((n_name, len(uniq), top_syms))
+    return out
 
 
 def build_market_pulse_html(
     pools_by_chain: dict[str, list[dict[str, Any]]],
     *,
     hl_coin_bias: dict[str, dict[str, Any]] | None = None,
+    hl_liq_magnets: list[dict[str, Any]] | None = None,
+    top_carry: dict[str, Any] | None = None,
+    regime: dict[str, str] | None = None,
     pm_snapshots_count: int = 0,
-    slot_label: str = "AM",
+    slot_label: str = "13:00 MSK",
     scanner_stats: dict[str, int] | None = None,
     now_ts: float | None = None,
 ) -> str:
-    """Builds a crisp, zero-fluff 2x/day Market Map message in Telegram HTML."""
+    """Builds a crisp, clickable Pro-Terminal Market Pulse caption (<=1000 visible chars)."""
     ts = float(now_ts if now_ts is not None else datetime.now(timezone.utc).timestamp())
     parsed_all: list[dict[str, Any]] = []
     chain_vols: dict[str, float] = {}
@@ -157,117 +471,92 @@ def build_market_pulse_html(
             v_sum += item["vol_h24"]
         chain_vols[lbl] = v_sum
 
-    total_vol = sum(chain_vols.values())
-    lines: list[str] = [f"🗺 <b>MARKET PULSE · {html.escape(slot_label)}</b>"]
+    vel_plays, dip_plays = select_ultra_plays(parsed_all)
+    reg = regime if isinstance(regime, dict) else compute_market_regime(hl_coin_bias, len(vel_plays), len(dip_plays))
+    reg_lbl = html.escape(str(reg.get("label") or "CHOP"))
+    lines: list[str] = [f"🗺 <b>MARKET PULSE · {html.escape(slot_label)}</b> · <code>{reg_lbl}</code>"]
 
-    # 1. Chain Flow Rotation
-    rot_lines: list[str] = []
-    for _, lbl in sorted(PULSE_CHAINS, key=lambda pair: chain_vols.get(pair[1], 0.0), reverse=True):
-        v = chain_vols.get(lbl, 0.0)
-        if total_vol <= 0.0:
-            rot_lines.append(f"<code>{lbl:4}</code> —")
-            continue
-        sh = v / total_vol
-        rot_lines.append(f"<code>{lbl:4}</code> {_vol_bar(sh)} <b>{int(round(sh * 100))}%</b> (<code>{_fmt_usd_short(v)}</code>)")
-    lines.append("<blockquote><b>Chain Rotation (24h trending vol)</b>\n" + "\n".join(rot_lines) + "</blockquote>")
+    # 1. ULTRA PLAYS (Velocity Breakouts + V-Reversal Dip, fallback to Fresh Runners)
+    play_lines: list[str] = []
+    for it in vel_plays:
+        links = _token_links_html(it["chain"], it["token_addr"])
+        lk_s = f" · {links}" if links else ""
+        play_lines.append(
+            f"🚀 <b>${html.escape(it['symbol'])}</b> <i>{it['chain']}</i> · "
+            f"<code>{_fmt_usd_short(it['fdv'])}</code> · <b>{it['vel_ratio']:.1f}x vol</b> · "
+            f"<code>{it['chg_h1']:+.0f}% 1h</code>{lk_s}"
+        )
+    for it in dip_plays:
+        links = _token_links_html(it["chain"], it["token_addr"])
+        lk_s = f" · {links}" if links else ""
+        play_lines.append(
+            f"🩸 <b>${html.escape(it['symbol'])}</b> <i>{it['chain']}</i> · "
+            f"<code>{it['chg_h24']:+.0f}% 24h → {it['chg_h1']:+.0f}% 1h</code> · "
+            f"liq {_fmt_usd_short(it['liq'])}{lk_s}"
+        )
 
-    # 2. Hot Narratives (deterministic zero-LLM clusters across fresh <7d pools)
-    fresh_7d_real = [x for x in parsed_all if x["age_h"] <= 168.0]
-    used_fallback = not bool(fresh_7d_real)
-    fresh_7d = fresh_7d_real or parsed_all
-    nar_buckets: dict[str, list[dict[str, Any]]] = {}
-    for item in fresh_7d:
-        hay = f"{item['symbol']} {item['name']}"
-        for n_name, pat in _NARRATIVE_PATTERNS:
-            if pat.search(hay):
-                nar_buckets.setdefault(n_name, []).append(item)
-    if nar_buckets:
-        ranked_nar = sorted(
-            nar_buckets.items(),
-            key=lambda kv: (len({it["symbol"].upper() for it in kv[1]}), sum(it["vol_h24"] for it in kv[1])),
-            reverse=True,
-        )[:3]
-        n_lines: list[str] = []
-        for n_name, items in ranked_nar:
-            uniq_syms: set[str] = {it["symbol"].upper() for it in items}
-            top_syms = []
-            seen_s: set[str] = set()
-            for it in sorted(items, key=lambda x: x["vol_h24"], reverse=True):
-                sl = it["symbol"].upper()
-                if sl not in seen_s:
-                    seen_s.add(sl)
-                    top_syms.append(f"${html.escape(it['symbol'])}")
-                if len(top_syms) >= 3:
-                    break
-            n_lines.append(f"• <b>{html.escape(n_name)}</b> ({len(uniq_syms)}): {', '.join(top_syms)}")
-        nar_hdr = "\n<b>Hot Narratives</b>\n" if used_fallback else "\n<b>Hot Narratives (&lt;7d)</b>\n"
-        lines.append(nar_hdr + "\n".join(n_lines))
-
-    # 3. Top-3 Fresh Runners (<48h), excluding majors/stables and low-liq pools
-    runners_raw = [
-        x
-        for x in parsed_all
-        if x["age_h"] <= 48.0
-        and x["chg_h24"] >= 20.0
-        and x["fdv"] >= 50_000.0
-        and x["liq"] >= 10_000.0
-        and x["symbol"].upper() not in _PULSE_IGNORED_SYMS
-    ]
-    runners_raw.sort(key=lambda x: (x["vol_h24"] * max(1.0, min(5.0, x["chg_h24"] / 100.0))), reverse=True)
-    runners_48h: list[dict[str, Any]] = []
-    seen_runners: set[tuple[str, str]] = set()
-    for it in runners_raw:
-        rk = (it["chain"], it["symbol"].upper())
-        if rk in seen_runners:
-            continue
-        seen_runners.add(rk)
-        runners_48h.append(it)
-        if len(runners_48h) >= 3:
-            break
-    if runners_48h:
-        r_lines: list[str] = []
-        for it in runners_48h:
-            age_s = f"{int(round(it['age_h']))}h" if it["age_h"] >= 1.0 else "<1h"
-            r_lines.append(
+    if not play_lines:
+        runners_raw = [
+            x
+            for x in parsed_all
+            if x["age_h"] <= 48.0
+            and x["chg_h24"] >= 20.0
+            and x["fdv"] >= 50_000.0
+            and x["liq"] >= 10_000.0
+            and x["symbol"].upper() not in _PULSE_IGNORED_SYMS
+        ]
+        runners_raw.sort(key=lambda x: (x["vol_h24"] * max(1.0, min(5.0, x["chg_h24"] / 100.0))), reverse=True)
+        seen_r: set[tuple[str, str]] = set()
+        for it in runners_raw:
+            rk = (it["chain"], it["symbol"].upper())
+            if rk in seen_r:
+                continue
+            seen_r.add(rk)
+            links = _token_links_html(it["chain"], it["token_addr"])
+            lk_s = f" · {links}" if links else ""
+            play_lines.append(
                 f"• <b>${html.escape(it['symbol'])}</b> <i>{it['chain']}</i> · "
                 f"<code>{_fmt_usd_short(it['fdv'])}</code> · <b>+{int(round(it['chg_h24']))}%</b> · "
-                f"liq {_fmt_usd_short(it['liq'])} · {age_s}"
+                f"liq {_fmt_usd_short(it['liq'])}{lk_s}"
             )
-        lines.append("\n<b>Fresh Runners (&lt;48h)</b>\n" + "\n".join(r_lines))
+            if len(play_lines) >= 3:
+                break
 
-    # 4. Macro Pulse (HL Top-25 + PM count)
-    macro_bits: list[str] = []
-    if isinstance(hl_coin_bias, dict):
-        hl_parts: list[str] = []
-        for coin in ("BTC", "ETH", "SOL"):
-            rec = hl_coin_bias.get(coin)
-            if not isinstance(rec, dict):
-                continue
-            lu = float(rec.get("long_usd") or 0.0)
-            su = float(rec.get("short_usd") or 0.0)
-            tot = lu + su
-            if tot <= 0.0:
-                continue
-            if lu >= su:
-                hl_parts.append(f"{coin} {int(round(lu / tot * 100))}L")
-            else:
-                hl_parts.append(f"{coin} {int(round(su / tot * 100))}S")
-        if hl_parts:
-            macro_bits.append("HL: " + " · ".join(hl_parts))
-    if pm_snapshots_count > 0:
-        macro_bits.append(f"PM: {int(pm_snapshots_count)} mkts")
-    if macro_bits:
-        lines.append("\n<i>" + html.escape(" | ".join(macro_bits)) + "</i>")
-    if isinstance(scanner_stats, dict):
-        ws_n = int(scanner_stats.get("ws_events") or 0)
-        tok_n = int(scanner_stats.get("tokens_seen") or 0)
-        al_n = int(scanner_stats.get("alerts_sent") or 0)
-        if ws_n or tok_n or al_n:
-            lines.append(
-                f"<i>Scanner alive: {ws_n} events · {tok_n} tokens watched · {al_n} alerts (strict filters)</i>"
+    if play_lines:
+        lines.append("<blockquote><b>⚡ ULTRA PLAYS</b>\n" + "\n".join(play_lines) + "</blockquote>")
+
+    # 2. HL Liq Magnets
+    if hl_liq_magnets:
+        mag_bits = []
+        for m in hl_liq_magnets[:2]:
+            side_l = "shorts" if str(m.get("side")).upper() == "SHORT" else "longs"
+            sign_d = "+" if side_l == "shorts" else "-"
+            mag_bits.append(
+                f"<b>{html.escape(str(m['coin']))}</b> {_fmt_usd_short(float(m['notional']))} {side_l} @ "
+                f"<code>{_fmt_px_short(float(m['liq_px']))}</code> ({sign_d}{float(m['dist_pct']):.1f}%)"
             )
+        lines.append("🧲 <b>Liq Magnets:</b> " + " · ".join(mag_bits))
 
-    return "\n".join(lines)
+    # 3. Top Funding Carry
+    if isinstance(top_carry, dict) and float(top_carry.get("spread_apr") or 0.0) >= 20.0:
+        lines.append(
+            f"⚡ <b>Top Carry:</b> <b>${html.escape(str(top_carry['coin']))}</b> · "
+            f"<code>{float(top_carry['spread_apr']):.0f}% APR</code> "
+            f"(SHORT {html.escape(str(top_carry['short_v']))} / LONG {html.escape(str(top_carry['long_v']))})"
+        )
+
+    # 4. Compact Narratives
+    narratives = _extract_narratives(parsed_all)
+    if narratives:
+        n_txt = " · ".join(f"{html.escape(nm)} ({cnt})" for nm, cnt, _ in narratives[:3])
+        lines.append(f"🔥 <b>Narratives:</b> {n_txt}")
+
+    # 5. Playbook Takeaway
+    summary = str(reg.get("summary") or "").strip()
+    if summary:
+        lines.append(f"💡 <b>Playbook:</b> {html.escape(summary)}")
+
+    return _trim_caption_html("\n".join(lines), limit=1000)
 
 
 async def maybe_send_market_pulse(
@@ -277,18 +566,24 @@ async def maybe_send_market_pulse(
     group_ui: Any,
     macro_radars: Any,
     send_text_fn: Callable[..., Awaitable[int | None]],
+    send_photo_fn: Callable[..., Awaitable[int | None]] | None = None,
     scanner_stats: dict[str, int] | None = None,
+    force_slot_label: str | None = None,
 ) -> bool:
-    """Sends the silent 2x/day Market Map to FOMO COMBO (_4), deduplicated via macro_radar_state.json."""
+    """Sends the silent 2x/day Obsidian PNG Market Pulse to 📊 PULSE & DIGEST."""
     global _PULSE_INFLIGHT
     if not group_ui or not getattr(group_ui, "group_chat_id", "") or macro_radars is None:
         return False
-    slot_info = current_pulse_slot()
-    if slot_info is None:
-        return False
-    slot_id, slot_label = slot_info
-    if str(getattr(macro_radars, "last_market_pulse_slot", "") or "") == slot_id:
-        return False
+    if force_slot_label:
+        slot_id = ""
+        slot_label = force_slot_label
+    else:
+        slot_info = current_pulse_slot()
+        if slot_info is None:
+            return False
+        slot_id, slot_label = slot_info
+        if str(getattr(macro_radars, "last_market_pulse_slot", "") or "") == slot_id:
+            return False
     if _PULSE_INFLIGHT:
         return False
     topics = getattr(group_ui, "topics", None) or {}
@@ -311,26 +606,96 @@ async def maybe_send_market_pulse(
         pools_by_chain = await fetch_trending_pools_all_chains(client)
         if sum(1 for rows in pools_by_chain.values() if rows) < 3:
             return False
+
+        # Live prop-desk HL enrichment (graceful fail-open if mock client in tests)
+        hl_mids: dict[str, float] = dict(getattr(macro_radars, "_hl_mark_prices", None) or {})
+        hl_oi = getattr(macro_radars, "hl_oi_snapshots", None) or {}
+        for c_k, c_v in hl_oi.items():
+            if isinstance(c_v, dict) and c_k not in hl_mids and float(c_v.get("mark_px") or 0.0) > 0.0:
+                hl_mids[str(c_k).upper()] = float(c_v["mark_px"])
+        top_carry = None
+        if client is not None and hasattr(client, "post"):
+            fetched_mids, top_carry = await asyncio.gather(
+                fetch_hl_mids_fast(client),
+                fetch_top_funding_carry(client, hl_oi_snapshots=hl_oi),
+            )
+            hl_mids.update(fetched_mids)
+
+        hl_bias = getattr(macro_radars, "hl_coin_bias", None) or {}
+        hl_pos = getattr(macro_radars, "hl_whale_positions", None) or {}
+        hl_liq_magnets = compute_hl_liq_magnets(hl_pos, hl_mids, max_items=3)
+
+        now_ts = datetime.now(timezone.utc).timestamp()
+        parsed_all: list[dict[str, Any]] = []
+        chain_vols: dict[str, float] = {}
+        for slug, lbl in PULSE_CHAINS:
+            v_sum = 0.0
+            for p in (pools_by_chain.get(slug) or [])[:20]:
+                item = _parse_pool_entry(lbl, p, now_ts)
+                if item:
+                    parsed_all.append(item)
+                    v_sum += item["vol_h24"]
+            chain_vols[lbl] = v_sum
+        vel_plays, dip_plays = select_ultra_plays(parsed_all)
+        regime = compute_market_regime(hl_bias, len(vel_plays), len(dip_plays))
+        narratives = [(nm, cnt) for nm, cnt, _ in _extract_narratives(parsed_all)]
+        pm_cnt = len(getattr(macro_radars, "pm_snapshots", None) or {})
+
         msg_html = build_market_pulse_html(
             pools_by_chain,
-            hl_coin_bias=getattr(macro_radars, "hl_coin_bias", None),
-            pm_snapshots_count=len(getattr(macro_radars, "pm_snapshots", None) or {}),
+            hl_coin_bias=hl_bias,
+            hl_liq_magnets=hl_liq_magnets,
+            top_carry=top_carry,
+            regime=regime,
+            pm_snapshots_count=pm_cnt,
             slot_label=slot_label,
             scanner_stats=scanner_stats,
+            now_ts=now_ts,
         )
-        msg_id = await send_text_fn(
-            client,
-            cfg,
-            msg_html,
-            chat_id=group_ui.group_chat_id,
-            message_thread_id=tid,
-            disable_notification=True,
-        )
+
+        msg_id: int | None = None
+        if send_photo_fn is not None:
+            try:
+                png_bytes = await asyncio.to_thread(
+                    render_market_pulse_png,
+                    slot_label=slot_label,
+                    regime=regime,
+                    chain_vols=chain_vols,
+                    hl_coin_bias=hl_bias,
+                    hl_liq_magnets=hl_liq_magnets,
+                    velocity_plays=vel_plays,
+                    dip_plays=dip_plays,
+                    top_carry=top_carry,
+                    hot_narratives=narratives,
+                    pm_snapshots_count=pm_cnt,
+                )
+                msg_id = await send_photo_fn(
+                    client,
+                    cfg,
+                    png_bytes,
+                    msg_html,
+                    chat_id=group_ui.group_chat_id,
+                    message_thread_id=tid,
+                    disable_notification=True,
+                )
+            except Exception as exc:
+                logger.warning("Market Pulse PNG error (falling back to text): %s", exc)
+
+        if not msg_id:
+            msg_id = await send_text_fn(
+                client,
+                cfg,
+                msg_html,
+                chat_id=group_ui.group_chat_id,
+                message_thread_id=tid,
+                disable_notification=True,
+            )
         if msg_id:
-            macro_radars.last_market_pulse_slot = slot_id
-            macro_radars._dirty = True
-            macro_radars.save(force=True)
-            logger.info("🗺 Market Pulse (%s) sent to PULSE & DIGEST", slot_id)
+            if slot_id:
+                macro_radars.last_market_pulse_slot = slot_id
+                macro_radars._dirty = True
+                macro_radars.save(force=True)
+            logger.info("🗺 Market Pulse (%s) sent to PULSE & DIGEST", slot_id or "PREVIEW")
             return True
         return False
     finally:
