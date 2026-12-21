@@ -1485,6 +1485,97 @@ class TestSmokeAndRegressions(unittest.TestCase):
         self.assertIn("HYPE", macro_cap)
         self.assertIn("Best MC", macro_cap)
 
+    def test_callouts_ultra_upgrade_silent_flip_milestones_and_pngs(self) -> None:
+        from callouts_engine import CalloutsEngine
+        from chart_renderer import render_callout_quote_card, render_live_traders_table
+
+        eng = CalloutsEngine()
+        eng.pinned_vips = {"vip1"}
+        now_t = time.time()
+        ca = "0x9999999999999999999999999999999999999999"
+
+        # 1. Anti-dust & dead-LP shield on VIP solo buys
+        self.assertFalse(eng.evaluate_trigger(chain="base", ca=ca, handle="vip1", alert_type="buy", usd_val=50.0, liq_usd=30_000.0, is_muted=False, mcap_usd=80_000.0)[0])
+        self.assertFalse(eng.evaluate_trigger(chain="base", ca=ca, handle="vip1", alert_type="buy", usd_val=350.0, liq_usd=30_000.0, is_muted=False, mcap_usd=200_000.0)[0])
+        self.assertFalse(eng.evaluate_trigger(chain="base", ca=ca, handle="vip1", alert_type="buy", usd_val=500.0, liq_usd=4_000.0, is_muted=False, mcap_usd=50_000.0)[0])
+        ok_vip, snd_vip, reason_vip, _ = eng.evaluate_trigger(chain="base", ca=ca, handle="vip1", alert_type="buy", usd_val=500.0, liq_usd=30_000.0, is_muted=False, mcap_usd=50_000.0)
+        self.assertTrue(ok_vip and snd_vip and reason_vip == "pinned_vip_solo")
+
+        # 2. Silent flip (non-thesis lead caller dumping >=60% in <=20m & PnL <15%) -> -1 rep, sound ON
+        eng.active_callouts[("base", ca)] = {"msg_id": 77, "chat_id": "-1001", "symbol": "SF", "chain": "base", "ca": ca, "entry_mcap": 50_000.0, "peak_mcap": 50_000.0, "entry_ts": now_t - 600.0, "lead_handle": "vip1", "lead_display": "vip1", "buyers": {"vip1"}}
+        eng.recent_buys[("base", ca)] = {"vip1": {"handle": "vip1", "buy_usd": 1_000.0, "sold_usd": 0.0, "ts": now_t - 600.0, "mcap": 50_000.0, "had_thesis": False, "wallet": ""}}
+        res_sf = eng.check_flipper_on_sell(chain="base", ca=ca, handle="vip1", sell_usd=800.0, cur_mcap=48_000.0, now_ts=now_t)
+        self.assertIsNotNone(res_sf)
+        self.assertEqual(res_sf["kind"], "silent_flip")
+        self.assertTrue(res_sf["sound_on"])
+        self.assertEqual(eng.get_rep_info("vip1")["rep_sum"], -1)
+
+        # 3. Clean lead exit (non-thesis lead selling after 35m in profit) -> silent lead_exit
+        ca2 = "0x8888888888888888888888888888888888888888"
+        eng.active_callouts[("base", ca2)] = {"msg_id": 78, "chat_id": "-1001", "symbol": "LE", "chain": "base", "ca": ca2, "entry_mcap": 50_000.0, "peak_mcap": 90_000.0, "entry_ts": now_t - 2100.0, "lead_handle": "vip1", "lead_display": "vip1", "buyers": {"vip1"}}
+        eng.recent_buys[("base", ca2)] = {"vip1": {"handle": "vip1", "buy_usd": 1_000.0, "sold_usd": 0.0, "ts": now_t - 2100.0, "mcap": 50_000.0, "had_thesis": False, "wallet": ""}}
+        res_le = eng.check_flipper_on_sell(chain="base", ca=ca2, handle="vip1", sell_usd=900.0, cur_mcap=85_000.0, now_ts=now_t)
+        self.assertIsNotNone(res_le)
+        self.assertEqual(res_le["kind"], "lead_exit")
+        self.assertFalse(res_le["sound_on"])
+
+        # 4. Anti-glitch peak guard + silent 2.0x & RUG replies in reprice_active_callouts
+        posted_msgs: list[dict] = []
+        ca_gl = "0x7777777777777777777777777777777777777777"
+        ca_2x = "0x6666666666666666666666666666666666666666"
+        ca_rg = "0x5555555555555555555555555555555555555551"
+        eng.active_callouts = {
+            ("base", ca_gl): {"msg_id": 10, "chat_id": "-1001", "symbol": "GL", "chain": "base", "ca": ca_gl, "entry_mcap": 50_000.0, "peak_mcap": 50_000.0, "entry_ts": now_t - 900.0, "lead_handle": "a", "lead_display": "a", "last_reprice_mult": 1.0, "reprice_marks": set(), "milestone_replies": set(), "rug_notified": False, "used_quote_card": False},
+            ("base", ca_2x): {"msg_id": 11, "chat_id": "-1001", "symbol": "WIN", "chain": "base", "ca": ca_2x, "entry_mcap": 50_000.0, "peak_mcap": 50_000.0, "entry_ts": now_t - 900.0, "lead_handle": "a", "lead_display": "a", "last_reprice_mult": 1.0, "reprice_marks": set(), "milestone_replies": set(), "rug_notified": False, "used_quote_card": False},
+            ("base", ca_rg): {"msg_id": 12, "chat_id": "-1001", "symbol": "DEAD", "chain": "base", "ca": ca_rg, "entry_mcap": 50_000.0, "peak_mcap": 50_000.0, "entry_ts": now_t - 900.0, "lead_handle": "a", "lead_display": "a", "last_reprice_mult": 1.0, "reprice_marks": set(), "milestone_replies": set(), "rug_notified": False, "used_quote_card": False},
+        }
+
+        async def _fake_get(url: str, timeout: float = 6.0):
+            if ca_gl in url:
+                return types.SimpleNamespace(status_code=200, json=lambda: {"pairs": [{"chainId": "base", "baseToken": {"address": ca_gl}, "marketCap": 25_000_000_000.0, "liquidity": {"usd": 5_000.0}, "volume": {"h1": 100.0}}]})
+            if ca_2x in url:
+                return types.SimpleNamespace(status_code=200, json=lambda: {"pairs": [{"chainId": "base", "baseToken": {"address": ca_2x}, "marketCap": 110_000.0, "liquidity": {"usd": 35_000.0}, "volume": {"h1": 25_000.0}}]})
+            return types.SimpleNamespace(status_code=200, json=lambda: {"pairs": [{"chainId": "base", "baseToken": {"address": ca_rg}, "marketCap": 9_000.0, "liquidity": {"usd": 1_200.0}, "volume": {"h1": 200.0}}]})
+
+        async def _fake_post(url: str, json: dict | None = None, **_kw):
+            if "/sendMessage" in url and json:
+                posted_msgs.append(json)
+            return types.SimpleNamespace(status_code=200, json=lambda: {"ok": True})
+
+        fc = types.SimpleNamespace(get=_fake_get, post=_fake_post)
+        fcfg = types.SimpleNamespace(telegram_bot_token="tok")
+        fgui = types.SimpleNamespace(group_chat_id="-1001", topics={"callouts": 1144})
+        asyncio.run(eng.reprice_active_callouts(client=fc, cfg=fcfg, group_ui=fgui))
+        self.assertEqual(eng.active_callouts[("base", ca_gl)]["peak_mcap"], 50_000.0)  # glitch blocked!
+        texts = [m["text"] for m in posted_msgs]
+        self.assertTrue(all(m.get("disable_notification") is True for m in posted_msgs))
+        self.assertTrue(any("2.0x · $WIN" in t for t in texts))
+        self.assertTrue(any("RUG / -75% · $DEAD" in t for t in texts))
+
+        # 5. Unified Obsidian PNG facelifts render cleanly
+        q_png = render_callout_quote_card(
+            symbol="WIN",
+            chain_label="BASE",
+            source_label="FOMO",
+            quote_text="Smart entry thesis with strong narrative.",
+            handle="vip1",
+            entry_mcap=50_000.0,
+            cur_mcap=110_000.0,
+            buy_usd=2_500.0,
+            liq_usd=35_000.0,
+            is_pinned_vip=True,
+            zone_badge="EARLY",
+            conv_tag="3.2x AVG",
+        )
+        self.assertTrue(q_png.startswith(b"\x89PNG"))
+        lt_png = render_live_traders_table(
+            [{"handle": "vip1", "rep": 5, "avg_mult": 2.4, "calls": 10, "hold_min": 120.0, "is_vip": True, "status": "VIP"}],
+            tab_title="VIP & TOP",
+            total_tracked=100,
+            pinned_count=10,
+        )
+        self.assertTrue(lt_png.startswith(b"\x89PNG"))
+
 
 if __name__ == "__main__":
     unittest.main()

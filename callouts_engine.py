@@ -1181,6 +1181,91 @@ class CalloutsEngine:
             f"Stats: {avg_s}</blockquote>"
         )
 
+    def _extract_pair_context(
+        self,
+        pair: dict[str, Any] | None,
+        mcap_val: float,
+        liq_usd: float,
+        now_ts: float,
+    ) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "line": "",
+            "age_str": "",
+            "buys_h1_pct": None,
+            "vol_h1": 0.0,
+            "chg_h1": 0.0,
+            "lp_mc_pct": 0.0,
+        }
+        bits: list[str] = []
+        if isinstance(pair, dict):
+            created_ms = pair.get("pairCreatedAt")
+            try:
+                if created_ms:
+                    age_s = max(0.0, now_ts - (float(created_ms) / 1000.0))
+                    if age_s < 3600.0:
+                        age_s_lbl = f"{max(1, int(round(age_s / 60.0)))}m"
+                    elif age_s < 48 * 3600.0:
+                        age_s_lbl = f"{age_s / 3600.0:.1f}h"
+                    else:
+                        age_s_lbl = f"{int(round(age_s / 86400.0))}d"
+                    out["age_str"] = age_s_lbl
+                    bits.append(f"Age {age_s_lbl}")
+            except (TypeError, ValueError):
+                pass
+            tx_h1 = (pair.get("txns") or {}).get("h1") or {}
+            vol_h1_raw = (pair.get("volume") or {}).get("h1")
+            chg_h1_raw = (pair.get("priceChange") or {}).get("h1")
+            try:
+                b1 = int(tx_h1.get("buys") or 0)
+                s1 = int(tx_h1.get("sells") or 0)
+                if (b1 + s1) >= 5:
+                    bp = int(round((b1 / (b1 + s1)) * 100.0))
+                    out["buys_h1_pct"] = bp
+                    v1 = float(vol_h1_raw or 0.0)
+                    out["vol_h1"] = v1
+                    v1_s = f" ({_fmt_usd(v1)})" if v1 >= 1_000.0 else ""
+                    bits.append(f"1h Buys {bp}%{v1_s}")
+            except (TypeError, ValueError):
+                pass
+            try:
+                out["chg_h1"] = float(chg_h1_raw or 0.0)
+            except (TypeError, ValueError):
+                pass
+        if mcap_val > 0.0 and liq_usd > 0.0:
+            lp_pct = (liq_usd / mcap_val) * 100.0
+            out["lp_mc_pct"] = lp_pct
+            bits.append(f"LP/MC {lp_pct:.0f}%")
+        out["line"] = " · ".join(bits)
+        return out
+
+    def _compute_conviction_and_zone(
+        self,
+        handle: str,
+        chain: str,
+        usd_val: float,
+        mcap_val: float,
+        chg_h1: float,
+        trader_stats: Any = None,
+    ) -> tuple[str, str]:
+        conv_tag = ""
+        h_low = _norm_handle(handle)
+        if usd_val >= 200.0 and trader_stats is not None and h_low:
+            mp = trader_stats._traders_map_for(chain) if hasattr(trader_stats, "_traders_map_for") else {}
+            tr = mp.get(h_low) if isinstance(mp, dict) else None
+            if isinstance(tr, dict):
+                tc = int(tr.get("total_calls") or tr.get("calls") or 0)
+                sb = float(tr.get("sum_buy_usd") or 0.0)
+                if tc >= 5 and sb > 0.0:
+                    avg_b = sb / tc
+                    if avg_b >= 100.0 and usd_val >= avg_b * 2.0:
+                        conv_tag = f"{usd_val / avg_b:.1f}x AVG"
+        zone_badge = ""
+        if 0.0 < mcap_val < 100_000.0:
+            zone_badge = "EARLY"
+        elif mcap_val >= 5_000_000.0 or chg_h1 >= 200.0:
+            zone_badge = "LATE"
+        return conv_tag, zone_badge
+
     def evaluate_trigger(
         self,
         *,
@@ -1225,7 +1310,17 @@ class CalloutsEngine:
                     return (False, False, "", co_cnt)
             return (True, is_vip, "vip_thesis" if is_vip else "thesis", max(1, co_cnt))
         if alert_type == "buy":
+            # Dead-LP shield (skip unless high-conviction VIP buy >= $1,500)
+            if liq_usd > 0.0 and liq_usd < 8_000.0 and not (is_vip and usd_val >= 1_500.0):
+                return (False, False, "", co_cnt)
             if is_vip:
+                # Anti-dust guard on VIP solo entries
+                if usd_val > 0.0:
+                    min_vip = 400.0 if mcap_usd > 100_000.0 else 300.0
+                    if usd_val < min_vip:
+                        if co_cnt >= 2:
+                            return (True, True, "consensus", co_cnt)
+                        return (False, False, "", co_cnt)
                 return (True, True, "pinned_vip_solo", max(1, co_cnt))
             if co_cnt >= 2:
                 return (True, True, "consensus", co_cnt)
@@ -1302,8 +1397,10 @@ class CalloutsEngine:
         now_ts: float | None = None,
     ) -> dict[str, Any] | None:
         """
-        Детектор "Слово vs Дело": если трейдер написал тезис/коллаут и продал >= 60% позиции
-        быстрее 30 минут -> штраф -2 rep, +1 flipper_cnt и словарь для sound-ON реплая-разоблачения.
+        Accountability detector on sell:
+        - thesis_flip: posted thesis & sold >=60% within <=30m -> -2 rep, +1 flipper_cnt, sound ON.
+        - silent_flip: non-thesis lead caller sold >=60% within <=20m & PnL <15% -> -1 rep, sound ON.
+        - lead_exit:   non-thesis lead caller sold >=60% within <=60m -> quiet if green, sound ON if <-15%.
         """
         now = float(now_ts or time.time())
         ch = str(chain or "").lower()
@@ -1314,11 +1411,17 @@ class CalloutsEngine:
             return None
         b_map = self.recent_buys.get((ch, ca_key)) or {}
         entry = b_map.get(h_low)
-        if not entry or not entry.get("had_thesis"):
+        active = self.active_callouts.get((ch, ca_key))
+        if not entry:
+            return None
+        had_thesis = bool(entry.get("had_thesis"))
+        is_lead = bool(active and h_low == str(active.get("lead_handle") or "").lower())
+        if not had_thesis and not is_lead:
             return None
         entry_ts = float(entry.get("ts") or 0.0)
         elapsed_s = now - entry_ts
-        if elapsed_s < 0.0 or elapsed_s > self.FLIPPER_WINDOW_SEC:
+        max_window = self.FLIPPER_WINDOW_SEC if had_thesis else 3600.0
+        if elapsed_s < 0.0 or elapsed_s > max_window:
             return None
         entry_usd = float(entry.get("buy_usd") or 0.0)
         cum_sold = float(entry.get("sold_usd") or 0.0) + float(sell_usd or 0.0)
@@ -1332,14 +1435,26 @@ class CalloutsEngine:
 
         self._exposed_flippers.add(exp_key)
         hold_min = max(1.0, elapsed_s / 60.0)
-        self._record_rep_delta(h_low, -2, "thesis_flipper", hold_min=hold_min)
-        if entry.get("wallet"):
-            self.insider_hunter.prune_wallet(str(entry["wallet"]), reason="flipper")
-
-        entry_mc = float(entry.get("mcap") or 0.0)
+        entry_mc = float(entry.get("mcap") or (active or {}).get("entry_mcap") or 0.0)
         pnl_pct = ((cur_mcap - entry_mc) / entry_mc * 100.0) if (entry_mc > 0.0 and cur_mcap > 0.0) else 0.0
-        active = self.active_callouts.get((ch, ca_key))
+
+        if had_thesis:
+            kind = "thesis_flip"
+            sound_on = True
+            self._record_rep_delta(h_low, -2, "thesis_flipper", hold_min=hold_min)
+            if entry.get("wallet"):
+                self.insider_hunter.prune_wallet(str(entry["wallet"]), reason="flipper")
+        elif elapsed_s <= 1200.0 and pnl_pct < 15.0:
+            kind = "silent_flip"
+            sound_on = True
+            self._record_rep_delta(h_low, -1, "silent_flip", hold_min=hold_min)
+        else:
+            kind = "lead_exit"
+            sound_on = pnl_pct < -15.0
+
         return {
+            "kind": kind,
+            "sound_on": sound_on,
             "chain": ch,
             "ca": _norm_ca(ca),
             "handle": str(entry.get("handle") or handle),
@@ -1437,12 +1552,27 @@ class CalloutsEngine:
                 if tid:
                     pnl_s = f"{expose['pnl_pct']:+.0f}%" if expose["entry_mcap"] > 0 else "—"
                     mc_s = _fmt_usd(expose["cur_mcap"]) if expose["cur_mcap"] > 0 else "—"
-                    txt = (
-                        f"🚨 <b>FLIPPED · ${html.escape(expose['symbol'])}</b>\n"
-                        f"<b>@{html.escape(expose['handle'])}</b> sold ~{expose['sold_pct']}% ({_fmt_usd(expose['sell_usd'])}) "
-                        f"just <b>{expose['hold_min']}m</b> after thesis · MC {mc_s} · PnL {pnl_s}\n"
-                        f"<i>Alpha Rep −2 · flagged ⚠️ FLIPPER</i>"
-                    )
+                    kind_e = str(expose.get("kind") or "thesis_flip")
+                    if kind_e == "silent_flip":
+                        txt = (
+                            f"🚨 <b>SILENT FLIP · ${html.escape(expose['symbol'])}</b>\n"
+                            f"<b>@{html.escape(expose['handle'])}</b> dumped ~{expose['sold_pct']}% ({_fmt_usd(expose['sell_usd'])}) "
+                            f"just <b>{expose['hold_min']}m</b> after entry · MC {mc_s} · PnL {pnl_s}\n"
+                            f"<i>Alpha Rep −1 · no thesis posted</i>"
+                        )
+                    elif kind_e == "lead_exit":
+                        txt = (
+                            f"🚪 <b>LEAD EXITED · ${html.escape(expose['symbol'])}</b>\n"
+                            f"<b>@{html.escape(expose['handle'])}</b> sold ~{expose['sold_pct']}% ({_fmt_usd(expose['sell_usd'])}) "
+                            f"after <b>{expose['hold_min']}m</b> · MC {mc_s} · PnL {pnl_s}"
+                        )
+                    else:
+                        txt = (
+                            f"🚨 <b>FLIPPED · ${html.escape(expose['symbol'])}</b>\n"
+                            f"<b>@{html.escape(expose['handle'])}</b> sold ~{expose['sold_pct']}% ({_fmt_usd(expose['sell_usd'])}) "
+                            f"just <b>{expose['hold_min']}m</b> after thesis · MC {mc_s} · PnL {pnl_s}\n"
+                            f"<i>Alpha Rep −2 · flagged ⚠️ FLIPPER</i>"
+                        )
                     await send_text_fn(
                         client,
                         cfg,
@@ -1450,7 +1580,7 @@ class CalloutsEngine:
                         chat_id=group_ui.group_chat_id,
                         message_thread_id=tid,
                         reply_to_message_id=expose["card_msg_id"] or None,
-                        disable_notification=False,
+                        disable_notification=not bool(expose.get("sound_on", True)),
                     )
             return expose
 
@@ -1700,6 +1830,11 @@ class CalloutsEngine:
             dev_tag=dev_tag,
         )
 
+        ctx_info = self._extract_pair_context(pair, mcap_val, liq_usd, now)
+        conv_tag, zone_badge = self._compute_conviction_and_zone(
+            h_clean, ch, usd_val, mcap_val, float(ctx_info.get("chg_h1") or 0.0), trader_stats=trader_stats
+        )
+
         # Buy-only callouts prefer live candlestick chart; fallback to clean non-quoted ON-CHAIN SIGNAL card
         photo_bytes: bytes | None
         used_quote_card = False
@@ -1722,6 +1857,8 @@ class CalloutsEngine:
                 is_flipper=is_flip,
                 is_real_quote=True,
                 sparkline_prices=sparkline_prices,
+                zone_badge=zone_badge,
+                conv_tag=conv_tag,
             )
             used_quote_card = True
         elif candlestick_png is not None:
@@ -1745,20 +1882,24 @@ class CalloutsEngine:
                 is_flipper=is_flip,
                 is_real_quote=False,
                 sparkline_prices=sparkline_prices,
+                zone_badge=zone_badge,
+                conv_tag=conv_tag,
             )
             used_quote_card = True
 
         prof_url = html.escape(_profile_url(h_clean, fomo_dir=fomo_dir, wallet=wallet, chain=ch), quote=True)
         reason_meta = {
-            "vip_thesis": ("★ VIP THESIS", "Pinned VIP shared a thesis on this token."),
-            "thesis": ("THESIS", "Trader posted a thesis — verify volume & liquidity."),
-            "pinned_vip_solo": ("★ VIP BUY", "Pinned VIP entered this token directly."),
-            "consensus": (f"{max(2, co_cnt)} WHALES", f"{max(2, co_cnt)} tracked traders bought within the same window."),
+            "vip_thesis": "★ VIP THESIS",
+            "thesis": "THESIS",
+            "pinned_vip_solo": "★ VIP BUY",
+            "consensus": f"{max(2, co_cnt)} WHALES",
         }
-        r_badge, r_note = reason_meta.get(reason, ("SIGNAL", ""))
+        r_badge = reason_meta.get(reason, "SIGNAL")
+        zone_hdr = f" · {'⚡ EARLY' if zone_badge == 'EARLY' else '⚠️ LATE'}" if zone_badge else ""
         rep_part = " · ⚠️ FLIPPER" if is_flip else (f" · Rep {rep_v:+d}" if rep_v != 0 else "")
-        header_line = f"<b>{r_badge} · ${html.escape(symbol)}</b> · <i>{ch_badge}</i>"
-        trader_line = f'<a href="{prof_url}"><b>@{html.escape(h_clean)}</b></a>{rep_part}'
+        conv_part = f" · 🔥 <b>{html.escape(conv_tag)}</b>" if conv_tag else ""
+        header_line = f"<b>{r_badge} · ${html.escape(symbol)}</b> · <i>{ch_badge}</i>{zone_hdr}"
+        trader_line = f'<a href="{prof_url}"><b>@{html.escape(h_clean)}</b></a>{rep_part}{conv_part}'
 
         bq_rows: list[str] = []
         if is_real_quote and len(real_quote) > 260:
@@ -1777,6 +1918,8 @@ class CalloutsEngine:
         if liq_usd > 0.0:
             stat_bits.append(f"<b>LIQ</b> <code>{_fmt_usd(liq_usd)}</code>")
         bq_rows.append(" · ".join(stat_bits))
+        if ctx_info["line"]:
+            bq_rows.append(f"📊 {html.escape(ctx_info['line'])}")
 
         cap_lines: list[str] = [header_line, trader_line]
         if is_real_quote and flips_cnt >= 2 and 0.0 < mcap_val < 2_000_000.0:
@@ -1786,8 +1929,6 @@ class CalloutsEngine:
         if stealth_insider_hit:
             cap_lines.append("🕵️ <b>Stealth insider co-buy</b>")
         cap_lines.append("<blockquote>" + "\n".join(bq_rows) + "</blockquote>")
-        if r_note:
-            cap_lines.append(f"<i>{html.escape(r_note)}</i>")
         cap_lines.append(f"<code>{html.escape(ca_norm)}</code>")
         caption = "\n".join(cap_lines)
 
@@ -1834,6 +1975,10 @@ class CalloutsEngine:
                 "buyers": {h_low},
                 "buyers_usd": ({h_low: float(usd_val)} if usd_val >= 100.0 else {}),
                 "growing_marks": set(),
+                "milestone_replies": set(),
+                "rug_notified": False,
+                "zone_badge": zone_badge,
+                "conv_tag": conv_tag,
             }
             self._dossiers_cache[h_low] = self.build_dossier_html(h_clean, trader_stats=trader_stats, chain=ch)
             return {
@@ -2106,10 +2251,86 @@ class CalloutsEngine:
                 bp = matching[0]
                 cur_mc = float(bp.get("marketCap") or bp.get("fdv") or 0.0)
                 liq_u = float((bp.get("liquidity") or {}).get("usd") or rec.get("liq_usd") or 0.0)
-                if cur_mc <= 0.0:
+                vol_h1_u = float((bp.get("volume") or {}).get("h1") or 0.0)
+                if cur_mc <= 0.0 or cur_mc > 50_000_000_000.0:
+                    continue
+                # Anti-glitch guard: ignore 1-tick DexScreener spikes >50x on thin liq/vol
+                if (cur_mc / em) > 50.0 and (liq_u < 15_000.0 or vol_h1_u < 5_000.0):
                     continue
                 mult = cur_mc / em
                 age_min = (now - float(rec.get("entry_ts") or now)) / 60.0
+                rec["cur_mcap"] = cur_mc
+                rec["peak_mcap"] = max(float(rec.get("peak_mcap") or 0.0), cur_mc)
+                peak_mult = float(rec["peak_mcap"]) / max(em, 1.0)
+                target_chat = str(rec.get("chat_id") or group_ui.group_chat_id)
+                lead_disp = html.escape(str(rec.get("lead_display") or rec.get("lead_handle") or "trader"))
+                sym_disp = html.escape(str(rec.get("symbol") or "TOKEN"))
+
+                # Silent outcome milestone replies (2x / 3x / 5x / 10x) — highest newly crossed only
+                ms_rep = rec.setdefault("milestone_replies", set())
+                if isinstance(ms_rep, list):
+                    ms_rep = set(int(x) for x in ms_rep if str(x).isdigit())
+                    rec["milestone_replies"] = ms_rep
+                crossed_ms = [m for m in (2, 3, 5, 10) if mult >= float(m) and m not in ms_rep]
+                if crossed_ms:
+                    top_m = max(crossed_ms)
+                    for cm in (2, 3, 5, 10):
+                        if cm <= top_m:
+                            ms_rep.add(cm)
+                    ms_ico = {2: "🚀", 3: "🔥", 5: "💎", 10: "🏆"}.get(top_m, "🚀")
+                    ms_txt = (
+                        f"{ms_ico} <b>{top_m}.0x · ${sym_disp}</b>\n"
+                        f"<blockquote><b>Entry:</b> {_fmt_usd(em)} → <b>Now:</b> {_fmt_usd(cur_mc)} "
+                        f"(<b>×{mult:.1f}</b>) · by @{lead_disp}</blockquote>"
+                    )
+                    try:
+                        await client.post(
+                            f"https://api.telegram.org/bot{token}/sendMessage",
+                            json={
+                                "chat_id": target_chat,
+                                "message_thread_id": self._target_thread_id(group_ui),
+                                "reply_to_message_id": int(rec["msg_id"]),
+                                "text": ms_txt,
+                                "parse_mode": "HTML",
+                                "disable_web_page_preview": True,
+                                "disable_notification": True,
+                            },
+                            timeout=8.0,
+                        )
+                    except Exception:
+                        pass
+
+                # Silent RUG / -75% reply
+                if (
+                    not rec.get("rug_notified")
+                    and age_min >= 5.0
+                    and peak_mult < 1.5
+                    and (liq_u < 2_000.0 or mult <= 0.25)
+                ):
+                    rec["rug_notified"] = True
+                    rug_pct = int(round((mult - 1.0) * 100.0))
+                    rug_txt = (
+                        f"💀 <b>RUG / -75% · ${sym_disp}</b>\n"
+                        f"<blockquote><b>Entry:</b> {_fmt_usd(em)} → <b>Now:</b> {_fmt_usd(cur_mc)} "
+                        f"(<b>{rug_pct:+d}%</b>) · LIQ {_fmt_usd(liq_u)}</blockquote>"
+                    )
+                    try:
+                        await client.post(
+                            f"https://api.telegram.org/bot{token}/sendMessage",
+                            json={
+                                "chat_id": target_chat,
+                                "message_thread_id": self._target_thread_id(group_ui),
+                                "reply_to_message_id": int(rec["msg_id"]),
+                                "text": rug_txt,
+                                "parse_mode": "HTML",
+                                "disable_web_page_preview": True,
+                                "disable_notification": True,
+                            },
+                            timeout=8.0,
+                        )
+                    except Exception:
+                        pass
+
                 marks = rec.setdefault("reprice_marks", set())
                 last_m = float(rec.get("last_reprice_mult") or 1.0)
                 hit_mult = (
@@ -2125,8 +2346,6 @@ class CalloutsEngine:
                     marks.add(15)
                 if age_min >= 60.0:
                     marks.add(60)
-                rec["cur_mcap"] = cur_mc
-                rec["peak_mcap"] = max(float(rec.get("peak_mcap") or 0.0), cur_mc)
                 rec["last_reprice_mult"] = mult
                 mk = self._build_callout_markup(ch, ca, str(rec.get("lead_handle") or ""), cur_mc, em, tx_hash=str(rec.get("tx_hash") or ""))
                 if rec.get("used_quote_card"):
@@ -2147,6 +2366,8 @@ class CalloutsEngine:
                         is_pinned_vip=bool(rec.get("is_vip")),
                         is_flipper=bool(rec.get("is_flip")),
                         is_real_quote=bool(rec.get("is_real_quote", True)),
+                        zone_badge=str(rec.get("zone_badge") or ""),
+                        conv_tag=str(rec.get("conv_tag") or ""),
                     )
                     media_obj: dict[str, Any] = {"type": "photo", "media": "attach://photo"}
                     if rec.get("caption"):
@@ -2334,6 +2555,7 @@ class CalloutsEngine:
             buyers_usd = rec.get("buyers_usd") if isinstance(rec.get("buyers_usd"), dict) else {}
             growing_marks = rec.get("growing_marks") or set()
             reprice_marks = rec.get("reprice_marks") or set()
+            milestone_replies = rec.get("milestone_replies") or set()
             active_out[f"{ch}:{ca}"] = {
                 "msg_id": int(rec.get("msg_id") or 0),
                 "chat_id": str(rec.get("chat_id") or ""),
@@ -2348,6 +2570,8 @@ class CalloutsEngine:
                 "tx_hash": str(rec.get("tx_hash") or ""),
                 "last_reprice_mult": float(rec.get("last_reprice_mult") or 1.0),
                 "reprice_marks": sorted(int(m) for m in reprice_marks if str(m).isdigit()),
+                "milestone_replies": sorted(int(m) for m in milestone_replies if str(m).isdigit()),
+                "rug_notified": bool(rec.get("rug_notified")),
                 "buyers": sorted(str(b) for b in buyers)[:25],
                 "buyers_usd": {str(bh): float(bu) for bh, bu in list(buyers_usd.items())[:25]},
                 "growing_marks": sorted(int(m) for m in growing_marks if str(m).isdigit()),
@@ -2383,6 +2607,7 @@ class CalloutsEngine:
                     buyers_raw = rec.get("buyers")
                     buyers_usd_raw = rec.get("buyers_usd")
                     reprice_raw = rec.get("reprice_marks")
+                    ms_rep_raw = rec.get("milestone_replies")
                     growing_raw = rec.get("growing_marks")
                     self.active_callouts[pair_k] = {
                         "msg_id": int(rec.get("msg_id") or 0),
@@ -2398,6 +2623,8 @@ class CalloutsEngine:
                         "tx_hash": str(rec.get("tx_hash") or ""),
                         "last_reprice_mult": float(rec.get("last_reprice_mult") or 1.0),
                         "reprice_marks": set(int(m) for m in (reprice_raw if isinstance(reprice_raw, list) else []) if str(m).isdigit()),
+                        "milestone_replies": set(int(m) for m in (ms_rep_raw if isinstance(ms_rep_raw, list) else []) if str(m).isdigit()),
+                        "rug_notified": bool(rec.get("rug_notified")),
                         "buyers": set(str(b) for b in (buyers_raw if isinstance(buyers_raw, list) else [])),
                         "buyers_usd": (
                             {str(bh): float(bu) for bh, bu in buyers_usd_raw.items()}

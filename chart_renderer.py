@@ -1134,22 +1134,23 @@ def render_callout_quote_card(
     is_real_quote: bool = True,
     date_label: str = "",
     sparkline_prices: list[float] | None = None,
+    zone_badge: str = "",
+    conv_tag: str = "",
 ) -> bytes:
     """
-    Obsidian-карточка коллаута (960x540):
-    - При is_real_quote=True: типографика цитаты "..." с удалением голых URL.
-    - При is_real_quote=False: чистый заголовок ON-CHAIN SIGNAL без фейковых кавычек.
-    - На входе (1.0x) НЕ дублирует "$X -> $X 1.0x", а показывает ENTRY MCAP + LIQ.
+    Obsidian Pro-Terminal callout card (960x540), unified with HEX // 00 Digest & Market Pulse.
     """
     W, H = 960, 540
     img = Image.new("RGB", (W, H), BG)
     draw = ImageDraw.Draw(img)
 
+    # Outer Obsidian shell matching Daily Digest & Market Pulse
+    draw.rounded_rectangle([10, 10, W - 11, H - 11], radius=16, fill=BG, outline=BORDER, width=2)
     card_x0, card_y0, card_x1, card_y1 = 22, 22, W - 22, H - 22
-    draw.rounded_rectangle([card_x0, card_y0, card_x1, card_y1], radius=22, fill=PANEL, outline=BORDER, width=2)
+    draw.rounded_rectangle([card_x0, card_y0, card_x1, card_y1], radius=14, fill=PANEL, outline=BORDER, width=1)
 
     accent = CRIMSON if is_flipper else (GOLD if is_pinned_vip else EMERALD)
-    draw.rounded_rectangle([card_x0 + 1, card_y0 + 26, card_x0 + 9, card_y1 - 26], radius=4, fill=accent)
+    draw.rounded_rectangle([card_x0 + 1, card_y0 + 24, card_x0 + 7, card_y1 - 24], radius=3, fill=accent)
 
     f_hdr = _get_font("mono", 18)
     f_pill = _get_font("bold", 15)
@@ -1174,13 +1175,30 @@ def render_callout_quote_card(
     draw.text((hx, hy), hdr_txt, font=f_hdr, fill=accent)
     hdr_w = int(draw.textlength(hdr_txt, font=f_hdr))
 
-    pill_x0 = hx + hdr_w + 16
+    pill_x0 = hx + hdr_w + 14
     pill_tw = int(draw.textlength(src_clean, font=f_pill))
-    pill_bg = (22, 40, 36) if "PUMP" in src_clean else (24, 30, 46)
+    pill_bg = (10, 44, 32) if "PUMP" in src_clean else (14, 34, 48)
     pill_fg = EMERALD if "PUMP" in src_clean else CYAN
     if pill_x0 + pill_tw + 26 < card_x1 - 220:
-        draw.rounded_rectangle([pill_x0, hy - 3, pill_x0 + pill_tw + 22, hy + 24], radius=8, fill=pill_bg, outline=BORDER, width=1)
-        draw.text((pill_x0 + 11, hy), src_clean, font=f_pill, fill=pill_fg)
+        draw.rounded_rectangle([pill_x0, hy - 3, pill_x0 + pill_tw + 20, hy + 24], radius=7, fill=pill_bg, outline=pill_fg, width=1)
+        draw.text((pill_x0 + 10, hy), src_clean, font=f_pill, fill=pill_fg)
+        pill_x0 += pill_tw + 28
+
+    if zone_badge:
+        zb_txt = _clean_symbol_text(zone_badge, 10).upper()
+        zb_fg, zb_bg = (EMERALD, (10, 44, 32)) if zb_txt == "EARLY" else (CRIMSON, (52, 16, 26))
+        zb_w = int(draw.textlength(zb_txt, font=f_pill))
+        if pill_x0 + zb_w + 22 < card_x1 - 210:
+            draw.rounded_rectangle([pill_x0, hy - 3, pill_x0 + zb_w + 18, hy + 24], radius=7, fill=zb_bg, outline=zb_fg, width=1)
+            draw.text((pill_x0 + 9, hy), zb_txt, font=f_pill, fill=zb_fg)
+            pill_x0 += zb_w + 26
+
+    if conv_tag:
+        ct_txt = _clean_symbol_text(conv_tag, 12).upper()
+        ct_w = int(draw.textlength(ct_txt, font=f_pill))
+        if pill_x0 + ct_w + 22 < card_x1 - 210:
+            draw.rounded_rectangle([pill_x0, hy - 3, pill_x0 + ct_w + 18, hy + 24], radius=7, fill=(46, 34, 12), outline=GOLD, width=1)
+            draw.text((pill_x0 + 9, hy), ct_txt, font=f_pill, fill=GOLD)
 
     date_w = int(draw.textlength(date_s, font=f_date))
     draw.text((card_x1 - 30 - date_w, hy + 2), date_s, font=f_date, fill=TEXT_MID)
@@ -1272,35 +1290,37 @@ def render_callout_quote_card(
     draw.text((tx, foot_y + 52), _fit_text_width(draw, meta_s, f_meta, 360), font=f_meta, fill=meta_col)
 
     if is_entry_flat:
-        right_x = card_x1 - 32
-        lbl_txt = "ENTRY MCAP"
-        val_txt = _fmt_compact_usd(em or now_mc)
-        f_entry_big = _get_font("bold", 34)
-        lw = int(draw.textlength(lbl_txt, font=f_lbl))
-        vw = int(draw.textlength(val_txt, font=f_entry_big))
-        draw.text((right_x - lw, foot_y + 14), lbl_txt, font=f_lbl, fill=TEXT_MID)
-        draw.text((right_x - vw, foot_y + 34), val_txt, font=f_entry_big, fill=TEXT_HI)
+        tiles_data: list[tuple[str, str, tuple[int, int, int]]] = []
         if liq_usd > 0.0:
-            liq_txt = f"LIQ {_fmt_compact_usd(liq_usd)}"
-            liq_x = right_x - max(lw, vw) - 28
-            liq_lbl = "POOL LIQ"
-            l_lw = int(draw.textlength(liq_lbl, font=f_lbl))
-            l_vw = int(draw.textlength(liq_txt, font=f_mc))
-            draw.text((liq_x - l_lw, foot_y + 22), liq_lbl, font=f_lbl, fill=TEXT_MID)
-            draw.text((liq_x - l_vw, foot_y + 44), liq_txt, font=f_mc, fill=CYAN)
+            tiles_data.append(("POOL LIQ", _fmt_compact_usd(liq_usd), CYAN))
+        tiles_data.append(("ENTRY MCAP", _fmt_compact_usd(em or now_mc), TEXT_HI))
+        rx = card_x1 - 26
+        for t_lbl, t_val, t_col in reversed(tiles_data):
+            tw_box = 166
+            tx0 = rx - tw_box
+            draw.rounded_rectangle([tx0, foot_y + 12, rx, foot_y + 78], radius=10, fill=BG, outline=BORDER, width=1)
+            draw.rounded_rectangle([tx0, foot_y + 22, tx0 + 3, foot_y + 68], radius=2, fill=t_col)
+            draw.text((tx0 + 14, foot_y + 21), t_lbl, font=f_lbl, fill=TEXT_DIM)
+            draw.text((tx0 + 14, foot_y + 42), _fit_text_width(draw, t_val, f_mc, tw_box - 22), font=f_mc, fill=t_col)
+            rx = tx0 - 12
     else:
         mult_txt = f"{mult:.1f}x"
-        mult_w = int(draw.textlength(mult_txt, font=f_mult))
-        mult_x = card_x1 - 32 - mult_w
-        draw.text((mult_x, foot_y + 14), mult_txt, font=f_mult, fill=mult_col)
+        mult_w = max(124, int(draw.textlength(mult_txt, font=f_mult)) + 28)
+        mx1 = card_x1 - 26
+        mx0 = mx1 - mult_w
+        m_bg = (10, 44, 32) if mult >= 1.05 else ((52, 16, 26) if mult <= 0.95 else BG)
+        draw.rounded_rectangle([mx0, foot_y + 10, mx1, foot_y + 80], radius=10, fill=m_bg, outline=mult_col, width=1)
+        mw_real = int(draw.textlength(mult_txt, font=f_mult))
+        draw.text((mx0 + (mult_w - mw_real) // 2, foot_y + 16), mult_txt, font=f_mult, fill=mult_col)
 
-        mc_right = mult_x - 30
-        mc_lbl_txt = "MARKET CAP"
-        mc_val_txt = f"{_fmt_compact_usd(em)} → {_fmt_compact_usd(now_mc)}"
-        mc_lw = int(draw.textlength(mc_lbl_txt, font=f_lbl))
-        mc_vw = int(draw.textlength(mc_val_txt, font=f_mc))
-        draw.text((mc_right - mc_lw, foot_y + 22), mc_lbl_txt, font=f_lbl, fill=TEXT_MID)
-        draw.text((mc_right - mc_vw, foot_y + 44), mc_val_txt, font=f_mc, fill=TEXT_HI)
+        mc_rx = mx0 - 12
+        mc_val_txt = f"{_fmt_compact_usd(em)} -> {_fmt_compact_usd(now_mc)}"
+        mc_box_w = max(180, int(draw.textlength(mc_val_txt, font=f_mc)) + 30)
+        mc_x0 = mc_rx - mc_box_w
+        draw.rounded_rectangle([mc_x0, foot_y + 12, mc_rx, foot_y + 78], radius=10, fill=BG, outline=BORDER, width=1)
+        draw.rounded_rectangle([mc_x0, foot_y + 22, mc_x0 + 3, foot_y + 68], radius=2, fill=mult_col)
+        draw.text((mc_x0 + 14, foot_y + 21), "MARKET CAP", font=f_lbl, fill=TEXT_DIM)
+        draw.text((mc_x0 + 14, foot_y + 42), mc_val_txt, font=f_mc, fill=TEXT_HI)
 
     buf = io.BytesIO()
     img.save(buf, format="PNG", compress_level=1)
@@ -1321,29 +1341,46 @@ def render_live_traders_table(
     W, H = 960, 640
     img = Image.new("RGB", (W, H), BG)
     draw = ImageDraw.Draw(img)
+    draw.rounded_rectangle([10, 10, W - 11, H - 11], radius=16, fill=BG, outline=BORDER, width=2)
 
     f_title = _get_font("bold", 26)
-    f_pill = _get_font("bold", 15)
-    f_sub = _get_font("reg", 16)
-    f_hdr = _get_font("mono", 14)
-    f_row = _get_font("reg", 16)
-    f_row_b = _get_font("bold", 16)
-    f_mono = _get_font("mono", 15)
+    f_pill = _get_font("bold", 14)
+    f_kpi_lbl = _get_font("reg", 11)
+    f_kpi_val = _get_font("mono", 18)
+    f_hdr = _get_font("mono", 13)
+    f_row = _get_font("reg", 15)
+    f_row_b = _get_font("bold", 15)
+    f_mono = _get_font("mono", 14)
 
-    draw.text((32, 24), "HEX // 00  ·  LIVE TRADERS", font=f_title, fill=TEXT_HI)
+    brand_lt = "HEX // 00"
+    draw.text((32, 24), brand_lt, font=f_title, fill=TEXT_HI)
+    bw_lt = int(draw.textlength(brand_lt, font=f_title))
+    draw.text((32 + bw_lt + 16, 30), "LIVE TRADERS", font=f_row, fill=TEXT_MID)
+
     pill_txt = _clean_symbol_text(tab_title or "VIP & TOP", 18).upper()
     pw = int(draw.textlength(pill_txt, font=f_pill))
     is_flip_tab = "FLIP" in pill_txt or "ФЛИП" in pill_txt
     pill_col = CRIMSON if is_flip_tab else (CYAN if "PUMP" in pill_txt else EMERALD)
-    draw.rounded_rectangle([W - 32 - pw - 26, 26, W - 32, 56], radius=9, fill=PANEL, outline=pill_col, width=1)
-    draw.text((W - 32 - pw - 13, 32), pill_txt, font=f_pill, fill=pill_col)
+    pill_bg = (52, 16, 26) if is_flip_tab else ((14, 34, 48) if "PUMP" in pill_txt else (10, 44, 32))
+    draw.rounded_rectangle([W - 32 - pw - 26, 25, W - 32, 53], radius=8, fill=pill_bg, outline=pill_col, width=1)
+    draw.text((W - 32 - pw - 13, 30), pill_txt, font=f_pill, fill=pill_col)
 
     upd_s = updated_label or datetime.now(timezone.utc).strftime("%H:%M UTC")
-    sub_txt = f"Tracked: {int(total_tracked)}   ·   Pinned VIP: {int(pinned_count)}   ·   Updated {upd_s}"
-    draw.text((32, 62), sub_txt, font=f_sub, fill=TEXT_MID)
+    lt_kpis = [
+        ("TRACKED", str(int(total_tracked)), CYAN),
+        ("PINNED VIP", str(int(pinned_count)), GOLD),
+        ("UPDATED", upd_s, EMERALD),
+    ]
+    kw = (W - 64 - 28) // 3
+    for idx, (kl, kv, kc) in enumerate(lt_kpis):
+        kx0 = 32 + idx * (kw + 14)
+        draw.rounded_rectangle([kx0, 66, kx0 + kw, 118], radius=10, fill=PANEL, outline=BORDER, width=1)
+        draw.rounded_rectangle([kx0, 76, kx0 + 4, 108], radius=2, fill=kc)
+        draw.text((kx0 + 16, 73), kl, font=f_kpi_lbl, fill=TEXT_DIM)
+        draw.text((kx0 + 16, 90), kv, font=f_kpi_val, fill=TEXT_HI)
 
-    tx0, ty0, tx1, ty1 = 28, 98, W - 28, H - 46
-    draw.rounded_rectangle([tx0, ty0, tx1, ty1], radius=14, fill=PANEL, outline=BORDER, width=1)
+    tx0, ty0, tx1, ty1 = 28, 132, W - 28, H - 46
+    draw.rounded_rectangle([tx0, ty0, tx1, ty1], radius=12, fill=PANEL, outline=BORDER, width=1)
 
     c_idx = tx0 + 22
     c_trd = tx0 + 72
@@ -1352,22 +1389,22 @@ def render_live_traders_table(
     c_hld = tx0 + 635
     c_sts = tx0 + 755
 
-    hdr_y = ty0 + 16
+    hdr_y = ty0 + 14
     draw.text((c_idx, hdr_y), "#", font=f_hdr, fill=TEXT_DIM)
     draw.text((c_trd, hdr_y), "TRADER", font=f_hdr, fill=TEXT_DIM)
     draw.text((c_rep, hdr_y), "REP", font=f_hdr, fill=TEXT_DIM)
     draw.text((c_avg, hdr_y), "AVG/PNL", font=f_hdr, fill=TEXT_DIM)
     draw.text((c_hld, hdr_y), "HOLD", font=f_hdr, fill=TEXT_DIM)
     draw.text((c_sts, hdr_y), "STATUS", font=f_hdr, fill=TEXT_DIM)
-    draw.line([(tx0 + 12, ty0 + 42), (tx1 - 12, ty0 + 42)], fill=BORDER, width=1)
+    draw.line([(tx0 + 12, ty0 + 38), (tx1 - 12, ty0 + 38)], fill=BORDER, width=1)
 
-    row_h = 31
-    y = ty0 + 50
+    row_h = 29
+    y = ty0 + 46
     shown = list(rows or [])[:14]
     if not shown:
         empty_s = "No traders in this view yet — auto-tracking live flow"
-        ew = int(draw.textlength(empty_s, font=f_sub))
-        draw.text((int((W - ew) / 2), ty0 + 220), empty_s, font=f_sub, fill=TEXT_DIM)
+        ew = int(draw.textlength(empty_s, font=f_row))
+        draw.text((int((W - ew) / 2), ty0 + 200), empty_s, font=f_row, fill=TEXT_DIM)
     else:
         for i, r in enumerate(shown, 1):
             if i % 2 == 0:
@@ -1416,18 +1453,16 @@ def render_live_traders_table(
             draw.text((c_rep, y + 3), rep_s, font=f_mono, fill=rep_col)
             draw.text((c_avg, y + 3), avg_s, font=f_mono, fill=avg_col)
             draw.text((c_hld, y + 3), hold_s, font=f_mono, fill=TEXT_MID if hold_s != "—" else TEXT_DIM)
-            # Crisp vector status dot (zero missing-glyph tofu on any OS font)
-            dot_cy = y + 11
-            if is_flip_r:
-                draw.line([(c_sts, dot_cy - 4), (c_sts + 8, dot_cy + 4)], fill=st_col, width=2)
-                draw.line([(c_sts, dot_cy + 4), (c_sts + 8, dot_cy - 4)], fill=st_col, width=2)
-            elif is_vip_r:
-                draw.polygon([(c_sts + 4, dot_cy - 5), (c_sts + 9, dot_cy), (c_sts + 4, dot_cy + 5), (c_sts - 1, dot_cy)], fill=st_col)
-            elif is_pump_r:
-                draw.polygon([(c_sts + 4, dot_cy - 5), (c_sts + 9, dot_cy + 4), (c_sts - 1, dot_cy + 4)], fill=st_col)
-            else:
-                draw.ellipse([c_sts, dot_cy - 4, c_sts + 8, dot_cy + 4], fill=st_col)
-            draw.text((c_sts + 16, y + 3), st_txt, font=f_mono, fill=st_col)
+            # Crisp tinted STATUS pill matching Obsidian Pro-Terminal palette
+            st_bg = (
+                (52, 16, 26)
+                if is_flip_r
+                else ((46, 34, 12) if is_vip_r else ((14, 34, 48) if is_pump_r else (10, 44, 32)))
+            )
+            sw_p = int(draw.textlength(st_txt, font=f_kpi_lbl)) + 20
+            draw.rounded_rectangle([c_sts, y + 1, c_sts + max(58, sw_p), y + 21], radius=6, fill=st_bg, outline=st_col, width=1)
+            sw_real = int(draw.textlength(st_txt, font=f_kpi_lbl))
+            draw.text((c_sts + (max(58, sw_p) - sw_real) // 2, y + 4), st_txt, font=f_kpi_lbl, fill=st_col)
             y += row_h
 
     foot_l = "Auto-Rep · Flipper Detector · Public View"
