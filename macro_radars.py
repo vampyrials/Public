@@ -37,6 +37,7 @@ HL_WHALES_INTERVAL_SEC = 45.0
 HL_MARKET_INTERVAL_SEC = 300.0
 PM_POLL_INTERVAL_SEC = 180.0
 PM_WHALES_INTERVAL_SEC = 45.0
+PM_OUTCOME_INTERVAL_SEC = 300.0
 PM_FUNDER_MAX_PER_HOUR = 5
 HL_LEADERBOARD_TTL_SEC = 12 * 3600.0
 POLYGON_BLOCKSCOUT_API = "https://polygon.blockscout.com/api"
@@ -647,6 +648,8 @@ class MacroRadarsEngine:
         self.pm_recent_buys: dict[str, list[dict[str, Any]]] = {}
         self.pm_wallet_funders: dict[str, str] = {}
         self.pm_funder_wallets: dict[str, list[str]] = {}
+        self.pm_tracked_bets: dict[str, dict[str, Any]] = {}
+        self.pm_outcomes: list[dict[str, Any]] = []
         self.last_market_pulse_slot: str = ""
         self._pm_funder_ts: list[float] = []
         self._hl_mark_prices: dict[str, float] = {}
@@ -659,10 +662,13 @@ class MacroRadarsEngine:
         self._last_hl_market_mono: float = 0.0
         self._last_pm_mono: float = 0.0
         self._last_pm_whales_mono: float = 0.0
+        self._last_pm_outcomes_mono: float = 0.0
         self._busy_hl_whales: bool = False
         self._busy_hl_market: bool = False
         self._busy_pm: bool = False
         self._busy_pm_whales: bool = False
+        self._busy_pm_outcomes: bool = False
+        self._pm_exit_cursor: int = 0
         self._hl_pred_fund_cache: tuple[float, dict[str, dict[str, dict[str, Any]]]] = (0.0, {})
         self._hl_pred_fund_fail_mono: float = 0.0
 
@@ -719,6 +725,16 @@ class MacroRadarsEngine:
                     for k, v in raw["pm_funder_wallets"].items()
                     if isinstance(v, list)
                 }
+            if isinstance(raw.get("pm_tracked_bets"), dict):
+                self.pm_tracked_bets = {
+                    str(k): dict(v)
+                    for k, v in raw["pm_tracked_bets"].items()
+                    if isinstance(v, dict) and v.get("cond_id")
+                }
+            if isinstance(raw.get("pm_outcomes"), list):
+                self.pm_outcomes = [
+                    dict(x) for x in raw["pm_outcomes"] if isinstance(x, dict) and "won" in x
+                ][-300:]
             self.last_market_pulse_slot = str(raw.get("last_market_pulse_slot") or "")
         except Exception as exc:
             logger.warning("Не удалось загрузить %s: %s", self.state_path.name, exc)
@@ -766,6 +782,23 @@ class MacroRadarsEngine:
         for c in stale_oi:
             self.hl_oi_snapshots.pop(c, None)
 
+        stale_bets = [
+            bk
+            for bk, rec in self.pm_tracked_bets.items()
+            if rec.get("resolved") or (now - float(rec.get("entry_ts") or 0.0)) > 90 * 86400.0
+        ]
+        for bk in stale_bets:
+            self.pm_tracked_bets.pop(bk, None)
+        if len(self.pm_tracked_bets) > 60:
+            ordered_b = sorted(
+                self.pm_tracked_bets.items(),
+                key=lambda kv: float(kv[1].get("entry_ts") or 0.0),
+                reverse=True,
+            )
+            self.pm_tracked_bets = dict(ordered_b[:60])
+        if len(self.pm_outcomes) > 300:
+            self.pm_outcomes = self.pm_outcomes[-300:]
+
     def save(self, force: bool = False) -> None:
         now_m = time.monotonic()
         if not force and not self._dirty:
@@ -793,6 +826,8 @@ class MacroRadarsEngine:
             "pm_recent_buys": self.pm_recent_buys,
             "pm_wallet_funders": dict(list(self.pm_wallet_funders.items())[-300:]),
             "pm_funder_wallets": dict(list(self.pm_funder_wallets.items())[-200:]),
+            "pm_tracked_bets": self.pm_tracked_bets,
+            "pm_outcomes": self.pm_outcomes[-300:],
             "last_market_pulse_slot": self.last_market_pulse_slot,
         }
         try:
@@ -821,6 +856,8 @@ class MacroRadarsEngine:
             "last_market_pulse_slot": str(self.last_market_pulse_slot or ""),
             "pm_seen_txs": list(self.pm_seen_txs)[-150:],
             "pm_last_trade_ts": int(self.pm_last_trade_ts or 0),
+            "pm_tracked_bets": dict(list(self.pm_tracked_bets.items())[-60:]),
+            "pm_outcomes": list(self.pm_outcomes)[-150:],
         }
 
     def merge_dedup_state(self, data: dict[str, Any]) -> None:
@@ -864,6 +901,31 @@ class MacroRadarsEngine:
                 self._dirty = True
         except (TypeError, ValueError):
             pass
+        cloud_bets = data.get("pm_tracked_bets")
+        if isinstance(cloud_bets, dict):
+            for bk, bval in cloud_bets.items():
+                if not isinstance(bval, dict) or not bval.get("cond_id"):
+                    continue
+                if bk not in self.pm_tracked_bets:
+                    self.pm_tracked_bets[str(bk)] = dict(bval)
+                    self._dirty = True
+        cloud_out = data.get("pm_outcomes")
+        if isinstance(cloud_out, list):
+            seen_out = {
+                (round(float(x.get("ts") or 0.0), 1), str(x.get("title") or ""))
+                for x in self.pm_outcomes
+                if isinstance(x, dict)
+            }
+            for x in cloud_out:
+                if not isinstance(x, dict) or "won" not in x:
+                    continue
+                okey = (round(float(x.get("ts") or 0.0), 1), str(x.get("title") or ""))
+                if okey not in seen_out:
+                    self.pm_outcomes.append(dict(x))
+                    seen_out.add(okey)
+                    self._dirty = True
+            if len(self.pm_outcomes) > 300:
+                self.pm_outcomes = self.pm_outcomes[-300:]
 
     async def _ensure_slot_topic(
         self,
@@ -2461,7 +2523,22 @@ class MacroRadarsEngine:
                         [{"text": "Open Market", "url": pm_url}, {"text": "Trader Profile", "url": prof_url}]
                     ]
                 }
-                await send_fn(client, cfg, PM_TOPIC_SLOT, cl_text, reply_markup=cl_kb, disable_notification=False)
+                cl_targets = await send_fn(client, cfg, PM_TOPIC_SLOT, cl_text, reply_markup=cl_kb, disable_notification=False)
+                self._record_pm_tracked_bet(
+                    cl_targets,
+                    kind="cluster",
+                    cond_id=cond_id,
+                    token_id=item["token_id"],
+                    wallet="",
+                    trader_name=f"{len(cl_rows)} whales",
+                    outcome=outcome,
+                    entry_px=w_avg_px,
+                    usd=cl_tot_usd,
+                    shares=cl_tot_usd / max(0.01, w_avg_px),
+                    title=item["title"],
+                    slug=ev_slug,
+                    now=now,
+                )
                 alerts_sent += 1
                 continue
 
@@ -2553,7 +2630,23 @@ class MacroRadarsEngine:
                     [{"text": "Open Market", "url": pm_url}, {"text": "Trader Profile", "url": prof_url}]
                 ]
             }
-            await send_fn(client, cfg, PM_TOPIC_SLOT, text, reply_markup=kb, disable_notification=False)
+            w_targets = await send_fn(client, cfg, PM_TOPIC_SLOT, text, reply_markup=kb, disable_notification=False)
+            if side == "BUY":
+                self._record_pm_tracked_bet(
+                    w_targets,
+                    kind="insider" if is_insider else ("shark" if is_shark else ("conviction" if is_all_in else "big_pos")),
+                    cond_id=cond_id,
+                    token_id=item["token_id"],
+                    wallet=wallet,
+                    trader_name=trader_name,
+                    outcome=outcome,
+                    entry_px=avg_px,
+                    usd=total_usd,
+                    shares=float(item["shares"]),
+                    title=item["title"],
+                    slug=ev_slug,
+                    now=now,
+                )
             alerts_sent += 1
 
         self.flush_if_dirty()
@@ -2779,8 +2872,327 @@ class MacroRadarsEngine:
                 f"💡 <b>Takeaway:</b> {takeaway}"
             )
             kb = {"inline_keyboard": [[{"text": "Open Market", "url": pm_url}]]}
-            await send_fn(client, cfg, PM_TOPIC_SLOT, text, reply_markup=kb, disable_notification=True)
+            s_targets = await send_fn(client, cfg, PM_TOPIC_SLOT, text, reply_markup=kb, disable_notification=True)
+            if cond_id_m:
+                shift_outcome = outcome_label if up else (str(outcomes[1]) if len(outcomes) > 1 else "No")
+                shift_entry_px = p0 if up else max(0.01, min(0.99, 1.0 - p0))
+                self._record_pm_tracked_bet(
+                    s_targets,
+                    kind="shift",
+                    cond_id=cond_id_m,
+                    token_id=tid0,
+                    wallet="",
+                    trader_name="",
+                    outcome=shift_outcome,
+                    entry_px=shift_entry_px,
+                    usd=0.0,
+                    shares=0.0,
+                    title=question,
+                    slug=slug,
+                    now=now,
+                )
             alerts_sent += 1
+
+        self.flush_if_dirty()
+
+    def _record_pm_tracked_bet(
+        self,
+        targets: Any,
+        *,
+        kind: str,
+        cond_id: str,
+        token_id: str,
+        wallet: str,
+        trader_name: str,
+        outcome: str,
+        entry_px: float,
+        usd: float,
+        shares: float,
+        title: str,
+        slug: str,
+        now: float,
+    ) -> None:
+        if not cond_id or not isinstance(targets, list) or not targets:
+            return
+        # Prefer forum group target (tuple with thread_id != None), else first target
+        chosen = None
+        for t in targets:
+            if isinstance(t, (tuple, list)) and len(t) >= 2 and int(t[1] or 0) > 0:
+                if len(t) >= 3 and t[2] is not None:
+                    chosen = t
+                    break
+                if chosen is None:
+                    chosen = t
+        if chosen is None:
+            return
+        chat_id = str(chosen[0])
+        msg_id = int(chosen[1])
+        key = f"{chat_id}:{msg_id}"
+        self.pm_tracked_bets[key] = {
+            "chat_id": chat_id,
+            "msg_id": msg_id,
+            "kind": str(kind),
+            "cond_id": str(cond_id),
+            "token_id": str(token_id or ""),
+            "wallet": str(wallet or "").lower(),
+            "trader_name": str(trader_name or "")[:32],
+            "outcome": str(outcome or "Yes"),
+            "entry_px": round(max(0.01, min(0.99, float(entry_px))), 4),
+            "usd": round(max(0.0, float(usd)), 2),
+            "shares": round(max(0.0, float(shares)), 4),
+            "title": str(title or "")[:120],
+            "slug": str(slug or ""),
+            "entry_ts": round(float(now), 1),
+            "milestones_sent": [],
+            "player_exited": False,
+            "resolved": False,
+        }
+        if len(self.pm_tracked_bets) > 60:
+            ordered = sorted(
+                self.pm_tracked_bets.items(),
+                key=lambda kv: float(kv[1].get("entry_ts") or 0.0),
+                reverse=True,
+            )
+            self.pm_tracked_bets = dict(ordered[:60])
+        self._dirty = True
+
+    def get_pm_summary(self, days: int = 7) -> dict[str, Any]:
+        cutoff = time.time() - max(1.0, float(days)) * 86400.0
+        wins = 0
+        losses = 0
+        roi_sum = 0.0
+        for row in self.pm_outcomes:
+            if not isinstance(row, dict):
+                continue
+            if float(row.get("ts") or 0.0) < cutoff:
+                continue
+            if row.get("won"):
+                wins += 1
+            else:
+                losses += 1
+            roi_sum += float(row.get("roi_pct") or 0.0)
+        tot = wins + losses
+        return {
+            "wins": wins,
+            "losses": losses,
+            "open": sum(1 for b in self.pm_tracked_bets.values() if not b.get("resolved")),
+            "avg_roi": round(roi_sum / tot, 1) if tot > 0 else 0.0,
+        }
+
+    async def _poll_pm_outcomes(
+        self,
+        client: httpx.AsyncClient,
+        cfg: Any,
+        group_ui: Any,
+        send_fn: SendAlertFn,
+    ) -> None:
+        if not self.pm_tracked_bets:
+            return
+        now = time.time()
+        unique_cids = list({str(b.get("cond_id") or "") for b in self.pm_tracked_bets.values() if b.get("cond_id") and not b.get("resolved")})[:20]
+        if not unique_cids:
+            return
+
+        sem = asyncio.Semaphore(4)
+        market_map: dict[str, dict[str, Any]] = {}
+
+        async def _fetch_mkt(cid: str) -> None:
+            async with sem:
+                try:
+                    r = await client.get(PM_MARKETS_URL, params={"condition_ids": cid, "limit": 1}, timeout=6.0)
+                    if r.status_code == 200:
+                        rows = r.json()
+                        if isinstance(rows, list) and rows and isinstance(rows[0], dict):
+                            market_map[cid] = rows[0]
+                except Exception:
+                    pass
+
+        await asyncio.gather(*(_fetch_mkt(c) for c in unique_cids))
+
+        # Collect open wallet bets eligible for round-robin exit checks (age >= 10m)
+        wallet_keys = [
+            bk
+            for bk, b in self.pm_tracked_bets.items()
+            if b.get("wallet")
+            and not b.get("player_exited")
+            and not b.get("resolved")
+            and (now - float(b.get("entry_ts") or 0.0)) >= 600.0
+        ]
+        exit_check_keys: set[str] = set()
+        if wallet_keys:
+            start = self._pm_exit_cursor % len(wallet_keys)
+            batch_n = min(6, len(wallet_keys))
+            exit_check_keys = {wallet_keys[(start + i) % len(wallet_keys)] for i in range(batch_n)}
+            self._pm_exit_cursor = (start + batch_n) % len(wallet_keys)
+
+        for bk in list(self.pm_tracked_bets.keys()):
+            bet = self.pm_tracked_bets.get(bk)
+            if not bet or bet.get("resolved"):
+                continue
+            cid = str(bet.get("cond_id") or "")
+            m = market_map.get(cid)
+            if not m:
+                continue
+            outcomes = _parse_json_list(m.get("outcomes"))
+            prices = _parse_json_list(m.get("outcomePrices"))
+            if not prices:
+                continue
+            target_out = str(bet.get("outcome") or "Yes").strip().lower()
+            idx = 0
+            matched = False
+            for i, o in enumerate(outcomes):
+                if str(o or "").strip().lower() == target_out and i < len(prices):
+                    idx = i
+                    matched = True
+                    break
+            if not matched:
+                if target_out == "no" and len(prices) > 1:
+                    idx = 1
+                else:
+                    idx = 0
+            try:
+                cur_px = float(prices[idx])
+            except (TypeError, ValueError):
+                continue
+            cur_px = max(0.0, min(1.0, cur_px))
+            is_closed = bool(m.get("closed"))
+            entry_px = max(0.01, float(bet.get("entry_px") or 0.5))
+            usd = float(bet.get("usd") or 0.0)
+            msg_id = int(bet.get("msg_id") or 0)
+            if msg_id <= 0:
+                continue
+            entry_c = int(round(entry_px * 100.0))
+            cur_c = int(round(cur_px * 100.0))
+            mult = 1.0 / entry_px
+
+            # 1. Final resolution (WON / LOST)
+            if is_closed or cur_px >= 0.985 or cur_px <= 0.015:
+                won = cur_px >= 0.50
+                roi_pct = ((1.0 / entry_px) - 1.0) * 100.0 if won else -100.0
+                pnl_usd = usd * ((1.0 / entry_px) - 1.0) if won else -usd
+                self.pm_outcomes.append(
+                    {
+                        "ts": round(now, 1),
+                        "won": bool(won),
+                        "roi_pct": round(roi_pct, 1),
+                        "usd": round(usd, 1),
+                        "kind": str(bet.get("kind") or ""),
+                        "title": str(bet.get("title") or "")[:80],
+                    }
+                )
+                self.pm_outcomes = self.pm_outcomes[-300:]
+                if won:
+                    profit_bit = f" (+{_fmt_usd(pnl_usd)} profit)" if usd > 0.0 else ""
+                    bet_bit = f" · Bet: {_fmt_usd(usd)}" if usd > 0.0 else ""
+                    txt = (
+                        f"✅ <b>RESOLVED: WON · +{roi_pct:.0f}%</b>{profit_bit}\n"
+                        f"<blockquote><b>Entry:</b> {entry_c}¢ → <b>Settled:</b> $1.00 ({mult:.2f}x){bet_bit}</blockquote>"
+                    )
+                else:
+                    loss_bit = f" (-{_fmt_usd(usd)})" if usd > 0.0 else ""
+                    txt = (
+                        f"❌ <b>RESOLVED: LOST</b>{loss_bit}\n"
+                        f"<blockquote><b>Entry:</b> {entry_c}¢ → <b>Settled:</b> $0.00</blockquote>"
+                    )
+                await send_fn(
+                    client,
+                    cfg,
+                    PM_TOPIC_SLOT,
+                    txt,
+                    reply_to_message_id=msg_id,
+                    disable_notification=True,
+                )
+                self.pm_tracked_bets.pop(bk, None)
+                self._dirty = True
+                continue
+
+            # 2. Profit milestones while open (+40% / +100% 2x)
+            roi_now = ((cur_px - entry_px) / entry_px) * 100.0
+            ms_sent = list(bet.get("milestones_sent") or [])
+            if roi_now >= 100.0 and 100 not in ms_sent:
+                ms_sent.extend([m_v for m_v in (40, 100) if m_v not in ms_sent])
+                bet["milestones_sent"] = ms_sent
+                paper_pnl = usd * ((cur_px - entry_px) / entry_px)
+                pnl_bit = f" (+{_fmt_usd(paper_pnl)} paper)" if usd > 0.0 else ""
+                txt = (
+                    f"🚀 <b>DOUBLED (+{roi_now:.0f}%)</b>{pnl_bit}\n"
+                    f"<blockquote><b>Entry:</b> {entry_c}¢ → <b>Now:</b> {cur_c}¢ ({cur_px / entry_px:.2f}x)</blockquote>"
+                )
+                await send_fn(
+                    client,
+                    cfg,
+                    PM_TOPIC_SLOT,
+                    txt,
+                    reply_to_message_id=msg_id,
+                    disable_notification=True,
+                )
+                self._dirty = True
+            elif roi_now >= 40.0 and 40 not in ms_sent:
+                ms_sent.append(40)
+                bet["milestones_sent"] = ms_sent
+                paper_pnl = usd * ((cur_px - entry_px) / entry_px)
+                pnl_bit = f" (+{_fmt_usd(paper_pnl)} paper)" if usd > 0.0 else ""
+                txt = (
+                    f"📈 <b>IN PROFIT (+{roi_now:.0f}%)</b>{pnl_bit}\n"
+                    f"<blockquote><b>Entry:</b> {entry_c}¢ → <b>Now:</b> {cur_c}¢</blockquote>"
+                )
+                await send_fn(
+                    client,
+                    cfg,
+                    PM_TOPIC_SLOT,
+                    txt,
+                    reply_to_message_id=msg_id,
+                    disable_notification=True,
+                )
+                self._dirty = True
+
+            # 3. Player exited check (ONLY mark exited when API returns 200 valid list!)
+            if bk in exit_check_keys:
+                w = str(bet.get("wallet") or "")
+                entry_shares = float(bet.get("shares") or 0.0)
+                if w and entry_shares > 0.0:
+                    try:
+                        rp = await client.get(
+                            PM_POSITIONS_URL,
+                            params={"user": w, "limit": 50},
+                            timeout=5.0,
+                        )
+                        if rp.status_code == 200:
+                            pdata = (rp.json() or {}).get("data")
+                            if isinstance(pdata, list):
+                                rem_shares = 0.0
+                                for prow in pdata:
+                                    if not isinstance(prow, dict):
+                                        continue
+                                    if str(prow.get("condition_id") or "").strip() != cid:
+                                        continue
+                                    p_out = str(prow.get("outcome") or "").strip().lower()
+                                    if p_out == target_out or (target_out == "yes" and prow.get("outcome_index") == 0) or (target_out == "no" and prow.get("outcome_index") == 1):
+                                        try:
+                                            rem_shares += float(prow.get("current_size") or 0.0)
+                                        except (TypeError, ValueError):
+                                            pass
+                                if rem_shares <= entry_shares * 0.25:
+                                    bet["player_exited"] = True
+                                    self._dirty = True
+                                    est_roi = ((cur_px - entry_px) / entry_px) * 100.0
+                                    est_pnl = usd * ((cur_px - entry_px) / entry_px)
+                                    pnl_str = f"{'+' if est_pnl >= 0 else ''}{_fmt_usd(est_pnl)}"
+                                    safe_tr = html.escape(str(bet.get("trader_name") or _short_addr(w))[:32])
+                                    txt = (
+                                        f"🚪 <b>PLAYER EXITED · {est_roi:+.0f}%</b> (~{pnl_str})\n"
+                                        f"<blockquote><b>{safe_tr}</b> closed/trimmed ≥75% around {cur_c}¢ (entry {entry_c}¢) while market is still open.</blockquote>"
+                                    )
+                                    await send_fn(
+                                        client,
+                                        cfg,
+                                        PM_TOPIC_SLOT,
+                                        txt,
+                                        reply_to_message_id=msg_id,
+                                        disable_notification=True,
+                                    )
+                    except Exception:
+                        pass
 
         self.flush_if_dirty()
 
@@ -2826,6 +3238,14 @@ class MacroRadarsEngine:
             finally:
                 self._busy_pm = False
 
+        async def _run_pm_outcomes() -> None:
+            try:
+                await self._poll_pm_outcomes(client, cfg, group_ui, send_fn)
+            except Exception as exc:
+                logger.warning("Ошибка Polymarket Outcomes: %s", exc)
+            finally:
+                self._busy_pm_outcomes = False
+
         if not self._busy_hl_whales and (now_m - self._last_hl_whales_mono) >= HL_WHALES_INTERVAL_SEC:
             self._busy_hl_whales = True
             self._last_hl_whales_mono = now_m
@@ -2845,6 +3265,15 @@ class MacroRadarsEngine:
             self._busy_pm = True
             self._last_pm_mono = now_m
             tasks.append(_run_pm_market())
+
+        if (
+            self.pm_tracked_bets
+            and not self._busy_pm_outcomes
+            and (now_m - self._last_pm_outcomes_mono) >= PM_OUTCOME_INTERVAL_SEC
+        ):
+            self._busy_pm_outcomes = True
+            self._last_pm_outcomes_mono = now_m
+            tasks.append(_run_pm_outcomes())
 
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)

@@ -281,6 +281,7 @@ class GroupUIConfig:
             ("solana", "🟢 SOLANA"),
             ("hyperliquid", "📈 HYPERLIQUID"),
             ("polymarket", "🎯 POLYMARKET"),
+            ("digest", "📊 PULSE & DIGEST"),
         ]
 
         created: dict[str, int] = {}
@@ -402,3 +403,37 @@ class GroupUIConfig:
                 safe_err = _redact_bot_token(f"{type(exc).__name__}: {exc}", bot_token)
                 logger.warning("Ошибка создания топика %s: %s", title, safe_err)
             return None
+
+    async def rename_forum_topic(
+        self,
+        client: httpx.AsyncClient,
+        bot_token: str,
+        thread_id: int,
+        new_title: str,
+    ) -> bool:
+        """Переименовывает существующий топик в супергруппе (идемпотентно)."""
+        if not self.group_chat_id or not bot_token or not thread_id or not new_title:
+            return False
+        base_tg = f"https://api.telegram.org/bot{bot_token}"
+        try:
+            resp = await client.post(
+                f"{base_tg}/editForumTopic",
+                json={
+                    "chat_id": self.group_chat_id,
+                    "message_thread_id": int(thread_id),
+                    "name": str(new_title),
+                },
+                timeout=10.0,
+            )
+            data = resp.json()
+            if data.get("ok"):
+                logger.info("✏️ Топик %d переименован в %s", int(thread_id), new_title)
+                return True
+            desc = _redact_bot_token(str(data.get("description", resp.status_code)), bot_token)
+            if "TOPIC_NOT_MODIFIED" in desc.upper():
+                return True
+            logger.warning("Не удалось переименовать топик %d: %s", int(thread_id), desc)
+        except Exception as exc:
+            safe_err = _redact_bot_token(f"{type(exc).__name__}: {exc}", bot_token)
+            logger.warning("Ошибка переименования топика %d: %s", int(thread_id), safe_err)
+        return False

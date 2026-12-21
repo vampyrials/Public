@@ -291,7 +291,19 @@ async def maybe_send_market_pulse(
         return False
     if _PULSE_INFLIGHT:
         return False
-    tid = int((getattr(group_ui, "topics", None) or {}).get("combo") or 0)
+    topics = getattr(group_ui, "topics", None) or {}
+    tid = int(topics.get("digest") or 0)
+    if tid <= 0 and hasattr(group_ui, "ensure_topic") and getattr(cfg, "telegram_bot_token", ""):
+        created_tid = await group_ui.ensure_topic(client, cfg.telegram_bot_token, "digest", "📊 PULSE & DIGEST")
+        if created_tid:
+            tid = int(created_tid)
+            if hasattr(group_ui, "sync_to_github"):
+                try:
+                    await group_ui.sync_to_github(client)
+                except Exception:
+                    pass
+    if tid <= 0:
+        tid = int(topics.get("combo") or 0)
     if tid <= 0:
         return False
     _PULSE_INFLIGHT = True
@@ -318,7 +330,7 @@ async def maybe_send_market_pulse(
             macro_radars.last_market_pulse_slot = slot_id
             macro_radars._dirty = True
             macro_radars.save(force=True)
-            logger.info("🗺 Market Pulse (%s) sent to FOMO COMBO", slot_id)
+            logger.info("🗺 Market Pulse (%s) sent to PULSE & DIGEST", slot_id)
             return True
         return False
     finally:

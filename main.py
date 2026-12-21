@@ -2217,6 +2217,7 @@ async def broadcast_alert(
     disable_notification: bool = False,
     photo_bytes: bytes | None = None,
     meta: dict[str, Any] | None = None,
+    reply_to_message_id: int | None = None,
 ) -> list[tuple[str, int, int | None]]:
     """
     Отправляет алерт (как фото+подпись с PNG-графиком или текст) в нужную ветку закрытой группы
@@ -2245,6 +2246,7 @@ async def broadcast_alert(
                 cfg,
                 text,
                 reply_markup=reply_markup,
+                reply_to_message_id=reply_to_message_id,
                 disable_notification=disable_notification,
             )
         if dm_id:
@@ -2262,7 +2264,7 @@ async def broadcast_alert(
             targets.append((cfg.telegram_chat_id, dm_id, None))
 
     if has_group and _GROUP_UI is not None:
-        if topic_slot in ("multichain", "hyperliquid", "polymarket"):
+        if topic_slot in ("multichain", "hyperliquid", "polymarket", "digest"):
             thread_id = _GROUP_UI.topics.get(topic_slot)
             if not thread_id:
                 logger.warning("Пропуск group-алерта для %s: топик не создан", topic_slot)
@@ -2294,6 +2296,7 @@ async def broadcast_alert(
                 text,
                 reply_markup=reply_markup,
                 chat_id=_GROUP_UI.group_chat_id,
+                reply_to_message_id=reply_to_message_id,
                 message_thread_id=thread_id,
                 disable_notification=disable_notification,
             )
@@ -2357,6 +2360,16 @@ async def post_and_pin_digest(
         learn_7d = await _CLOUD_BRIDGE.fetch_learning_summary(client, days=7)
         if learn_7d:
             snap["learning_7d"] = learn_7d
+    if _MACRO_RADARS is not None and hasattr(_MACRO_RADARS, "get_pm_summary"):
+        snap["pm_summary"] = _MACRO_RADARS.get_pm_summary(days=7)
+
+    if _GROUP_UI is not None and _GROUP_UI.group_chat_id and not _GROUP_UI.topics.get("digest"):
+        new_dtid = await _GROUP_UI.ensure_topic(client, cfg.telegram_bot_token, "digest", "📊 PULSE & DIGEST")
+        if new_dtid:
+            try:
+                await _GROUP_UI.sync_to_github(client)
+            except Exception:
+                pass
 
     png_bytes: bytes | None = None
     try:
@@ -2378,7 +2391,7 @@ async def post_and_pin_digest(
     sent = await broadcast_alert(
         client,
         cfg,
-        "multichain",
+        "digest",
         caption,
         reply_markup=markup,
         disable_notification=True,
@@ -7976,11 +7989,18 @@ async def _macro_send_with_apex(
     text: str,
     reply_markup: dict[str, Any] | None = None,
     disable_notification: bool = False,
+    reply_to_message_id: int | None = None,
 ) -> list[tuple[str, int, int | None]]:
     targets = await broadcast_alert(
-        client, cfg, topic_slot, text, reply_markup=reply_markup, disable_notification=disable_notification
+        client,
+        cfg,
+        topic_slot,
+        text,
+        reply_markup=reply_markup,
+        disable_notification=disable_notification,
+        reply_to_message_id=reply_to_message_id,
     )
-    if targets:
+    if targets and not reply_to_message_id:
         plain = html.unescape(re.sub(r"<[^>]+>", "", text))
         def _extract_max_usd_k(s: str) -> float:
             best_v = 0.0
@@ -8287,6 +8307,19 @@ async def main() -> None:
         limits=limits,
         headers={"Accept": "application/json", "User-Agent": "DexScreenerElysiumBot/2.0"},
     ) as client:
+        if _GROUP_UI is not None and _GROUP_UI.group_chat_id:
+            if not _GROUP_UI.topics.get("digest"):
+                dtid = await _GROUP_UI.ensure_topic(client, cfg.telegram_bot_token, "digest", "📊 PULSE & DIGEST")
+                if dtid:
+                    try:
+                        await _GROUP_UI.sync_to_github(client)
+                    except Exception:
+                        pass
+            combo_tid_boot = _GROUP_UI.topics.get("combo")
+            if combo_tid_boot:
+                await _GROUP_UI.rename_forum_topic(
+                    client, cfg.telegram_bot_token, int(combo_tid_boot), "🔥 APEX · BEST ONLY"
+                )
         if cfg.enable_macro_radars and _MACRO_RADARS is not None and _GROUP_UI is not None and _GROUP_UI.group_chat_id:
             await _MACRO_RADARS.ensure_topics(client, cfg, _GROUP_UI)
         if _CALLOUTS is not None:

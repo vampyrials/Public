@@ -1198,6 +1198,153 @@ class TestSmokeAndRegressions(unittest.TestCase):
             self.assertIn("52%", sent_alerts[3][2])
             self.assertEqual([b["text"] for b in sent_alerts[3][3]["inline_keyboard"][0]], ["Open Market"])
 
+    def test_polymarket_outcome_tracker_and_digest_routing(self) -> None:
+        from macro_radars import MacroRadarsEngine
+        from digest_ui import format_digest_tab_caption
+        import market_pulse
+
+        with tempfile.TemporaryDirectory() as tmp:
+            eng = MacroRadarsEngine(Path(tmp) / "macro_state.json")
+            now_t = time.time()
+            cid_win = "0x" + "1" * 64
+            cid_loss = "0x" + "2" * 64
+            w_insider = "0x8888888888888888888888888888888888888888"
+
+            # Record one open YES bet (entered 2h ago at 40c, $10K / 25000 shares)
+            eng._record_pm_tracked_bet(
+                [("-1001", 501, 927)],
+                kind="insider",
+                cond_id=cid_win,
+                token_id="tok_w",
+                wallet=w_insider,
+                trader_name="SmartGuy",
+                outcome="Yes",
+                entry_px=0.40,
+                usd=10_000.0,
+                shares=25_000.0,
+                title="Will X happen?",
+                slug="will-x-happen",
+                now=now_t - 7200.0,
+            )
+            # Record one open NO bet (entered 2h ago at 50c, $5K / 10000 shares)
+            eng._record_pm_tracked_bet(
+                [("-1001", 502, 927)],
+                kind="cluster",
+                cond_id=cid_loss,
+                token_id="tok_l",
+                wallet="",
+                trader_name="2 whales",
+                outcome="No",
+                entry_px=0.50,
+                usd=5_000.0,
+                shares=10_000.0,
+                title="Will Y happen?",
+                slug="will-y-happen",
+                now=now_t - 7200.0,
+            )
+            self.assertEqual(len(eng.pm_tracked_bets), 2)
+
+            state_mode = {"win_px": 0.60, "loss_px": 0.50, "win_closed": False, "loss_closed": False, "pos_http": 500, "rem_shares": 25000.0}
+            replies: list[dict] = []
+
+            async def _fake_get(url: str, params: dict | None = None, timeout: float = 6.0):
+                p = params or {}
+                if "gamma-api.polymarket.com/markets" in url:
+                    c = p.get("condition_ids")
+                    if c == cid_win:
+                        wp = state_mode["win_px"]
+                        return types.SimpleNamespace(
+                            status_code=200,
+                            json=lambda: [{"closed": state_mode["win_closed"], "outcomes": '["Yes", "No"]', "outcomePrices": f'["{wp}", "{1-wp}"]'}],
+                        )
+                    if c == cid_loss:
+                        lp = state_mode["loss_px"]
+                        return types.SimpleNamespace(
+                            status_code=200,
+                            json=lambda: [{"closed": state_mode["loss_closed"], "outcomes": '["Yes", "No"]', "outcomePrices": f'["{1-lp}", "{lp}"]'}],
+                        )
+                if url.endswith("/v2/positions"):
+                    if state_mode["pos_http"] != 200:
+                        return types.SimpleNamespace(status_code=state_mode["pos_http"], json=lambda: {})
+                    return types.SimpleNamespace(
+                        status_code=200,
+                        json=lambda: {"data": [{"condition_id": cid_win, "outcome": "Yes", "outcome_index": 0, "current_size": state_mode["rem_shares"]}]},
+                    )
+                return types.SimpleNamespace(status_code=404, json=lambda: {})
+
+            async def _fake_send(_client, _cfg, slot, text, reply_markup=None, disable_notification=False, reply_to_message_id=None):
+                replies.append({"slot": slot, "text": text, "silent": disable_notification, "reply_to": reply_to_message_id})
+                return [("-1001", 900 + len(replies), 927)]
+
+            fc = types.SimpleNamespace(get=_fake_get)
+            fcfg = types.SimpleNamespace(telegram_bot_token="tok")
+
+            # Pass 1: +50% profit milestone fires (silent reply to 501); HTTP 500 positions MUST NOT mark exited
+            asyncio.run(eng._poll_pm_outcomes(fc, fcfg, None, _fake_send))
+            self.assertEqual(len(replies), 1)
+            self.assertTrue(replies[0]["silent"])
+            self.assertEqual(replies[0]["reply_to"], 501)
+            self.assertIn("IN PROFIT (+50%)", replies[0]["text"])
+            self.assertFalse(eng.pm_tracked_bets["-1001:501"]["player_exited"])
+
+            # Pass 2: player sells all shares (HTTP 200, rem=0) -> silent PLAYER EXITED reply
+            state_mode["pos_http"] = 200
+            state_mode["rem_shares"] = 0.0
+            asyncio.run(eng._poll_pm_outcomes(fc, fcfg, None, _fake_send))
+            self.assertEqual(len(replies), 2)
+            self.assertEqual(replies[1]["reply_to"], 501)
+            self.assertIn("PLAYER EXITED", replies[1]["text"])
+            self.assertTrue(eng.pm_tracked_bets["-1001:501"]["player_exited"])
+
+            # Pass 3: win resolves at 1.0 (+150%), loss resolves at 0.0 (-100%)
+            state_mode["win_px"] = 1.0
+            state_mode["win_closed"] = True
+            state_mode["loss_px"] = 0.0
+            state_mode["loss_closed"] = True
+            asyncio.run(eng._poll_pm_outcomes(fc, fcfg, None, _fake_send))
+            self.assertEqual(len(replies), 4)
+            texts = [r["text"] for r in replies[2:]]
+            self.assertTrue(any("RESOLVED: WON" in t and "+150%" in t for t in texts))
+            self.assertTrue(any("RESOLVED: LOST" in t for t in texts))
+            self.assertEqual(len(eng.pm_tracked_bets), 0)
+
+            summary = eng.get_pm_summary(days=7)
+            self.assertEqual(summary["wins"], 1)
+            self.assertEqual(summary["losses"], 1)
+            self.assertEqual(summary["open"], 0)
+            self.assertAlmostEqual(summary["avg_roi"], 25.0, places=1)
+
+            # Digest caption renders compact Polymarket 7d W/L line
+            cap = format_digest_tab_caption("coins", {"date_str": "21.12.2026", "pm_summary": summary})
+            self.assertIn("Polymarket 7d:", cap)
+            self.assertIn("1W / 1L", cap)
+            self.assertIn("50% WR", cap)
+
+            # Market Pulse prefers "digest" topic over "combo"
+            sent_threads: list[int] = []
+
+            async def _fake_pulse_send(*_args, **kwargs):
+                sent_threads.append(int(kwargs.get("message_thread_id") or 0))
+                return 777
+
+            async def _fake_pools(_client):
+                row = [{"attributes": {"name": "TST / SOL", "reserve_in_usd": "50000", "volume_usd": {"h24": "100000"}, "price_change_percentage": {"h24": "20"}}}]
+                return {"solana": row, "base": row, "bsc": row}
+
+            macro_stub = types.SimpleNamespace(last_market_pulse_slot="", hl_coin_bias={}, pm_snapshots={}, _dirty=False, save=lambda force=False: None)
+            gui_stub = types.SimpleNamespace(group_chat_id="-1001", topics={"combo": 4, "digest": 1234})
+            with (
+                patch.object(market_pulse, "current_pulse_slot", return_value=("2026-12-21:PM", "PM")),
+                patch.object(market_pulse, "fetch_trending_pools_all_chains", side_effect=_fake_pools),
+            ):
+                ok_p = asyncio.run(
+                    market_pulse.maybe_send_market_pulse(
+                        client=None, cfg=None, group_ui=gui_stub, macro_radars=macro_stub, send_text_fn=_fake_pulse_send
+                    )
+                )
+            self.assertTrue(ok_p)
+            self.assertEqual(sent_threads, [1234])
+
 
 if __name__ == "__main__":
     unittest.main()

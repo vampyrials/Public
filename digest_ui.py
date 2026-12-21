@@ -162,6 +162,21 @@ def format_digest_tab_caption(
         lines.append("")
         lines.extend(breakdown_lines)
 
+    # Compact Polymarket 7d W/L outcome summary
+    pm_sum = digest.get("pm_summary") if isinstance(digest.get("pm_summary"), dict) else None
+    if pm_sum:
+        pm_w = int(pm_sum.get("wins") or 0)
+        pm_l = int(pm_sum.get("losses") or 0)
+        pm_o = int(pm_sum.get("open") or 0)
+        pm_avg = float(pm_sum.get("avg_roi") or 0.0)
+        if (pm_w + pm_l) > 0:
+            pm_wr = int(round(100.0 * pm_w / (pm_w + pm_l)))
+            lines.append(
+                f"🎯 <b>Polymarket 7d:</b> <code>{pm_w}W / {pm_l}L</code> ({pm_wr}% WR · avg <code>{pm_avg:+.0f}%</code>) · <code>{pm_o}</code> open"
+            )
+        elif pm_o > 0:
+            lines.append(f"🎯 <b>Polymarket:</b> <code>{pm_o}</code> active tracked bets")
+
     # Sunday 7d self-learning summary
     learn = digest.get("learning_7d") if isinstance(digest.get("learning_7d"), dict) else None
     if learn and int(learn.get("alerted_total") or 0) >= 3:
