@@ -1783,6 +1783,69 @@ async def handle_callback_query(
                 await answer_callback_query(client, cfg, cb_id, label_map.get(target_tab, "Updated") if ok_b else "No data")
                 return
 
+        if data.startswith("hlpnl:"):
+            rest = data[6:]
+            addr_h, _, coin_h = rest.partition(":")
+            addr_h = addr_h.strip().lower()
+            coin_h = coin_h.strip().upper()
+            if not re.match(r"^0x[a-f0-9]{40}$", addr_h) or not coin_h:
+                await answer_callback_query(client, cfg, cb_id, "Invalid HL target")
+                return
+            try:
+                st_r, mids_r = await asyncio.gather(
+                    client.post("https://api.hyperliquid.xyz/info", json={"type": "clearinghouseState", "user": addr_h}, timeout=5.0),
+                    client.post("https://api.hyperliquid.xyz/info", json={"type": "allMids"}, timeout=5.0),
+                )
+                if st_r.status_code != 200:
+                    await answer_callback_query(client, cfg, cb_id, "⏳ HL API busy — retry in a moment")
+                    return
+                st_d = st_r.json() or {}
+                mids_d = mids_r.json() if mids_r.status_code == 200 and isinstance(mids_r.json(), dict) else {}
+                mark_px = float(mids_d.get(coin_h) or 0.0)
+                cur_mk = msg.get("reply_markup") or {}
+                row1 = (cur_mk.get("inline_keyboard") or [[]])[0] or [
+                    {"text": f"Open {coin_h} on HL", "url": f"https://app.hyperliquid.xyz/trade/{coin_h}"},
+                    {"text": "Whale Wallet", "url": f"https://hypurrscan.io/address/{addr_h}"},
+                ]
+                pos_found = None
+                for ap in (st_d.get("assetPositions") or []):
+                    pos = ap.get("position") if isinstance(ap, dict) else None
+                    if isinstance(pos, dict) and str(pos.get("coin") or "").upper() == coin_h and float(pos.get("szi") or 0.0) != 0.0:
+                        pos_found = pos
+                        break
+                def _fp(p: float) -> str:
+                    return f"${p:,.0f}" if p >= 1000 else (f"${p:.2f}" if p >= 1 else f"${p:.4f}")
+                if pos_found is None:
+                    new_mk = {"inline_keyboard": [row1, [{"text": "🏁 Closed · 🔄", "callback_data": data}]]}
+                    toast = f"Whale closed ${coin_h} (Mark {_fp(mark_px)})" if mark_px > 0 else f"Whale closed ${coin_h} position"
+                else:
+                    ntl = abs(float(pos_found.get("positionValue") or 0.0))
+                    upnl = float(pos_found.get("unrealizedPnl") or 0.0)
+                    lev_v = max(1.0, float(((pos_found.get("leverage") or {}).get("value")) or 1.0))
+                    roe = (upnl / max(ntl / lev_v, 1.0)) * 100.0
+                    u_sign = "+" if upnl >= 0 else "-"
+                    btn_live = {
+                        "text": f"{'🟢' if upnl >= 0 else '🔴'} {u_sign}{format_usd(abs(upnl))} ({roe:+.0f}%) · 🔄",
+                        "callback_data": data,
+                        "style": "success" if upnl >= 0 else "danger",
+                    }
+                    new_mk = {"inline_keyboard": [row1, [btn_live]]}
+                    t_parts = ([f"Mark {_fp(mark_px)}"] if mark_px > 0 else []) + [
+                        f"Pos {format_usd(ntl)}",
+                        f"uPnL {u_sign}{format_usd(abs(upnl))} ({roe:+.0f}% ROE)",
+                    ]
+                    toast = " · ".join(t_parts)
+                if msg_id:
+                    await client.post(
+                        f"https://api.telegram.org/bot{cfg.telegram_bot_token}/editMessageReplyMarkup",
+                        json={"chat_id": chat_id, "message_id": msg_id, "reply_markup": new_mk},
+                        timeout=6.0,
+                    )
+                await answer_callback_query(client, cfg, cb_id, toast)
+            except Exception:
+                await answer_callback_query(client, cfg, cb_id, "⏳ HL API busy — retry in a moment")
+            return
+
         if data.startswith("dos:") and _CALLOUTS is not None:
             h_low = data[4:].strip().lower().lstrip("@")
             dos_html = _CALLOUTS.build_dossier_html(h_low, trader_stats=_TRADER_STATS)
@@ -2373,6 +2436,8 @@ async def post_and_pin_digest(
     if _MACRO_RADARS is not None:
         if hasattr(_MACRO_RADARS, "get_pm_summary"):
             snap["pm_summary"] = _MACRO_RADARS.get_pm_summary(days=7)
+        if hasattr(_MACRO_RADARS, "get_hl_summary"):
+            snap["hl_summary"] = _MACRO_RADARS.get_hl_summary(days=7)
         hl_mids_d: dict[str, float] = dict(getattr(_MACRO_RADARS, "_hl_mark_prices", None) or {})
         hl_oi_d = getattr(_MACRO_RADARS, "hl_oi_snapshots", None) or {}
         for c_k, c_v in hl_oi_d.items():

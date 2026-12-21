@@ -627,6 +627,94 @@ async function handleTelegramWebhook(request, env, ctx) {
       return jsonResp({ ok: true });
     }
 
+    // 5b-hl. Instant Hyperliquid Whale Live PnL button: hlpnl:<addr>:<coin>
+    if (data.startsWith("hlpnl:")) {
+      const rest = data.slice(6);
+      const sep = rest.indexOf(":");
+      const addr = (sep >= 0 ? rest.slice(0, sep) : "").trim().toLowerCase();
+      const coin = (sep >= 0 ? rest.slice(sep + 1) : "").trim().toUpperCase();
+      if (!/^0x[a-f0-9]{40}$/.test(addr) || !coin) {
+        await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: "Invalid HL target" });
+        return jsonResp({ ok: true });
+      }
+      try {
+        const [stRes, midsRes] = await Promise.all([
+          fetch("https://api.hyperliquid.xyz/info", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ type: "clearinghouseState", user: addr }),
+            signal: AbortSignal.timeout(5000),
+          }),
+          fetch("https://api.hyperliquid.xyz/info", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ type: "allMids" }),
+            signal: AbortSignal.timeout(5000),
+          }),
+        ]);
+        if (!stRes.ok) {
+          await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: "⏳ HL API busy — retry in a moment" });
+          return jsonResp({ ok: true });
+        }
+        const stData = await stRes.json();
+        const mids = midsRes.ok ? await midsRes.json() : {};
+        const markPx = Number(mids?.[coin] || 0);
+        const posWrap = (stData?.assetPositions || []).find(
+          (ap) => String(ap?.position?.coin || "").toUpperCase() === coin && Number(ap?.position?.szi || 0) !== 0
+        );
+        const curMk = msg?.reply_markup;
+        const row1 = curMk?.inline_keyboard?.[0] || [
+          { text: `Open ${coin} on HL`, url: `https://app.hyperliquid.xyz/trade/${encodeURIComponent(coin)}` },
+          { text: "Whale Wallet", url: `https://hypurrscan.io/address/${encodeURIComponent(addr)}` },
+        ];
+        const fmtPxS = (p) => (p >= 1000 ? `$${Math.round(p).toLocaleString("en-US")}` : p >= 1 ? `$${p.toFixed(2)}` : `$${p.toFixed(4)}`);
+        if (!posWrap) {
+          const btnClosed = { text: "🏁 Closed · 🔄", callback_data: data };
+          if (msgId) {
+            await tgCall(env, "editMessageReplyMarkup", {
+              chat_id: chatId,
+              message_id: msgId,
+              reply_markup: { inline_keyboard: [row1, [btnClosed]] },
+            });
+          }
+          await tgCall(env, "answerCallbackQuery", {
+            callback_query_id: cbId,
+            text: markPx > 0 ? `Whale closed $${coin} (Mark ${fmtPxS(markPx)})` : `Whale closed $${coin} position`,
+          });
+          return jsonResp({ ok: true });
+        }
+        const p = posWrap.position;
+        const ntl = Math.abs(Number(p.positionValue || 0));
+        const upnl = Number(p.unrealizedPnl || 0);
+        const lev = Math.max(1, Number(p?.leverage?.value || 1));
+        const marginUsed = ntl / lev;
+        const roe = marginUsed > 0 ? (upnl / marginUsed) * 100 : 0;
+        const uSign = upnl >= 0 ? "+" : "-";
+        const rSign = roe >= 0 ? "+" : "";
+        const btnLive = {
+          text: `${upnl >= 0 ? "🟢" : "🔴"} ${uSign}${fmtUsd(Math.abs(upnl))} (${rSign}${Math.round(roe)}%) · 🔄`,
+          callback_data: data,
+          style: upnl >= 0 ? "success" : "danger",
+        };
+        if (msgId) {
+          await tgCall(env, "editMessageReplyMarkup", {
+            chat_id: chatId,
+            message_id: msgId,
+            reply_markup: { inline_keyboard: [row1, [btnLive]] },
+          });
+        }
+        const toastParts = [];
+        if (markPx > 0) toastParts.push(`Mark ${fmtPxS(markPx)}`);
+        toastParts.push(`Pos ${fmtUsd(ntl)}`);
+        toastParts.push(`uPnL ${uSign}${fmtUsd(Math.abs(upnl))} (${rSign}${Math.round(roe)}% ROE)`);
+        await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: toastParts.join(" · ") });
+        return jsonResp({ ok: true });
+      } catch {
+        await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: "⏳ HL API busy — retry in a moment" });
+        return jsonResp({ ok: true });
+      }
+    }
+
     // 5c. Trader Dossier toggle inside CALLOUTS card: dos:<handle>
     if (data.startsWith("dos:")) {
       const handleLow = data.slice(4).trim().toLowerCase().replace(/^@/, "");

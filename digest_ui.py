@@ -145,7 +145,21 @@ def format_digest_tab_caption(
                 f"({html.escape(str(carry.get('short_v') or ''))}/{html.escape(str(carry.get('long_v') or ''))})"
             )
         if hl_lines:
-            lines.append("<blockquote><b>Hyperliquid Top-25 Whales</b>\n" + "\n".join(hl_lines) + "</blockquote>")
+            hl_sum = digest.get("hl_summary") if isinstance(digest.get("hl_summary"), dict) else None
+            if hl_sum:
+                hw = int(hl_sum.get("wins") or 0)
+                hl_l = int(hl_sum.get("losses") or 0)
+                ho = int(hl_sum.get("open") or 0)
+                hnet = float(hl_sum.get("net_pnl_usd") or 0.0)
+                if (hw + hl_l) > 0:
+                    hwr = int(round(100.0 * hw / (hw + hl_l)))
+                    ns = "+" if hnet >= 0 else "-"
+                    hl_lines.append(
+                        f"<b>7d Record:</b> <code>{hw}W / {hl_l}L</code> ({hwr}% WR · {ns}{format_usd(abs(hnet))}) · <code>{ho}</code> live"
+                    )
+                elif ho > 0:
+                    hl_lines.append(f"<b>Live Tracked:</b> <code>{ho}</code> whale trades")
+            lines.append("<blockquote><b>Hyperliquid Top-40 Whales</b>\n" + "\n".join(hl_lines) + "</blockquote>")
         else:
             lines.append("<blockquote><b>Hyperliquid:</b> <i>No snapshot cached yet.</i></blockquote>")
 
@@ -257,6 +271,18 @@ def format_digest_tab_caption(
             pm_wr = int(round(100.0 * pm_w / (pm_w + pm_l)))
             lines.append(
                 f"🎯 <b>Polymarket 7d:</b> <code>{pm_w}W / {pm_l}L</code> ({pm_wr}% WR · avg <code>{pm_avg:+.0f}%</code>) · <code>{pm_o}</code> open"
+            )
+    hl_sum_c = digest.get("hl_summary") if isinstance(digest.get("hl_summary"), dict) else None
+    if hl_sum_c:
+        hw_c = int(hl_sum_c.get("wins") or 0)
+        hl_c = int(hl_sum_c.get("losses") or 0)
+        ho_c = int(hl_sum_c.get("open") or 0)
+        hnet_c = float(hl_sum_c.get("net_pnl_usd") or 0.0)
+        if (hw_c + hl_c) > 0:
+            hwr_c = int(round(100.0 * hw_c / (hw_c + hl_c)))
+            ns_c = "+" if hnet_c >= 0 else "-"
+            lines.append(
+                f"📈 <b>HL Whales 7d:</b> <code>{hw_c}W / {hl_c}L</code> ({hwr_c}% WR · {ns_c}{format_usd(abs(hnet_c))}) · <code>{ho_c}</code> live"
             )
         elif pm_o > 0:
             lines.append(f"🎯 <b>Polymarket:</b> <code>{pm_o}</code> active tracked bets")

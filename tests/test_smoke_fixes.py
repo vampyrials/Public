@@ -1703,6 +1703,191 @@ class TestSmokeAndRegressions(unittest.TestCase):
             )
             self.assertTrue(png.startswith(b"\x89PNG"))
 
+    def test_hyperliquid_ultra_upgrade_xray_hedge_full_cycle_and_digest(self) -> None:
+        import digest_ui
+        import macro_radars as mr
+
+        with tempfile.TemporaryDirectory() as td:
+            eng = mr.MacroRadarsEngine(Path(td) / "macro.json")
+            w_month = "0x1111111111111111111111111111111111111111"
+            w_week = "0x2222222222222222222222222222222222222222"
+            w_mm = "0x3333333333333333333333333333333333333333"
+
+            # 1. Leaderboard merges Top-25 30d whales + Hot 7d whales, filtering out high-churn MM
+            lb_rows = [
+                {
+                    "ethAddress": w_month,
+                    "displayName": "SteadyWhale",
+                    "accountValue": "1000000",
+                    "windowPerformances": [
+                        ["month", {"pnl": "200000", "roi": "0.20", "vlm": "5000000"}],
+                        ["week", {"pnl": "20000", "roi": "0.02", "vlm": "1000000"}],
+                    ],
+                },
+                {
+                    "ethAddress": w_week,
+                    "displayName": "HotSeven",
+                    "accountValue": "400000",
+                    "windowPerformances": [
+                        ["month", {"pnl": "30000", "roi": "0.07", "vlm": "2000000"}],
+                        ["week", {"pnl": "60000", "roi": "0.15", "vlm": "1000000"}],
+                    ],
+                },
+                {
+                    "ethAddress": w_mm,
+                    "displayName": "MMBot",
+                    "accountValue": "500000",
+                    "windowPerformances": [
+                        ["month", {"pnl": "250000", "roi": "0.10", "vlm": "250000000"}],
+                        ["week", {"pnl": "80000", "roi": "0.16", "vlm": "80000000"}],
+                    ],
+                },
+            ]
+
+            class _Resp:
+                def __init__(self, status_code: int, payload):
+                    self.status_code = status_code
+                    self._p = payload
+                def json(self):
+                    return self._p
+
+            async def _lb_get(url, **_kw):
+                return _Resp(200, {"leaderboardRows": lb_rows})
+
+            self.assertTrue(asyncio.run(eng._refresh_hl_leaderboard(types.SimpleNamespace(get=_lb_get))))
+            self.assertEqual([w["addr"] for w in eng.hl_whales], [w_month, w_week])
+            self.assertEqual(eng.hl_whales[1]["tier"], "hot_7d")
+
+            # 2. Portfolio Conviction vs Pair-Hedge vs Counter-Hedge
+            c_conv = mr._classify_hl_portfolio_conviction({"BTC": {"side": "LONG", "notional": 1_000_000.0}}, "BTC", "LONG")
+            self.assertEqual(c_conv["kind"], "conviction")
+            c_pair = mr._classify_hl_portfolio_conviction(
+                {"ETH": {"side": "SHORT", "notional": 1_000_000.0}, "BTC": {"side": "LONG", "notional": 1_100_000.0}},
+                "ETH",
+                "SHORT",
+            )
+            self.assertEqual(c_pair["kind"], "pair_hedge")
+            c_hedge = mr._classify_hl_portfolio_conviction(
+                {"DOGE": {"side": "LONG", "notional": 250_000.0}, "BTC": {"side": "SHORT", "notional": 2_000_000.0}},
+                "DOGE",
+                "LONG",
+            )
+            self.assertEqual(c_hedge["kind"], "hedge")
+
+            # 3. Order-Book X-Ray (TP, SL, Limit Wall)
+            fake_orders = [
+                {"coin": "SOL", "side": "A", "limitPx": "180", "triggerPx": "185", "sz": "100", "isTrigger": True, "reduceOnly": True},
+                {"coin": "SOL", "side": "A", "limitPx": "140", "triggerPx": "142", "sz": "100", "isTrigger": True, "reduceOnly": True},
+                {"coin": "SOL", "side": "B", "limitPx": "148", "triggerPx": "0", "sz": "1000", "isTrigger": False, "reduceOnly": False},
+            ]
+            async def _ord_post(url, json=None, **_kw):
+                return _Resp(200, fake_orders)
+            oi = asyncio.run(mr._fetch_hl_whale_orders(types.SimpleNamespace(post=_ord_post), w_week, "SOL", "LONG", 150.0))
+            self.assertEqual(oi["tp_px"], 185.0)
+            self.assertEqual(oi["sl_px"], 142.0)
+            self.assertEqual(oi["limit_wall_usd"], 148_000.0)
+            oline = mr._format_hl_orders_line(oi, 150.0, "LONG")
+            self.assertIn("TP", oline)
+            self.assertIn("SL", oline)
+            self.assertIn("Limit", oline)
+
+            # 4. Full-cycle: Entry -> Milestone Reply -> Exit Reply -> Outcome Summary
+            eng.hl_whales = [eng.hl_whales[1]]  # w_week only
+            eng.hl_whale_positions = {w_week: {}}
+            sent_log: list[dict] = []
+            async def _fake_send(_client, _cfg, slot, text, reply_markup=None, reply_to_message_id=None, disable_notification=False):
+                mid = 900 + len(sent_log)
+                sent_log.append({"mid": mid, "slot": slot, "text": text, "mk": reply_markup, "reply_to": reply_to_message_id, "silent": disable_notification})
+                return [("-1006018703691", mid, 926)]
+
+            # Entry poll (SOL is a major -> >= $500K & >= 10% equity)
+            state_open = {
+                "marginSummary": {"accountValue": "400000"},
+                "assetPositions": [{
+                    "position": {
+                        "coin": "SOL", "szi": "4000", "positionValue": "600000",
+                        "entryPx": "150", "unrealizedPnl": "0", "liquidationPx": "120",
+                        "leverage": {"type": "cross", "value": 5},
+                    }
+                }],
+            }
+            async def _poll_post_open(url, json=None, **_kw):
+                t = (json or {}).get("type")
+                if t == "clearinghouseState":
+                    return _Resp(200, state_open)
+                if t == "allMids":
+                    return _Resp(200, {"SOL": "150"})
+                if t == "frontendOpenOrders":
+                    return _Resp(200, fake_orders)
+                return _Resp(200, [])
+
+            asyncio.run(eng._poll_hl_whales(types.SimpleNamespace(post=_poll_post_open), types.SimpleNamespace(), None, _fake_send))
+            self.assertEqual(len(sent_log), 1)
+            entry_msg = sent_log[0]
+            self.assertIn("Book:", entry_msg["text"])
+            self.assertIn("Orders:", entry_msg["text"])
+            cb_val = entry_msg["mk"]["inline_keyboard"][1][0]["callback_data"]
+            self.assertTrue(cb_val.startswith("hlpnl:"))
+            self.assertLessEqual(len(cb_val.encode("utf-8")), 64)
+            self.assertIn(f"{w_week}:SOL", eng.hl_tracked_alerts)
+
+            # Milestone poll (+43% ROE)
+            state_up = {
+                "marginSummary": {"accountValue": "452000"},
+                "assetPositions": [{
+                    "position": {
+                        "coin": "SOL", "szi": "4000", "positionValue": "652000",
+                        "entryPx": "150", "unrealizedPnl": "52000", "liquidationPx": "120",
+                        "leverage": {"type": "cross", "value": 5},
+                    }
+                }],
+            }
+            async def _poll_post_up(url, json=None, **_kw):
+                t = (json or {}).get("type")
+                if t == "clearinghouseState":
+                    return _Resp(200, state_up)
+                if t == "allMids":
+                    return _Resp(200, {"SOL": "163"})
+                return _Resp(200, [])
+            asyncio.run(eng._poll_hl_whales(types.SimpleNamespace(post=_poll_post_up), types.SimpleNamespace(), None, _fake_send))
+            self.assertEqual(len(sent_log), 2)
+            self.assertEqual(sent_log[1]["reply_to"], entry_msg["mid"])
+            self.assertTrue(sent_log[1]["silent"])
+            self.assertIn("HL MILESTONE", sent_log[1]["text"])
+
+            # Exit poll after cooldown (closed with +$70K profit)
+            eng.cooldowns.clear()
+            async def _poll_post_exit(url, json=None, **_kw):
+                t = (json or {}).get("type")
+                if t == "clearinghouseState":
+                    return _Resp(200, {"marginSummary": {"accountValue": "470000"}, "assetPositions": []})
+                if t == "allMids":
+                    return _Resp(200, {"SOL": "168"})
+                if t in ("userFills", "userFillsByTime"):
+                    return _Resp(200, [{"coin": "SOL", "time": int(time.time() * 1000), "px": "168", "sz": "4000", "closedPnl": "70000", "liquidation": False}])
+                return _Resp(200, [])
+            asyncio.run(eng._poll_hl_whales(types.SimpleNamespace(post=_poll_post_exit), types.SimpleNamespace(), None, _fake_send))
+            self.assertEqual(len(sent_log), 3)
+            self.assertEqual(sent_log[2]["reply_to"], entry_msg["mid"])
+            self.assertIn("TOOK PROFIT", sent_log[2]["text"])
+            hl_sum = eng.get_hl_summary(7)
+            self.assertEqual(hl_sum["wins"], 1)
+            self.assertEqual(hl_sum["losses"], 0)
+            self.assertEqual(hl_sum["open"], 0)
+
+            # 5. Digest Macro tab renders HL Top-40 & 7d Record
+            macro_cap = digest_ui.format_digest_tab_caption(
+                "macro",
+                {
+                    "date_str": "21.12.2026",
+                    "hl_summary": hl_sum,
+                    "macro_snap": {"hl_coin_bias": {"BTC": {"long_usd": 10_000_000.0, "short_usd": 90_000_000.0}}},
+                },
+            )
+            self.assertIn("Hyperliquid Top-40 Whales", macro_cap)
+            self.assertIn("1W / 0L", macro_cap)
+            self.assertIn("100% WR", macro_cap)
+
 
 if __name__ == "__main__":
     unittest.main()
