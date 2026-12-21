@@ -1179,15 +1179,120 @@ def parse_solana_wallet_buy_tx(
     }
 
 
+def parse_solana_wallet_sell_tx(
+    tx_result: dict[str, Any],
+    wallet_pubkey: str,
+    sol_usd_ref: float = 180.0,
+) -> dict[str, Any] | None:
+    """
+    Парсит jsonParsed-ответ getTransaction и извлекает реальную продажу SPL-токена кошельком wallet_pubkey.
+    Отсекает пыльные подрезки (< 25% баланса) и мелкие продажи (< 0.4 SOL и < $60 стейблами, или < $150 итого).
+    """
+    if not isinstance(tx_result, dict) or not wallet_pubkey:
+        return None
+    meta = tx_result.get("meta")
+    if not isinstance(meta, dict) or meta.get("err") is not None:
+        return None
+
+    tx_obj = tx_result.get("transaction") or {}
+    msg = tx_obj.get("message") if isinstance(tx_obj, dict) else {}
+    acct_keys_raw = msg.get("accountKeys") if isinstance(msg, dict) else []
+    acct_keys: list[str] = []
+    for ak in acct_keys_raw or []:
+        if isinstance(ak, dict):
+            acct_keys.append(str(ak.get("pubkey") or "").strip())
+        elif isinstance(ak, str):
+            acct_keys.append(ak.strip())
+
+    sol_received = 0.0
+    if wallet_pubkey in acct_keys:
+        w_idx = acct_keys.index(wallet_pubkey)
+        pre_bals = meta.get("preBalances") or []
+        post_bals = meta.get("postBalances") or []
+        if w_idx < len(pre_bals) and w_idx < len(post_bals):
+            lamports_diff = _safe_int(post_bals[w_idx], 0) - _safe_int(pre_bals[w_idx], 0)
+            if lamports_diff > 5_000_000:
+                sol_received = lamports_diff / 1_000_000_000.0
+
+    pre_map: dict[str, float] = {}
+    post_map: dict[str, float] = {}
+    for b_list, target_map in (
+        (meta.get("preTokenBalances") or [], pre_map),
+        (meta.get("postTokenBalances") or [], post_map),
+    ):
+        for row in b_list:
+            if not isinstance(row, dict):
+                continue
+            if str(row.get("owner") or "").strip() != wallet_pubkey:
+                continue
+            mint_s = str(row.get("mint") or "").strip()
+            if not mint_s:
+                continue
+            ui_amt = _safe_float(((row.get("uiTokenAmount") or {}).get("uiAmount")), 0.0)
+            target_map[mint_s] = target_map.get(mint_s, 0.0) + ui_amt
+
+    wsol_mint = "So11111111111111111111111111111111111111112"
+    wsol_delta = post_map.get(wsol_mint, 0.0) - pre_map.get(wsol_mint, 0.0)
+    if wsol_delta > 0.05:
+        sol_received = max(sol_received, wsol_delta)
+
+    stable_received = 0.0
+    for st_m in _SOL_STABLE_MINTS:
+        diff_st = post_map.get(st_m, 0.0) - pre_map.get(st_m, 0.0)
+        if diff_st > 0.0:
+            stable_received += diff_st
+
+    if sol_received < 0.4 and stable_received < 60.0:
+        return None
+
+    sold_mint = ""
+    sold_delta = 0.0
+    for mint_s, pre_u in pre_map.items():
+        if pre_u <= 0.0:
+            continue
+        if mint_s in SOLANA_IGNORED_MINTS or mint_s in _SOL_STABLE_MINTS:
+            continue
+        if not _SOLANA_MINT_RE.match(mint_s):
+            continue
+        post_u = post_map.get(mint_s, 0.0)
+        delta_u = pre_u - post_u
+        if delta_u <= 0.0:
+            continue
+        if delta_u < pre_u * 0.25:
+            continue
+        if delta_u > sold_delta:
+            sold_delta = delta_u
+            sold_mint = mint_s
+
+    if not sold_mint:
+        return None
+
+    usd_est = round((sol_received * sol_usd_ref) + stable_received, 1)
+    if usd_est < 150.0:
+        return None
+
+    return {
+        "side": "sell",
+        "mint": sold_mint,
+        "token_amount": sold_delta,
+        "sol_received": round(sol_received, 3),
+        "stable_received": round(stable_received, 1),
+        "usd_est": usd_est,
+    }
+
+
 async def run_solana_shadow_ws_loop(
     client: httpx.AsyncClient,
     helius_api_key: str,
     stop_event: asyncio.Event,
     get_watched_wallets: Callable[[], dict[str, dict[str, Any]]],
     on_buy: Callable[[dict[str, Any]], Awaitable[None]],
+    max_wallets: int = 80,
+    on_sell: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
+    on_health: Callable[[str, bool, str], None] | None = None,
 ) -> None:
     """
-    0-кредитный Helius WebSocket-радар (logsSubscribe) для топ-15 Shadow / Sniper кошельков Solana:
+    0-кредитный Helius WebSocket-радар (logsSubscribe) для топ-80 Shadow / Sniper кошельков Solana:
     фильтрует DEX-свапы локально по логам программ ($0) и тратит 1 кредит getTransaction
     только на реальный свап отслеживаемого кошелька.
     """
@@ -1195,6 +1300,7 @@ async def run_solana_shadow_ws_loop(
     if not key_clean:
         return
 
+    cap = max(1, int(max_wallets))
     ws_url = f"{HELIUS_WS_BASE}?api-key={key_clean}"
     backoff = 5.0
     consecutive_errors = 0
@@ -1221,27 +1327,51 @@ async def run_solana_shadow_ws_loop(
                 timeout=6.0,
             )
             tx_res = resp.get("result") if isinstance(resp, dict) else None
-            parsed = parse_solana_wallet_buy_tx(tx_res, wallet_pk) if isinstance(tx_res, dict) else None
-            if not parsed:
+            if not isinstance(tx_res, dict):
                 return
-            ev_payload = {
-                "mint": parsed["mint"],
-                "wallet": wallet_pk,
-                "label": str(w_meta.get("label") or f"{wallet_pk[:5]}..{wallet_pk[-4:]}"),
-                "handle": str(w_meta.get("handle") or ""),
-                "is_shadow": bool(w_meta.get("is_shadow")),
-                "sol_spent": parsed["sol_spent"],
-                "usd_est": parsed["usd_est"],
-                "signature": sig,
-            }
-            try:
-                await on_buy(ev_payload)
-            except Exception as exc:
-                logger.debug("Solana Shadow WS on_buy error: %s", type(exc).__name__)
+            parsed = parse_solana_wallet_buy_tx(tx_res, wallet_pk)
+            if parsed:
+                ev_payload = {
+                    "mint": parsed["mint"],
+                    "wallet": wallet_pk,
+                    "label": str(w_meta.get("label") or f"{wallet_pk[:5]}..{wallet_pk[-4:]}"),
+                    "handle": str(w_meta.get("handle") or ""),
+                    "is_shadow": bool(w_meta.get("is_shadow")),
+                    "sol_spent": parsed["sol_spent"],
+                    "token_amount": parsed["token_amount"],
+                    "usd_est": parsed["usd_est"],
+                    "signature": sig,
+                    "source": "helius_ws",
+                }
+                try:
+                    await on_buy(ev_payload)
+                except Exception as exc:
+                    logger.debug("Solana Shadow WS on_buy error: %s", type(exc).__name__)
+                return
+            if on_sell is not None:
+                parsed_sell = parse_solana_wallet_sell_tx(tx_res, wallet_pk)
+                if parsed_sell:
+                    sell_payload = {
+                        "side": "sell",
+                        "mint": parsed_sell["mint"],
+                        "wallet": wallet_pk,
+                        "label": str(w_meta.get("label") or f"{wallet_pk[:5]}..{wallet_pk[-4:]}"),
+                        "handle": str(w_meta.get("handle") or ""),
+                        "is_shadow": bool(w_meta.get("is_shadow")),
+                        "sol_received": parsed_sell["sol_received"],
+                        "token_amount": parsed_sell["token_amount"],
+                        "usd_est": parsed_sell["usd_est"],
+                        "signature": sig,
+                        "source": "helius_ws",
+                    }
+                    try:
+                        await on_sell(sell_payload)
+                    except Exception as exc:
+                        logger.debug("Solana Shadow WS on_sell error: %s", type(exc).__name__)
 
     try:
         while not stop_event.is_set():
-            watched = dict(list((get_watched_wallets() or {}).items())[:15])
+            watched = dict(list((get_watched_wallets() or {}).items())[:cap])
             if not watched:
                 try:
                     await asyncio.wait_for(stop_event.wait(), timeout=60.0)
@@ -1275,18 +1405,22 @@ async def run_solana_shadow_ws_loop(
                                 }
                             )
                         )
+                        if req_seq % 20 == 0:
+                            await asyncio.sleep(0.02)
                         req_seq += 1
 
                     logger.info(
                         "⚡ Подключён живой Helius WS-радар (%d топ-кошельков Solana)",
                         len(watched),
                     )
+                    if on_health is not None:
+                        on_health("helius_ws", True, "")
                     backoff = 5.0
                     consecutive_errors = 0
 
                     while not stop_event.is_set():
                         if (time.monotonic() - subscribed_at) >= 1800.0:
-                            latest_w = dict(list((get_watched_wallets() or {}).items())[:15])
+                            latest_w = dict(list((get_watched_wallets() or {}).items())[:cap])
                             if set(latest_w.keys()) != set(watched.keys()):
                                 break
                             subscribed_at = time.monotonic()
@@ -1348,6 +1482,8 @@ async def run_solana_shadow_ws_loop(
                 consecutive_errors += 1
                 wait_s = min(60.0, backoff * random.uniform(0.85, 1.15))
                 err_name = type(exc).__name__
+                if on_health is not None:
+                    on_health("helius_ws", False, err_name)
                 logger.warning(
                     "Helius Shadow WS отключён (#%d, повтор через %.0fс): %s",
                     consecutive_errors,

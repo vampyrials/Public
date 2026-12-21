@@ -113,6 +113,7 @@ from telegram_io import (
 from digest_ui import bind_digest_ui_providers, format_digest_tab_caption
 
 
+from evm_wss_radar import run_evm_multichain_wss_loops
 from solana_explorer import (
     check_chain_dex_paid,
     check_solana_creator_balance_pct,
@@ -157,6 +158,8 @@ def _get_launch_check_semaphore() -> asyncio.Semaphore:
 _LAST_MILESTONE_CHECK_MONO: float = 0.0
 _LAST_ALPHA_SCAN_MONO: float = 0.0
 _LAST_SOL_DEV_DUMP_MONO: float = 0.0
+_LAST_STREAM_WATCHDOG_MONO: float = 0.0
+_STREAM_HEALTH: dict[str, dict[str, Any]] = {}
 _INFLIGHT_SOL_MIGRATIONS: set[str] = set()
 _BACKGROUND_TASKS: set[asyncio.Task[Any]] = set()
 _SNAP_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
@@ -4368,6 +4371,94 @@ async def process_fomo_radar_milestones(
         fomo_radar.save_state()
 
 
+def _update_stream_health(
+    name: str,
+    connected: bool,
+    err: str = "",
+    quiet_sec: float | None = None,
+) -> None:
+    """Обновляет состояние здоровья WSS-потоков для тихого Watchdog."""
+    now_m = time.monotonic()
+    rec = _STREAM_HEALTH.setdefault(
+        name,
+        {
+            "connected": bool(connected),
+            "disconnected_since": 0.0,
+            "healthy_since": now_m if connected else 0.0,
+            "last_err": "",
+            "quiet_sec": 0.0,
+            "last_alert_mono": 0.0,
+        },
+    )
+    if connected:
+        if not rec["connected"]:
+            rec["healthy_since"] = now_m
+        rec["connected"] = True
+        rec["disconnected_since"] = 0.0
+        rec["last_err"] = ""
+        if quiet_sec is not None:
+            rec["quiet_sec"] = max(0.0, float(quiet_sec))
+            if rec["quiet_sec"] < 600.0 and rec["healthy_since"] <= 0.0:
+                rec["healthy_since"] = now_m
+    else:
+        if rec["connected"] or rec["disconnected_since"] <= 0.0:
+            rec["disconnected_since"] = now_m
+        rec["connected"] = False
+        rec["healthy_since"] = 0.0
+        if err:
+            rec["last_err"] = str(err)[:120]
+
+
+async def _check_stream_watchdogs(client: httpx.AsyncClient, cfg: Config) -> None:
+    """Раз в 60с проверяет зависание FOMO WS (quiet>=2ч) или обрыв любого WSS (>15м) и шлёт тихий DM (кулдаун 6ч)."""
+    global _LAST_STREAM_WATCHDOG_MONO
+    now_m = time.monotonic()
+    if (now_m - _LAST_STREAM_WATCHDOG_MONO) < 60.0:
+        return
+    _LAST_STREAM_WATCHDOG_MONO = now_m
+
+    for name, rec in list(_STREAM_HEALTH.items()):
+        connected = bool(rec.get("connected"))
+        quiet_s = float(rec.get("quiet_sec") or 0.0)
+        healthy_since = float(rec.get("healthy_since") or 0.0)
+        last_alert = float(rec.get("last_alert_mono") or 0.0)
+
+        # Reset cooldown after 5+ min of sustained recovery
+        if connected and quiet_s < 600.0 and healthy_since > 0.0 and (now_m - healthy_since) >= 300.0:
+            rec["last_alert_mono"] = 0.0
+            continue
+
+        if last_alert > 0.0 and (now_m - last_alert) < 6 * 3600.0:
+            continue
+
+        alert_msg = ""
+        if name == "fomo_ws" and connected and quiet_s >= 7200.0:
+            hours = quiet_s / 3600.0
+            alert_msg = (
+                f"{_ui_emoji('alert')} <b>Watchdog:</b> FOMO WS upstream silent for <b>{hours:.1f}h</b> "
+                f"(connected, 0 live events). Own EVM/Solana WSS radars continue running."
+            )
+        elif not connected:
+            disc_since = float(rec.get("disconnected_since") or 0.0)
+            if disc_since > 0.0 and (now_m - disc_since) >= 900.0:
+                mins = int((now_m - disc_since) // 60)
+                err_txt = html.escape(str(rec.get("last_err") or "connection lost"))
+                alert_msg = (
+                    f"{_ui_emoji('alert')} <b>Watchdog:</b> stream <code>{html.escape(name)}</code> "
+                    f"disconnected for <b>{mins}m</b> (<i>{err_txt}</i>). Reconnecting automatically."
+                )
+
+        if alert_msg:
+            rec["last_alert_mono"] = now_m
+            await send_telegram_message(
+                client,
+                cfg,
+                alert_msg,
+                chat_id=cfg.telegram_chat_id,
+                disable_notification=True,
+            )
+
+
 async def process_alpha_hunter(
     client: httpx.AsyncClient,
     cfg: Config,
@@ -4379,7 +4470,7 @@ async def process_alpha_hunter(
         return
 
     # 1. Раз в 3 мин проверяем новые деплои от Winner-девов (Pro-Terminal карточка + PNG + трекинг)
-    launches = await _ALPHA_HUNTER.poll_winner_dev_launches(client) if "elysium" in cfg.chains else []
+    launches = await _ALPHA_HUNTER.poll_winner_dev_launches(client) if (cfg.enable_elysium_rpc and "elysium" in cfg.chains) else []
     for item in launches:
         new_ca = str(item["new_token_address"])
         new_ca_l = new_ca.lower()
@@ -4757,6 +4848,7 @@ async def _handle_solana_ws_event(
     sym_hint = str(ev.get("token") or "TOKEN").strip().lstrip("$")
     usd_val = float(ev.get("usd_value") or 0.0)
     thesis_text = str(ev.get("thesis_text") or "").strip()
+    ev_source = str(ev.get("source") or "fomo_ws")
 
     if not handle or not mint or is_ignored_token(mint, sym_hint) or fomo_radar.is_token_muted(mint):
         return
@@ -4928,6 +5020,8 @@ async def _handle_solana_ws_event(
     # ── SOLANA MASS EXIT (sell из FOMO WS; single exits suppressed) ──────────
     if alert_type == "sell":
         async with _get_token_lock(t_key):
+            if fomo_radar.is_cross_source_duplicate("solana", "sell", handle, t_key, ev_source, window_sec=90.0):
+                return
             if usd_val >= 150.0:
                 fomo_radar.record_pre_alert_exit(t_key, handle)
             rec = fomo_radar.tracked_alerts.get(t_key)
@@ -5054,6 +5148,8 @@ async def _handle_solana_ws_event(
     conv = _compute_conviction(handle, "solana", usd_val, prof)
 
     async with _get_token_lock(t_key):
+        if fomo_radar.is_cross_source_duplicate("solana", "buy", handle, t_key, ev_source, window_sec=90.0):
+            return
         tracked_sol = fomo_radar.tracked_alerts.get(t_key)
         has_card = bool(tracked_sol is not None and tracked_sol.get("targets"))
         if tracked_sol is not None and liq_usd >= 12_000.0 and mcap_val > float(tracked_sol.get("peak_mcap") or 0.0):
@@ -5575,6 +5671,7 @@ async def _handle_multichain_evm_ws_event(
     sym_hint = str(ev.get("token") or "TOKEN").strip().lstrip("$")
     usd_val = float(ev.get("usd_value") or 0.0)
     thesis_text = str(ev.get("thesis_text") or "").strip()
+    ev_source = str(ev.get("source") or "fomo_ws")
 
     if not handle or not ca or is_ignored_token(ca, sym_hint) or fomo_radar.is_token_muted(ca):
         return
@@ -5638,7 +5735,7 @@ async def _handle_multichain_evm_ws_event(
         mcap_val = float(mcap or 0.0)
         if liq_usd < 20_000.0 or mcap_val < 30_000.0:
             return
-        if tier not in ("ultra", "ultra_boot", "vip") and mcap_val > 250_000_000.0:
+        if mcap_val > 1_000_000_000.0:
             return
 
         age_min = _extract_pair_age_min(best_pair, pairs)
@@ -5785,6 +5882,8 @@ async def _handle_multichain_evm_ws_event(
     # ── ВЕТКА 2: MASS EXIT (sell) ───────────────────────────────────────────
     if alert_type == "sell":
         async with _get_token_lock(ca):
+            if fomo_radar.is_cross_source_duplicate(chain, "sell", handle, ca, ev_source, window_sec=90.0):
+                return
             if usd_val >= 250.0:
                 fomo_radar.record_pre_alert_exit(ca, handle)
             rec = fomo_radar.tracked_alerts.get(ca)
@@ -5908,6 +6007,8 @@ async def _handle_multichain_evm_ws_event(
     is_breakout = _has_volume_breakout(best_pair, liq_usd)
 
     async with _get_token_lock(ca):
+        if fomo_radar.is_cross_source_duplicate(chain, "buy", handle, ca, ev_source, window_sec=90.0):
+            return
         tracked_rec = fomo_radar.tracked_alerts.get(ca)
         has_card = bool(tracked_rec is not None and tracked_rec.get("targets"))
         if tracked_rec is not None and liq_usd >= 10_000.0 and mcap_val > float(tracked_rec.get("peak_mcap") or 0.0):
@@ -6311,13 +6412,15 @@ async def _handle_multichain_evm_ws_event(
                 )
 
 
-def _get_watched_sol_wallets() -> dict[str, dict[str, Any]]:
+def _get_watched_sol_wallets(limit: int = 80) -> dict[str, dict[str, Any]]:
     """
-    Собирает до 15 лучших Solana-кошельков для живого 0-кредитного Helius WS-радара:
-    1) подтверждённые sol_shadow_wallets из AlphaHunter;
+    Собирает до 80 лучших Solana-кошельков для живого 0-кредитного Helius WS-радара:
+    1) проверенные sol_winner_dev_wallets и подтверждённые sol_shadow_wallets из AlphaHunter;
     2) лучшие доказанные Solana-снайперы из TraderStatsEngine;
-    3) топ-кандидаты sol_early_candidates / топ Solana FOMO-профили по 7d PnL.
+    3) активные ultra / ultra_boot / vip профили Solana по pnl_7d + balance_usd;
+    4) топ-кандидаты sol_early_candidates и остальные топ Solana FOMO-профили по 7d PnL.
     """
+    cap = max(1, int(limit))
     watched: dict[str, dict[str, Any]] = {}
     if _ALPHA_HUNTER is not None:
         # 0) Проверенные Solana Winner-девы имеют наивысший приоритет в Helius WS!
@@ -6330,7 +6433,7 @@ def _get_watched_sol_wallets() -> dict[str, dict[str, Any]]:
                     "is_shadow": True,
                     "role": "winner_dev",
                 }
-            if len(watched) >= 15:
+            if len(watched) >= cap:
                 return watched
         for pk_low, meta in (_ALPHA_HUNTER.sol_shadow_wallets or {}).items():
             raw_pk = str((meta or {}).get("raw_address") or (meta or {}).get("address") or pk_low).strip()
@@ -6340,7 +6443,7 @@ def _get_watched_sol_wallets() -> dict[str, dict[str, Any]]:
                     "handle": "",
                     "is_shadow": True,
                 }
-            if len(watched) >= 15:
+            if len(watched) >= cap:
                 return watched
 
     if _TRADER_STATS is not None and _FOMO_DIR is not None:
@@ -6351,10 +6454,31 @@ def _get_watched_sol_wallets() -> dict[str, dict[str, Any]]:
             sol_pk = str((prof or {}).get("solana") or "").strip()
             if _VALID_SOL_MINT_RE.match(sol_pk) and sol_pk not in watched:
                 watched[sol_pk] = {"label": f"@{h}", "handle": h, "is_shadow": False}
-            if len(watched) >= 15:
+            if len(watched) >= cap:
                 return watched
 
-    if _ALPHA_HUNTER is not None and len(watched) < 15:
+    if _FOMO_DIR is not None and len(watched) < cap:
+        vip_sol_profs = [
+            p
+            for p in (_FOMO_DIR.by_solana or {}).values()
+            if isinstance(p, dict)
+            and str(p.get("solana") or "").strip()
+            and str(p.get("handle") or "").strip()
+            and _get_sol_tier(str(p.get("handle") or "")) in ("ultra", "ultra_boot", "vip")
+        ]
+        vip_sol_profs.sort(
+            key=lambda p: float(p.get("pnl_7d") or 0.0) + float(p.get("balance_usd") or 0.0),
+            reverse=True,
+        )
+        for prof in vip_sol_profs:
+            sol_pk = str(prof.get("solana") or "").strip()
+            h = str(prof.get("handle") or "").strip().lstrip("@")
+            if _VALID_SOL_MINT_RE.match(sol_pk) and sol_pk not in watched and h:
+                watched[sol_pk] = {"label": f"@{h}", "handle": h, "is_shadow": False}
+            if len(watched) >= cap:
+                return watched
+
+    if _ALPHA_HUNTER is not None and len(watched) < cap:
         cands = sorted(
             (_ALPHA_HUNTER.sol_early_candidates or {}).items(),
             key=lambda kv: len((kv[1] or {}).get("wins") or []),
@@ -6368,10 +6492,10 @@ def _get_watched_sol_wallets() -> dict[str, dict[str, Any]]:
                     "handle": "",
                     "is_shadow": True,
                 }
-            if len(watched) >= 15:
+            if len(watched) >= cap:
                 return watched
 
-    if _FOMO_DIR is not None and len(watched) < 15:
+    if _FOMO_DIR is not None and len(watched) < cap:
         sol_profs = sorted(
             (
                 p
@@ -6386,7 +6510,7 @@ def _get_watched_sol_wallets() -> dict[str, dict[str, Any]]:
             h = str(prof.get("handle") or "").strip().lstrip("@")
             if _VALID_SOL_MINT_RE.match(sol_pk) and sol_pk not in watched and h:
                 watched[sol_pk] = {"label": f"@{h}", "handle": h, "is_shadow": False}
-            if len(watched) >= 15:
+            if len(watched) >= cap:
                 break
 
     return watched
@@ -6426,6 +6550,7 @@ async def _handle_solana_shadow_ws_buy(
             "wallet": str(ev.get("wallet") or ""),
             "signature": sig,
             "thesis_text": "",
+            "source": "helius_ws",
         }
         if _CALLOUTS is not None:
             _spawn_bg(_dispatch_callout_ws_event(client, cfg, fomo_radar, hel_ev))
@@ -6571,6 +6696,52 @@ async def _handle_solana_shadow_ws_buy(
         logger.info("🕵️ Helius WS SHADOW SMART: $%s (MC %s, %d shadow)", sym_raw, format_usd(mcap_val), len(shadow_buyers))
 
 
+async def _handle_solana_shadow_ws_sell(
+    client: httpx.AsyncClient,
+    cfg: Config,
+    fomo_radar: ElysiumFomoRadar,
+    stats: BotRuntimeStats,
+    ev: dict[str, Any],
+) -> None:
+    """Обрабатывает живую ончейн-продажу с Helius WS-радара для MASS EXIT без зависимости от FOMO WS."""
+    if stats.paused or not cfg.enable_fomo_radar:
+        return
+    mint = str(ev.get("mint") or "").strip()
+    if not mint or mint.startswith("0x") or is_ignored_token(mint) or fomo_radar.is_token_muted(mint):
+        return
+    sig = str(ev.get("signature") or "").strip()
+    if sig and not fomo_radar.mark_ws_event_seen(f"helws_sell:{sig}"):
+        return
+    t_key = mint.lower()
+    handle = str(ev.get("handle") or "").strip().lstrip("@")
+    if not handle:
+        if t_key not in fomo_radar.tracked_alerts and t_key not in fomo_radar.token_buyers:
+            return
+        handle = str(ev.get("label") or "").strip()
+    if not handle:
+        return
+    usd_est = float(ev.get("usd_est") or 0.0)
+    await _handle_solana_ws_event(
+        client,
+        cfg,
+        fomo_radar,
+        stats,
+        {
+            "chain": "solana",
+            "event_id": f"helws_sell:{sig or mint}:{handle.lower()}",
+            "alert_type": "sell",
+            "trader": handle,
+            "token": "TOKEN",
+            "token_address": mint,
+            "usd_value": usd_est,
+            "wallet": str(ev.get("wallet") or ""),
+            "signature": sig,
+            "thesis_text": "",
+            "source": "helius_ws",
+        },
+    )
+
+
 async def _handle_pumpportal_migration(
     client: httpx.AsyncClient,
     cfg: Config,
@@ -6578,7 +6749,7 @@ async def _handle_pumpportal_migration(
     stats: BotRuntimeStats,
     ev: dict[str, Any],
 ) -> None:
-    """Регистрирует свежую PumpPortal миграцию и запускает отложенный 2-ступенчатый фильтр CLEAN MIGRATION."""
+    """Регистрирует свежую PumpPortal миграцию как фоновый тег для GOD CONFLUENCE (слепые standalone CLEAN MIGRATION карточки отключены)."""
     if stats.paused or not cfg.enable_fomo_radar:
         return
     mint = str(ev.get("mint") or "").strip()
@@ -6595,8 +6766,6 @@ async def _handle_pumpportal_migration(
         "evaluated": False,
     }
     fomo_radar.save_state()
-    _INFLIGHT_SOL_MIGRATIONS.add(t_key)
-    _spawn_bg(_evaluate_solana_migration(client, cfg, fomo_radar, stats, mint))
 
 
 async def _evaluate_solana_migration(
@@ -7403,28 +7572,32 @@ async def poll_once(
 
     if fomo_radar is not None:
         try:
-            await process_fomo_radar_buys(client, cfg, fomo_radar, stats)
-            await asyncio.gather(
-                process_fomo_radar_exits(client, cfg, fomo_radar, stats),
-                process_fomo_radar_lp_removals(client, cfg, fomo_radar, stats),
-                process_fomo_radar_milestones(client, cfg, fomo_radar, stats),
-                return_exceptions=True,
-            )
-            # Тихий Watchdog: 1 уведомление в личку ТОЛЬКО если Elysium RPC лежит 15+ мин подряд
-            if (
-                fomo_radar.rpc_consecutive_errors >= 10
-                and (time.monotonic() - fomo_radar.last_rpc_ok_mono) >= 900.0
-                and not fomo_radar.rpc_alert_sent
-            ):
-                fomo_radar.rpc_alert_sent = True
-                await send_telegram_message(
-                    client,
-                    cfg,
-                    f"{_ui_emoji('alert')} <b>Watchdog:</b> Elysium RPC unresponsive for 15+ min "
-                    f"(consecutive errors: {fomo_radar.rpc_consecutive_errors}). Bot continues reconnecting.",
-                    chat_id=cfg.telegram_chat_id,
-                    disable_notification=True,
+            if cfg.enable_elysium_rpc:
+                await process_fomo_radar_buys(client, cfg, fomo_radar, stats)
+                await asyncio.gather(
+                    process_fomo_radar_exits(client, cfg, fomo_radar, stats),
+                    process_fomo_radar_lp_removals(client, cfg, fomo_radar, stats),
+                    process_fomo_radar_milestones(client, cfg, fomo_radar, stats),
+                    return_exceptions=True,
                 )
+                # Тихий Watchdog: 1 уведомление в личку ТОЛЬКО если Elysium RPC лежит 15+ мин подряд
+                if (
+                    fomo_radar.rpc_consecutive_errors >= 10
+                    and (time.monotonic() - fomo_radar.last_rpc_ok_mono) >= 900.0
+                    and not fomo_radar.rpc_alert_sent
+                ):
+                    fomo_radar.rpc_alert_sent = True
+                    await send_telegram_message(
+                        client,
+                        cfg,
+                        f"{_ui_emoji('alert')} <b>Watchdog:</b> Elysium RPC unresponsive for 15+ min "
+                        f"(consecutive errors: {fomo_radar.rpc_consecutive_errors}). Bot continues reconnecting.",
+                        chat_id=cfg.telegram_chat_id,
+                        disable_notification=True,
+                    )
+            else:
+                # Elysium RPC-поллинг выключен; милстоуны 2x/3x/5x/10x и pullback работают для всех сетей (Solana/EVM/Elysium)
+                await process_fomo_radar_milestones(client, cfg, fomo_radar, stats)
         except Exception as exc:
             logger.warning("Ошибка в цикле FOMO-радара: %s", _redact_secrets(exc))
 
@@ -7463,7 +7636,7 @@ async def _maintenance_loop(
                                 _spawn_bg(_CALLOUTS._notify_owner_private_insider(client, cfg, ins_r))
 
                         now_gt_m = time.monotonic()
-                        if "elysium" in cfg.chains and (now_gt_m - _ALPHA_HUNTER._last_gt_trending_mono) >= 1800.0:
+                        if cfg.enable_elysium_rpc and "elysium" in cfg.chains and (now_gt_m - _ALPHA_HUNTER._last_gt_trending_mono) >= 1800.0:
                             _ALPHA_HUNTER._last_gt_trending_mono = now_gt_m
                             _spawn_bg(
                                 _ALPHA_HUNTER.discover_from_geckoterminal_trending(
@@ -7505,6 +7678,7 @@ async def _maintenance_loop(
                                     client, cfg.fomo_api_key, min_pnl_usd=5000.0, radar=fomo_radar
                                 )
                             )
+                    await _check_stream_watchdogs(client, cfg)
                 except Exception as exc:
                     logger.debug("Ошибка в maintenance radar step: %s", _redact_secrets(exc))
 
@@ -7881,8 +8055,10 @@ async def main() -> None:
 
     sol_ultra_cnt = sum(1 for h in _FOMO_DIR.by_handle if _is_sol_ultra_handle(h))
     logger.info(
-        "Старт HEX // ORACLE | Сеть: %s | Интервал: %d сек | AI: %s (primary=%s, fallback=%s) | FOMO: %d EVM / %d SOL (%d ULTRA) | Shadow: %d EVM / %d SOL | Devs: %d",
+        "Старт HEX // ORACLE | Сеть: %s | Elysium RPC: %s | EVM WSS: %s | Интервал: %d сек | AI: %s (primary=%s, fallback=%s) | FOMO: %d EVM / %d SOL (%d ULTRA) | Shadow: %d EVM / %d SOL | Devs: %d",
         ", ".join(sorted(cfg.chains)),
+        "ВКЛ" if cfg.enable_elysium_rpc else "ВЫКЛ",
+        "Base/BSC/ETH" if (cfg.enable_evm_wss_radar and cfg.enable_fomo_radar) else "ВЫКЛ",
         cfg.poll_interval_seconds,
         "ВКЛ" if cfg.enable_ai_audit else "ВЫКЛ",
         cfg.openai_model,
@@ -7966,6 +8142,44 @@ async def main() -> None:
                     )
                 except Exception as exc:
                     logger.debug("Warm EDGE_KV board/dossiers error: %s", _redact_secrets(exc))
+        def _get_evm_wallets_map() -> dict[str, str]:
+            if _FOMO_DIR is None:
+                return {}
+            out: dict[str, str] = {}
+            for w_addr, prof in (_FOMO_DIR.by_evm or {}).items():
+                if not isinstance(prof, dict):
+                    continue
+                h = str(prof.get("handle") or "").strip().lstrip("@")
+                if w_addr and h:
+                    out[str(w_addr).lower()] = h
+            return out
+
+        def _is_evm_sell_tracked(token_addr: str) -> bool:
+            ca_l = str(token_addr or "").lower()
+            return ca_l in fomo_radar.tracked_alerts or ca_l in fomo_radar.token_buyers
+
+        async def _fetch_evm_price_and_symbol(chain_id: str, token_addr: str) -> tuple[float, str]:
+            tdata = await fetch_dex_token_cached(client, token_addr, ttl_sec=12.0, timeout=8.0, max_retries=1)
+            pairs = (tdata or {}).get("pairs") if isinstance(tdata, dict) else None
+            if not isinstance(pairs, list) or not pairs:
+                return 0.0, ""
+            bp = select_best_pair(pairs, chain_id, token_addr)
+            if not bp:
+                return 0.0, ""
+            price = float(bp.get("priceUsd") or 0.0)
+            sym = str((bp.get("baseToken") or {}).get("symbol") or "").strip()
+            return price, sym
+
+        async def _handle_evm_wss_event(ev: dict[str, Any]) -> None:
+            if stats.paused or not cfg.enable_fomo_radar:
+                return
+            event_id = str(ev.get("event_id") or "")
+            if event_id and not fomo_radar.mark_ws_event_seen(event_id):
+                return
+            if _CALLOUTS is not None:
+                _spawn_bg(_dispatch_callout_ws_event(client, cfg, fomo_radar, ev))
+            await _handle_multichain_evm_ws_event(client, cfg, fomo_radar, stats, ev)
+
         tg_task = asyncio.create_task(
             telegram_commands_loop(client, cfg, stats, stop_event)
         )
@@ -7974,7 +8188,22 @@ async def main() -> None:
                 cfg.fomo_api_key,
                 stop_event,
                 lambda ev: handle_fomo_ws_event(client, cfg, fomo_radar, stats, ev),
+                on_health=_update_stream_health,
             )
+        )
+        evm_wss_tasks = (
+            run_evm_multichain_wss_loops(
+                client=client,
+                get_wallets=_get_evm_wallets_map,
+                is_sell_tracked=_is_evm_sell_tracked,
+                fetch_token_price=_fetch_evm_price_and_symbol,
+                stop_event=stop_event,
+                on_event=_handle_evm_wss_event,
+                on_health=_update_stream_health,
+                chains=("base", "bsc", "ethereum"),
+            )
+            if (cfg.enable_evm_wss_radar and cfg.enable_fomo_radar)
+            else []
         )
         pump_ws_task = asyncio.create_task(
             run_pumpportal_ws_loop(
@@ -7990,6 +8219,9 @@ async def main() -> None:
                     stop_event,
                     _get_watched_sol_wallets,
                     lambda ev: _handle_solana_shadow_ws_buy(client, cfg, fomo_radar, stats, ev),
+                    max_wallets=80,
+                    on_sell=lambda ev: _handle_solana_shadow_ws_sell(client, cfg, fomo_radar, stats, ev),
+                    on_health=_update_stream_health,
                 )
             )
             if cfg.helius_api_key
@@ -8021,7 +8253,8 @@ async def main() -> None:
                     logger.exception("Непредвиденная ошибка в цикле опроса: %s", _redact_secrets(exc))
 
                 elapsed = time.monotonic() - cycle_start
-                sleep_for = max(1.0, cfg.poll_interval_seconds - elapsed)
+                target_poll_s = cfg.poll_interval_seconds if cfg.enable_elysium_rpc else max(10.0, float(cfg.poll_interval_seconds))
+                sleep_for = max(1.0, target_poll_s - elapsed)
                 try:
                     await asyncio.wait_for(stop_event.wait(), timeout=sleep_for)
                 except asyncio.TimeoutError:
@@ -8040,6 +8273,8 @@ async def main() -> None:
                 pass
             tg_task.cancel()
             ws_task.cancel()
+            for ew_task in evm_wss_tasks:
+                ew_task.cancel()
             pump_ws_task.cancel()
             if sol_shadow_ws_task is not None:
                 sol_shadow_ws_task.cancel()
@@ -8051,6 +8286,7 @@ async def main() -> None:
             await asyncio.gather(
                 tg_task,
                 ws_task,
+                *evm_wss_tasks,
                 pump_ws_task,
                 *( [sol_shadow_ws_task] if sol_shadow_ws_task is not None else [] ),
                 maint_task,

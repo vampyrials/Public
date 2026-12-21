@@ -318,6 +318,7 @@ def parse_fomo_ws_alert(
         "usd_value": usd_val,
         "thesis_text": thesis_txt,
         "raw_text": raw_text,
+        "source": "fomo_ws",
     }
 
 
@@ -346,6 +347,7 @@ async def run_fomo_ws_loop(
     api_key: str,
     stop_event: asyncio.Event,
     on_event: Callable[[dict[str, Any]], Awaitable[None]],
+    on_health: Callable[[str, bool, str, float | None], None] | None = None,
 ) -> None:
     """
     0-кредитный живой WebSocket-клиент FOMO (/ws/alerts):
@@ -381,6 +383,8 @@ async def run_fomo_ws_loop(
                     max_size=1_048_576,
                 ) as ws:
                     logger.info("⚡ Подключён живой 0-кредитный FOMO WS (/ws/alerts, Elysium + Solana + Base/ETH/BSC)")
+                    if on_health is not None:
+                        on_health("fomo_ws", True, "", None)
                     backoff = 3.0
                     consecutive_errors = 0
                     while not stop_event.is_set():
@@ -398,6 +402,18 @@ async def run_fomo_ws_loop(
                         for item in items:
                             if not isinstance(item, dict):
                                 continue
+                            if item.get("type") == "heartbeat":
+                                if on_health is not None:
+                                    quiet_s = _safe_pos_float(item.get("quietSeconds"))
+                                    on_health("fomo_ws", True, "", quiet_s)
+                                continue
+                            is_rep_item = (
+                                item.get("replay") is True
+                                or str(item.get("replay") or "").strip().lower() == "true"
+                                or item.get("isReplay") is True
+                            )
+                            if item.get("type") == "alert" and not is_rep_item and on_health is not None:
+                                on_health("fomo_ws", True, "", 0.0)
                             ev = parse_fomo_ws_alert(item)
                             if ev is not None:
                                 task = asyncio.create_task(_run_event(ev))
@@ -410,6 +426,8 @@ async def run_fomo_ws_loop(
                     break
                 consecutive_errors += 1
                 safe_exc = _redact_secret(exc, api_key)
+                if on_health is not None:
+                    on_health("fomo_ws", False, str(safe_exc)[:120], None)
                 if _is_auth_or_quota_error(exc):
                     wait_s = min(1800.0, 600.0 * consecutive_errors) * random.uniform(0.9, 1.1)
                     logger.warning(

@@ -1402,6 +1402,7 @@ class ElysiumFomoRadar:
         self.sol_dex_paid_cache: dict[str, float] = {}
         self._recent_dca: dict[tuple[str, str], float] = {}
         self._recent_exits: dict[tuple[str, str], float] = {}
+        self._recent_trade_sources: dict[tuple[str, str, str, str], tuple[float, str]] = {}
         self._last_block_range: tuple[int, int] | None = None
         self._decimals_cache: dict[str, int] = {}
         self.last_rpc_ok_mono: float = time.monotonic()
@@ -1972,6 +1973,48 @@ class ElysiumFomoRadar:
         self.seen_ws_events[event_id] = time.time()
         self._dirty = True
         return True
+
+    def is_cross_source_duplicate(
+        self,
+        chain: str,
+        alert_type: str,
+        handle: str,
+        token_address: str,
+        source: str,
+        window_sec: float = 90.0,
+    ) -> bool:
+        """
+        Отсекает дубли одной и той же сделки, пришедшей из разных источников
+        (например, evm_wss/helius_ws в T=0с и fomo_ws в T=+15с), не блокируя
+        повторные реальные докупки из одного и того же ончейн-источника.
+        """
+        ch = str(chain or "").strip().lower()
+        side = str(alert_type or "").strip().lower()
+        h = str(handle or "").strip().lower().lstrip("@")
+        ca = str(token_address or "").strip().lower()
+        src = str(source or "fomo_ws").strip().lower()
+        if not (ch and side and h and ca):
+            return False
+        now_mono = time.monotonic()
+        if len(self._recent_trade_sources) > 600:
+            max_age = max(window_sec * 3.0, 300.0)
+            stale_keys = [
+                k for k, (ts, _) in self._recent_trade_sources.items()
+                if (now_mono - ts) > max_age
+            ]
+            for sk in stale_keys:
+                self._recent_trade_sources.pop(sk, None)
+            if len(self._recent_trade_sources) > 600:
+                for ok in list(self._recent_trade_sources.keys())[: len(self._recent_trade_sources) - 400]:
+                    self._recent_trade_sources.pop(ok, None)
+        key = (ch, side, h, ca)
+        prev = self._recent_trade_sources.get(key)
+        if prev is not None:
+            prev_mono, prev_src = prev
+            if (now_mono - prev_mono) <= window_sec and prev_src != src:
+                return True
+        self._recent_trade_sources[key] = (now_mono, src)
+        return False
 
     def can_alert_ws_buy(self, token_address: str, cooldown_sec: float = 7200.0) -> bool:
         """Проверяет анти-спам кулдаун на одиночные FOMO WS BUY карточки по одному токену (по умолчанию 2ч)."""

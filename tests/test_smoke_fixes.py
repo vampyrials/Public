@@ -28,6 +28,7 @@ class TestSmokeAndRegressions(unittest.TestCase):
             "chart_renderer",
             "cloud_bridge",
             "elysium_explorer",
+            "evm_wss_radar",
             "solana_explorer",
             "fomo_tracker",
             "fomo_ws",
@@ -511,6 +512,204 @@ class TestSmokeAndRegressions(unittest.TestCase):
         ))
         self.assertIsNone(r_spam)
         self.assertEqual(len(sent), 1)
+
+    def test_evm_wss_classify_receipt_trade(self) -> None:
+        from evm_wss_radar import ERC20_TRANSFER_TOPIC, classify_evm_receipt_trade
+
+        swap_topic = "0xc42079f94a6350d7e6235f29174924f928cc2ac818eb64fed8004e115fbcca67"
+        tok = "0x1111111111111111111111111111111111111111"
+        other_tok = "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913"
+        wallet = "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        pool = "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        pad = lambda a: "0x" + ("0" * 24) + a[2:]
+        amt_hex = hex(1000 * 10**18)
+
+        # 1. Wallet-initiated DEX buy -> accepted
+        buy_rcpt = {
+            "status": "0x1",
+            "from": wallet,
+            "logs": [
+                {"address": pool, "topics": [swap_topic], "data": "0x"},
+                {"address": tok, "topics": [ERC20_TRANSFER_TOPIC, pad(pool), pad(wallet)], "data": amt_hex},
+            ],
+        }
+        self.assertEqual(classify_evm_receipt_trade(buy_rcpt, tok, wallet, "buy"), 1000 * 10**18)
+
+        # 2. Smart-wallet DEX swap spending quote token -> accepted
+        sw_rcpt = {
+            "status": "0x1",
+            "from": "0xcccccccccccccccccccccccccccccccccccccccc",
+            "logs": [
+                {"address": pool, "topics": [swap_topic], "data": "0x"},
+                {"address": other_tok, "topics": [ERC20_TRANSFER_TOPIC, pad(wallet), pad(pool)], "data": hex(500 * 10**6)},
+                {"address": tok, "topics": [ERC20_TRANSFER_TOPIC, pad(pool), pad(wallet)], "data": amt_hex},
+            ],
+        }
+        self.assertEqual(classify_evm_receipt_trade(sw_rcpt, tok, wallet, "buy"), 1000 * 10**18)
+
+        # 3. Unsolicited spam airdrop -> rejected
+        airdrop_rcpt = {
+            "status": "0x1",
+            "from": "0xdddddddddddddddddddddddddddddddddddddddd",
+            "logs": [
+                {"address": pool, "topics": [swap_topic], "data": "0x"},
+                {"address": tok, "topics": [ERC20_TRANSFER_TOPIC, pad(pool), pad(wallet)], "data": amt_hex},
+            ],
+        }
+        self.assertIsNone(classify_evm_receipt_trade(airdrop_rcpt, tok, wallet, "buy"))
+
+        # 4. MEV same-tx roundtrip >= 50% -> rejected
+        mev_rcpt = {
+            "status": "0x1",
+            "from": wallet,
+            "logs": [
+                {"address": pool, "topics": [swap_topic], "data": "0x"},
+                {"address": tok, "topics": [ERC20_TRANSFER_TOPIC, pad(pool), pad(wallet)], "data": amt_hex},
+                {"address": tok, "topics": [ERC20_TRANSFER_TOPIC, pad(wallet), pad(pool)], "data": hex(600 * 10**18)},
+            ],
+        }
+        self.assertIsNone(classify_evm_receipt_trade(mev_rcpt, tok, wallet, "buy"))
+
+        # 5. Mass spray (>6 recipients) -> rejected
+        spray_logs = [{"address": pool, "topics": [swap_topic], "data": "0x"}]
+        for i in range(7):
+            recip = f"0x{i+1:040x}"
+            spray_logs.append({"address": tok, "topics": [ERC20_TRANSFER_TOPIC, pad(pool), pad(recip)], "data": amt_hex})
+        spray_logs.append({"address": tok, "topics": [ERC20_TRANSFER_TOPIC, pad(pool), pad(wallet)], "data": amt_hex})
+        spray_rcpt = {"status": "0x1", "from": wallet, "logs": spray_logs}
+        self.assertIsNone(classify_evm_receipt_trade(spray_rcpt, tok, wallet, "buy"))
+
+        # 6. Tracked DEX sell -> accepted
+        sell_rcpt = {
+            "status": "0x1",
+            "from": wallet,
+            "logs": [
+                {"address": tok, "topics": [ERC20_TRANSFER_TOPIC, pad(wallet), pad(pool)], "data": amt_hex},
+                {"address": pool, "topics": [swap_topic], "data": "0x"},
+            ],
+        }
+        self.assertEqual(classify_evm_receipt_trade(sell_rcpt, tok, wallet, "sell"), 1000 * 10**18)
+
+        # 7. Simple EOA-to-EOA transfer (no swap, 1 log) -> rejected
+        xfer_rcpt = {
+            "status": "0x1",
+            "from": wallet,
+            "logs": [
+                {"address": tok, "topics": [ERC20_TRANSFER_TOPIC, pad(wallet), pad(pool)], "data": amt_hex},
+            ],
+        }
+        self.assertIsNone(classify_evm_receipt_trade(xfer_rcpt, tok, wallet, "sell"))
+
+    def test_solana_parse_wallet_sell_tx(self) -> None:
+        from solana_explorer import parse_solana_wallet_sell_tx
+
+        wallet = "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin"
+        mint = "7EYnhQoR9YM3N7UoaKRoA44Uy8JeaZV3qyouov87awMs"
+        usdc = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
+
+        # Valid sell >= 25% receiving 2 SOL
+        sell_tx = {
+            "meta": {
+                "err": None,
+                "preBalances": [1_000_000_000],
+                "postBalances": [3_000_000_000],
+                "preTokenBalances": [
+                    {"owner": wallet, "mint": mint, "uiTokenAmount": {"uiAmount": 1000.0}},
+                ],
+                "postTokenBalances": [
+                    {"owner": wallet, "mint": mint, "uiTokenAmount": {"uiAmount": 400.0}},
+                ],
+            },
+            "transaction": {"message": {"accountKeys": [{"pubkey": wallet}]}},
+        }
+        parsed = parse_solana_wallet_sell_tx(sell_tx, wallet, sol_usd_ref=180.0)
+        self.assertIsNotNone(parsed)
+        self.assertEqual(parsed["mint"], mint)
+        self.assertEqual(parsed["side"], "sell")
+        self.assertAlmostEqual(parsed["token_amount"], 600.0)
+        self.assertAlmostEqual(parsed["usd_est"], 360.0)
+
+        # Tiny dust trim (<25%) -> rejected
+        dust_tx = {
+            "meta": {
+                "err": None,
+                "preBalances": [1_000_000_000],
+                "postBalances": [3_000_000_000],
+                "preTokenBalances": [
+                    {"owner": wallet, "mint": mint, "uiTokenAmount": {"uiAmount": 1000.0}},
+                ],
+                "postTokenBalances": [
+                    {"owner": wallet, "mint": mint, "uiTokenAmount": {"uiAmount": 900.0}},
+                ],
+            },
+            "transaction": {"message": {"accountKeys": [{"pubkey": wallet}]}},
+        }
+        self.assertIsNone(parse_solana_wallet_sell_tx(dust_tx, wallet))
+
+        # Stablecoin mint ignored -> rejected
+        stable_tx = {
+            "meta": {
+                "err": None,
+                "preBalances": [1_000_000_000],
+                "postBalances": [3_000_000_000],
+                "preTokenBalances": [
+                    {"owner": wallet, "mint": usdc, "uiTokenAmount": {"uiAmount": 500.0}},
+                ],
+                "postTokenBalances": [
+                    {"owner": wallet, "mint": usdc, "uiTokenAmount": {"uiAmount": 0.0}},
+                ],
+            },
+            "transaction": {"message": {"accountKeys": [{"pubkey": wallet}]}},
+        }
+        self.assertIsNone(parse_solana_wallet_sell_tx(stable_tx, wallet))
+
+    def test_cross_source_duplicate_dedup(self) -> None:
+        from fomo_tracker import ElysiumFomoRadar, FomoDirectory
+
+        with tempfile.TemporaryDirectory() as tmp:
+            fdir = FomoDirectory(Path(tmp) / "empty_kols.json")
+            radar = ElysiumFomoRadar(fdir, state_path=Path(tmp) / "state.json")
+            ca = "0x1111111111111111111111111111111111111111"
+            self.assertFalse(radar.is_cross_source_duplicate("base", "buy", "@Alice", ca, "evm_wss", window_sec=90.0))
+            # Different source within window -> blocked
+            self.assertTrue(radar.is_cross_source_duplicate("base", "buy", "alice", ca, "fomo_ws", window_sec=90.0))
+            # Same source rapid repeat -> allowed
+            self.assertFalse(radar.is_cross_source_duplicate("base", "buy", "alice", ca, "evm_wss", window_sec=90.0))
+            # Window expired -> allowed
+            radar._recent_trade_sources[("base", "buy", "alice", ca)] = (time.monotonic() - 120.0, "evm_wss")
+            self.assertFalse(radar.is_cross_source_duplicate("base", "buy", "alice", ca, "fomo_ws", window_sec=90.0))
+
+    def test_pumpportal_migration_does_not_spawn_standalone_eval(self) -> None:
+        import main
+
+        with tempfile.TemporaryDirectory() as tmp:
+            from fomo_tracker import ElysiumFomoRadar, FomoDirectory
+
+            fdir = FomoDirectory(Path(tmp) / "empty_kols.json")
+            radar = ElysiumFomoRadar(fdir, state_path=Path(tmp) / "state.json")
+            cfg = types.SimpleNamespace(enable_fomo_radar=True)
+            stats = types.SimpleNamespace(paused=False)
+            mint = "7EYnhQoR9YM3N7UoaKRoA44Uy8JeaZV3qyouov87awMs"
+            with patch.object(main, "_evaluate_solana_migration", new=AsyncMock()) as mock_eval:
+                asyncio.run(
+                    main._handle_pumpportal_migration(
+                        None, cfg, radar, stats, {"mint": mint, "pool": "pumpswap", "signature": "sig1"}
+                    )
+                )
+                mock_eval.assert_not_called()
+            self.assertIn(mint.lower(), radar.recent_sol_migrations)
+            self.assertNotIn(mint.lower(), main._INFLIGHT_SOL_MIGRATIONS)
+
+    def test_config_defaults_elysium_rpc_off_evm_wss_on(self) -> None:
+        import os
+        from config import Config
+
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("ENABLE_ELYSIUM_RPC", None)
+            os.environ.pop("ENABLE_EVM_WSS_RADAR", None)
+            cfg = Config.from_env()
+            self.assertFalse(cfg.enable_elysium_rpc)
+            self.assertTrue(cfg.enable_evm_wss_radar)
 
 
 if __name__ == "__main__":

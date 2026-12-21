@@ -1,0 +1,524 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import random
+import time
+from typing import Any, Awaitable, Callable
+
+import httpx
+import websockets
+
+from fomo_tracker import DEX_SWAP_TOPICS, _parse_hex_uint, is_ignored_token
+from fomo_ws import MULTICHAIN_IGNORED_SYMBOLS
+
+logger = logging.getLogger("dexscreener-bot")
+
+ERC20_TRANSFER_TOPIC = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"
+
+EVM_SWAP_TOPICS: set[str] = set(DEX_SWAP_TOPICS) | {
+    "0xb3e2773606abfd36b5bd91394b3a54d1398336c65005baf7bf7a05efeffaf75b",  # Aerodrome / Velodrome v2 Swap
+    "0x6869791f0a34781b29882982cc39e882768cf2c96981c2bc62426c0c7e65963e",  # Solidly / Velodrome v1 Swap
+}
+
+EVM_WSS_CHAINS: dict[str, dict[str, str]] = {
+    "base": {
+        "wss_url": "wss://base-rpc.publicnode.com",
+        "http_url": "https://base-rpc.publicnode.com",
+    },
+    "bsc": {
+        "wss_url": "wss://bsc-rpc.publicnode.com",
+        "http_url": "https://bsc-rpc.publicnode.com",
+    },
+    "ethereum": {
+        "wss_url": "wss://ethereum-rpc.publicnode.com",
+        "http_url": "https://ethereum-rpc.publicnode.com",
+    },
+}
+
+EVM_IGNORED_ADDRESSES: dict[str, set[str]] = {
+    "base": {
+        "0x4200000000000000000000000000000000000006",  # WETH
+        "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",  # USDC
+        "0xd9aaec86b65d86f6a7b5b1b0c42ffa531710b6ca",  # USDbC
+        "0x50c5725949a6f0c72e6c4a641f24049a917db0cb",  # DAI
+        "0xcbb7c0000ab88b473b1f5afd9ef808440eed33bf",  # cbBTC
+        "0x2ae3f1ec7f1f5012cfeab0185bfc7aa3cf0dec22",  # cbETH
+        "0xfde4c96c8593536e31f229ea8f37b2ada2699bb2",  # USDT
+    },
+    "bsc": {
+        "0xbb4cdb9cbd36b01bd1cbaebf2de08d9173bc095c",  # WBNB
+        "0x55d398326f99059ff775485246999027b3197955",  # USDT
+        "0x8ac76a51cc950d9822d68b83fe1ad97b32cd580d",  # USDC
+        "0xe9e7cea3dedca5984780bafc599bd69add087d56",  # BUSD
+        "0x8d0d000ee44948fc98c9b98a4fa4921476f08b0d",  # USD1
+        "0x7130d2a12b9bcbfae4f2634d864a1ee1ce3ead9c",  # BTCB
+        "0x2170ed0880ac9a755fd29b2688956bd959f933f8",  # ETH
+    },
+    "ethereum": {
+        "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2",  # WETH
+        "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",  # USDC
+        "0xdac17f958d2ee523a2206206994597c13d831ec7",  # USDT
+        "0x6b175474e89094c44da98b954eedeac495271d0f",  # DAI
+        "0x2260fac5e5542a773aa44fbcfedf7c193bc2c599",  # WBTC
+        "0xae7ab96520de3a18e5e111b5eaab095312d7fe84",  # stETH
+        "0x7f39c581f595b53c5cb19bd0b3f8da6c935e2ca0",  # wstETH
+        "0x4c9edd5852cd905f086c759e8383e09bff1e68b3",  # USDe
+        "0x9d39a5de30e57443bff2a8307a4256c8797a3497",  # sUSDe
+        "0xcbb7c0000ab88b473b1f5afd9ef808440eed33bf",  # cbBTC
+        "0x8d0d000ee44948fc98c9b98a4fa4921476f08b0d",  # USD1
+    },
+}
+
+
+def _topic_to_addr(topic: Any) -> str:
+    s = str(topic or "").strip().lower()
+    if len(s) < 42:
+        return ""
+    addr = "0x" + s[-40:]
+    return addr if len(addr) == 42 else ""
+
+
+def classify_evm_receipt_trade(
+    receipt: dict[str, Any],
+    token_addr: str,
+    wallet_addr: str,
+    side: str,
+) -> int | None:
+    """
+    Классифицирует транзакцию по receipt и возвращает сырой объём токена (raw int)
+    для подтверждённого DEX buy/sell, либо None (спам-аирдроп / MEV / рассылка / перевод).
+    """
+    if not isinstance(receipt, dict):
+        return None
+    status = receipt.get("status")
+    if status not in ("0x1", 1, True):
+        return None
+
+    tok = str(token_addr or "").strip().lower()
+    wal = str(wallet_addr or "").strip().lower()
+    trade_side = str(side or "").strip().lower()
+    if not tok or not wal or trade_side not in ("buy", "sell"):
+        return None
+
+    logs = receipt.get("logs")
+    if not isinstance(logs, list) or not logs:
+        return None
+
+    has_dex_swap = False
+    raw_in = 0
+    raw_out = 0
+    unique_recipients: set[str] = set()
+    wallet_sent_other_token = False
+    total_logs = len(logs)
+
+    for rl in logs:
+        if not isinstance(rl, dict):
+            continue
+        topics = rl.get("topics")
+        if not isinstance(topics, list) or not topics:
+            continue
+        t0 = str(topics[0] or "").lower()
+        if t0 in EVM_SWAP_TOPICS:
+            has_dex_swap = True
+        if t0 != ERC20_TRANSFER_TOPIC or len(topics) != 3:
+            continue
+        rl_addr = str(rl.get("address") or "").lower()
+        t_from = _topic_to_addr(topics[1])
+        t_to = _topic_to_addr(topics[2])
+        amt = _parse_hex_uint(rl.get("data"))
+        if rl_addr == tok:
+            if t_to:
+                unique_recipients.add(t_to)
+            if amt is not None and amt > 0:
+                if t_to == wal:
+                    raw_in += amt
+                if t_from == wal:
+                    raw_out += amt
+        elif t_from == wal and amt is not None and amt > 0:
+            wallet_sent_other_token = True
+
+    tx_from = str(receipt.get("from") or "").strip().lower()
+
+    if trade_side == "buy":
+        if raw_in <= 0:
+            return None
+        # Anti-airdrop: wallet initiated tx OR smart-wallet executed a DEX swap spending another token
+        if not ((tx_from == wal) or (has_dex_swap and wallet_sent_other_token)):
+            return None
+        # Anti-MEV / same-tx roundtrip
+        if raw_out >= raw_in * 0.5:
+            return None
+        # Anti-spray / multisend
+        if len(unique_recipients) > 6:
+            return None
+        return raw_in
+
+    # side == "sell"
+    if raw_out <= 0:
+        return None
+    if raw_in >= raw_out * 0.5:
+        return None
+    if not (has_dex_swap or (tx_from == wal and total_logs >= 2)):
+        return None
+    return raw_out
+
+
+async def _evm_rpc_post(
+    client: httpx.AsyncClient,
+    http_url: str,
+    method: str,
+    params: list[Any],
+    timeout: float = 6.0,
+) -> Any:
+    try:
+        resp = await client.post(
+            http_url,
+            json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params},
+            headers={"Content-Type": "application/json", "Accept": "application/json"},
+            timeout=timeout,
+        )
+        if resp.status_code != 200:
+            return None
+        payload = resp.json()
+        if isinstance(payload, dict) and "result" in payload and not payload.get("error"):
+            return payload.get("result")
+    except Exception:
+        return None
+    return None
+
+
+async def _get_erc20_decimals(
+    client: httpx.AsyncClient,
+    http_url: str,
+    chain: str,
+    token_addr: str,
+    cache: dict[tuple[str, str], int],
+) -> int:
+    key = (chain, token_addr)
+    cached = cache.get(key)
+    if cached is not None:
+        return cached
+    dec = 18
+    res = await _evm_rpc_post(
+        client,
+        http_url,
+        "eth_call",
+        [{"to": token_addr, "data": "0x313ce567"}, "latest"],
+        timeout=5.0,
+    )
+    parsed = _parse_hex_uint(res)
+    if parsed is not None and 0 <= parsed <= 36:
+        dec = int(parsed)
+    if len(cache) > 2000:
+        for old_k in list(cache.keys())[:500]:
+            cache.pop(old_k, None)
+    cache[key] = dec
+    return dec
+
+
+async def run_evm_chain_wss_loop(
+    client: httpx.AsyncClient,
+    chain: str,
+    get_wallets: Callable[[], dict[str, str]],
+    is_sell_tracked: Callable[[str], bool],
+    fetch_token_price: Callable[[str, str], Awaitable[tuple[float, str]]],
+    stop_event: asyncio.Event,
+    on_event: Callable[[dict[str, Any]], Awaitable[None]],
+    on_health: Callable[[str, bool, str], None] | None = None,
+) -> None:
+    """
+    Бесплатный ($0) realtime WSS-радар ERC-20 покупок и продаж через PublicNode eth_subscribe(logs).
+    Слушает все EVM-кошельки из базы (чанки по 300), отсекает спам/аирдропы/MEV через receipt.
+    """
+    ch_cfg = EVM_WSS_CHAINS.get(chain)
+    if not ch_cfg:
+        logger.warning("EVM WSS пропущен: неизвестная сеть %s", chain)
+        return
+
+    wss_url = ch_cfg["wss_url"]
+    http_url = ch_cfg["http_url"]
+    ignored_addrs = EVM_IGNORED_ADDRESSES.get(chain, set())
+    health_name = f"evm_wss:{chain}"
+
+    backoff = 3.0
+    consecutive_errors = 0
+    seen_tx_keys: dict[tuple[str, str, str, str], float] = {}
+    decimals_cache: dict[tuple[str, str], int] = {}
+    inflight: set[asyncio.Task[Any]] = set()
+    sem = asyncio.Semaphore(4)
+
+    async def _process_log(side: str, tx_hash: str, token_addr: str, wallet_addr: str, handle: str) -> None:
+        async with sem:
+            rcpt = await _evm_rpc_post(client, http_url, "eth_getTransactionReceipt", [tx_hash], timeout=6.0)
+            if not isinstance(rcpt, dict):
+                return
+            raw_amt = classify_evm_receipt_trade(rcpt, token_addr, wallet_addr, side)
+            if raw_amt is None or raw_amt <= 0:
+                return
+            dec, price_sym = await asyncio.gather(
+                _get_erc20_decimals(client, http_url, chain, token_addr, decimals_cache),
+                fetch_token_price(chain, token_addr),
+            )
+            price_usd, sym = price_sym if isinstance(price_sym, tuple) and len(price_sym) == 2 else (0.0, "")
+            if price_usd <= 0.0:
+                return
+            sym_clean = str(sym or "").strip().lstrip("$")
+            if sym_clean and sym_clean.upper() in MULTICHAIN_IGNORED_SYMBOLS:
+                return
+            if is_ignored_token(token_addr, sym_clean):
+                return
+            usd_val = (float(raw_amt) / float(10 ** dec)) * float(price_usd)
+            min_usd = 200.0 if side == "buy" else 250.0
+            if usd_val < min_usd:
+                return
+            ev_payload = {
+                "chain": chain,
+                "event_id": f"evmwss:{chain}:{side}:{tx_hash}:{wallet_addr}:{token_addr}",
+                "alert_type": side,
+                "trader": handle,
+                "user_id": "",
+                "token": sym_clean or "TOKEN",
+                "token_address": token_addr,
+                "usd_value": round(usd_val, 2),
+                "wallet": wallet_addr,
+                "tx_hash": tx_hash,
+                "thesis_text": "",
+                "raw_text": "",
+                "source": "evm_wss",
+            }
+            try:
+                await on_event(ev_payload)
+            except Exception as exc:
+                logger.debug("EVM WSS (%s) on_event error: %s", chain, type(exc).__name__)
+
+    try:
+        while not stop_event.is_set():
+            raw_wallets = get_wallets() or {}
+            wallets: dict[str, str] = {
+                str(w).strip().lower(): str(h).strip().lstrip("@")
+                for w, h in raw_wallets.items()
+                if str(w).strip().lower().startswith("0x") and len(str(w).strip()) == 42 and str(h).strip()
+            }
+            if not wallets:
+                try:
+                    await asyncio.wait_for(stop_event.wait(), timeout=60.0)
+                except asyncio.TimeoutError:
+                    pass
+                continue
+
+            sorted_addrs = sorted(wallets.keys())
+            topics_padded = ["0x" + ("0" * 24) + w[2:] for w in sorted_addrs]
+            chunks = [topics_padded[i : i + 300] for i in range(0, len(topics_padded), 300)]
+
+            req_id_to_side: dict[int, str] = {}
+            sub_to_side: dict[str, str] = {}
+            subscribed_at = time.monotonic()
+
+            try:
+                async with websockets.connect(
+                    wss_url,
+                    open_timeout=15,
+                    ping_interval=25,
+                    ping_timeout=20,
+                    close_timeout=5,
+                    max_size=2_097_152,
+                ) as ws:
+                    req_seq = 1
+                    for side_key in ("buy", "sell"):
+                        for chunk in chunks:
+                            topic_filter = (
+                                [ERC20_TRANSFER_TOPIC, None, chunk]
+                                if side_key == "buy"
+                                else [ERC20_TRANSFER_TOPIC, chunk, None]
+                            )
+                            req_id_to_side[req_seq] = side_key
+                            await ws.send(
+                                json.dumps(
+                                    {
+                                        "jsonrpc": "2.0",
+                                        "id": req_seq,
+                                        "method": "eth_subscribe",
+                                        "params": ["logs", {"topics": topic_filter}],
+                                    }
+                                )
+                            )
+                            req_seq += 1
+
+                    # Wait briefly for initial subscribe confirmations
+                    expected_subs = req_seq - 1
+                    ok_subs = 0
+                    init_deadline = time.monotonic() + 10.0
+                    while ok_subs < expected_subs and req_id_to_side and time.monotonic() < init_deadline:
+                        rem = max(0.5, init_deadline - time.monotonic())
+                        try:
+                            raw_init = await asyncio.wait_for(ws.recv(), timeout=rem)
+                        except asyncio.TimeoutError:
+                            break
+                        if not raw_init:
+                            continue
+                        try:
+                            msg_i = json.loads(raw_init)
+                        except Exception:
+                            continue
+                        if not isinstance(msg_i, dict):
+                            continue
+                        if "id" in msg_i and "result" in msg_i and msg_i.get("result"):
+                            rid = int(msg_i["id"])
+                            s_kind = req_id_to_side.pop(rid, "")
+                            if s_kind:
+                                sub_to_side[str(msg_i["result"])] = s_kind
+                                ok_subs += 1
+                        elif "id" in msg_i and msg_i.get("error"):
+                            rid = int(msg_i["id"])
+                            req_id_to_side.pop(rid, None)
+
+                    if ok_subs == 0:
+                        raise RuntimeError(f"no subscriptions accepted on {chain}")
+
+                    logger.info(
+                        "⚡ Подключён realtime EVM WSS (%s): %d кошельков (%d/%d подписок)",
+                        chain.upper(),
+                        len(wallets),
+                        ok_subs,
+                        expected_subs,
+                    )
+                    if on_health is not None:
+                        on_health(health_name, True, "")
+                    backoff = 3.0
+                    consecutive_errors = 0
+
+                    while not stop_event.is_set():
+                        if (time.monotonic() - subscribed_at) >= 1800.0:
+                            latest_w = get_wallets() or {}
+                            latest_set = {
+                                str(w).strip().lower()
+                                for w in latest_w.keys()
+                                if str(w).strip().lower().startswith("0x") and len(str(w).strip()) == 42
+                            }
+                            if latest_set != set(wallets.keys()):
+                                logger.info("🔄 EVM WSS (%s): обновление списка кошельков (%d -> %d)", chain.upper(), len(wallets), len(latest_set))
+                                break
+                            subscribed_at = time.monotonic()
+
+                        try:
+                            raw = await asyncio.wait_for(ws.recv(), timeout=5.0)
+                        except asyncio.TimeoutError:
+                            continue
+                        if not raw:
+                            continue
+                        try:
+                            msg = json.loads(raw)
+                        except Exception:
+                            continue
+                        if not isinstance(msg, dict):
+                            continue
+
+                        if "id" in msg and "result" in msg and msg.get("result"):
+                            rid = int(msg["id"])
+                            s_kind = req_id_to_side.pop(rid, "")
+                            if s_kind:
+                                sub_to_side[str(msg["result"])] = s_kind
+                            continue
+
+                        if msg.get("method") != "eth_subscription":
+                            continue
+                        params = msg.get("params") or {}
+                        sub_id = str(params.get("subscription") or "")
+                        side = sub_to_side.get(sub_id, "")
+                        if not side:
+                            continue
+                        lg = params.get("result")
+                        if not isinstance(lg, dict) or lg.get("removed") is True:
+                            continue
+                        token_addr = str(lg.get("address") or "").strip().lower()
+                        if not token_addr or token_addr in ignored_addrs or is_ignored_token(token_addr):
+                            continue
+                        topics = lg.get("topics")
+                        if not isinstance(topics, list) or len(topics) != 3:
+                            continue
+                        wallet_addr = _topic_to_addr(topics[2] if side == "buy" else topics[1])
+                        handle = wallets.get(wallet_addr)
+                        if not handle:
+                            continue
+                        if side == "sell" and not is_sell_tracked(token_addr):
+                            continue
+                        tx_hash = str(lg.get("transactionHash") or "").strip().lower()
+                        if not tx_hash:
+                            continue
+                        raw_amt_hint = _parse_hex_uint(lg.get("data"))
+                        if raw_amt_hint is None or raw_amt_hint <= 0:
+                            continue
+
+                        dedup_key = (side, tx_hash, token_addr, wallet_addr)
+                        if dedup_key in seen_tx_keys:
+                            continue
+                        if len(seen_tx_keys) > 2000:
+                            for old_k in list(seen_tx_keys.keys())[:500]:
+                                seen_tx_keys.pop(old_k, None)
+                        seen_tx_keys[dedup_key] = time.monotonic()
+
+                        task = asyncio.create_task(_process_log(side, tx_hash, token_addr, wallet_addr, handle))
+                        inflight.add(task)
+                        task.add_done_callback(inflight.discard)
+            except asyncio.CancelledError:
+                break
+            except Exception as exc:
+                if stop_event.is_set():
+                    break
+                consecutive_errors += 1
+                err_name = type(exc).__name__
+                if on_health is not None:
+                    on_health(health_name, False, err_name)
+                wait_s = min(60.0, backoff * random.uniform(0.85, 1.15))
+                logger.warning(
+                    "EVM WSS (%s) отключён (#%d, повтор через %.0fс): %s",
+                    chain.upper(),
+                    consecutive_errors,
+                    wait_s,
+                    err_name,
+                )
+                try:
+                    await asyncio.wait_for(stop_event.wait(), timeout=wait_s)
+                except asyncio.TimeoutError:
+                    pass
+                backoff = min(60.0, backoff * 1.8)
+    finally:
+        for t in list(inflight):
+            t.cancel()
+        if inflight:
+            await asyncio.gather(*inflight, return_exceptions=True)
+
+
+def run_evm_multichain_wss_loops(
+    client: httpx.AsyncClient,
+    get_wallets: Callable[[], dict[str, str]],
+    is_sell_tracked: Callable[[str], bool],
+    fetch_token_price: Callable[[str, str], Awaitable[tuple[float, str]]],
+    stop_event: asyncio.Event,
+    on_event: Callable[[dict[str, Any]], Awaitable[None]],
+    on_health: Callable[[str, bool, str], None] | None = None,
+    chains: tuple[str, ...] = ("base", "bsc", "ethereum"),
+) -> list[asyncio.Task[Any]]:
+    """Запускает независимые realtime WSS-радары для указанных EVM-сетей."""
+    tasks: list[asyncio.Task[Any]] = []
+    for ch in chains:
+        ch_low = str(ch or "").strip().lower()
+        if ch_low not in EVM_WSS_CHAINS:
+            continue
+        tasks.append(
+            asyncio.create_task(
+                run_evm_chain_wss_loop(
+                    client=client,
+                    chain=ch_low,
+                    get_wallets=get_wallets,
+                    is_sell_tracked=is_sell_tracked,
+                    fetch_token_price=fetch_token_price,
+                    stop_event=stop_event,
+                    on_event=on_event,
+                    on_health=on_health,
+                )
+            )
+        )
+    return tasks

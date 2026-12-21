@@ -89,6 +89,8 @@ class Config:
     pump_api_key: str = ""
     macro_radar_state_file: Path = Path("macro_radar_state.json")
     enable_macro_radars: bool = True
+    enable_elysium_rpc: bool = False
+    enable_evm_wss_radar: bool = True
 
     @classmethod
     def from_env(cls) -> Config:
@@ -178,6 +180,8 @@ class Config:
             pump_api_key=os.getenv("PUMP_API_KEY", "").strip(),
             macro_radar_state_file=macro_state_path,
             enable_macro_radars=_get_bool("ENABLE_MACRO_RADARS", True),
+            enable_elysium_rpc=_get_bool("ENABLE_ELYSIUM_RPC", False),
+            enable_evm_wss_radar=_get_bool("ENABLE_EVM_WSS_RADAR", True),
         )
 
     def validate(self) -> None:
