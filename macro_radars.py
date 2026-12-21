@@ -1275,15 +1275,19 @@ class MacroRadarsEngine:
                 continue
         return out
 
-    async def _fetch_hl_cross_funding(self, client: httpx.AsyncClient, coin: str) -> str:
+    async def _fetch_hl_cross_funding(self, client: httpx.AsyncClient, coin: str, *, exclude_hl: bool = False) -> str:
         apr_map = await self._fetch_hl_cross_funding_data(client, coin)
         if len(apr_map) < 2:
             return ""
         aprs = list(apr_map.values())
         if (max(aprs) - min(aprs)) < 15.0:
             return ""
-        parts = [f"{lbl} {_fmt_apr(val)}" for lbl, val in apr_map.items()]
-        return f"🌐 <b>Cross-venue APR forecast:</b> {' · '.join(parts)}"
+        items = [(lbl, val) for lbl, val in apr_map.items() if not (exclude_hl and lbl == "HL")]
+        if not items:
+            return ""
+        parts = [f"{lbl} {_fmt_apr(val)}" for lbl, val in items]
+        prefix = "Other venues (next 1h):" if exclude_hl else "Cross-venue APR forecast:"
+        return f"🌐 <b>{prefix}</b> {' · '.join(parts)}"
 
     def _record_hl_tracked_alert(
         self,
@@ -1631,8 +1635,10 @@ class MacroRadarsEngine:
                     continue
                 self.cooldowns[lm_cd] = now
                 self._dirty = True
-                side_lm = str(cur.get("side") or "LONG")
-                signed_dist_pct = ((liq_lm - mk_lm) / mk_lm) * 100.0
+                side_lm = str(cur.get("side") or "LONG").upper()
+                abs_dist_pct = abs(((liq_lm - mk_lm) / mk_lm) * 100.0)
+                move_noun = "drop" if side_lm == "LONG" else "rise"
+                move_verb = "drops" if side_lm == "LONG" else "rises"
                 danger_tiles = max(1, min(10, round((1.0 - min(1.0, dist_frac / HL_LIQ_MAGNET_PCT)) * 10)))
                 danger_bar = ("🟥" * danger_tiles) + ("⬜" * (10 - danger_tiles))
                 mk_s, liq_s = _fmt_price_pair(mk_lm, liq_lm)
@@ -1642,8 +1648,8 @@ class MacroRadarsEngine:
                 orders_lm = await _fetch_hl_whale_orders(client, addr, coin, side_lm, float(cur.get("entry_px") or mk_lm))
                 orders_lm_line = _format_hl_orders_line(orders_lm, float(cur.get("entry_px") or mk_lm), side_lm)
                 bq_lm = [
-                    f"{danger_bar} <b>{abs(signed_dist_pct):.1f}% to liq</b>",
-                    f"<b>Position:</b> {_fmt_usd(ntl_lm)} {side_lm} · <b>Mark:</b> {mk_s} · <b>Liq:</b> {liq_s}",
+                    f"{danger_bar} <b>{abs_dist_pct:.1f}% {move_noun} to liquidation</b>",
+                    f"<b>Position:</b> {_fmt_usd(ntl_lm)} {side_lm} · <b>Mark:</b> {mk_s} → <b>Liq:</b> {liq_s}",
                     f"<b>Whale:</b> <a href=\"{scan_url}\">{safe_whale}</a>{eq_tag}",
                 ]
                 if orders_lm_line:
@@ -1651,9 +1657,9 @@ class MacroRadarsEngine:
                 if bias_lm:
                     bq_lm.append(bias_lm)
                 lm_txt = (
-                    f"🎯 <b>LIQ MAGNET · ${safe_coin_lm}</b>\n\n"
+                    f"⚠️ <b>WHALE NEAR LIQ · ${safe_coin_lm} ({side_lm})</b>\n\n"
                     "<blockquote>" + "\n".join(bq_lm) + "</blockquote>\n"
-                    f"💡 <b>Takeaway:</b> High-conviction whale is {signed_dist_pct:+.1f}% from forced liquidation — expect stop-hunt volatility."
+                    f"💡 <b>Takeaway:</b> Whale's {_fmt_usd(ntl_lm)} {side_lm} gets liquidated if ${safe_coin_lm} {move_verb} {abs_dist_pct:.1f}% to {liq_s} — watch for stop-hunt."
                 )
                 kb_lm = {
                     "inline_keyboard": [
@@ -2165,7 +2171,7 @@ class MacroRadarsEngine:
                     if topic_ok:
                         self.cooldowns[cd_key] = now
                         self._dirty = True
-                        cross_line = await self._fetch_hl_cross_funding(client, coin)
+                        cross_line = await self._fetch_hl_cross_funding(client, coin, exclude_hl=True)
                         arb_line = ""
                         try:
                             apr_map = await self._fetch_hl_cross_funding_data(client, coin)
@@ -2226,7 +2232,7 @@ class MacroRadarsEngine:
                     if topic_ok:
                         self.cooldowns[cd_key] = now
                         self._dirty = True
-                        cross_line = await self._fetch_hl_cross_funding(client, coin)
+                        cross_line = await self._fetch_hl_cross_funding(client, coin, exclude_hl=True)
                         mark_s, oracle_s = _fmt_price_pair(mark_px, oracle_px)
                         if prem_pct > 0:
                             side_txt = "Perp ABOVE spot"

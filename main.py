@@ -8757,7 +8757,6 @@ async def _macro_send_with_apex(
             "WHALE CLUSTER" in plain
             or "PRIME SQUEEZE SETUP" in plain
             or "PRIME DUMP SETUP" in plain
-            or ("LIQ MAGNET" in plain and max_usd >= 2_000_000.0)
             or ("FUNDING ARB" in plain and max_apr >= 100.0)
             or ("WHALE OPENED" in plain and max_usd >= 3_000_000.0)
         )
