@@ -27,6 +27,10 @@ PM_MARKETS_URL = "https://gamma-api.polymarket.com/markets"
 PM_TRADES_URL = "https://data-api.polymarket.com/v2/trades"
 PM_LEADERBOARD_URL = "https://data-api.polymarket.com/v2/leaderboard"
 PM_ACTIVITY_URL = "https://data-api.polymarket.com/v2/activity"
+PM_POSITIONS_URL = "https://data-api.polymarket.com/v2/positions"
+PM_VALUE_URL = "https://data-api.polymarket.com/v2/value"
+PM_HOLDERS_URL = "https://data-api.polymarket.com/v2/holders"
+PM_PRICES_HISTORY_URL = "https://data-api.polymarket.com/v2/prices-history"
 PM_CLOB_BOOK_URL = "https://clob.polymarket.com/book"
 
 HL_WHALES_INTERVAL_SEC = 45.0
@@ -82,15 +86,20 @@ HL_OI_COOLDOWN_SEC = 6 * 3600.0
 HL_PREMIUM_DISLOC_PCT = 0.60
 HL_PREMIUM_COOLDOWN_SEC = 6 * 3600.0
 
-PM_MIN_LIQ_USD = 25_000.0
-PM_MIN_VOL24_USD = 50_000.0
-PM_MIN_PROB_DELTA = 0.12
+PM_MIN_LIQ_USD = 30_000.0
+PM_MIN_VOL24_USD = 60_000.0
+PM_MIN_PROB_DELTA = 0.14
 PM_COOLDOWN_SEC = 6 * 3600.0
 PM_REFIRE_DELTA = 0.22
 PM_MAX_SHOCKS_24H = 2
 PM_WHALE_MIN_USD = 25_000.0
 PM_SMART_OR_FRESH_MIN_USD = 15_000.0
 PM_FRESH_INSIDER_MIN_USD = 8_000.0
+PM_SHARK_MIN_USD = 15_000.0
+PM_SHARK_SELL_MIN_USD = 20_000.0
+PM_ALLIN_CONVICTION_MIN_USD = 25_000.0
+PM_CLUSTER_TRACK_MIN_USD = 12_000.0
+PM_CLUSTER_TOTAL_MIN_USD = 35_000.0
 PM_EV_COOLDOWN_SEC = 3 * 3600.0
 PM_LADDER_COOLDOWN_SEC = 4 * 3600.0
 PM_ARB_COOLDOWN_SEC = 6 * 3600.0
@@ -113,10 +122,27 @@ _SPORTS_SLUG_PREFIXES = (
     "lol-",
     "dota-",
     "val-",
+    "valorant-",
     "ufc-",
     "mma-",
     "ncaa-",
+    "ncaab-",
+    "ncaaf-",
+    "cfb-",
+    "cbb-",
+    "wbb-",
+    "bkcba-",
+    "cba-",
+    "spl-",
+    "khl-",
+    "ipl-",
+    "kbo-",
+    "npb-",
     "f1-",
+    "f2-",
+    "motogp-",
+    "nascar-",
+    "pga-",
     "mls-",
     "serie-a-",
     "la-liga-",
@@ -125,14 +151,23 @@ _SPORTS_SLUG_PREFIXES = (
     "ligue-1-",
     "soccer-",
     "football-",
+    "rugby-",
+    "cricket-",
     "boxing-",
     "tennis-",
     "golf-",
+    "esports-",
+    "rl-",
+    "cod-",
+    "r6-",
+    "pubg-",
+    "olympics-",
+    "wb-",
     "super-bowl-",
     "world-cup-",
 )
 _SPORTS_TITLE_RE = re.compile(
-    r"(?:\b(?:vs\.?|o/u|over/under|moneyline|nba|nfl|nhl|mlb|ufc|mma|atp|wta|epl|ucl|uel|cs2|ncaa|valorant|barcelona|villarreal|real madrid|atletico|arsenal|chelsea|liverpool|manchester|tottenham|bayern|borussia|psg|juventus|inter milan|ac milan|napoli|aaron rodgers|sign with a team|end in a draw|super bowl|world cup|playoffs|finals|championship|grand prix|boxing|tennis|golf|soccer|football|la liga|europa league|conference league|highest temperature|lowest temperature|degrees fahrenheit|degrees celsius|precipitation|snowfall|how many tweets)\b|\bpost\s+\d+.*tweets\b|\belon musk.*tweets\b|\bfc\s+|\((?:bo3|bo5)\)|\bspread:|\bwin on 202\d\b|counter-strike|premier league|champions league|dota 2|league of legends)",
+    r"(?:\b(?:vs\.?|o/u|over/under|moneyline|nba|nfl|nhl|mlb|ufc|mma|atp|wta|epl|ucl|uel|cs2|ncaa|ncaab|ncaaf|cfb|cbb|khl|ipl|valorant|barcelona|villarreal|real madrid|atletico|arsenal|chelsea|liverpool|manchester|tottenham|bayern|borussia|psg|juventus|inter milan|ac milan|napoli|aaron rodgers|sign with a team|end in a draw|super bowl|world cup|playoffs|finals|championship|grand prix|boxing|tennis|golf|soccer|football|cricket|rugby|la liga|europa league|conference league|highest temperature|lowest temperature|degrees fahrenheit|degrees celsius|precipitation|snowfall|rainfall|weather|tweets|box office|opening weekend|top grossing|rotten tomatoes|grammy|grammys|oscar|oscars|emmy|emmys|views on youtube|spotify)\b|\bpost\s+\d+.*tweets\b|\belon musk.*tweets\b|\bfc\s+|\((?:bo3|bo5)\)|\bspread:|\bwin on 202\d\b|counter-strike|premier league|champions league|dota 2|league of legends)",
     re.IGNORECASE,
 )
 
@@ -385,8 +420,130 @@ async def _fetch_clob_details(
         return out
 
 
-_PM_LADDER_ASSET_RE = re.compile(r"\b(bitcoin|btc|ethereum|eth|solana|sol)\b", re.IGNORECASE)
-_PM_LADDER_DIR_RE = re.compile(r"\b(above|below|under|over|reach|hit|dip to)\b", re.IGNORECASE)
+_PM_LADDER_ASSET_RE = re.compile(
+    r"\b(bitcoin|btc|ethereum|eth|solana|sol|xrp|doge|dogecoin|hype|hyperliquid|bnb|cardano|ada|sui)\b",
+    re.IGNORECASE,
+)
+_PM_LADDER_DIR_RE = re.compile(
+    r"\b(above|below|under|over|reach|hit|dip to|between|price of)\b",
+    re.IGNORECASE,
+)
+_SPARK_BLOCKS = "▁▂▃▄▅▆▇█"
+
+
+def _is_crypto_price_ladder(question: str, slug: str = "") -> bool:
+    """Returns True for noisy crypto strike-price ladder markets (e.g. BTC above $47,500)."""
+    q = str(question or "")
+    s = str(slug or "").lower()
+    if "$" in q and _PM_LADDER_ASSET_RE.search(q) and _PM_LADDER_DIR_RE.search(q):
+        return True
+    if any(
+        tok in s
+        for tok in (
+            "-above-on-",
+            "-below-on-",
+            "what-price-will-bitcoin",
+            "what-price-will-ethereum",
+            "what-price-will-solana",
+            "what-price-will-xrp",
+            "bitcoin-up-or-down",
+            "ethereum-up-or-down",
+            "solana-up-or-down",
+            "xrp-up-or-down",
+        )
+    ):
+        return True
+    return False
+
+
+def _sparkline(values: list[float], width: int = 6) -> str:
+    pts = [float(v) for v in values if isinstance(v, (int, float))]
+    if len(pts) < 2:
+        return ""
+    lo = min(pts)
+    hi = max(pts)
+    if (hi - lo) < 0.01:
+        return ""
+    if len(pts) > width:
+        sampled = [
+            pts[min(len(pts) - 1, int(round(i * (len(pts) - 1) / (width - 1))))]
+            for i in range(width)
+        ]
+    else:
+        sampled = pts
+    span = hi - lo
+    out = []
+    max_idx = len(_SPARK_BLOCKS) - 1
+    for v in sampled:
+        idx = int(round(((v - lo) / span) * max_idx))
+        out.append(_SPARK_BLOCKS[max(0, min(max_idx, idx))])
+    return "".join(out)
+
+
+def _format_end_countdown(raw_end: Any, now_ts: float | None = None) -> str:
+    s = str(raw_end or "").strip()
+    if not s:
+        return ""
+    try:
+        dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        now_val = time.time() if now_ts is None else now_ts
+        diff_sec = dt.timestamp() - now_val
+        date_lbl = dt.strftime("%b %d").replace(" 0", " ")
+        if diff_sec <= 0.0:
+            return f"{date_lbl} (ending)"
+        hours = diff_sec / 3600.0
+        if hours < 24.0:
+            return f"Today ({max(1, int(round(hours)))}h)"
+        days = max(1, int(round(hours / 24.0)))
+        return f"{date_lbl} ({days}d)"
+    except Exception:
+        return _format_end_date(raw_end) if len(s) >= 10 else ""
+
+
+def _fmt_wallet_age_simple(age_sec: float | None) -> str:
+    if age_sec is None:
+        return ""
+    s = max(0.0, float(age_sec))
+    if s < 3600.0:
+        return f"{max(1, int(round(s / 60.0)))}m old"
+    if s < 48 * 3600.0:
+        return f"{max(1, int(round(s / 3600.0)))}h old"
+    return f"{max(1, int(round(s / 86400.0)))}d old"
+
+
+def _pm_bet_direction_line(outcome: str, bet_px: float, side: str = "BUY") -> tuple[str, float]:
+    """
+    Returns (bar_and_direction_html, event_yes_prob) so NO bets never confuse beginners.
+    """
+    o = str(outcome or "Yes").strip()
+    ol = o.lower()
+    px = max(0.01, min(0.99, float(bet_px or 0.5)))
+    is_sell = str(side or "BUY").upper() == "SELL"
+    if ol == "no":
+        yes_prob = max(0.01, min(0.99, 1.0 - px))
+        bar = _prob_bar(yes_prob, up=False)
+        verb = "Exiting" if is_sell else "Betting"
+        return (
+            f"{bar} <b>{int(round(yes_prob * 100.0))}% chance</b> · {verb} <b>NO</b> (thinks it WON'T happen)",
+            yes_prob,
+        )
+    if ol == "yes":
+        yes_prob = px
+        bar = _prob_bar(yes_prob, up=(not is_sell))
+        verb = "Exiting" if is_sell else "Betting"
+        return (
+            f"{bar} <b>{int(round(yes_prob * 100.0))}% chance</b> · {verb} <b>YES</b> (thinks it HAPPENS)",
+            yes_prob,
+        )
+    safe_out = html.escape(o[:32])
+    bar = _prob_bar(px, up=(not is_sell))
+    verb = "Exiting" if is_sell else "Betting"
+    return (
+        f'{bar} <b>{int(round(px * 100.0))}% chance</b> · {verb} <b>"{safe_out}"</b> (thinks they WIN)',
+        px,
+    )
 
 
 def _pm_crypto_ladder_key(question: str) -> str:
@@ -492,6 +649,7 @@ class MacroRadarsEngine:
         self._pm_funder_ts: list[float] = []
         self._hl_mark_prices: dict[str, float] = {}
         self._hl_mids_ts: float = 0.0
+        self._pm_market_meta: dict[str, dict[str, Any]] = {}
 
         self._dirty: bool = False
         self._last_save_mono: float = 0.0
@@ -1654,22 +1812,41 @@ class MacroRadarsEngine:
         self.flush_if_dirty()
 
     async def _refresh_pm_leaderboard(self, client: httpx.AsyncClient) -> bool:
-        try:
-            resp = await client.get(
-                PM_LEADERBOARD_URL,
-                params={"timePeriod": "MONTH", "orderBy": "PNL", "limit": 50},
-                timeout=12.0,
-            )
-            if resp.status_code != 200:
-                logger.warning("PM leaderboard HTTP %s", resp.status_code)
-                return False
-            rows = (resp.json() or {}).get("data") or []
-            parsed: dict[str, dict[str, Any]] = {}
+        """3-tier Polymarket shark roster: MONTH (top 50) + WEEK (top 30) + ALL (top 30)."""
+        async def _fetch_tier(period: str, limit: int) -> list[dict[str, Any]]:
+            try:
+                resp = await client.get(
+                    PM_LEADERBOARD_URL,
+                    params={"timePeriod": period, "orderBy": "PNL", "limit": limit},
+                    timeout=10.0,
+                )
+                if resp.status_code != 200:
+                    logger.warning("PM leaderboard (%s) HTTP %s", period, resp.status_code)
+                    return []
+                rows = (resp.json() or {}).get("data") or []
+                return rows if isinstance(rows, list) else []
+            except Exception as exc:
+                logger.debug("PM leaderboard (%s) error: %s", period, exc)
+                return []
+
+        month_rows, week_rows, all_rows = await asyncio.gather(
+            _fetch_tier("MONTH", 50),
+            _fetch_tier("WEEK", 30),
+            _fetch_tier("ALL", 30),
+        )
+        parsed: dict[str, dict[str, Any]] = {}
+        # Priority order: MONTH first, then WEEK, then ALL (preserves highest-prestige active tier)
+        for tier_lbl, rows in (("MONTH", month_rows), ("WEEK", week_rows), ("ALL", all_rows)):
             for row in rows:
                 if not isinstance(row, dict):
                     continue
                 wallet = str(row.get("user_id") or "").strip().lower()
                 if not _VALID_EVM_RE.match(wallet):
+                    continue
+                if wallet in parsed:
+                    # Still keep name if missing
+                    if not parsed[wallet].get("name") and row.get("user_name"):
+                        parsed[wallet]["name"] = str(row.get("user_name") or "").strip()[:32]
                     continue
                 try:
                     parsed[wallet] = {
@@ -1677,65 +1854,296 @@ class MacroRadarsEngine:
                         "pnl": round(float(row.get("pnl") or 0.0), 2),
                         "volume": round(float(row.get("volume") or 0.0), 2),
                         "name": str(row.get("user_name") or "").strip()[:32],
+                        "tier": tier_lbl,
                     }
                 except (TypeError, ValueError):
                     continue
-            if not parsed:
-                return False
-            self.pm_leaderboard = parsed
-            self.pm_leaderboard_ts = time.time()
-            self._dirty = True
-            self.save(force=True)
-            logger.info("🎯 PM Leaderboard обновлён: Top-%d акул", len(self.pm_leaderboard))
-            return True
-        except Exception as exc:
-            logger.warning("Ошибка обновления PM Leaderboard: %s", exc)
+        if not parsed:
             return False
+        self.pm_leaderboard = parsed
+        self.pm_leaderboard_ts = time.time()
+        self._dirty = True
+        self.save(force=True)
+        logger.info(
+            "🎯 PM Leaderboard обновлён: %d акул (MONTH=%d, WEEK=%d, ALL=%d)",
+            len(self.pm_leaderboard),
+            len(month_rows),
+            len(week_rows),
+            len(all_rows),
+        )
+        return True
 
-    async def _fetch_polygon_first_funder(self, client: httpx.AsyncClient, wallet: str) -> str:
-        """Free ($0) Polygon Blockscout first-inbound-funder lookup (rate-limited 5/h, graceful fail-open)."""
-        w_low = str(wallet or "").strip().lower()
-        if not _VALID_EVM_RE.match(w_low):
+    async def _fetch_pm_wallet_intel(
+        self,
+        client: httpx.AsyncClient,
+        wallet: str,
+        cond_id: str,
+        outcome: str,
+        now: float,
+    ) -> dict[str, Any]:
+        """Free ($0) v2 activity + positions + value check with anti-MM / hedge detection."""
+        out: dict[str, Any] = {
+            "n_acts": 0,
+            "n_mkts": 0,
+            "wallet_age_sec": None,
+            "is_fresh": False,
+            "is_mm": False,
+            "mm_reason": "",
+            "portfolio_usd": 0.0,
+            "market_pos_usd": 0.0,
+            "market_avg_px": 0.0,
+            "conviction_pct": 0,
+        }
+
+        async def _get_json(url: str, params: dict[str, Any]) -> Any:
+            try:
+                r = await client.get(url, params=params, timeout=5.0)
+                if r.status_code == 200:
+                    return r.json()
+            except Exception as exc:
+                logger.debug("PM wallet intel %s error for %s: %s", url.rsplit("/", 1)[-1], _short_addr(wallet), exc)
+            return None
+
+        act_json, pos_json, val_json = await asyncio.gather(
+            _get_json(PM_ACTIVITY_URL, {"user": wallet, "limit": 50}),
+            _get_json(PM_POSITIONS_URL, {"user": wallet, "limit": 50}),
+            _get_json(PM_VALUE_URL, {"user": wallet}),
+        )
+
+        # 1. Activity: freshness + SPLIT/MERGE market-maker check
+        act_rows = (act_json or {}).get("data") if isinstance(act_json, dict) else None
+        if isinstance(act_rows, list) and act_rows:
+            n_acts = len(act_rows)
+            mkts = {
+                str(a.get("condition_id") or "")
+                for a in act_rows
+                if isinstance(a, dict) and a.get("condition_id")
+            }
+            out["n_acts"] = n_acts
+            out["n_mkts"] = len(mkts)
+            out["is_fresh"] = (0 < n_acts <= 8) and (0 < len(mkts) <= 2)
+            if n_acts < 50:
+                ts_vals = [
+                    float(a.get("timestamp") or 0.0)
+                    for a in act_rows
+                    if isinstance(a, dict) and float(a.get("timestamp") or 0.0) > 1_000_000_000.0
+                ]
+                if ts_vals:
+                    out["wallet_age_sec"] = max(0.0, now - min(ts_vals))
+
+            split_merge_total = 0
+            split_merge_here = 0
+            for a in act_rows:
+                if not isinstance(a, dict):
+                    continue
+                atype = str(a.get("type") or "").strip().upper()
+                if atype in ("SPLIT", "MERGE"):
+                    split_merge_total += 1
+                    if str(a.get("condition_id") or "").strip() == cond_id:
+                        split_merge_here += 1
+            if split_merge_here >= 1 or split_merge_total >= 2:
+                out["is_mm"] = True
+                out["mm_reason"] = "split_merge"
+
+        # 2. Positions: two-sided hedge MM check + total position in target outcome
+        pos_rows = (pos_json or {}).get("data") if isinstance(pos_json, dict) else None
+        pos_sum_usd = 0.0
+        cond_sides: dict[str, float] = {}
+        target_out_low = str(outcome or "").strip().lower()
+        if isinstance(pos_rows, list):
+            for p in pos_rows:
+                if not isinstance(p, dict):
+                    continue
+                try:
+                    cval = float(p.get("current_value") or 0.0)
+                except (TypeError, ValueError):
+                    cval = 0.0
+                if cval <= 0.0:
+                    try:
+                        cval = float(p.get("current_size") or 0.0) * float(p.get("current_price") or p.get("avg_price") or 0.0)
+                    except (TypeError, ValueError):
+                        cval = 0.0
+                if cval > 0.0:
+                    pos_sum_usd += cval
+                if str(p.get("condition_id") or "").strip() == cond_id and cval > 0.0:
+                    p_out = str(p.get("outcome") or "").strip().lower()
+                    if not p_out:
+                        idx = p.get("outcome_index")
+                        p_out = f"idx_{idx}" if idx is not None else "unknown"
+                    cond_sides[p_out] = cond_sides.get(p_out, 0.0) + cval
+                    if p_out == target_out_low or (target_out_low == "yes" and p.get("outcome_index") == 0) or (target_out_low == "no" and p.get("outcome_index") == 1):
+                        out["market_pos_usd"] += cval
+                        try:
+                            ap = float(p.get("avg_price") or 0.0)
+                            if 0.0 < ap < 1.0:
+                                out["market_avg_px"] = ap
+                        except (TypeError, ValueError):
+                            pass
+
+            if len(cond_sides) >= 2:
+                vals = sorted(cond_sides.values(), reverse=True)
+                if vals[1] >= 500.0 and vals[0] > 0.0 and (vals[1] / vals[0]) >= 0.25:
+                    out["is_mm"] = True
+                    out["mm_reason"] = "two_sided_hedge"
+
+        # 3. Portfolio value & conviction %
+        val_data = (val_json or {}).get("data") if isinstance(val_json, dict) else None
+        val_usd = 0.0
+        if isinstance(val_data, dict):
+            try:
+                val_usd = float(val_data.get("value") or 0.0)
+            except (TypeError, ValueError):
+                val_usd = 0.0
+        portfolio_usd = max(val_usd, pos_sum_usd)
+        out["portfolio_usd"] = portfolio_usd
+        if portfolio_usd > 0.0 and out["market_pos_usd"] > 0.0:
+            denom = max(portfolio_usd, float(out["market_pos_usd"]))
+            out["conviction_pct"] = min(100, int(round((float(out["market_pos_usd"]) / denom) * 100.0)))
+        return out
+
+    async def _fetch_pm_holders_skew(
+        self,
+        client: httpx.AsyncClient,
+        cond_id: str,
+        yes_prob: float,
+    ) -> str:
+        """Top-holders YES vs NO dollar skew line from free v2/holders endpoint."""
+        cid = str(cond_id or "").strip()
+        if not cid:
             return ""
-        cached = self.pm_wallet_funders.get(w_low)
-        if cached is not None:
-            return cached
-        now = time.time()
-        self._pm_funder_ts = [t for t in self._pm_funder_ts if (now - t) < 3600.0]
-        if len(self._pm_funder_ts) >= PM_FUNDER_MAX_PER_HOUR:
-            return ""
-        self._pm_funder_ts.append(now)
         try:
             r = await client.get(
-                POLYGON_BLOCKSCOUT_API,
-                params={"module": "account", "action": "tokentx", "address": w_low, "page": 1, "offset": 15, "sort": "asc"},
-                timeout=6.0,
+                PM_HOLDERS_URL,
+                params={"condition_id": cid, "limit": 10},
+                timeout=5.0,
             )
             if r.status_code != 200:
-                logger.debug("PM funder Blockscout HTTP %s for %s", r.status_code, _short_addr(w_low))
                 return ""
-            rows = (r.json() or {}).get("result") or []
-            if not isinstance(rows, list):
+            groups = (r.json() or {}).get("data") or []
+            if not isinstance(groups, list):
                 return ""
-            for tx in rows:
-                if not isinstance(tx, dict):
+            yp = max(0.01, min(0.99, float(yes_prob or 0.5)))
+            yes_usd = 0.0
+            no_usd = 0.0
+            for grp in groups:
+                if not isinstance(grp, dict):
                     continue
-                to_a = str(tx.get("to") or "").strip().lower()
-                from_a = str(tx.get("from") or "").strip().lower()
-                if to_a == w_low and _VALID_EVM_RE.match(from_a) and from_a not in _PM_IGNORED_FUNDERS and from_a != w_low:
-                    self.pm_wallet_funders[w_low] = from_a
-                    linked = list(self.pm_funder_wallets.get(from_a) or [])
-                    if w_low not in linked:
-                        linked.append(w_low)
-                        self.pm_funder_wallets[from_a] = linked[-20:]
-                    self._dirty = True
-                    return from_a
-            self.pm_wallet_funders[w_low] = ""
-            self._dirty = True
-        except Exception as exc:
-            logger.debug("PM funder lookup error for %s: %s", _short_addr(w_low), exc)
+                holders = grp.get("holders") or []
+                if not isinstance(holders, list):
+                    continue
+                for h in holders:
+                    if not isinstance(h, dict):
+                        continue
+                    try:
+                        amt = float(h.get("amount") or 0.0)
+                        oidx = int(h.get("outcome_index"))
+                    except (TypeError, ValueError):
+                        continue
+                    if amt <= 0.0:
+                        continue
+                    if oidx == 0:
+                        yes_usd += amt * yp
+                    elif oidx == 1:
+                        no_usd += amt * (1.0 - yp)
+            tot = yes_usd + no_usd
+            if tot < 10_000.0:
+                return ""
+            yes_pct = int(round((yes_usd / tot) * 100.0))
+            no_pct = 100 - yes_pct
+            return (
+                f"<b>Big Holders:</b> {yes_pct}% YES ({_fmt_usd(yes_usd)}) vs "
+                f"{no_pct}% NO ({_fmt_usd(no_usd)})"
+            )
+        except Exception:
             return ""
-        return ""
+
+    async def _fetch_pm_24h_trend(
+        self,
+        client: httpx.AsyncClient,
+        token_id: str,
+        current_bet_px: float,
+        invert_for_no: bool = False,
+    ) -> dict[str, Any]:
+        """24h odds move + compact Unicode sparkline from free v2/prices-history endpoint."""
+        out: dict[str, Any] = {"line": "", "delta_pct": 0, "start_p": 0.0, "end_p": 0.0}
+        tid = str(token_id or "").strip()
+        if not tid:
+            return out
+        try:
+            r = await client.get(
+                PM_PRICES_HISTORY_URL,
+                params={"token_id": tid, "interval": "1d"},
+                timeout=5.0,
+            )
+            if r.status_code != 200:
+                return out
+            rows = (r.json() or {}).get("data") or []
+            if not isinstance(rows, list) or len(rows) < 2:
+                return out
+            series: list[float] = []
+            for pt in rows:
+                if not isinstance(pt, dict):
+                    continue
+                try:
+                    px = float(pt.get("price"))
+                except (TypeError, ValueError):
+                    continue
+                if 0.0 <= px <= 1.0:
+                    series.append((1.0 - px) if invert_for_no else px)
+            if len(series) < 2:
+                return out
+            end_fallback = (1.0 - float(current_bet_px)) if invert_for_no else float(current_bet_px)
+            start_p = series[0]
+            end_p = series[-1] if 0.0 <= series[-1] <= 1.0 else max(0.0, min(1.0, end_fallback))
+            start_i = int(round(start_p * 100.0))
+            end_i = int(round(end_p * 100.0))
+            delta_i = end_i - start_i
+            spark = _sparkline(series, width=6)
+            spark_part = f" {spark}" if spark else ""
+            out["start_p"] = start_p
+            out["end_p"] = end_p
+            out["delta_pct"] = delta_i
+            out["line"] = f"{start_i}% → {end_i}% ({delta_i:+d}%){spark_part}"
+            return out
+        except Exception:
+            return out
+
+    async def _fetch_pm_market_meta_fallback(
+        self,
+        client: httpx.AsyncClient,
+        cond_id: str,
+    ) -> dict[str, Any]:
+        cid = str(cond_id or "").strip()
+        if not cid:
+            return {}
+        cached = self._pm_market_meta.get(cid)
+        if cached:
+            return cached
+        try:
+            r = await client.get(
+                PM_MARKETS_URL,
+                params={"condition_ids": cid, "limit": 1},
+                timeout=4.5,
+            )
+            if r.status_code != 200:
+                return {}
+            rows = r.json()
+            if isinstance(rows, list) and rows and isinstance(rows[0], dict):
+                m = rows[0]
+                meta = {
+                    "endDate": str(m.get("endDate") or ""),
+                    "liq": float(m.get("liquidityNum") or 0.0),
+                    "vol24": float(m.get("volume24hr") or 0.0),
+                    "question": str(m.get("question") or ""),
+                    "slug": str(m.get("slug") or ""),
+                }
+                if len(self._pm_market_meta) > 600:
+                    self._pm_market_meta.clear()
+                self._pm_market_meta[cid] = meta
+                return meta
+        except Exception:
+            pass
+        return {}
 
     async def _poll_pm_whales(
         self,
@@ -1750,7 +2158,7 @@ class MacroRadarsEngine:
 
         resp = await client.get(
             PM_TRADES_URL,
-            params={"limit": 60, "filterType": "CASH", "filterAmount": int(PM_FRESH_INSIDER_MIN_USD)},
+            params={"limit": 200, "filterType": "CASH", "filterAmount": int(PM_FRESH_INSIDER_MIN_USD)},
             timeout=12.0,
         )
         if resp.status_code != 200:
@@ -1796,6 +2204,10 @@ class MacroRadarsEngine:
                 continue
             if _is_sports_market(r):
                 continue
+            title_raw = str(r.get("title") or r.get("slug") or "").strip()
+            ev_slug_raw = str(r.get("event_slug") or r.get("slug") or "").strip()
+            if _is_crypto_price_ladder(title_raw, ev_slug_raw):
+                continue
             wallet = str(r.get("proxy_wallet") or "").strip().lower()
             cond_id = str(r.get("condition_id") or "").strip()
             side = str(r.get("side") or "").strip().upper()
@@ -1822,8 +2234,8 @@ class MacroRadarsEngine:
                     "shares": sz,
                     "fills": 1,
                     "token_id": str(r.get("token_id") or "").strip(),
-                    "title": str(r.get("title") or r.get("slug") or cond_id).strip(),
-                    "event_slug": str(r.get("event_slug") or r.get("slug") or "").strip(),
+                    "title": title_raw or cond_id,
+                    "event_slug": ev_slug_raw,
                     "name": str(r.get("name") or r.get("pseudonym") or "").strip(),
                 }
             else:
@@ -1840,7 +2252,7 @@ class MacroRadarsEngine:
             return
 
         sorted_trades = sorted(agg.values(), key=lambda x: x["usd"], reverse=True)
-        activity_lookups = 0
+        intel_lookups = 0
         alerts_sent = 0
 
         for item in sorted_trades:
@@ -1853,71 +2265,110 @@ class MacroRadarsEngine:
             wallet = item["wallet"]
             cond_id = item["cond_id"]
             side = item["side"]
+            outcome = item["outcome"]
+            ev_slug = item["event_slug"]
+            if not ev_slug:
+                continue
+
             cd_key = f"pm_whale:{wallet}:{cond_id}:{side}"
             if self._on_cooldown(cd_key, PM_COOLDOWN_SEC, now):
                 continue
 
             shark = self.pm_leaderboard.get(wallet)
-            # Не спамим продажами обычных китов — показываем выходы только от Топ-50 акул!
-            if side == "SELL" and shark is None:
+            # Only show exits from Top-Tier Sharks (>= $20K)
+            if side == "SELL" and (shark is None or total_usd < PM_SHARK_SELL_MIN_USD):
                 continue
-            is_fresh = False
-            n_acts = 0
-            n_mkts = 0
-            wallet_age_sec: float | None = None
 
-            if shark is None and activity_lookups < 8:
-                activity_lookups += 1
-                try:
-                    act_resp = await client.get(PM_ACTIVITY_URL, params={"user": wallet, "limit": 50}, timeout=6.0)
-                    if act_resp.status_code == 200:
-                        act_rows = (act_resp.json() or {}).get("data") or []
-                        if isinstance(act_rows, list) and act_rows:
-                            n_acts = len(act_rows)
-                            n_mkts = len({str(a.get("condition_id") or "") for a in act_rows if isinstance(a, dict) and a.get("condition_id")})
-                            is_fresh = (0 < n_acts <= 8) and (0 < n_mkts <= 2)
-                            if n_acts < 50:
-                                act_ts_vals = [float(a.get("timestamp") or 0.0) for a in act_rows if isinstance(a, dict) and float(a.get("timestamp") or 0.0) > 1_000_000_000.0]
-                                if act_ts_vals:
-                                    wallet_age_sec = max(0.0, now - min(act_ts_vals))
-                except Exception:
-                    pass
+            # Fetch wallet intel (activity + positions + value) for anti-MM & conviction
+            intel: dict[str, Any] = {
+                "n_acts": 0,
+                "n_mkts": 0,
+                "wallet_age_sec": None,
+                "is_fresh": False,
+                "is_mm": False,
+                "mm_reason": "",
+                "portfolio_usd": 0.0,
+                "market_pos_usd": 0.0,
+                "market_avg_px": 0.0,
+                "conviction_pct": 0,
+            }
+            need_intel = (shark is None) or (total_usd >= PM_SHARK_MIN_USD)
+            if need_intel and intel_lookups < 10:
+                intel_lookups += 1
+                intel = await self._fetch_pm_wallet_intel(client, wallet, cond_id, outcome, now)
 
-            ev_slug = item["event_slug"]
-            if not ev_slug:
+            # Reject market makers & two-sided hedgers completely (never track in clusters either!)
+            if intel.get("is_mm"):
+                logger.debug(
+                    "PM skip MM wallet %s (%s) on %s",
+                    _short_addr(wallet),
+                    intel.get("mm_reason"),
+                    ev_slug,
+                )
                 continue
 
             avg_px = max(0.01, min(0.99, total_usd / max(1e-9, float(item["shares"]))))
-            badge = _pm_category_badge(item["title"], ev_slug)
-            is_non_crypto_cat = not badge.endswith("CRYPTO")
-            is_fresh_insider_sweep = bool(
-                is_fresh
-                and is_non_crypto_cat
-                and n_acts <= 4
-                and n_mkts == 1
-                and (wallet_age_sec is None or wallet_age_sec <= 72 * 3600.0)
-                and 0.10 <= avg_px <= 0.70
-                and total_usd >= PM_FRESH_INSIDER_MIN_USD
-            )
-            if total_usd < PM_SMART_OR_FRESH_MIN_USD and not is_fresh_insider_sweep:
-                continue
-            avg_px_pre = max(0.01, min(0.99, total_usd / max(1e-9, float(item["shares"]))))
-            trader_name_pre = item["name"] or (shark.get("name") if shark else "") or _short_addr(wallet)
-            # Track $15K+ buys for POLYMARKET CLUSTER even before the $25K solo gate
+            trader_name = item["name"] or (shark.get("name") if shark else "") or _short_addr(wallet)
+
+            # Track $12K+ non-MM BUYs for WHALE CLUSTER (>= 2 distinct wallets, >= $35K in 2h)
             cluster_fired = False
-            if side == "BUY":
-                cl_key_pre = f"{cond_id}:{item['outcome']}"
-                cl_rows_pre = [
-                    b for b in (self.pm_recent_buys.get(cl_key_pre) or [])
+            cl_key = f"{cond_id}:{outcome}"
+            if side == "BUY" and total_usd >= PM_CLUSTER_TRACK_MIN_USD:
+                cl_rows = [
+                    b for b in (self.pm_recent_buys.get(cl_key) or [])
                     if (now - float(b.get("ts") or 0.0)) <= 7200.0 and b.get("wallet") != wallet
                 ]
-                cl_rows_pre.append({"wallet": wallet, "name": trader_name_pre[:28], "usd": round(total_usd, 1), "px": round(avg_px_pre, 4), "ts": now})
-                self.pm_recent_buys[cl_key_pre] = cl_rows_pre[-12:]
+                cl_rows.append(
+                    {
+                        "wallet": wallet,
+                        "name": trader_name[:28],
+                        "usd": round(total_usd, 1),
+                        "px": round(avg_px, 4),
+                        "ts": now,
+                    }
+                )
+                self.pm_recent_buys[cl_key] = cl_rows[-12:]
                 self._dirty = True
-                cl_tot_pre = sum(float(b.get("usd") or 0.0) for b in cl_rows_pre)
-                if len(cl_rows_pre) >= 2 and cl_tot_pre >= 35_000.0 and not self._on_cooldown(f"pm_cluster:{cl_key_pre}", PM_COOLDOWN_SEC, now):
+                cl_tot = sum(float(b.get("usd") or 0.0) for b in cl_rows)
+                if (
+                    len(cl_rows) >= 2
+                    and cl_tot >= PM_CLUSTER_TOTAL_MIN_USD
+                    and not self._on_cooldown(f"pm_cluster:{cl_key}", PM_COOLDOWN_SEC, now)
+                ):
                     cluster_fired = True
-            if not cluster_fired and total_usd < PM_WHALE_MIN_USD and shark is None and not is_fresh:
+
+            n_acts = int(intel.get("n_acts") or 0)
+            n_mkts = int(intel.get("n_mkts") or 0)
+            wallet_age_sec = intel.get("wallet_age_sec")
+            conviction_pct = int(intel.get("conviction_pct") or 0)
+            portfolio_usd = float(intel.get("portfolio_usd") or 0.0)
+            market_pos_usd = float(intel.get("market_pos_usd") or 0.0)
+
+            is_insider = bool(
+                side == "BUY"
+                and intel.get("is_fresh")
+                and 0 < n_acts <= 6
+                and 0 < n_mkts <= 2
+                and (wallet_age_sec is None or float(wallet_age_sec) <= 7 * 86400.0)
+                and 0.10 <= avg_px <= 0.75
+                and total_usd >= PM_FRESH_INSIDER_MIN_USD
+            )
+            is_shark = bool(
+                shark is not None
+                and (
+                    (side == "BUY" and total_usd >= PM_SHARK_MIN_USD)
+                    or (side == "SELL" and total_usd >= PM_SHARK_SELL_MIN_USD)
+                )
+            )
+            is_all_in = bool(
+                side == "BUY"
+                and total_usd >= PM_ALLIN_CONVICTION_MIN_USD
+                and conviction_pct >= 75
+                and 0.10 <= avg_px <= 0.78
+            )
+
+            # Sniper gate: skip noisy anonymous low-conviction whales
+            if not (cluster_fired or is_insider or is_shark or is_all_in):
                 continue
 
             topic_ok = await self._ensure_slot_topic(client, cfg, group_ui, PM_TOPIC_SLOT, PM_TOPIC_TITLE)
@@ -1927,130 +2378,161 @@ class MacroRadarsEngine:
             self.cooldowns[cd_key] = now
             self._dirty = True
 
-            mult = 1.0 / avg_px
-            profit_usd = total_usd * (mult - 1.0)
-            prob_pct = avg_px * 100.0
-            out_ru = _pm_outcome_ru(item["outcome"])
-            trader_name = trader_name_pre
+            badge = _pm_category_badge(item["title"], ev_slug)
+            out_low = outcome.lower()
+            is_no_bet = out_low == "no"
+            out_label = "NO" if is_no_bet else ("YES" if out_low == "yes" else outcome[:24])
+            dir_line, yes_prob = _pm_bet_direction_line(outcome, avg_px, side=side)
+
             pm_url = f"https://polymarket.com/event/{quote(ev_slug, safe='')}"
             prof_url = f"https://polymarket.com/profile/{quote(wallet, safe='')}"
             safe_title = html.escape(item["title"][:180])
-            safe_out = html.escape(out_ru)
             safe_trader = html.escape(trader_name[:32])
-            clob_det = await _fetch_clob_details(client, item["token_id"], outcome_label=item["outcome"])
-            clob_line = str(clob_det.get("line") or "")
-            ask_usd = float(clob_det.get("ask_usd") or 0.0)
+            safe_out = html.escape(out_label)
 
-            is_true_insider = bool(
-                is_fresh
-                and n_acts <= 5
-                and n_mkts == 1
-                and (wallet_age_sec is None or wallet_age_sec <= 72 * 3600.0)
-                and 0.10 <= avg_px <= 0.75
+            # Enrich in parallel (all $0 free v2 endpoints, graceful fail-open)
+            trend_res, holders_line, clob_det, meta = await asyncio.gather(
+                self._fetch_pm_24h_trend(client, item["token_id"], avg_px, invert_for_no=is_no_bet),
+                self._fetch_pm_holders_skew(client, cond_id, yes_prob),
+                _fetch_clob_details(client, item["token_id"], outcome_label=out_label),
+                self._fetch_pm_market_meta_fallback(client, cond_id),
             )
-            pm_funder = ""
-            pm_funder_linked = 0
-            if is_fresh_insider_sweep or is_true_insider:
-                pm_funder = await self._fetch_polygon_first_funder(client, wallet)
-                if pm_funder:
-                    pm_funder_linked = len(self.pm_funder_wallets.get(pm_funder) or [])
+            trend_line = str((trend_res or {}).get("line") or "")
+            trend_delta = int((trend_res or {}).get("delta_pct") or 0)
+            end_str = _format_end_countdown((meta or {}).get("endDate"), now_ts=now)
+            tot_book = float((clob_det or {}).get("total_usd") or 0.0)
+            spread_c = float((clob_det or {}).get("spread_c") or 0.0)
+            thin_warn = (0.0 < tot_book < 1_000.0) or (spread_c >= 6.0)
 
-            # КЛАСТЕР НА POLYMARKET (2+ крупных кошелька в одну сторону на >= $35K за 2ч)
+            # WHALE CLUSTER (2+ distinct non-MM wallets >= $35K in 2h)
             if side == "BUY" and cluster_fired:
-                cl_key = f"{cond_id}:{item['outcome']}"
                 cl_rows = self.pm_recent_buys.get(cl_key) or []
                 cl_tot_usd = sum(float(b.get("usd") or 0.0) for b in cl_rows)
                 self.cooldowns[f"pm_cluster:{cl_key}"] = now
-                w_avg_px = max(0.01, min(0.99, sum(float(b["px"]) * float(b["usd"]) for b in cl_rows) / max(cl_tot_usd, 1.0)))
+                w_avg_px = max(
+                    0.01,
+                    min(0.99, sum(float(b["px"]) * float(b["usd"]) for b in cl_rows) / max(cl_tot_usd, 1.0)),
+                )
                 w_mult = 1.0 / w_avg_px
                 w_prof = cl_tot_usd * (w_mult - 1.0)
-                cl_bar = _prob_bar(w_avg_px, up=True)
-                cl_lines = [
-                    f"• <b>{html.escape(str(b.get('name') or _short_addr(str(b.get('wallet') or ''))))}</b>: {_fmt_usd(float(b['usd']))} at {float(b['px']) * 100.0:.0f}¢"
+                cl_dir_line, _ = _pm_bet_direction_line(outcome, w_avg_px, side="BUY")
+                who_bits = [
+                    f"{html.escape(str(b.get('name') or _short_addr(str(b.get('wallet') or ''))))} ({_fmt_usd(float(b['usd']))})"
                     for b in cl_rows[-4:]
                 ]
-                w_lbl = "whale" if len(cl_rows) == 1 else "whales"
                 cl_bq = [
-                    f"💰 <b>Total:</b> <b>{_fmt_usd(cl_tot_usd)}</b> ({len(cl_rows)} {w_lbl}) → payout <b>+{_fmt_usd(w_prof)}</b>",
-                    "\n".join(cl_lines),
+                    f"<b>Total:</b> <b>{_fmt_usd(cl_tot_usd)}</b> ({len(cl_rows)} wallets) at {int(round(w_avg_px * 100.0))}¢ → <b>{w_mult:.2f}x</b> (+{_fmt_usd(w_prof)} profit if right)",
+                    f"<b>Players:</b> " + ", ".join(who_bits),
                 ]
-                if clob_line:
-                    cl_bq.append(clob_line)
-                cl_text = (
-                    f"🔥 <b>POLYMARKET CLUSTER · {badge}</b>\n"
-                    f"<b>{safe_title}</b>\n\n"
-                    f"{cl_bar} <b>\"{safe_out}\" {w_avg_px * 100.0:.0f}%</b> (×{w_mult:.2f})\n\n"
-                    "<blockquote>" + "\n".join(cl_bq) + "</blockquote>\n"
-                    f"💡 <b>Takeaway:</b> {len(cl_rows)} large players stacked {_fmt_usd(cl_tot_usd)} on \"{out_ru}\" within 2h — strong collective signal."
+                if trend_line or end_str:
+                    ctx_parts = []
+                    if trend_line:
+                        ctx_parts.append(f"<b>24h:</b> {trend_line}")
+                    if end_str:
+                        ctx_parts.append(f"<b>Ends:</b> {end_str}")
+                    cl_bq.append(" · ".join(ctx_parts))
+                if holders_line:
+                    cl_bq.append(holders_line)
+                if thin_warn:
+                    cl_bq.append("⚠️ <b>Thin liquidity</b> — price may slip if you enter")
+
+                takeaway = (
+                    f"{len(cl_rows)} separate big players piled {_fmt_usd(cl_tot_usd)} into {out_label} within 2h — "
+                    + ("strong crowd-free conviction." if abs(trend_delta) < 12 else "move is already underway, don't chase blindly.")
                 )
-                cl_kb = {"inline_keyboard": [[{"text": "Open on Polymarket", "url": pm_url}, {"text": "Trader Profile", "url": prof_url}]]}
-                await send_fn(client, cfg, PM_TOPIC_SLOT, cl_text, reply_markup=cl_kb)
+                cl_text = (
+                    f"🔥 <b>WHALE CLUSTER · {badge}</b>\n"
+                    f"<b>{safe_title}</b>\n\n"
+                    f"{cl_dir_line}\n\n"
+                    "<blockquote>" + "\n".join(cl_bq) + "</blockquote>\n"
+                    f"💡 <b>Takeaway:</b> {takeaway}"
+                )
+                cl_kb = {
+                    "inline_keyboard": [
+                        [{"text": "Open Market", "url": pm_url}, {"text": "Trader Profile", "url": prof_url}]
+                    ]
+                }
+                await send_fn(client, cfg, PM_TOPIC_SLOT, cl_text, reply_markup=cl_kb, disable_notification=False)
                 alerts_sent += 1
                 continue
 
-            age_note = f" · {_fmt_wallet_age_ru(wallet_age_sec)}" if wallet_age_sec is not None else ""
+            mult = 1.0 / avg_px
+            profit_usd = total_usd * (mult - 1.0)
+            age_txt = _fmt_wallet_age_simple(wallet_age_sec)
             tr_lbl = "trade" if n_acts == 1 else "trades"
-            mkt_lbl = "market" if n_mkts == 1 else "markets"
+
+            # Header & Player line & Plain-English Takeaway
             if side == "SELL" and shark is not None:
                 rank_v = int(shark.get("rank") or 0)
-                hdr = f"💰 <b>TOP-{rank_v} SHARK EXITING (SELL) · {badge}</b>"
-                essence = "Profitable trader is locking in profits or trimming."
-            elif pm_funder and pm_funder_linked >= 2:
-                hdr = f"🚨 <b>REPEAT INSIDER FUNDER · {badge}</b>"
-                essence = f"{pm_funder_linked} fresh wallets funded by the same source ({_short_addr(pm_funder)}) are betting on \"{out_ru}\" — high-conviction insider cluster."
-            elif is_fresh_insider_sweep:
-                hdr = f"🚨 <b>FRESH INSIDER SWEEP · {badge}</b>"
-                essence = f"New wallet ({n_acts} {tr_lbl}{age_note}) put {_fmt_usd(total_usd)} solely on \"{out_ru}\" — classic leak/insider sweep."
-            elif is_true_insider:
-                hdr = f"🕵️ <b>FRESH INSIDER · {badge}</b>"
-                essence = f"Brand-new wallet ({n_acts} {tr_lbl}{age_note}) put {_fmt_usd(total_usd)} solely on \"{out_ru}\" — classic insider pattern."
-            elif is_fresh:
-                hdr = f"🕵️ <b>FRESH WALLET · {badge}</b>"
-                essence = f"Fresh account ({n_acts} {tr_lbl} across {n_mkts} {mkt_lbl}) placed a large bet on \"{out_ru}\"."
-            elif shark is not None:
+                tier_lbl = str(shark.get("tier") or "MONTH").capitalize()
+                pnl_v = float(shark.get("pnl") or 0.0)
+                hdr = f"💰 <b>TOP SHARK EXIT · {badge}</b>"
+                player_line = f'<a href="{prof_url}">{safe_trader}</a> · Top-{rank_v} {tier_lbl} Shark (+{_fmt_usd(pnl_v)})'
+                takeaway = f"Top-{rank_v} profitable trader is taking chips off {out_label} — possible top or risk trim."
+            elif is_insider:
+                hdr = f"🚨 <b>INSIDER ALERT · {badge}</b>"
+                conv_tag = f"<b>ALL-IN ({conviction_pct}% of wallet)</b> · " if conviction_pct >= 75 else (
+                    f"High conviction ({conviction_pct}% of wallet) · " if conviction_pct >= 45 else ""
+                )
+                age_part = f", {age_txt}" if age_txt else ""
+                player_line = f'<a href="{prof_url}">{safe_trader}</a> · {conv_tag}New account ({n_acts} {tr_lbl}{age_part})'
+                early_note = "price hasn't run away yet." if abs(trend_delta) < 10 else "odds already moved sharply — watch your entry."
+                if conviction_pct >= 75:
+                    takeaway = f"Brand-new wallet put {conviction_pct}% of its balance into {out_label} — classic insider pattern, and {early_note}"
+                else:
+                    takeaway = f"Fresh account with only {n_acts} {tr_lbl} placed {_fmt_usd(total_usd)} on {out_label} — {early_note}"
+            elif is_shark and shark is not None:
                 rank_v = int(shark.get("rank") or 0)
-                hdr = f"🏆 <b>TOP-{rank_v} POLYMARKET SHARK · {badge}</b>"
-                essence = f"One of the month's top traders bet {_fmt_usd(total_usd)} on \"{out_ru}\"."
+                tier_lbl = str(shark.get("tier") or "MONTH").capitalize()
+                pnl_v = float(shark.get("pnl") or 0.0)
+                hdr = f"🏆 <b>TOP SHARK · {badge}</b>"
+                conv_tag = f" · {conviction_pct}% of wallet" if conviction_pct >= 25 else ""
+                player_line = f'<a href="{prof_url}">{safe_trader}</a> · Top-{rank_v} {tier_lbl} Shark (+{_fmt_usd(pnl_v)}){conv_tag}'
+                takeaway = f"Proven winning trader (Top-{rank_v} {tier_lbl}) backs {out_label} for a {mult:.2f}x payout."
             else:
-                hdr = f"🐋 <b>WHALE BET · {badge}</b>"
-                essence = f"Large player bet on \"{out_ru}\" for potential +{_fmt_usd(profit_usd)} upside."
+                hdr = f"💎 <b>HIGH-CONVICTION BET · {badge}</b>"
+                player_line = (
+                    f'<a href="{prof_url}">{safe_trader}</a> · <b>ALL-IN ({conviction_pct}% of wallet)</b>'
+                    + (f" ({_fmt_usd(portfolio_usd)} total)" if portfolio_usd >= 1_000.0 else "")
+                )
+                takeaway = f"Trader risked {conviction_pct}% of their entire Polymarket wallet on {out_label} — rare conviction."
 
-            ord_lbl = "order" if item["fills"] == 1 else "orders"
-            fills_note = f" ({item['fills']} {ord_lbl})" if item["fills"] > 1 else ""
-            extra_trader = ""
-            if shark is not None:
-                extra_trader = f" · 30d +{_fmt_usd(float(shark.get('pnl') or 0.0))}"
-            elif is_fresh:
-                extra_trader = f" · {n_acts} {tr_lbl} / {n_mkts} {mkt_lbl}{age_note}"
+            if side == "SELL":
+                bet_line = f"<b>Sold:</b> <b>{_fmt_usd(total_usd)}</b> of {safe_out} at {int(round(avg_px * 100.0))}¢"
+            else:
+                pos_note = ""
+                if market_pos_usd >= total_usd * 1.35:
+                    pos_note = f" (total pos: {_fmt_usd(market_pos_usd)})"
+                bet_line = (
+                    f"<b>Bet:</b> <b>{_fmt_usd(total_usd)}</b> at {int(round(avg_px * 100.0))}¢ → "
+                    f"<b>{mult:.2f}x</b> (+{_fmt_usd(profit_usd)} profit if right){pos_note}"
+                )
 
-            act_verb = "SOLD" if side == "SELL" else "BOUGHT"
-            size_line = (
-                f"💰 <b>Size:</b> <b>{_fmt_usd(total_usd)}</b>{fills_note}"
-                if side == "SELL"
-                else f"💰 <b>Size:</b> <b>{_fmt_usd(total_usd)}</b>{fills_note} → payout <b>+{_fmt_usd(profit_usd)}</b>"
-            )
-            odds_bar = _prob_bar(avg_px, up=(side == "BUY"))
-            bq_lines = [
-                f"📌 <b>Pick:</b> {act_verb} <b>\"{safe_out}\"</b> at {avg_px * 100.0:.0f}¢ ({prob_pct:.0f}% odds · ×{mult:.2f})",
-                size_line,
-                f"👤 <b>Trader:</b> <a href=\"{prof_url}\">{safe_trader}</a>{extra_trader}",
-            ]
-            if clob_line:
-                bq_lines.append(clob_line)
-            if pm_funder and pm_funder_linked >= 2:
-                bq_lines.append(f"🔗 <b>Linked wallets:</b> <code>{pm_funder_linked} fresh wallets</code> from funder <code>{_short_addr(pm_funder)}</code>")
-            if side == "BUY" and ask_usd > 0.0 and (total_usd / ask_usd) >= 0.25:
-                impact_pct = min(999, int(round((total_usd / ask_usd) * 100.0)))
-                bq_lines.append(f"⚡ <b>Book Impact:</b> bet ≈ <b>{impact_pct}%</b> of visible asks (±5¢)")
+            bq_lines = [bet_line, f"<b>Player:</b> {player_line}"]
+            if trend_line or end_str:
+                ctx_parts = []
+                if trend_line:
+                    ctx_parts.append(f"<b>24h:</b> {trend_line}")
+                if end_str:
+                    ctx_parts.append(f"<b>Ends:</b> {end_str}")
+                bq_lines.append(" · ".join(ctx_parts))
+            if holders_line:
+                bq_lines.append(holders_line)
+            if thin_warn:
+                bq_lines.append("⚠️ <b>Thin liquidity</b> — price may slip if you enter")
 
             text = (
                 f"{hdr}\n<b>{safe_title}</b>\n\n"
-                f"{odds_bar} <b>{prob_pct:.0f}%</b>\n\n"
+                f"{dir_line}\n\n"
                 "<blockquote>" + "\n".join(bq_lines) + "</blockquote>\n"
-                f"💡 <b>Takeaway:</b> {essence}"
+                f"💡 <b>Takeaway:</b> {takeaway}"
             )
-            kb = {"inline_keyboard": [[{"text": "Open on Polymarket", "url": pm_url}, {"text": "Trader Profile", "url": prof_url}]]}
-            await send_fn(client, cfg, PM_TOPIC_SLOT, text, reply_markup=kb)
+            kb = {
+                "inline_keyboard": [
+                    [{"text": "Open Market", "url": pm_url}, {"text": "Trader Profile", "url": prof_url}]
+                ]
+            }
+            await send_fn(client, cfg, PM_TOPIC_SLOT, text, reply_markup=kb, disable_notification=False)
             alerts_sent += 1
 
         self.flush_if_dirty()
@@ -2062,40 +2544,72 @@ class MacroRadarsEngine:
         group_ui: Any,
         send_fn: SendAlertFn,
     ) -> None:
-        resp = await client.get(
-            PM_MARKETS_URL,
-            params={
-                "active": "true",
-                "closed": "false",
-                "order": "volume24hr",
-                "ascending": "false",
-                "limit": 120,
-            },
-            timeout=15.0,
-        )
-        if resp.status_code != 200:
-            logger.warning("Polymarket Gamma HTTP %s", resp.status_code)
-            return
-        markets = resp.json()
-        if not isinstance(markets, list):
+        async def _fetch_page(offset: int) -> list[dict[str, Any]]:
+            try:
+                resp = await client.get(
+                    PM_MARKETS_URL,
+                    params={
+                        "active": "true",
+                        "closed": "false",
+                        "order": "volume24hr",
+                        "ascending": "false",
+                        "limit": 100,
+                        "offset": offset,
+                    },
+                    timeout=15.0,
+                )
+                if resp.status_code != 200:
+                    logger.warning("Polymarket Gamma (offset=%d) HTTP %s", offset, resp.status_code)
+                    return []
+                data = resp.json()
+                return data if isinstance(data, list) else []
+            except Exception as exc:
+                logger.warning("Polymarket Gamma (offset=%d) error: %s", offset, exc)
+                return []
+
+        page1, page2, page3 = await asyncio.gather(_fetch_page(0), _fetch_page(100), _fetch_page(200))
+        markets = page1 + page2 + page3
+        if not markets:
             return
 
         now = time.time()
         alerts_sent = 0
+        seen_mids: set[str] = set()
 
         for m in markets:
             if not isinstance(m, dict):
                 continue
             mid = str(m.get("id") or "").strip()
-            if not mid:
+            if not mid or mid in seen_mids:
                 continue
+            seen_mids.add(mid)
             if _is_sports_market(m):
+                continue
+            question = str(m.get("question") or mid).strip()
+            evs = m.get("events") or []
+            ev_slug = ""
+            if isinstance(evs, list) and evs and isinstance(evs[0], dict):
+                ev_slug = str(evs[0].get("slug") or "").strip()
+            slug = ev_slug or str(m.get("slug") or "").strip()
+            if _is_crypto_price_ladder(question, slug):
                 continue
             try:
                 liq = float(m.get("liquidityNum") or 0.0)
                 vol24 = float(m.get("volume24hr") or 0.0)
             except (TypeError, ValueError):
                 continue
+            raw_end = m.get("endDate")
+            cond_id_m = str(m.get("conditionId") or "").strip()
+            if cond_id_m:
+                if len(self._pm_market_meta) > 600:
+                    self._pm_market_meta.clear()
+                self._pm_market_meta[cond_id_m] = {
+                    "endDate": str(raw_end or ""),
+                    "liq": liq,
+                    "vol24": vol24,
+                    "question": question,
+                    "slug": slug,
+                }
             if liq < PM_MIN_LIQ_USD or vol24 < PM_MIN_VOL24_USD:
                 continue
 
@@ -2105,21 +2619,13 @@ class MacroRadarsEngine:
                 continue
             try:
                 p0 = float(prices[0])
-                p1 = float(prices[1])
             except (TypeError, ValueError):
                 continue
             if not (0.0 <= p0 <= 1.0):
                 continue
             outcome_label = str(outcomes[0] if outcomes else "Yes").strip() or "Yes"
-            question = str(m.get("question") or mid).strip()
-            evs = m.get("events") or []
-            ev_slug = ""
-            if isinstance(evs, list) and evs and isinstance(evs[0], dict):
-                ev_slug = str(evs[0].get("slug") or "").strip()
-            slug = ev_slug or str(m.get("slug") or "").strip()
-            raw_end = m.get("endDate")
-            near_tag = _format_hours_to_end(raw_end, now_ts=now)
             is_under_24h = False
+            hrs_left = 0.0
             if raw_end:
                 try:
                     dt_e = datetime.fromisoformat(str(raw_end).replace("Z", "+00:00"))
@@ -2129,45 +2635,6 @@ class MacroRadarsEngine:
                     is_under_24h = 0.0 < hrs_left <= 24.0
                 except Exception:
                     pass
-
-            # ULTRA-RISKY #3: POLYMARKET BINARY ARB (YES+NO ask sum <= 97.5¢)
-            if liq >= 50_000.0 and len(prices) == 2 and (p0 + p1) <= 0.96 and slug and alerts_sent < 3:
-                arb_cd = f"pm_arb:{mid}"
-                if not self._on_cooldown(arb_cd, PM_ARB_COOLDOWN_SEC, now):
-                    clob_ids_arb = _parse_json_list(m.get("clobTokenIds"))
-                    if len(clob_ids_arb) >= 2:
-                        d0, d1 = await asyncio.gather(
-                            _fetch_clob_details(client, str(clob_ids_arb[0]), outcome_label=str(outcomes[0] if outcomes else "YES")),
-                            _fetch_clob_details(client, str(clob_ids_arb[1]), outcome_label=str(outcomes[1] if len(outcomes) > 1 else "NO")),
-                        )
-                        ask0, ask1 = float(d0.get("best_ask") or 0.0), float(d1.get("best_ask") or 0.0)
-                        depth0, depth1 = float(d0.get("ask_usd") or 0.0), float(d1.get("ask_usd") or 0.0)
-                        if (
-                            0.0 < ask0 < 1.0
-                            and 0.0 < ask1 < 1.0
-                            and (ask0 + ask1) <= 0.975
-                            and depth0 >= 200.0
-                            and depth1 >= 200.0
-                        ):
-                            topic_ok = await self._ensure_slot_topic(client, cfg, group_ui, PM_TOPIC_SLOT, PM_TOPIC_TITLE)
-                            if topic_ok:
-                                self.cooldowns[arb_cd] = now
-                                self._dirty = True
-                                locked_pct = (1.0 - (ask0 + ask1)) * 100.0
-                                lbl0 = html.escape(str(outcomes[0] if outcomes else "YES")[:16])
-                                lbl1 = html.escape(str(outcomes[1] if len(outcomes) > 1 else "NO")[:16])
-                                pm_url_a = f"https://polymarket.com/event/{quote(slug, safe='')}"
-                                arb_txt = (
-                                    f"💰 <b>POLYMARKET ARB · +{locked_pct:.1f}% LOCKED</b>\n"
-                                    f"<b>{html.escape(question[:180])}</b>\n\n"
-                                    f"<blockquote>"
-                                    f"<b>Legs:</b> {lbl0} ask <code>{ask0*100:.1f}¢</code> ({_fmt_usd(depth0)}) + {lbl1} ask <code>{ask1*100:.1f}¢</code> ({_fmt_usd(depth1)}) = <code>{(ask0+ask1)*100:.1f}¢</code>\n"
-                                    f"<b>Liq:</b> {_fmt_usd(liq)} · <b>24h Vol:</b> {_fmt_usd(vol24)}"
-                                    f"</blockquote>\n"
-                                    "💡 <b>Takeaway:</b> Binary mispricing — buying both sides locks profit if filled before repricing."
-                                )
-                                await send_fn(client, cfg, PM_TOPIC_SLOT, arb_txt, reply_markup={"inline_keyboard": [[{"text": "Open on Polymarket", "url": pm_url_a}]]})
-                                alerts_sent += 1
 
             prev_rec = self.pm_snapshots.get(mid)
             if prev_rec is None:
@@ -2200,7 +2667,7 @@ class MacroRadarsEngine:
                         best_ref_p = pt_p
                         best_age = age
 
-            min_req_delta = 0.10 if is_under_24h else PM_MIN_PROB_DELTA
+            min_req_delta = 0.12 if is_under_24h else PM_MIN_PROB_DELTA
             if abs(best_delta) < min_req_delta:
                 continue
             if not ((0.05 <= p0 <= 0.95) or (0.05 <= best_ref_p <= 0.95)):
@@ -2220,12 +2687,8 @@ class MacroRadarsEngine:
             if not slug or alerts_sent >= 3:
                 continue
 
-            # Anti-spam: event-level cooldown (3h) + crypto price-ladder dedup (4h) — bypassed on >=22pp continuation refire
             ev_cd_key = f"pm_ev:{ev_slug or slug}"
             if not is_refire and self._on_cooldown(ev_cd_key, PM_EV_COOLDOWN_SEC, now):
-                continue
-            ladder_key = _pm_crypto_ladder_key(question)
-            if not is_refire and ladder_key and self._on_cooldown(ladder_key, PM_LADDER_COOLDOWN_SEC, now):
                 continue
 
             topic_ok = await self._ensure_slot_topic(client, cfg, group_ui, PM_TOPIC_SLOT, PM_TOPIC_TITLE)
@@ -2234,8 +2697,6 @@ class MacroRadarsEngine:
 
             self.cooldowns[cd_key] = now
             self.cooldowns[ev_cd_key] = now
-            if ladder_key:
-                self.cooldowns[ladder_key] = now
             self.pm_last_alert_prob[mid] = round(p0, 4)
             recent_shocks.append(now)
             self.pm_shock_count_24h[mid] = recent_shocks[-6:]
@@ -2243,56 +2704,61 @@ class MacroRadarsEngine:
 
             badge = _pm_category_badge(question, slug)
             up = best_delta > 0
-            arrow = "⚡" if is_under_24h else ("📈" if up else "📉")
-            hdr_txt = f"EXPIRY SHOCK ({near_tag.replace('⏳ ', '')})" if (is_under_24h and near_tag) else ("ODDS SPIKE" if up else "ODDS DROP")
+            arrow = "⏰" if is_under_24h else "⚡"
+            hdr_txt = "EXPIRY SHIFT" if is_under_24h else "BIG ODDS SHIFT"
             old_i = int(round(best_ref_p * 100.0))
             new_i = int(round(p0 * 100.0))
-            diff_pp = new_i - old_i
+            diff_pct = new_i - old_i
             mins = max(1, int(round(best_age / 60.0)))
             bar = _prob_bar(p0, up=up)
             pm_url = f"https://polymarket.com/event/{quote(slug, safe='')}"
-
             safe_q = html.escape(question[:180])
-            out_ru = _pm_outcome_ru(outcome_label)
-            safe_out = html.escape(out_ru)
-            end_str = near_tag if near_tag else html.escape(_format_end_date(raw_end))
+            out_lbl = "YES" if outcome_label.lower() == "yes" else outcome_label[:24]
+            safe_out = html.escape(out_lbl)
+            dir_word = "Jumped" if up else "Dropped"
+            end_str = _format_end_countdown(raw_end, now_ts=now) or html.escape(_format_end_date(raw_end))
 
             clob_ids = _parse_json_list(m.get("clobTokenIds"))
-            clob_det = await _fetch_clob_details(client, str(clob_ids[0]), outcome_label=outcome_label) if clob_ids else {}
-            clob_line = str(clob_det.get("line") or "")
-            tot_book = float(clob_det.get("total_usd") or 0.0)
-            bid_pct_b = int(clob_det.get("bid_pct") or 50)
-            spread_b = float(clob_det.get("spread_c") or 0.0)
+            tid0 = str(clob_ids[0]) if clob_ids else ""
+            trend_res, holders_line, clob_det = await asyncio.gather(
+                self._fetch_pm_24h_trend(client, tid0, p0, invert_for_no=False),
+                self._fetch_pm_holders_skew(client, cond_id_m, p0),
+                _fetch_clob_details(client, tid0, outcome_label=out_lbl),
+            )
+            trend_line = str((trend_res or {}).get("line") or "")
+            tot_book = float((clob_det or {}).get("total_usd") or 0.0)
+            spread_c = float((clob_det or {}).get("spread_c") or 0.0)
+            thin_warn = (0.0 < tot_book < 1_000.0) or (spread_c >= 6.0)
 
-            if tot_book > 0.0 and tot_book < 500.0:
-                takeaway = "Thin orderbook — move may be noise or low-liquidity sweep; watch spread."
+            if thin_warn:
+                takeaway = "Thin liquidity — big jump may be a temporary spike or single fat-finger order."
             elif is_under_24h:
-                takeaway = f"Sharp repricing into expiry ({end_str}) — high-velocity resolution flow."
-            elif up and bid_pct_b >= 68:
-                takeaway = f"Strong bid support ({bid_pct_b}% bids) backing the breakout — conviction looks real."
-            elif not up and bid_pct_b <= 32:
-                takeaway = f"Heavy ask pressure ({100 - bid_pct_b}% asks) confirming distribution."
-            elif spread_b >= 4.0:
-                takeaway = f"Wide {spread_b:.1f}¢ spread signals uncertainty around breaking news."
+                takeaway = f"Event resolves soon ({end_str}) — odds are snapping fast toward the likely outcome."
+            elif up:
+                takeaway = f"Market suddenly thinks \"{out_lbl}\" is much more likely — check news before chasing."
             else:
-                takeaway = "Balanced book after fast repricing — check news before chasing."
+                takeaway = f"Confidence in \"{out_lbl}\" dropped fast — possible bearish news or profit-taking."
 
             bq_lines = [
-                f"📊 <b>Odds \"{safe_out}\":</b> {old_i}% → <b>{new_i}%</b>",
-                f"💧 <b>24h Vol:</b> {_fmt_usd(vol24)} · <b>Liq:</b> {_fmt_usd(liq)} · <b>Ends:</b> {end_str}",
+                f"<b>Move:</b> {dir_word} from <b>{old_i}%</b> → <b>{new_i}%</b> ({diff_pct:+d}% in {mins}m)",
+                f"<b>Volume:</b> {_fmt_usd(vol24)}/24h · <b>Ends:</b> {end_str}",
             ]
-            if clob_line:
-                bq_lines.append(clob_line)
+            if trend_line:
+                bq_lines.append(f"<b>24h:</b> {trend_line}")
+            if holders_line:
+                bq_lines.append(holders_line)
+            if thin_warn:
+                bq_lines.append("⚠️ <b>Thin liquidity</b> — wide spread, be careful entering")
 
             text = (
                 f"{arrow} <b>{hdr_txt} · {badge}</b>\n"
                 f"<b>{safe_q}</b>\n\n"
-                f"{bar} <b>{new_i}%</b> ({diff_pp:+d}pp in {mins}m)\n\n"
+                f"{bar} <b>{new_i}% chance</b> ({safe_out} {diff_pct:+d}%)\n\n"
                 "<blockquote>" + "\n".join(bq_lines) + "</blockquote>\n"
                 f"💡 <b>Takeaway:</b> {takeaway}"
             )
-            kb = {"inline_keyboard": [[{"text": "Open on Polymarket", "url": pm_url}]]}
-            await send_fn(client, cfg, PM_TOPIC_SLOT, text, reply_markup=kb, disable_notification=False)
+            kb = {"inline_keyboard": [[{"text": "Open Market", "url": pm_url}]]}
+            await send_fn(client, cfg, PM_TOPIC_SLOT, text, reply_markup=kb, disable_notification=True)
             alerts_sent += 1
 
         self.flush_if_dirty()

@@ -8003,9 +8003,9 @@ async def _macro_send_with_apex(
             or ("LIQ MAGNET" in plain and max_usd >= 2_000_000.0)
         )
         is_pm_apex = topic_slot == "polymarket" and (
-            "REPEAT INSIDER FUNDER" in plain
-            or ("FRESH INSIDER" in plain and max_usd >= 25_000.0)
-            or ("POLYMARKET CLUSTER" in plain and max_usd >= 50_000.0)
+            ("INSIDER ALERT" in plain and max_usd >= 20_000.0)
+            or ("WHALE CLUSTER" in plain and max_usd >= 50_000.0)
+            or ("HIGH-CONVICTION" in plain and max_usd >= 50_000.0)
         )
         if is_hl_apex or is_pm_apex:
             lines = [ln.strip() for ln in plain.splitlines() if ln.strip()][:4]

@@ -945,6 +945,216 @@ class TestSmokeAndRegressions(unittest.TestCase):
             main._STREAM_TELEMETRY.clear()
             main._STREAM_TELEMETRY.update(orig_tel)
 
+    def test_polymarket_sniper_filters_and_cards(self) -> None:
+        from macro_radars import (
+            MacroRadarsEngine,
+            _is_crypto_price_ladder,
+            _is_sports_market,
+            _pm_bet_direction_line,
+            _sparkline,
+        )
+
+        # 1. Sports & pop-culture / weather / box-office noise filtering
+        self.assertTrue(_is_sports_market({"slug": "cfb-applst-mtnst-2026-12-21", "question": "Appalachian vs Middle Tennessee"}))
+        self.assertTrue(_is_sports_market({"slug": "bkcba-bei2-zhe-2026-12-21", "question": "Beijing vs Zhejiang"}))
+        self.assertTrue(_is_sports_market({"slug": "spl-riy-hil-2026-10-16", "question": "Al Hilal match"}))
+        self.assertTrue(_is_sports_market({"slug": "avengers-box-office", "question": "Will Avengers Opening Weekend Box Office be $100M?"}))
+        self.assertTrue(_is_sports_market({"slug": "nyc-weather-dec", "question": "Highest temperature in NYC on Dec 25?"}))
+        self.assertFalse(_is_sports_market({"slug": "fed-rate-cut-jan", "question": "Will the Fed cut rates by 25 bps in January?"}))
+
+        # 2. Crypto price-ladder filter blocks strike ladders, keeps major crypto events
+        self.assertTrue(_is_crypto_price_ladder("Will Bitcoin reach $47,500 in December?", "bitcoin-reach-47500"))
+        self.assertTrue(_is_crypto_price_ladder("Will ETH dip to $2,000?", "eth-dip-2000"))
+        self.assertTrue(_is_crypto_price_ladder("BTC December outcome", "bitcoin-above-on-december-22-2026"))
+        self.assertFalse(_is_crypto_price_ladder("Will a Solana ETF be approved in 2026?", "solana-etf-approved-2026"))
+        self.assertFalse(_is_crypto_price_ladder("Will Satoshi move any Bitcoin in 2026?", "will-satoshi-move-any-bitcoin-in-2026"))
+
+        # 3. Beginner-friendly NO direction line shows YES event chance (not inverted!)
+        no_line, no_yes_prob = _pm_bet_direction_line("No", 0.74, side="BUY")
+        self.assertAlmostEqual(no_yes_prob, 0.26, places=2)
+        self.assertIn("26% chance", no_line)
+        self.assertIn("Betting <b>NO</b> (thinks it WON'T happen)", no_line)
+        yes_line, yes_prob = _pm_bet_direction_line("Yes", 0.32, side="BUY")
+        self.assertAlmostEqual(yes_prob, 0.32, places=2)
+        self.assertIn("32% chance", yes_line)
+        self.assertIn("Betting <b>YES</b> (thinks it HAPPENS)", yes_line)
+
+        # 4. Sparkline helper handles trends, flat series, and empty inputs
+        self.assertEqual(_sparkline([]), "")
+        self.assertEqual(_sparkline([0.50]), "")
+        self.assertEqual(_sparkline([0.50, 0.502, 0.501]), "")
+        sp = _sparkline([0.10, 0.20, 0.35, 0.50, 0.70, 0.90])
+        self.assertEqual(len(sp), 6)
+        self.assertEqual(sp[0], "▁")
+        self.assertEqual(sp[-1], "█")
+
+        # 5. Anti-MM filtering + Sniper gating + Smart sound policy
+        with tempfile.TemporaryDirectory() as tmp:
+            eng = MacroRadarsEngine(Path(tmp) / "macro_state.json")
+            now_i = int(time.time())
+            eng.pm_leaderboard = {
+                "0x3333333333333333333333333333333333333333": {"rank": 2, "pnl": 1_500_000.0, "volume": 5_000_000.0, "name": "SharkOne", "tier": "MONTH"}
+            }
+            eng.pm_leaderboard_ts = float(now_i)
+            eng.pm_last_trade_ts = now_i - 120
+
+            mm_split_w = "0x1111111111111111111111111111111111111111"
+            mm_hedge_w = "0x2222222222222222222222222222222222222222"
+            anon_w = "0x4444444444444444444444444444444444444444"
+            insider_w = "0x5555555555555555555555555555555555555555"
+            cond_id = "0x" + "a" * 64
+
+            trades_payload = {
+                "data": [
+                    {
+                        "proxy_wallet": mm_split_w,
+                        "condition_id": cond_id,
+                        "token_id": "tok1",
+                        "side": "BUY",
+                        "outcome": "Yes",
+                        "size": 50000.0,
+                        "price": 0.40,
+                        "timestamp": now_i - 10,
+                        "transaction_hash": "0xtx1",
+                        "title": "Will Fed cut rates in January?",
+                        "event_slug": "fed-cut-jan",
+                    },
+                    {
+                        "proxy_wallet": mm_hedge_w,
+                        "condition_id": cond_id,
+                        "token_id": "tok1",
+                        "side": "BUY",
+                        "outcome": "Yes",
+                        "size": 50000.0,
+                        "price": 0.40,
+                        "timestamp": now_i - 9,
+                        "transaction_hash": "0xtx2",
+                        "title": "Will Fed cut rates in January?",
+                        "event_slug": "fed-cut-jan",
+                    },
+                    {
+                        "proxy_wallet": anon_w,
+                        "condition_id": cond_id,
+                        "token_id": "tok1",
+                        "side": "BUY",
+                        "outcome": "Yes",
+                        "size": 60000.0,
+                        "price": 0.40,
+                        "timestamp": now_i - 8,
+                        "transaction_hash": "0xtx3",
+                        "title": "Will Fed cut rates in January?",
+                        "event_slug": "fed-cut-jan",
+                    },
+                    {
+                        "proxy_wallet": insider_w,
+                        "condition_id": cond_id,
+                        "token_id": "tok1",
+                        "side": "BUY",
+                        "outcome": "No",
+                        "size": 20000.0,
+                        "price": 0.60,
+                        "timestamp": now_i - 5,
+                        "transaction_hash": "0xtx4",
+                        "title": "Will Fed cut rates in January?",
+                        "event_slug": "fed-cut-jan",
+                    },
+                ]
+            }
+
+            async def _fake_get(url: str, params: dict | None = None, timeout: float = 5.0):
+                p = params or {}
+                if url.endswith("/v2/trades"):
+                    return types.SimpleNamespace(status_code=200, json=lambda: trades_payload)
+                if url.endswith("/v2/activity"):
+                    u = p.get("user")
+                    if u == mm_split_w:
+                        return types.SimpleNamespace(status_code=200, json=lambda: {"data": [{"type": "SPLIT", "condition_id": cond_id, "timestamp": now_i - 30}]})
+                    if u == mm_hedge_w:
+                        return types.SimpleNamespace(status_code=200, json=lambda: {"data": [{"type": "TRADE", "condition_id": cond_id, "timestamp": now_i - 30}] * 15})
+                    if u == anon_w:
+                        return types.SimpleNamespace(status_code=200, json=lambda: {"data": [{"type": "TRADE", "condition_id": f"0x{i:064x}", "timestamp": now_i - 86400 * 30} for i in range(25)]})
+                    if u == insider_w:
+                        return types.SimpleNamespace(status_code=200, json=lambda: {"data": [{"type": "TRADE", "condition_id": cond_id, "timestamp": now_i - 3600}] * 2})
+                if url.endswith("/v2/positions"):
+                    u = p.get("user")
+                    if u == mm_hedge_w:
+                        return types.SimpleNamespace(
+                            status_code=200,
+                            json=lambda: {
+                                "data": [
+                                    {"condition_id": cond_id, "outcome": "Yes", "outcome_index": 0, "current_value": 10000.0},
+                                    {"condition_id": cond_id, "outcome": "No", "outcome_index": 1, "current_value": 9500.0},
+                                ]
+                            },
+                        )
+                    if u == anon_w:
+                        return types.SimpleNamespace(status_code=200, json=lambda: {"data": [{"condition_id": cond_id, "outcome": "Yes", "outcome_index": 0, "current_value": 24000.0}]})
+                    if u == insider_w:
+                        return types.SimpleNamespace(status_code=200, json=lambda: {"data": [{"condition_id": cond_id, "outcome": "No", "outcome_index": 1, "current_value": 12000.0}]})
+                    return types.SimpleNamespace(status_code=200, json=lambda: {"data": []})
+                if url.endswith("/v2/value"):
+                    u = p.get("user")
+                    vals = {anon_w: 500000.0, insider_w: 13000.0}
+                    return types.SimpleNamespace(status_code=200, json=lambda: {"data": {"value": vals.get(u, 20000.0)}})
+                if url.endswith("/v2/holders"):
+                    return types.SimpleNamespace(status_code=200, json=lambda: {"data": [{"holders": [{"outcome_index": 0, "amount": 50000.0}, {"outcome_index": 1, "amount": 25000.0}]}]})
+                if url.endswith("/v2/prices-history"):
+                    return types.SimpleNamespace(status_code=200, json=lambda: {"data": [{"price": 0.55}, {"price": 0.58}, {"price": 0.60}]})
+                if "clob.polymarket.com" in url:
+                    return types.SimpleNamespace(status_code=200, json=lambda: {"bids": [{"price": "0.59", "size": "5000"}], "asks": [{"price": "0.60", "size": "5000"}]})
+                if "gamma-api.polymarket.com/markets" in url:
+                    if p.get("condition_ids"):
+                        return types.SimpleNamespace(status_code=200, json=lambda: [{"endDate": "2027-01-29T00:00:00Z", "liquidityNum": 90000, "volume24hr": 150000}])
+                    if p.get("offset", 0) == 0:
+                        return types.SimpleNamespace(
+                            status_code=200,
+                            json=lambda: [
+                                {
+                                    "id": "m_shift",
+                                    "conditionId": cond_id,
+                                    "question": "Will Fed cut rates in January?",
+                                    "slug": "fed-cut-jan",
+                                    "liquidityNum": 100000,
+                                    "volume24hr": 200000,
+                                    "outcomes": '["Yes", "No"]',
+                                    "outcomePrices": '["0.52", "0.48"]',
+                                    "clobTokenIds": '["tok1", "tok2"]',
+                                    "endDate": "2027-01-29T00:00:00Z",
+                                }
+                            ],
+                        )
+                    return types.SimpleNamespace(status_code=200, json=lambda: [])
+                return types.SimpleNamespace(status_code=404, json=lambda: {})
+
+            sent_alerts: list[tuple[str, bool, str, dict | None]] = []
+
+            async def _fake_send(_client, _cfg, slot, text, reply_markup=None, disable_notification=False):
+                sent_alerts.append((slot, bool(disable_notification), text, reply_markup))
+
+            fake_client = types.SimpleNamespace(get=_fake_get)
+            fake_cfg = types.SimpleNamespace(telegram_bot_token="tok")
+
+            # Run whale scanner: MM split, MM hedge, and anon low-conviction whale MUST be dropped; only INSIDER ALERT fires (sound ON)
+            asyncio.run(eng._poll_pm_whales(fake_client, fake_cfg, None, _fake_send))
+            self.assertEqual(len(sent_alerts), 1)
+            self.assertEqual(sent_alerts[0][0], "polymarket")
+            self.assertFalse(sent_alerts[0][1])  # Sound ON
+            self.assertIn("INSIDER ALERT", sent_alerts[0][2])
+            self.assertIn("40% chance", sent_alerts[0][2])
+            self.assertIn("ALL-IN", sent_alerts[0][2])
+            self.assertIn("Big Holders:", sent_alerts[0][2])
+            self.assertEqual([b["text"] for b in sent_alerts[0][3]["inline_keyboard"][0]], ["Open Market", "Trader Profile"])
+
+            # Run market scanner: seed 30m-old 34% snapshot -> jump to 52% triggers silent BIG ODDS SHIFT
+            eng.pm_snapshots["m_shift"] = {"p": 0.34, "ts": float(now_i - 1800), "hist": [[float(now_i - 1800), 0.34]]}
+            asyncio.run(eng._poll_polymarket(fake_client, fake_cfg, None, _fake_send))
+            self.assertEqual(len(sent_alerts), 2)
+            self.assertTrue(sent_alerts[1][1])  # Silent!
+            self.assertIn("BIG ODDS SHIFT", sent_alerts[1][2])
+            self.assertIn("34%", sent_alerts[1][2])
+            self.assertIn("52%", sent_alerts[1][2])
+            self.assertEqual([b["text"] for b in sent_alerts[1][3]["inline_keyboard"][0]], ["Open Market"])
+
 
 if __name__ == "__main__":
     unittest.main()
