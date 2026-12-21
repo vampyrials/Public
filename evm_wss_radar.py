@@ -16,10 +16,12 @@ from fomo_ws import MULTICHAIN_IGNORED_SYMBOLS
 logger = logging.getLogger("dexscreener-bot")
 
 ERC20_TRANSFER_TOPIC = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"
+WETH_DEPOSIT_TOPIC = "0xe1fffcc4923d04b559f4d29a8bfc6cda04eb5b0d3c460751c2402c5c5cc9109c"
 
 EVM_SWAP_TOPICS: set[str] = set(DEX_SWAP_TOPICS) | {
     "0xb3e2773606abfd36b5bd91394b3a54d1398336c65005baf7bf7a05efeffaf75b",  # Aerodrome / Velodrome v2 Swap
     "0x6869791f0a34781b29882982cc39e882768cf2c96981c2bc62426c0c7e65963e",  # Solidly / Velodrome v1 Swap
+    "0x7db52723a3b2cdd6164364b3b766e0c754a4062662a479a1e7be7c2685b27848",  # Four.meme BSC TokenPurchase
 }
 
 EVM_WSS_CHAINS: dict[str, dict[str, str]] = {
@@ -107,6 +109,7 @@ def classify_evm_receipt_trade(
         return None
 
     has_dex_swap = False
+    has_native_wrap = False
     raw_in = 0
     raw_out = 0
     unique_recipients: set[str] = set()
@@ -122,6 +125,8 @@ def classify_evm_receipt_trade(
         t0 = str(topics[0] or "").lower()
         if t0 in EVM_SWAP_TOPICS:
             has_dex_swap = True
+        elif t0 == WETH_DEPOSIT_TOPIC:
+            has_native_wrap = True
         if t0 != ERC20_TRANSFER_TOPIC or len(topics) != 3:
             continue
         rl_addr = str(rl.get("address") or "").lower()
@@ -144,8 +149,12 @@ def classify_evm_receipt_trade(
     if trade_side == "buy":
         if raw_in <= 0:
             return None
-        # Anti-airdrop: wallet initiated tx OR smart-wallet executed a DEX swap spending another token
-        if not ((tx_from == wal) or (has_dex_swap and wallet_sent_other_token)):
+        # Anti-airdrop: wallet initiated tx, smart-wallet swapped quote token, OR AA/relayer swapped native ETH/BNB
+        if not (
+            (tx_from == wal)
+            or (has_dex_swap and wallet_sent_other_token)
+            or (has_dex_swap and has_native_wrap and len(unique_recipients) <= 3)
+        ):
             return None
         # Anti-MEV / same-tx roundtrip
         if raw_out >= raw_in * 0.5:
@@ -228,6 +237,7 @@ async def run_evm_chain_wss_loop(
     on_event: Callable[[dict[str, Any]], Awaitable[None]],
     on_health: Callable[[str, bool, str], None] | None = None,
     on_raw_log: Callable[[str, str], None] | None = None,
+    on_drop: Callable[[str, str], None] | None = None,
 ) -> None:
     """
     Бесплатный ($0) realtime WSS-радар ERC-20 покупок и продаж через PublicNode eth_subscribe(logs).
@@ -254,9 +264,13 @@ async def run_evm_chain_wss_loop(
         async with sem:
             rcpt = await _evm_rpc_post(client, http_url, "eth_getTransactionReceipt", [tx_hash], timeout=6.0)
             if not isinstance(rcpt, dict):
+                if on_drop is not None:
+                    on_drop(chain, "no_rcpt")
                 return
             raw_amt = classify_evm_receipt_trade(rcpt, token_addr, wallet_addr, side)
             if raw_amt is None or raw_amt <= 0:
+                if on_drop is not None:
+                    on_drop(chain, "receipt_reject")
                 return
             dec, price_sym = await asyncio.gather(
                 _get_erc20_decimals(client, http_url, chain, token_addr, decimals_cache),
@@ -264,15 +278,23 @@ async def run_evm_chain_wss_loop(
             )
             price_usd, sym = price_sym if isinstance(price_sym, tuple) and len(price_sym) == 2 else (0.0, "")
             if price_usd <= 0.0:
+                if on_drop is not None:
+                    on_drop(chain, "no_price")
                 return
             sym_clean = str(sym or "").strip().lstrip("$")
             if sym_clean and sym_clean.upper() in MULTICHAIN_IGNORED_SYMBOLS:
+                if on_drop is not None:
+                    on_drop(chain, "ignored")
                 return
             if is_ignored_token(token_addr, sym_clean):
+                if on_drop is not None:
+                    on_drop(chain, "ignored")
                 return
             usd_val = (float(raw_amt) / float(10 ** dec)) * float(price_usd)
             min_usd = 200.0 if side == "buy" else 250.0
             if usd_val < min_usd:
+                if on_drop is not None:
+                    on_drop(chain, "below_min_usd")
                 return
             ev_payload = {
                 "chain": chain,
@@ -507,6 +529,7 @@ def run_evm_multichain_wss_loops(
     on_health: Callable[[str, bool, str], None] | None = None,
     chains: tuple[str, ...] = ("base", "bsc", "ethereum"),
     on_raw_log: Callable[[str, str], None] | None = None,
+    on_drop: Callable[[str, str], None] | None = None,
 ) -> list[asyncio.Task[Any]]:
     """Запускает независимые realtime WSS-радары для указанных EVM-сетей."""
     tasks: list[asyncio.Task[Any]] = []
@@ -526,6 +549,7 @@ def run_evm_multichain_wss_loops(
                     on_event=on_event,
                     on_health=on_health,
                     on_raw_log=on_raw_log,
+                    on_drop=on_drop,
                 )
             )
         )

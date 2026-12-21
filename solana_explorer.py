@@ -1406,13 +1406,13 @@ async def run_solana_shadow_ws_loop(
     stop_event: asyncio.Event,
     get_watched_wallets: Callable[[], dict[str, dict[str, Any]]],
     on_buy: Callable[[dict[str, Any]], Awaitable[None]],
-    max_wallets: int = 150,
+    max_wallets: int = 250,
     on_sell: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
     on_dev_launch: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
     on_health: Callable[[str, bool, str], None] | None = None,
 ) -> None:
     """
-    0-кредитный Helius WebSocket-радар (logsSubscribe) для топ-150 Shadow / VIP / Sniper кошельков Solana:
+    0-кредитный Helius WebSocket-радар (logsSubscribe) для топ-250 Shadow / VIP / Sniper кошельков Solana:
     фильтрует DEX-свапы локально по логам программ ($0) и тратит 1 кредит getTransaction
     только на реальный свап отслеживаемого кошелька.
     """

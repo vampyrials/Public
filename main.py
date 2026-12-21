@@ -164,6 +164,7 @@ _LAST_MILESTONE_CHECK_MONO: float = 0.0
 _LAST_ALPHA_SCAN_MONO: float = 0.0
 _LAST_SOL_DEV_DUMP_MONO: float = 0.0
 _LAST_STREAM_WATCHDOG_MONO: float = 0.0
+_WATCHDOG_PERSIST: dict[str, Any] = {"fomo_ws_alert_ts": 0.0, "fomo_ws_was_down": False}
 _STREAM_HEALTH: dict[str, dict[str, Any]] = {}
 _LAST_TELEMETRY_LOG_MONO: float = 0.0
 _TELEMETRY_STARTED_AT: int = int(time.time())
@@ -4572,11 +4573,13 @@ def _maybe_log_telemetry() -> None:
         if not d:
             return "0"
         return ",".join(f"{k}={v}" for k, v in sorted(d.items()))
+    drop_s = _fmt_bucket("evm_wss_drop")
     logger.info(
-        "📡 Telemetry (30m): fomo_ws[%s] | evm_raw[%s] | evm_ev[%s] | helius[%s] | alerts[%s]%s",
+        "📡 Telemetry (30m): fomo_ws[%s] | evm_raw[%s] | evm_ev[%s]%s | helius[%s] | alerts[%s]%s",
         _fmt_bucket("fomo_ws"),
         _fmt_bucket("evm_wss_raw"),
         _fmt_bucket("evm_wss_ev"),
+        f" | evm_drop[{drop_s}]" if drop_s != "0" else "",
         _fmt_bucket("helius_ws"),
         _fmt_bucket("alerts_sent"),
         f" | warn=[{', '.join(bad_streams)}]" if bad_streams else "",
@@ -4584,18 +4587,62 @@ def _maybe_log_telemetry() -> None:
 
 
 async def _check_stream_watchdogs(client: httpx.AsyncClient, cfg: Config) -> None:
-    """Раз в 60с проверяет зависание FOMO WS (quiet>=2ч) или обрыв любого WSS (>15м) и шлёт тихий DM (кулдаун 6ч)."""
+    """Раз в 60с проверяет зависание FOMO WS (persistent 12ч кулдаун + recovery DM) или обрыв любого WSS (>15м)."""
     global _LAST_STREAM_WATCHDOG_MONO
     now_m = time.monotonic()
     if (now_m - _LAST_STREAM_WATCHDOG_MONO) < 60.0:
         return
     _LAST_STREAM_WATCHDOG_MONO = now_m
+    now_ts = time.time()
 
     for name, rec in list(_STREAM_HEALTH.items()):
         connected = bool(rec.get("connected"))
         quiet_s = float(rec.get("quiet_sec") or 0.0)
         healthy_since = float(rec.get("healthy_since") or 0.0)
         last_alert = float(rec.get("last_alert_mono") or 0.0)
+
+        if name == "fomo_ws":
+            if connected and quiet_s < 120.0 and bool(_WATCHDOG_PERSIST.get("fomo_ws_was_down")):
+                _WATCHDOG_PERSIST["fomo_ws_was_down"] = False
+                _WATCHDOG_PERSIST["fomo_ws_alert_ts"] = 0.0
+                rec["last_alert_mono"] = 0.0
+                await send_telegram_message(
+                    client,
+                    cfg,
+                    "✅ <b>Watchdog:</b> FOMO WS is back online — live events resumed!",
+                    chat_id=cfg.telegram_chat_id,
+                    disable_notification=True,
+                )
+                continue
+            if connected and quiet_s >= 7200.0:
+                last_p_ts = float(_WATCHDOG_PERSIST.get("fomo_ws_alert_ts") or 0.0)
+                if last_p_ts > 0.0 and (now_ts - last_p_ts) < 12 * 3600.0:
+                    continue
+                status_note = ""
+                try:
+                    sr = await client.get("https://api.fomoapi.io/status", timeout=4.0)
+                    if sr.status_code == 200:
+                        sj = sr.json() or {}
+                        ld = ((sj.get("components") or {}).get("liveData") or {}).get("status")
+                        if ld and str(ld).lower() != "operational":
+                            status_note = f" <i>(fomoapi.io liveData={html.escape(str(ld))})</i>"
+                except Exception:
+                    pass
+                hours = quiet_s / 3600.0
+                _WATCHDOG_PERSIST["fomo_ws_alert_ts"] = round(now_ts, 1)
+                _WATCHDOG_PERSIST["fomo_ws_was_down"] = True
+                rec["last_alert_mono"] = now_m
+                await send_telegram_message(
+                    client,
+                    cfg,
+                    (
+                        f"{_ui_emoji('alert')} <b>Watchdog:</b> FOMO WS upstream silent for <b>{hours:.1f}h</b>"
+                        f"{status_note}. Own EVM/Solana WSS radars continue running."
+                    ),
+                    chat_id=cfg.telegram_chat_id,
+                    disable_notification=True,
+                )
+            continue
 
         # Reset cooldown after 5+ min of sustained recovery
         if connected and quiet_s < 600.0 and healthy_since > 0.0 and (now_m - healthy_since) >= 300.0:
@@ -4605,32 +4652,22 @@ async def _check_stream_watchdogs(client: httpx.AsyncClient, cfg: Config) -> Non
         if last_alert > 0.0 and (now_m - last_alert) < 6 * 3600.0:
             continue
 
-        alert_msg = ""
-        if name == "fomo_ws" and connected and quiet_s >= 7200.0:
-            hours = quiet_s / 3600.0
-            alert_msg = (
-                f"{_ui_emoji('alert')} <b>Watchdog:</b> FOMO WS upstream silent for <b>{hours:.1f}h</b> "
-                f"(connected, 0 live events). Own EVM/Solana WSS radars continue running."
-            )
-        elif not connected:
+        if not connected:
             disc_since = float(rec.get("disconnected_since") or 0.0)
             if disc_since > 0.0 and (now_m - disc_since) >= 900.0:
                 mins = int((now_m - disc_since) // 60)
                 err_txt = html.escape(str(rec.get("last_err") or "connection lost"))
-                alert_msg = (
-                    f"{_ui_emoji('alert')} <b>Watchdog:</b> stream <code>{html.escape(name)}</code> "
-                    f"disconnected for <b>{mins}m</b> (<i>{err_txt}</i>). Reconnecting automatically."
+                rec["last_alert_mono"] = now_m
+                await send_telegram_message(
+                    client,
+                    cfg,
+                    (
+                        f"{_ui_emoji('alert')} <b>Watchdog:</b> stream <code>{html.escape(name)}</code> "
+                        f"disconnected for <b>{mins}m</b> (<i>{err_txt}</i>). Reconnecting automatically."
+                    ),
+                    chat_id=cfg.telegram_chat_id,
+                    disable_notification=True,
                 )
-
-        if alert_msg:
-            rec["last_alert_mono"] = now_m
-            await send_telegram_message(
-                client,
-                cfg,
-                alert_msg,
-                chat_id=cfg.telegram_chat_id,
-                disable_notification=True,
-            )
 
 
 async def process_alpha_hunter(
@@ -6586,23 +6623,34 @@ async def _handle_multichain_evm_ws_event(
                 )
 
 
-def _get_watched_sol_wallets(limit: int = 150) -> dict[str, dict[str, Any]]:
+def _is_valid_sol_ws_pubkey(pk: str) -> bool:
+    s = str(pk or "").strip()
+    if not _VALID_SOL_MINT_RE.match(s):
+        return False
+    # Reject lowercased base58 pubkeys (Helius logsSubscribe rejects them with -32602)
+    if s == s.lower() and any(c.isalpha() for c in s):
+        return False
+    return True
+
+
+def _get_watched_sol_wallets(limit: int = 250) -> dict[str, dict[str, Any]]:
     """
-    Собирает до 150 лучших Solana-кошельков для живого 0-кредитного Helius WS-радара:
+    Собирает до 250 лучших Solana-кошельков для живого 0-кредитного Helius WS-радара:
     0) проверенные sol_winner_dev_wallets;
     0.5) все Pinned VIP из CalloutsEngine (гарантированное покрытие);
     1) подтверждённые sol_shadow_wallets из AlphaHunter;
     2) лучшие доказанные Solana-трейдеры из TraderStatsEngine;
-    3) активные ultra / ultra_boot / vip профили Solana по pnl_7d + balance_usd;
-    4) топ-кандидаты sol_early_candidates и остальные топ Solana FOMO-профили по 7d PnL.
+    3) активные ultra / ultra_boot / vip профили Solana по 24h+7d PnL;
+    4) остальные активные Solana FOMO-профили по (24h активность, 7d PnL, баланс);
+    5) sol_early_candidates (с валидным raw_wallet) на оставшиеся слоты.
     """
     cap = max(1, int(limit))
     watched: dict[str, dict[str, Any]] = {}
     if _ALPHA_HUNTER is not None:
         # 0) Проверенные Solana Winner-девы имеют наивысший приоритет в Helius WS!
         for pk_low, meta in (_ALPHA_HUNTER.sol_winner_dev_wallets() or {}).items():
-            raw_pk = str((meta or {}).get("raw_wallet") or pk_low).strip()
-            if _VALID_SOL_MINT_RE.match(raw_pk) and raw_pk not in watched:
+            raw_pk = str((meta or {}).get("raw_wallet") or (meta or {}).get("raw_address") or pk_low).strip()
+            if _is_valid_sol_ws_pubkey(raw_pk) and raw_pk not in watched:
                 watched[raw_pk] = {
                     "label": f"🏆 Dev ${str((meta or {}).get('symbol') or '')[:8]}",
                     "handle": "",
@@ -6626,15 +6674,15 @@ def _get_watched_sol_wallets(limit: int = 150) -> dict[str, dict[str, Any]]:
                 continue
             sol_pk = str(prof.get("solana") or "").strip()
             disp = str(prof.get("handle") or hl).strip().lstrip("@")
-            if _VALID_SOL_MINT_RE.match(sol_pk) and sol_pk not in watched:
+            if _is_valid_sol_ws_pubkey(sol_pk) and sol_pk not in watched:
                 watched[sol_pk] = {"label": f"★ @{disp}", "handle": disp, "is_shadow": False}
             if len(watched) >= cap:
                 return watched
 
     if _ALPHA_HUNTER is not None:
         for pk_low, meta in (_ALPHA_HUNTER.sol_shadow_wallets or {}).items():
-            raw_pk = str((meta or {}).get("raw_address") or (meta or {}).get("address") or pk_low).strip()
-            if _VALID_SOL_MINT_RE.match(raw_pk) and raw_pk not in watched:
+            raw_pk = str((meta or {}).get("raw_wallet") or (meta or {}).get("raw_address") or (meta or {}).get("address") or pk_low).strip()
+            if _is_valid_sol_ws_pubkey(raw_pk) and raw_pk not in watched:
                 watched[raw_pk] = {
                     "label": f"Shadow {raw_pk[:5]}..{raw_pk[-4:]}",
                     "handle": "",
@@ -6651,7 +6699,7 @@ def _get_watched_sol_wallets(limit: int = 150) -> dict[str, dict[str, Any]]:
                 continue
             prof = _FOMO_DIR.by_handle.get(h.lower()) if h else None
             sol_pk = str((prof or {}).get("solana") or "").strip()
-            if _VALID_SOL_MINT_RE.match(sol_pk) and sol_pk not in watched:
+            if _is_valid_sol_ws_pubkey(sol_pk) and sol_pk not in watched:
                 watched[sol_pk] = {"label": f"@{h}", "handle": h, "is_shadow": False}
             if len(watched) >= cap:
                 return watched
@@ -6666,17 +6714,46 @@ def _get_watched_sol_wallets(limit: int = 150) -> dict[str, dict[str, Any]]:
             and _get_sol_tier(str(p.get("handle") or "")) in ("ultra", "ultra_boot", "vip")
         ]
         vip_sol_profs.sort(
-            key=lambda p: float(p.get("pnl_7d") or 0.0) + float(p.get("balance_usd") or 0.0),
+            key=lambda p: abs(float(p.get("pnl_24h") or 0.0)) * 3.0 + max(0.0, float(p.get("pnl_7d") or 0.0)) + float(p.get("balance_usd") or 0.0) * 0.2,
             reverse=True,
         )
         for prof in vip_sol_profs:
             sol_pk = str(prof.get("solana") or "").strip()
             h = str(prof.get("handle") or "").strip().lstrip("@")
-            if _VALID_SOL_MINT_RE.match(sol_pk) and sol_pk not in watched and h:
+            if _is_valid_sol_ws_pubkey(sol_pk) and sol_pk not in watched and h:
                 watched[sol_pk] = {"label": f"@{h}", "handle": h, "is_shadow": False}
             if len(watched) >= cap:
                 return watched
 
+    # 4) Остальные активные Solana FOMO-трейдеры (приоритет тем, кто торгует прямо сейчас по 24h PnL)
+    if _FOMO_DIR is not None and len(watched) < cap:
+        reserve_for_cands = 25 if (_ALPHA_HUNTER is not None and (_ALPHA_HUNTER.sol_early_candidates or {})) else 0
+        fomo_cap = max(len(watched), cap - reserve_for_cands) if reserve_for_cands else cap
+        sol_profs = sorted(
+            (
+                p
+                for p in (_FOMO_DIR.by_solana or {}).values()
+                if isinstance(p, dict) and str(p.get("solana") or "").strip()
+            ),
+            key=lambda p: (
+                1 if abs(float(p.get("pnl_24h") or 0.0)) > 0.0 else 0,
+                abs(float(p.get("pnl_24h") or 0.0)),
+                max(0.0, float(p.get("pnl_7d") or 0.0)),
+                float(p.get("balance_usd") or 0.0),
+            ),
+            reverse=True,
+        )
+        for prof in sol_profs:
+            if len(watched) >= fomo_cap:
+                break
+            sol_pk = str(prof.get("solana") or "").strip()
+            h = str(prof.get("handle") or "").strip().lstrip("@")
+            if not h or _is_sol_muted_handle(h):
+                continue
+            if _is_valid_sol_ws_pubkey(sol_pk) and sol_pk not in watched:
+                watched[sol_pk] = {"label": f"@{h}", "handle": h, "is_shadow": False}
+
+    # 5) sol_early_candidates (исправлено: сначала raw_wallet, пропускаем битые lowercase ключи)
     if _ALPHA_HUNTER is not None and len(watched) < cap:
         cands = sorted(
             (_ALPHA_HUNTER.sol_early_candidates or {}).items(),
@@ -6684,33 +6761,13 @@ def _get_watched_sol_wallets(limit: int = 150) -> dict[str, dict[str, Any]]:
             reverse=True,
         )
         for pk_low, meta in cands:
-            raw_pk = str((meta or {}).get("raw_address") or (meta or {}).get("address") or pk_low).strip()
-            if _VALID_SOL_MINT_RE.match(raw_pk) and raw_pk not in watched:
+            raw_pk = str((meta or {}).get("raw_wallet") or (meta or {}).get("raw_address") or (meta or {}).get("address") or pk_low).strip()
+            if _is_valid_sol_ws_pubkey(raw_pk) and raw_pk not in watched:
                 watched[raw_pk] = {
                     "label": f"Shadow {raw_pk[:5]}..{raw_pk[-4:]}",
                     "handle": "",
                     "is_shadow": True,
                 }
-            if len(watched) >= cap:
-                return watched
-
-    if _FOMO_DIR is not None and len(watched) < cap:
-        sol_profs = sorted(
-            (
-                p
-                for p in (_FOMO_DIR.by_solana or {}).values()
-                if isinstance(p, dict) and str(p.get("solana") or "").strip()
-            ),
-            key=lambda p: float(p.get("pnl_7d") or 0.0),
-            reverse=True,
-        )
-        for prof in sol_profs:
-            sol_pk = str(prof.get("solana") or "").strip()
-            h = str(prof.get("handle") or "").strip().lstrip("@")
-            if not h or _is_sol_muted_handle(h):
-                continue
-            if _VALID_SOL_MINT_RE.match(sol_pk) and sol_pk not in watched:
-                watched[sol_pk] = {"label": f"@{h}", "handle": h, "is_shadow": False}
             if len(watched) >= cap:
                 break
 
@@ -8048,7 +8105,7 @@ async def _maintenance_loop(
                     if (now_m - _CLOUD_BRIDGE.last_state_pull_mono) >= 60.0:
                         _CLOUD_BRIDGE.last_state_pull_mono = now_m
                         _maybe_log_telemetry()
-                        _spawn_bg(_CLOUD_BRIDGE.sync_edge_mutes_into_local(client, fomo_radar, _GROUP_UI, callouts_engine=_CALLOUTS, macro_radars=_MACRO_RADARS))
+                        _spawn_bg(_CLOUD_BRIDGE.sync_edge_mutes_into_local(client, fomo_radar, _GROUP_UI, callouts_engine=_CALLOUTS, macro_radars=_MACRO_RADARS, watchdog_state=_WATCHDOG_PERSIST))
                         dedup_kv: dict[str, Any] = {}
                         if _MACRO_RADARS is not None and hasattr(_MACRO_RADARS, "export_dedup_state"):
                             dedup_kv["macro"] = _MACRO_RADARS.export_dedup_state()
@@ -8056,6 +8113,7 @@ async def _maintenance_loop(
                             dedup_kv["fomo"] = fomo_radar.export_dedup_state()
                         if _CALLOUTS is not None and hasattr(_CALLOUTS, "export_dedup_state"):
                             dedup_kv["callouts"] = _CALLOUTS.export_dedup_state()
+                        dedup_kv["watchdog"] = dict(_WATCHDOG_PERSIST)
                         dedup_kv["telemetry"] = _export_stream_telemetry()
                         if dedup_kv:
                             _spawn_bg(_CLOUD_BRIDGE.push_sync(client, kv={"dedup_state": dedup_kv}))
@@ -8448,7 +8506,7 @@ async def main() -> None:
                 await _CALLOUTS.ensure_topic(client, cfg, _GROUP_UI)
         if _CLOUD_BRIDGE is not None and _CLOUD_BRIDGE.is_enabled:
             logger.info("☁️ Cloudflare Edge + D1 Bridge активен (%s) — Webhook-очередь включена", _CLOUD_BRIDGE.base_url)
-            await _CLOUD_BRIDGE.sync_edge_mutes_into_local(client, fomo_radar, _GROUP_UI, callouts_engine=_CALLOUTS, macro_radars=_MACRO_RADARS)
+            await _CLOUD_BRIDGE.sync_edge_mutes_into_local(client, fomo_radar, _GROUP_UI, callouts_engine=_CALLOUTS, macro_radars=_MACRO_RADARS, watchdog_state=_WATCHDOG_PERSIST)
             _spawn_bg(
                 _CLOUD_BRIDGE.push_sync(
                     client,
@@ -8565,6 +8623,7 @@ async def main() -> None:
                 on_health=_update_stream_health,
                 chains=("base", "bsc", "ethereum"),
                 on_raw_log=lambda ch, side: _bump_telemetry("evm_wss_raw", f"{ch}:{side}"),
+                on_drop=lambda ch, reason: _bump_telemetry("evm_wss_drop", f"{ch}:{reason}"),
             )
             if (cfg.enable_evm_wss_radar and cfg.enable_fomo_radar)
             else []
@@ -8583,7 +8642,7 @@ async def main() -> None:
                     stop_event,
                     _get_watched_sol_wallets,
                     lambda ev: _handle_solana_shadow_ws_buy(client, cfg, fomo_radar, stats, ev),
-                    max_wallets=150,
+                    max_wallets=250,
                     on_sell=lambda ev: _handle_solana_shadow_ws_sell(client, cfg, fomo_radar, stats, ev),
                     on_dev_launch=lambda ev: _handle_solana_winner_dev_launch(client, cfg, fomo_radar, stats, ev),
                     on_health=_update_stream_health,

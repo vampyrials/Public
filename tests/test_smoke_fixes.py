@@ -1888,6 +1888,93 @@ class TestSmokeAndRegressions(unittest.TestCase):
             self.assertIn("1W / 0L", macro_cap)
             self.assertIn("100% WR", macro_cap)
 
+    def test_autonomous_survival_mode_helius_evm_and_watchdog(self) -> None:
+        from evm_wss_radar import ERC20_TRANSFER_TOPIC, WETH_DEPOSIT_TOPIC, classify_evm_receipt_trade
+        import main
+
+        # 1. EVM WSS accepts AA/relayer native ETH/BNB buy (DEX Swap + WETH.deposit, tx.from != wallet)
+        swap_topic = "0xc42079f94a6350d7e6235f29174924f928cc2ac818eb64fed8004e115fbcca67"
+        tok = "0x1111111111111111111111111111111111111111"
+        wallet = "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        pool = "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        relayer = "0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        weth = "0x4200000000000000000000000000000000000006"
+        pad = lambda a: "0x" + ("0" * 24) + a[2:]
+        aa_buy = {
+            "status": "0x1",
+            "from": relayer,
+            "logs": [
+                {"address": weth, "topics": [WETH_DEPOSIT_TOPIC, pad(relayer)], "data": hex(10**17)},
+                {"address": pool, "topics": [swap_topic], "data": "0x"},
+                {"address": tok, "topics": [ERC20_TRANSFER_TOPIC, pad(pool), pad(wallet)], "data": hex(500 * 10**18)},
+            ],
+        }
+        self.assertEqual(classify_evm_receipt_trade(aa_buy, tok, wallet, "buy"), 500 * 10**18)
+        # Bare airdrop (no swap) still rejected
+        bare_drop = {
+            "status": "0x1",
+            "from": relayer,
+            "logs": [{"address": tok, "topics": [ERC20_TRANSFER_TOPIC, pad(pool), pad(wallet)], "data": hex(500 * 10**18)}],
+        }
+        self.assertIsNone(classify_evm_receipt_trade(bare_drop, tok, wallet, "buy"))
+
+        # 2. Helius WS reads raw_wallet, skips lowercased keys, and prioritizes active FOMO traders
+        valid_cand = "BNGtXYwbtDagipXx789HaPQmAGD7g2S7XqDyYwGRpV91"
+        bad_low = "g3gzwqryknmyfkycyfrcntguxdyue2wiykkzpizn4wss"
+        active_sol = "7EYnhQoR9YM3N7UoaKRoA44Uy8JeaZV3qyouov87awMs"
+        fake_ah = types.SimpleNamespace(
+            sol_winner_dev_wallets=lambda: {},
+            sol_shadow_wallets={},
+            sol_early_candidates={
+                valid_cand.lower(): {"raw_wallet": valid_cand, "wins": [1, 2]},
+                bad_low: {"raw_address": bad_low, "wins": [1, 2, 3]},
+            },
+        )
+        fake_dir = types.SimpleNamespace(
+            by_handle={"activewhale": {"handle": "activewhale", "solana": active_sol, "pnl_24h": 15000.0, "pnl_7d": 20000.0}},
+            by_solana={active_sol: {"handle": "activewhale", "solana": active_sol, "pnl_24h": 15000.0, "pnl_7d": 20000.0}},
+        )
+        with (
+            patch.object(main, "_ALPHA_HUNTER", fake_ah),
+            patch.object(main, "_FOMO_DIR", fake_dir),
+            patch.object(main, "_TRADER_STATS", None),
+            patch.object(main, "_CALLOUTS", None),
+            patch.object(main, "_GROUP_UI", None),
+        ):
+            watched = main._get_watched_sol_wallets(250)
+        self.assertIn(valid_cand, watched)
+        self.assertNotIn(bad_low, watched)
+        self.assertEqual(list(watched.keys())[0], active_sol)
+
+        # 3. Persistent Watchdog respects 12h cooldown and sends recovery DM when stream comes back
+        sent_dms: list[str] = []
+        async def _fake_dm(_c, _cfg, text, **_kw):
+            sent_dms.append(text)
+            return 1
+        class _FakeClient:
+            async def get(self, *_a, **_kw):
+                return types.SimpleNamespace(status_code=200, json=lambda: {"components": {"liveData": {"status": "down"}}})
+        fake_cfg = types.SimpleNamespace(telegram_chat_id="123")
+        with (
+            patch.object(main, "send_telegram_message", new=_fake_dm),
+            patch.dict(main._STREAM_HEALTH, {"fomo_ws": {"connected": True, "quiet_sec": 8000.0, "healthy_since": 0.0, "last_alert_mono": 0.0}}, clear=True),
+            patch.dict(main._WATCHDOG_PERSIST, {"fomo_ws_alert_ts": 0.0, "fomo_ws_was_down": False}, clear=True),
+        ):
+            main._LAST_STREAM_WATCHDOG_MONO = 0.0
+            asyncio.run(main._check_stream_watchdogs(_FakeClient(), fake_cfg))
+            self.assertEqual(len(sent_dms), 1)
+            self.assertIn("liveData=down", sent_dms[0])
+            # Second check within 12h must NOT re-send
+            main._LAST_STREAM_WATCHDOG_MONO = 0.0
+            asyncio.run(main._check_stream_watchdogs(_FakeClient(), fake_cfg))
+            self.assertEqual(len(sent_dms), 1)
+            # Recovery triggers 1 recovery DM
+            main._STREAM_HEALTH["fomo_ws"]["quiet_sec"] = 5.0
+            main._LAST_STREAM_WATCHDOG_MONO = 0.0
+            asyncio.run(main._check_stream_watchdogs(_FakeClient(), fake_cfg))
+            self.assertEqual(len(sent_dms), 2)
+            self.assertIn("back online", sent_dms[1])
+
 
 if __name__ == "__main__":
     unittest.main()
