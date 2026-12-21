@@ -6,7 +6,8 @@
     "multichain": 923,
     "hyperliquid": 926,
     "polymarket": 927,
-    "callouts": 1088
+    "callouts": 1088,
+    "digest": 1137
   },
   "send_to_dm": false,
   "fomo_ref": "",
