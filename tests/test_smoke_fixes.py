@@ -2948,6 +2948,63 @@ class TestSmokeAndRegressions(unittest.TestCase):
         self.assertIn(dev_a, subbed_mentions)
         self.assertIn(child_b, subbed_mentions)
 
+    def test_cloud_bridge_funding_hops_and_obsidian_verdicts_graph(self) -> None:
+        import asyncio
+        from pathlib import Path
+        import tempfile
+        from cloud_bridge import CloudBridge
+        from tools.pull_learning_snapshot import build_verdicts_lines, sync_connections_graph
+
+        # 1. CloudBridge.push_private_sync accepts funding_hops without TypeError and forwards it
+        posted: list[dict] = []
+
+        class _FakeClient:
+            async def post(self, _url, json=None, headers=None, timeout=10.0):
+                posted.append(json or {})
+                return types.SimpleNamespace(status_code=200, content=b'{"ok":true}', json=lambda: {"ok": True})
+
+        cb = CloudBridge("https://example.workers.dev", "sec")
+        ok = asyncio.run(
+            cb.push_private_sync(
+                _FakeClient(),
+                funding_hops=[{"chain": "solana", "parent": "P1", "child": "C1", "parent_role": "winner_dev", "sol_amount": 1.5, "hop_depth": 1, "expires_at": 9999999999}],
+            )
+        )
+        self.assertTrue(ok)
+        self.assertEqual(len(posted), 1)
+        self.assertIn("funding_hops", posted[0])
+
+        # 2. Auto-verdicts & Obsidian connections graph build cleanly
+        setup_rows = [
+            {"source": "solana", "setup": "god", "chain": "solana", "count": 6, "wins_2x": 4, "wins_5x": 2, "rugs": 0, "wr_pct": 66.7, "rug_pct": 0.0, "avg_mult": 4.2, "med_mult": 3.0},
+            {"source": "multichain", "setup": "noise", "chain": "bsc", "count": 6, "wins_2x": 0, "wins_5x": 0, "rugs": 3, "wr_pct": 0.0, "rug_pct": 50.0, "avg_mult": 1.0, "med_mult": 1.0},
+        ]
+        pstate = {
+            "pinned_vips": ["topvip"],
+            "trader_rep_summary": {
+                "topvip": {"rep_sum": 5, "events_cnt": 4, "flipper_cnt": 0},
+                "badflip": {"rep_sum": -4, "events_cnt": 3, "flipper_cnt": 2},
+            },
+            "funding_hops": [{"chain": "solana", "parent": "AGarnq3u68TjwS78", "child": "7EYnhQoR9YM3N7Uo", "parent_role": "winner_dev", "parent_label": "Dev $OSTR", "sol_amount": 1.5, "prev_symbol": "OSTR", "hop_depth": 1}],
+            "private_insiders": [{"wallet": "9xQeWvG816bUx9EP", "chain": "solana", "label": "Ins1", "status": "promoted", "funder": "3uTzTX5GBSviaWKH", "matched_vip": "topvip", "runner_wins": [{"ca": "m1"}], "co_buy_hits": 2}],
+            "dev_insider_graph": [{"chain": "solana", "creator_wallet": "agarnq3u68tjws78", "wallet": "5B79fMkcFeRTiwm7", "hits": 2, "last_symbol": "OSTR"}],
+            "pre_dexpaid_graph": [],
+        }
+        v_txt = "\n".join(build_verdicts_lines(setup_rows=setup_rows, ledger={}, private_state=pstate))
+        self.assertIn("solana/god", v_txt)
+        self.assertIn("multichain/noise", v_txt)
+        self.assertIn("@topvip", v_txt)
+        self.assertIn("@badflip", v_txt)
+
+        with tempfile.TemporaryDirectory() as td:
+            vpath = Path(td)
+            cnt = sync_connections_graph(vault=vpath, now_iso="2026-12-22 01:00 UTC", private_state=pstate)
+            self.assertGreaterEqual(cnt, 4)
+            self.assertTrue((vpath / "🕸 Связи" / "🕸 Карта связей.md").exists())
+            self.assertTrue((vpath / "🕸 Связи" / "Hop_7EYnhQ.md").exists())
+            self.assertTrue((vpath / "🕸 Связи" / "Донор_3uTzTX.md").exists())
+            self.assertTrue((vpath / "🕸 Связи" / "Дев_agarnq.md").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

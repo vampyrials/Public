@@ -181,6 +181,7 @@ class CloudBridge:
         co_buy_graph: list[dict[str, Any]] | None = None,
         dev_insider_graph: list[dict[str, Any]] | None = None,
         pre_dexpaid_graph: list[dict[str, Any]] | None = None,
+        funding_hops: list[dict[str, Any]] | None = None,
         trader_rep_summary: dict[str, Any] | None = None,
         trader_rep_events: list[dict[str, Any]] | None = None,
         pinned_vips: list[str] | None = None,
@@ -199,6 +200,7 @@ class CloudBridge:
             co_buy_graph = None
             dev_insider_graph = None
             pre_dexpaid_graph = None
+            funding_hops = None
             trader_rep_summary = None
             trader_rep_events = None
             last_private_csv_ts = None
@@ -211,6 +213,8 @@ class CloudBridge:
             payload["dev_insider_graph"] = dev_insider_graph
         if pre_dexpaid_graph is not None:
             payload["pre_dexpaid_graph"] = pre_dexpaid_graph
+        if funding_hops is not None:
+            payload["funding_hops"] = funding_hops
         if trader_rep_summary is not None:
             payload["trader_rep_summary"] = trader_rep_summary
         if trader_rep_events is not None:

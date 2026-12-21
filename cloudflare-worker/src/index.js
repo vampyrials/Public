@@ -1107,6 +1107,38 @@ async function handleApiPrivateSync(request, env) {
     stmts.push(kvUpsert("pre_dexpaid_graph_v1", merged));
   }
 
+  if (Array.isArray(body.funding_hops)) {
+    const existing = await getKvJson(env, "funding_hops_v1", []);
+    const map = new Map();
+    if (Array.isArray(existing)) {
+      for (const it of existing) {
+        if (it && it.child && Number(it.expires_at || 0) > nowSec) map.set(String(it.child), it);
+      }
+    }
+    for (const h of body.funding_hops.slice(0, 80)) {
+      if (!h || !h.child || !h.parent || Number(h.expires_at || 0) <= nowSec) continue;
+      map.set(String(h.child), {
+        chain: String(h.chain || "solana").toLowerCase(),
+        parent: String(h.parent),
+        child: String(h.child),
+        parent_role: String(h.parent_role || "insider").slice(0, 24),
+        parent_label: String(h.parent_label || "").slice(0, 32),
+        sol_amount: Number(h.sol_amount || 0),
+        prev_symbol: String(h.prev_symbol || "").slice(0, 16),
+        prev_token: String(h.prev_token || ""),
+        prev_mult: Number(h.prev_mult || 0),
+        prev_mcap: Number(h.prev_mcap || 0),
+        hop_depth: Number(h.hop_depth || 1),
+        created_at: Number(h.created_at || nowSec),
+        expires_at: Number(h.expires_at || (nowSec + 72 * 3600)),
+      });
+    }
+    const merged = Array.from(map.values())
+      .sort((a, b) => Number(b.created_at || 0) - Number(a.created_at || 0))
+      .slice(0, 80);
+    stmts.push(kvUpsert("funding_hops_v1", merged));
+  }
+
   if (body.trader_rep_summary && typeof body.trader_rep_summary === "object") {
     const entries = Object.entries(body.trader_rep_summary).slice(0, 400);
     const cleaned = {};
@@ -1175,11 +1207,12 @@ async function handleApiPrivateSync(request, env) {
 }
 
 async function handleApiPrivateState(env) {
-  const [privateInsiders, coBuyGraph, devInsiderGraph, preDexPaidGraph, repSummary, pinnedVips, lastCsvTs] = await Promise.all([
+  const [privateInsiders, coBuyGraph, devInsiderGraph, preDexPaidGraph, fundingHops, repSummary, pinnedVips, lastCsvTs] = await Promise.all([
     getKvJson(env, "private_insiders_v1", []),
     getKvJson(env, "co_buy_graph_v1", []),
     getKvJson(env, "dev_insider_graph_v1", []),
     getKvJson(env, "pre_dexpaid_graph_v1", []),
+    getKvJson(env, "funding_hops_v1", []),
     getKvJson(env, "trader_rep_summary_v1", {}),
     getKvJson(env, "pinned_vips", null),
     getKvJson(env, "last_private_csv_ts", 0),
@@ -1191,6 +1224,7 @@ async function handleApiPrivateState(env) {
     co_buy_graph: Array.isArray(coBuyGraph) ? coBuyGraph : [],
     dev_insider_graph: Array.isArray(devInsiderGraph) ? devInsiderGraph : [],
     pre_dexpaid_graph: Array.isArray(preDexPaidGraph) ? preDexPaidGraph : [],
+    funding_hops: Array.isArray(fundingHops) ? fundingHops : [],
     pinned_vips: Array.isArray(pinnedVips) ? pinnedVips : null,
     last_private_csv_ts: Number(lastCsvTs || 0),
     trader_rep_summary: repSummary && typeof repSummary === "object" ? repSummary : {},
