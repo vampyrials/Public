@@ -2256,6 +2256,219 @@ class TestSmokeAndRegressions(unittest.TestCase):
             self.assertIn("#1 ", sent_hl[0])
             self.assertIn("#perps", sent_hl[0])
 
+    def test_round3_solana_v1_bsc_prebond_and_anti_chase(self) -> None:
+        from pathlib import Path as _P
+        from evm_wss_radar import (
+            ERC20_TRANSFER_TOPIC,
+            FOURMEME_BUY_TOPIC,
+            estimate_evm_receipt_quote_usd,
+        )
+        from formatting_ui import _check_anti_chase
+
+        # 1. Solana getTransaction must request maxSupportedTransactionVersion: 1 (no 0 remaining)
+        sol_src = _P("solana_explorer.py").read_text(encoding="utf-8")
+        self.assertIn('"maxSupportedTransactionVersion": 1', sol_src)
+        self.assertNotIn('"maxSupportedTransactionVersion": 0', sol_src)
+
+        # 2. BSC Four.meme V2 TokenPurchase pre-bond USD fallback
+        tok = "0x1234567890abcdef1234567890abcdef12345678"
+        wal = "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        w0_tok = tok[2:].rjust(64, "0")
+        w1_wal = wal[2:].rjust(64, "0")
+        w2_px = (10**12).to_bytes(32, "big").hex()
+        w3_amt = (10**24).to_bytes(32, "big").hex()
+        w4_cost = int(1.5 * 10**18).to_bytes(32, "big").hex()  # 1.5 BNB
+        w5_fee = (10**16).to_bytes(32, "big").hex()
+        rcpt_fm = {
+            "status": "0x1",
+            "from": wal,
+            "logs": [
+                {
+                    "address": "0x5c952063c7fc8610ffdb798152d69f0b9550762b",
+                    "topics": [FOURMEME_BUY_TOPIC],
+                    "data": "0x" + w0_tok + w1_wal + w2_px + w3_amt + w4_cost + w5_fee,
+                }
+            ],
+        }
+        est_fm = estimate_evm_receipt_quote_usd(rcpt_fm, "bsc", tok, wal, "buy", native_usd=600.0)
+        self.assertAlmostEqual(est_fm, 900.0, places=1)
+
+        # 3. Base USDC Transfer pre-bond USD fallback ($1,250 USDC, 6 dec)
+        rcpt_usdc = {
+            "status": "0x1",
+            "from": wal,
+            "logs": [
+                {
+                    "address": "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
+                    "topics": [
+                        ERC20_TRANSFER_TOPIC,
+                        "0x" + wal[2:].rjust(64, "0"),
+                        "0x" + "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".rjust(64, "0"),
+                    ],
+                    "data": hex(1_250 * 10**6),
+                }
+            ],
+        }
+        est_usdc = estimate_evm_receipt_quote_usd(rcpt_usdc, "base", tok, wal, "buy", native_usd=2200.0)
+        self.assertAlmostEqual(est_usdc, 1250.0, places=1)
+
+        # 4. Anti-chase allows 2+ whale confluence on +267% 1h ($RATTLE), blocks solo +320% 1h and dead-cat dumps
+        rattle_pair = {
+            "priceChange": {"m5": 18.0, "h1": 267.8},
+            "txns": {"h1": {"buys": 80, "sells": 30}},
+        }
+        blocked_multi, _ = _check_anti_chase(rattle_pair, 45.0, is_solo=False)
+        self.assertFalse(blocked_multi)
+        hot_solo_pair = {
+            "priceChange": {"m5": 20.0, "h1": 320.0},
+            "txns": {"h1": {"buys": 60, "sells": 30}},
+        }
+        blocked_solo, _ = _check_anti_chase(hot_solo_pair, 45.0, is_solo=True)
+        self.assertTrue(blocked_solo)
+        dump_pair = {
+            "priceChange": {"m5": -40.0, "h1": -10.0},
+            "txns": {"h1": {"buys": 50, "sells": 50}},
+        }
+        blocked_dump, _ = _check_anti_chase(dump_pair, 45.0, is_solo=False)
+        self.assertTrue(blocked_dump)
+
+    def test_round3_buyer_links_catalyst_60s_ath_and_topic_dedup(self) -> None:
+        from callouts_engine import CalloutsEngine
+        from formatting_ui import detect_onchain_catalyst, format_buyer_links_html
+
+        sol_w = "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin"
+        evm_w = "0x1111111111111111111111111111111111111111"
+        sol_lnk = format_buyer_links_html("cupsey", profile_url="https://fomo.family/profile/cupsey", chain="solana", wallet=sol_w)
+        self.assertIn('href="https://fomo.family/profile/cupsey"', sol_lnk)
+        self.assertIn(f'href="https://gmgn.ai/sol/address/{sol_w}"', sol_lnk)
+        self.assertIn(f'href="https://pump.fun/profile/{sol_w}"', sol_lnk)
+
+        evm_lnk = format_buyer_links_html("remusofmars", profile_url="https://x.com/remusofmars", chain="base", wallet=evm_w)
+        self.assertIn('href="https://x.com/remusofmars"', evm_lnk)
+        self.assertIn(f'href="https://gmgn.ai/base/address/{evm_w}"', evm_lnk)
+        self.assertNotIn("pump.fun", evm_lnk)
+
+        cat = detect_onchain_catalyst({"volume": {"m5": 90_000.0}}, 30_000.0, 70, is_dex_paid=True, whale_cnt=3)
+        self.assertIn("5m Vol 3.0× LP", cat)
+        self.assertIn("70% buys", cat)
+
+        eng = CalloutsEngine()
+        self.assertEqual(eng.REPRICE_INTERVAL_SEC, 60.0)
+        ca = "0xe103f172387c19f515e605d4fb64da1dbe0dcccc"
+        fomo_dir = types.SimpleNamespace(
+            by_handle={
+                "whale1": {"userId": "u1", "evm": evm_w},
+                "whale2": {"userId": "u2", "evm": "0x2222222222222222222222222222222222222222"},
+                "whale3": {"userId": "u3", "evm": "0x3333333333333333333333333333333333333333"},
+            }
+        )
+        gui = types.SimpleNamespace(group_chat_id="-1001", topics={"callouts": 1144})
+        cfg = types.SimpleNamespace(telegram_bot_token="123:test", helius_api_key="")
+        sent_photos: list[str] = []
+        sent_texts: list[str] = []
+
+        async def _fake_photo(_c, _cfg, _png, cap, **_kw):
+            sent_photos.append(cap)
+            return 5001
+
+        async def _fake_text(_c, _cfg, txt, **_kw):
+            sent_texts.append(txt)
+            return 5002
+
+        pair_sample = {"volume": {"m5": 120_000.0, "h1": 250_000.0}, "txns": {"h1": {"buys": 75, "sells": 25}}}
+        # Buy 1: recorded only
+        asyncio.run(
+            eng.process_event(
+                client=None, cfg=cfg, group_ui=gui, fomo_dir=fomo_dir, trader_stats=None, alpha_hunter=None,
+                send_photo_fn=_fake_photo, send_text_fn=_fake_text,
+                chain="base", ca=ca, symbol="RATTLE", handle="whale1", alert_type="buy",
+                usd_val=600.0, mcap_val=90_000.0, liq_usd=35_000.0, wallet=evm_w, pair=pair_sample,
+            )
+        )
+        self.assertEqual(len(sent_photos), 0)
+
+        # Clean topic dedup: if already_alerted_in_main_feed=True, buy-only consensus must NOT duplicate in CALLOUTS
+        dedup_res = asyncio.run(
+            eng.process_event(
+                client=None, cfg=cfg, group_ui=gui, fomo_dir=fomo_dir, trader_stats=None, alpha_hunter=None,
+                send_photo_fn=_fake_photo, send_text_fn=_fake_text,
+                chain="base", ca=ca, symbol="RATTLE", handle="whale2", alert_type="buy",
+                usd_val=800.0, mcap_val=94_000.0, liq_usd=35_000.0,
+                wallet="0x2222222222222222222222222222222222222222", pair=pair_sample,
+                already_alerted_in_main_feed=True,
+            )
+        )
+        self.assertIsNone(dedup_res)
+        self.assertEqual(len(sent_photos), 0)
+
+        # But confirmed insider DOES fire in CALLOUTS even when already_alerted_in_main_feed=True,
+        # and seeds ALL prior whales into active["buyers"] with clickable links + Catalyst!
+        res_card = asyncio.run(
+            eng.process_event(
+                client=None, cfg=cfg, group_ui=gui, fomo_dir=fomo_dir, trader_stats=None, alpha_hunter=None,
+                send_photo_fn=_fake_photo, send_text_fn=_fake_text,
+                chain="base", ca=ca, symbol="RATTLE", handle="whale2", alert_type="buy",
+                usd_val=800.0, mcap_val=94_000.0, liq_usd=35_000.0,
+                wallet="0x2222222222222222222222222222222222222222", pair=pair_sample,
+                already_alerted_in_main_feed=True, is_confirmed_insider=True,
+            )
+        )
+        self.assertIsNotNone(res_card)
+        self.assertEqual(len(sent_photos), 1)
+        self.assertIn("whale1", sent_photos[0])
+        self.assertIn("whale2", sent_photos[0])
+        self.assertIn("gmgn.ai/base/address/", sent_photos[0])
+        self.assertIn("Catalyst:", sent_photos[0])
+        self.assertEqual(eng.active_callouts[("base", ca)]["buyers"], {"whale1", "whale2"})
+
+        # Buy 3: UPDATE reply increments accurately to (3 total) with clickable GMGN link & ATH!
+        asyncio.run(
+            eng.process_event(
+                client=None, cfg=cfg, group_ui=gui, fomo_dir=fomo_dir, trader_stats=None, alpha_hunter=None,
+                send_photo_fn=_fake_photo, send_text_fn=_fake_text,
+                chain="base", ca=ca, symbol="RATTLE", handle="whale3", alert_type="buy",
+                usd_val=950.0, mcap_val=140_000.0, liq_usd=45_000.0,
+                wallet="0x3333333333333333333333333333333333333333", pair=pair_sample,
+            )
+        )
+        self.assertEqual(len(sent_texts), 1)
+        self.assertIn("+1 whale (3 total)", sent_texts[0])
+        self.assertIn('href="https://fomo.family/profile/whale3"', sent_texts[0])
+        self.assertIn('href="https://gmgn.ai/base/address/0x3333333333333333333333333333333333333333"', sent_texts[0])
+
+        # 60s reprice: batched DexScreener call updates ATH + fires 2.0x reply with clickable lead link
+        reprice_posts: list[tuple[str, dict]] = []
+
+        class _FakeRepriceClient:
+            async def get(self, url, **_kw):
+                self.last_url = url
+                return types.SimpleNamespace(
+                    status_code=200,
+                    json=lambda: {
+                        "pairs": [
+                            {
+                                "chainId": "base",
+                                "baseToken": {"address": ca},
+                                "marketCap": 250_000.0,
+                                "liquidity": {"usd": 65_000.0},
+                                "volume": {"h1": 180_000.0},
+                            }
+                        ]
+                    },
+                )
+
+            async def post(self, url, json=None, data=None, **_kw):
+                reprice_posts.append((url, json or data or {}))
+                return types.SimpleNamespace(status_code=200)
+
+        upd_cnt = asyncio.run(eng.reprice_active_callouts(client=_FakeRepriceClient(), cfg=cfg, group_ui=gui, fomo_dir=fomo_dir))
+        self.assertEqual(upd_cnt, 1)
+        self.assertEqual(eng.active_callouts[("base", ca)]["peak_mcap"], 250_000.0)
+        ms_msgs = [p[1].get("text", "") for p in reprice_posts if p[0].endswith("/sendMessage")]
+        self.assertEqual(len(ms_msgs), 1)
+        self.assertIn("2.0x · $RATTLE", ms_msgs[0])
+        self.assertIn('href="https://fomo.family/profile/whale2"', ms_msgs[0])
+
 
 if __name__ == "__main__":
     unittest.main()

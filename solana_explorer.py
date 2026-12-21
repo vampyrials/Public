@@ -1493,7 +1493,7 @@ async def run_solana_shadow_ws_loop(
                     "method": "getTransaction",
                     "params": [
                         sig,
-                        {"encoding": "jsonParsed", "maxSupportedTransactionVersion": 0, "commitment": "confirmed"},
+                        {"encoding": "jsonParsed", "maxSupportedTransactionVersion": 1, "commitment": "confirmed"},
                     ],
                 },
                 timeout=6.0,
@@ -1765,7 +1765,7 @@ async def get_solana_first_funder(
             "method": "getTransaction",
             "params": [
                 oldest_sig,
-                {"encoding": "jsonParsed", "maxSupportedTransactionVersion": 0, "commitment": "confirmed"},
+                {"encoding": "jsonParsed", "maxSupportedTransactionVersion": 1, "commitment": "confirmed"},
             ],
         },
         timeout=6.0,

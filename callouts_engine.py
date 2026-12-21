@@ -20,6 +20,10 @@ from chart_renderer import (
     render_callout_quote_card,
     render_live_traders_table,
 )
+from formatting_ui import (
+    detect_onchain_catalyst,
+    format_buyer_links_html,
+)
 
 logger = logging.getLogger("dexscreener-bot")
 
@@ -178,6 +182,32 @@ def _profile_url(handle: str, fomo_dir: Any = None, wallet: str = "", chain: str
     if h and not h.startswith(("0x", "SOL:")):
         return f"https://x.com/{h}"
     return f"https://solscan.io/account/{wallet}" if (chain == "solana" and wallet) else "https://gmgn.ai/"
+
+
+def _resolve_buyer_wallet(handle: str, fomo_dir: Any = None, wallet: str = "", chain: str = "") -> str:
+    w = str(wallet or "").strip()
+    if w:
+        return w
+    h_low = str(handle or "").strip().lower().lstrip("@")
+    if h_low and fomo_dir is not None:
+        prof = getattr(fomo_dir, "by_handle", {}).get(h_low)
+        if isinstance(prof, dict):
+            ch_l = str(chain or "").lower()
+            return str(prof.get("solana" if ch_l == "solana" else "evm") or "").strip()
+    return ""
+
+
+def _buyer_links_html(
+    handle: str,
+    *,
+    fomo_dir: Any = None,
+    wallet: str = "",
+    chain: str = "",
+    bold_handle: bool = True,
+) -> str:
+    w = _resolve_buyer_wallet(handle, fomo_dir=fomo_dir, wallet=wallet, chain=chain)
+    url = _profile_url(handle, fomo_dir=fomo_dir, wallet=w, chain=chain)
+    return format_buyer_links_html(handle, profile_url=url, chain=chain, wallet=w, bold_handle=bold_handle)
 
 
 def _is_pump_token(ca: str, pair: dict[str, Any] | None = None, is_migration: bool = False) -> bool:
@@ -1016,7 +1046,7 @@ class CalloutsEngine:
     FLIPPER_WINDOW_SEC = 1800.0  # 30 мин
     FLIPPER_SELL_RATIO = 0.60
     BOARD_REFRESH_SEC = 6 * 3600.0
-    REPRICE_INTERVAL_SEC = 600.0  # 10 min
+    REPRICE_INTERVAL_SEC = 60.0  # 60s live ATH & multiplier engine
     PRIVATE_SYNC_SEC = 300.0  # 5 min (only if dirty)
 
     def __init__(self, pump_api_key: str = "") -> None:
@@ -1348,6 +1378,8 @@ class CalloutsEngine:
         thesis_text: str = "",
         mcap_usd: float = 0.0,
         trader_class: str = "normal",
+        already_alerted_in_main_feed: bool = False,
+        is_confirmed_insider: bool = False,
     ) -> tuple[bool, bool, str, int]:
         """
         Insider scoring & anti-spam filter: returns (should_fire, sound_on, trigger_reason, co_buyers_count).
@@ -1382,15 +1414,21 @@ class CalloutsEngine:
             # Dead-LP shield (skip unless high-conviction VIP buy >= $1,500)
             if liq_usd > 0.0 and liq_usd < 8_000.0 and not (is_vip and usd_val >= 1_500.0):
                 return (False, False, "", co_cnt)
+            if is_confirmed_insider and usd_val >= 300.0:
+                return (True, True, "insider_entry", max(1, co_cnt))
             if is_vip:
                 # Anti-dust guard on VIP solo entries
                 if usd_val > 0.0:
                     min_vip = 400.0 if mcap_usd > 100_000.0 else 300.0
                     if usd_val < min_vip:
-                        if co_cnt >= 2:
+                        if co_cnt >= 2 and not already_alerted_in_main_feed:
                             return (True, True, "consensus", co_cnt)
                         return (False, False, "", co_cnt)
                 return (True, True, "pinned_vip_solo", max(1, co_cnt))
+            # Clean topic role separation: if EVM MULTICHAIN / SOLANA already posted the token,
+            # CALLOUTS stays focused on people (Theses, Pinned VIPs, confirmed Insiders) — no duplicate buy-only cards.
+            if already_alerted_in_main_feed:
+                return (False, False, "", co_cnt)
             if co_cnt >= 2:
                 return (True, True, "consensus", co_cnt)
             # High-conviction Core/Insider solo buy when clean LP >= $10K (keeps Callouts alive during FOMO WS downtime)
@@ -1572,6 +1610,8 @@ class CalloutsEngine:
         existing_tracked_mcap: float = 0.0,
         existing_reply_target: tuple[str, int, int | None] | None = None,
         creator_wallet: str = "",
+        already_alerted_in_main_feed: bool = False,
+        is_confirmed_insider: bool = False,
     ) -> dict[str, Any] | None:
         ch = str(chain or "elysium").lower()
         ca_norm = _norm_ca(ca)
@@ -1625,23 +1665,24 @@ class CalloutsEngine:
                     pnl_s = f"{expose['pnl_pct']:+.0f}%" if expose["entry_mcap"] > 0 else "—"
                     mc_s = _fmt_usd(expose["cur_mcap"]) if expose["cur_mcap"] > 0 else "—"
                     kind_e = str(expose.get("kind") or "thesis_flip")
+                    ex_buyer_html = _buyer_links_html(expose["handle"], fomo_dir=fomo_dir, wallet=wallet, chain=ch, bold_handle=True)
                     if kind_e == "silent_flip":
                         txt = (
                             f"🚨 <b>SILENT FLIP · ${html.escape(expose['symbol'])}</b>\n"
-                            f"<b>@{html.escape(expose['handle'])}</b> dumped ~{expose['sold_pct']}% ({_fmt_usd(expose['sell_usd'])}) "
+                            f"{ex_buyer_html} dumped ~{expose['sold_pct']}% ({_fmt_usd(expose['sell_usd'])}) "
                             f"just <b>{expose['hold_min']}m</b> after entry · MC {mc_s} · PnL {pnl_s}\n"
                             f"<i>Alpha Rep −1 · no thesis posted</i>"
                         )
                     elif kind_e == "lead_exit":
                         txt = (
                             f"🚪 <b>LEAD EXITED · ${html.escape(expose['symbol'])}</b>\n"
-                            f"<b>@{html.escape(expose['handle'])}</b> sold ~{expose['sold_pct']}% ({_fmt_usd(expose['sell_usd'])}) "
+                            f"{ex_buyer_html} sold ~{expose['sold_pct']}% ({_fmt_usd(expose['sell_usd'])}) "
                             f"after <b>{expose['hold_min']}m</b> · MC {mc_s} · PnL {pnl_s}"
                         )
                     else:
                         txt = (
                             f"🚨 <b>FLIPPED · ${html.escape(expose['symbol'])}</b>\n"
-                            f"<b>@{html.escape(expose['handle'])}</b> sold ~{expose['sold_pct']}% ({_fmt_usd(expose['sell_usd'])}) "
+                            f"{ex_buyer_html} sold ~{expose['sold_pct']}% ({_fmt_usd(expose['sell_usd'])}) "
                             f"just <b>{expose['hold_min']}m</b> after thesis · MC {mc_s} · PnL {pnl_s}\n"
                             f"<i>Alpha Rep −2 · flagged ⚠️ FLIPPER</i>"
                         )
@@ -1700,7 +1741,10 @@ class CalloutsEngine:
             if not t_reply_ct and existing_reply_target:
                 t_chat_ct, t_reply_ct, t_tid_ct = existing_reply_target
             if t_tid_ct:
-                handles_s = " · ".join(f"@{html.escape(x)}" for x in ct_res["late_handles"][:4])
+                handles_s = " · ".join(
+                    _buyer_links_html(x, fomo_dir=fomo_dir, chain=ch, bold_handle=False)
+                    for x in ct_res["late_handles"][:4]
+                )
                 mult_s = f" (<b>×{ct_res['mult_vs_entry']:.1f}</b> from entry)" if ct_res["mult_vs_entry"] > 0 else ""
                 ct_txt = (
                     f"🚨 <b>CROWD TOP · EXIT-LIQ WARNING · ${html.escape(ct_res['symbol'])}</b>\n"
@@ -1746,7 +1790,10 @@ class CalloutsEngine:
                     now_mc_gi = mcap_val if mcap_val > 0.0 else em_gi
                     ms_lbl = f"${int(top_ms // 1000)}K LOADED"
                     top_b = sorted(b_usd_map.items(), key=lambda kv: kv[1], reverse=True)[:4]
-                    b_str = " · ".join(f"@{html.escape(bh)} {_fmt_usd(bu)}" for bh, bu in top_b)
+                    b_str = " · ".join(
+                        f"{_buyer_links_html(bh, fomo_dir=fomo_dir, wallet=str((b_map.get(bh) or {}).get('wallet') or ''), chain=ch, bold_handle=False)} {_fmt_usd(bu)}"
+                        for bh, bu in top_b
+                    )
                     gi_txt = (
                         f"🔥 <b>GROWING INTEREST · ${html.escape(symbol)} · {ms_lbl}</b>\n"
                         f"<blockquote><b>Total:</b> <code>{_fmt_usd(total_loaded)}</code> ({len(b_usd_map)} whales)\n"
@@ -1774,6 +1821,7 @@ class CalloutsEngine:
                         "cur_mcap": now_mc_gi,
                     }
 
+        has_active_callout_card = bool(active and int(active.get("msg_id") or 0) > 0)
         should_fire, sound_on, reason, co_cnt = self.evaluate_trigger(
             chain=ch,
             ca=ca_norm,
@@ -1785,6 +1833,8 @@ class CalloutsEngine:
             thesis_text=thesis_text,
             mcap_usd=mcap_val,
             trader_class=trader_class,
+            already_alerted_in_main_feed=(already_alerted_in_main_feed and not has_active_callout_card),
+            is_confirmed_insider=is_confirmed_insider,
         )
         if not should_fire or not group_ui or not getattr(group_ui, "group_chat_id", ""):
             return None
@@ -1843,9 +1893,10 @@ class CalloutsEngine:
                 tag_lbl = f"+1 whale ({len(active['buyers'])} total)"
             else:
                 tag_lbl = "ADDED"
+            upd_buyer_html = _buyer_links_html(h_clean, fomo_dir=fomo_dir, wallet=wallet, chain=ch, bold_handle=True)
             upd_lines = [
                 f"<b>UPDATE · ${html.escape(symbol)}</b>  <i>{tag_lbl}</i>",
-                f"👤 <b>@{html.escape(h_clean)}</b>" + (f" · <b>{_fmt_usd(usd_val)}</b>" if usd_val >= 100 else ""),
+                f"👤 {upd_buyer_html}" + (f" · <b>{_fmt_usd(usd_val)}</b>" if usd_val >= 100 else ""),
             ]
             if stealth_insider_hit:
                 upd_lines.append("🕵️ <b>STEALTH INSIDER CO-BUY</b>")
@@ -1855,7 +1906,11 @@ class CalloutsEngine:
                     qt = qt[:280].rsplit(" ", 1)[0] + "…"
                 if qt:
                     upd_lines.append(f"<blockquote>{html.escape(qt)}</blockquote>")
-            upd_lines.append(f"MCAP: <b>{_fmt_usd(now_mc)}</b> · since callout: <b>{pnl_s}</b>")
+            peak_mc_upd = max(float(active.get("peak_mcap") or 0.0), now_mc, em)
+            ath_part = ""
+            if em > 0.0 and peak_mc_upd > max(now_mc * 1.05, em * 1.15):
+                ath_part = f" · ATH: <b>{_fmt_usd(peak_mc_upd)}</b> (×{peak_mc_upd / em:.1f})"
+            upd_lines.append(f"MCAP: <b>{_fmt_usd(now_mc)}</b> ({pnl_s}){ath_part}")
             silent_upd = (not is_dip_add) and (not (reason == "consensus" and is_new_buyer))
             await send_text_fn(
                 client,
@@ -1959,20 +2014,35 @@ class CalloutsEngine:
             )
             used_quote_card = True
 
-        prof_url = html.escape(_profile_url(h_clean, fomo_dir=fomo_dir, wallet=wallet, chain=ch), quote=True)
+        fresh_buyers_map: dict[str, dict[str, Any]] = {
+            k: v
+            for k, v in (self.recent_buys.get(pair_k) or {}).items()
+            if (now - float(v.get("ts") or 0.0)) <= self.CONSENSUS_WINDOW_SEC
+        }
+        all_buyer_keys: set[str] = set(fresh_buyers_map.keys()) | {h_low}
+        all_buyers_usd: dict[str, float] = {
+            k: float(v.get("buy_usd") or 0.0)
+            for k, v in fresh_buyers_map.items()
+            if float(v.get("buy_usd") or 0.0) >= 100.0
+        }
+        if usd_val >= 100.0:
+            all_buyers_usd[h_low] = max(float(all_buyers_usd.get(h_low) or 0.0), float(usd_val))
+
         reason_meta = {
             "vip_thesis": "★ VIP THESIS",
             "thesis": "THESIS",
             "pinned_vip_solo": "★ VIP ENTRY",
+            "insider_entry": "🕵️ INSIDER",
             "core_whale": "🐳 CORE WHALE",
-            "consensus": f"{max(2, co_cnt)} WHALES",
+            "consensus": f"{max(2, len(all_buyer_keys))} WHALES",
         }
         r_badge = reason_meta.get(reason, "SIGNAL")
         zone_hdr = f" · {'⚡ EARLY' if zone_badge == 'EARLY' else '⚠️ LATE'}" if zone_badge else ""
         rep_part = " · ⚠️ FLIPPER" if is_flip else (f" · Rep {rep_v:+d}" if rep_v != 0 else "")
         conv_part = f" · 🔥 <b>{html.escape(conv_tag)}</b>" if conv_tag else ""
         header_line = f"<b>{r_badge} · ${html.escape(symbol)}</b> · <i>{ch_badge}</i>{zone_hdr}"
-        trader_line = f'<a href="{prof_url}"><b>@{html.escape(h_clean)}</b></a>{rep_part}{conv_part}'
+        lead_links = _buyer_links_html(h_clean, fomo_dir=fomo_dir, wallet=wallet, chain=ch, bold_handle=True)
+        trader_line = f"{lead_links}{rep_part}{conv_part}"
 
         bq_rows: list[str] = []
         if is_real_quote and len(real_quote) > 260:
@@ -1993,10 +2063,36 @@ class CalloutsEngine:
         bq_rows.append(" · ".join(stat_bits))
         if ctx_info["line"]:
             bq_rows.append(f"📊 {html.escape(ctx_info['line'])}")
+        cat_line = detect_onchain_catalyst(
+            pair,
+            liq_usd,
+            ctx_info.get("buys_h1_pct"),
+            insider_cnt=(1 if (is_confirmed_insider or stealth_insider_hit) else 0),
+            whale_cnt=max(len(all_buyer_keys), 1),
+            is_migration=is_migration,
+        )
+        if cat_line:
+            bq_rows.append(f"⚡ <b>Catalyst:</b> <i>{html.escape(cat_line)}</i>")
 
         cap_lines: list[str] = [header_line, trader_line]
+        if len(all_buyer_keys) >= 2:
+            ranked_fb = sorted(
+                fresh_buyers_map.items(),
+                key=lambda kv: float(kv[1].get("buy_usd") or 0.0),
+                reverse=True,
+            )[:5]
+            fb_parts: list[str] = []
+            tot_fb_u = sum(float(v.get("buy_usd") or 0.0) for _, v in ranked_fb)
+            for bk, bv in ranked_fb:
+                bh_disp = str(bv.get("handle") or bk)
+                bw = str(bv.get("wallet") or "")
+                bu = float(bv.get("buy_usd") or 0.0)
+                b_lnk = _buyer_links_html(bh_disp, fomo_dir=fomo_dir, wallet=bw, chain=ch, bold_handle=False)
+                fb_parts.append(f"{b_lnk} {_fmt_usd(bu)}" if bu >= 100.0 else b_lnk)
+            tot_lbl = f" · {_fmt_usd(tot_fb_u)}" if tot_fb_u >= 100.0 else ""
+            cap_lines.append(f"💎 <b>In ({len(all_buyer_keys)}{tot_lbl}):</b> " + " · ".join(fb_parts))
         if is_real_quote and flips_cnt >= 2 and 0.0 < mcap_val < 2_000_000.0:
-            cap_lines.append(f"🚨 <b>Quick-flip warning</b> <i>(@{html.escape(h_clean)} flipped {flips_cnt}x)</i>")
+            cap_lines.append(f"🚨 <b>Quick-flip warning</b> <i>({html.escape(h_clean)} flipped {flips_cnt}x)</i>")
         if rugger_meta is not None:
             cap_lines.append(f"🚨 <b>Serial rugger</b> <i>({int(rugger_meta.get('count') or 2)} rugs)</i>")
         if stealth_insider_hit:
@@ -2033,6 +2129,7 @@ class CalloutsEngine:
                 "reprice_marks": set(),
                 "lead_handle": h_low,
                 "lead_display": h_clean,
+                "lead_wallet": _resolve_buyer_wallet(h_clean, fomo_dir=fomo_dir, wallet=wallet, chain=ch),
                 "ch_badge": ch_badge,
                 "src_badge": src_badge,
                 "quote_text": real_quote if is_real_quote else auto_summary,
@@ -2045,8 +2142,8 @@ class CalloutsEngine:
                 "avg_m": avg_m,
                 "calls_c": calls_c,
                 "tx_hash": tx_hash,
-                "buyers": {h_low},
-                "buyers_usd": ({h_low: float(usd_val)} if usd_val >= 100.0 else {}),
+                "buyers": all_buyer_keys,
+                "buyers_usd": all_buyers_usd,
                 "growing_marks": set(),
                 "milestone_replies": set(),
                 "rug_notified": False,
@@ -2067,6 +2164,7 @@ class CalloutsEngine:
                 "markup": markup,
                 "dossier_html": self._dossiers_cache[h_low],
                 "reason": reason,
+                "co_cnt": len(all_buyer_keys),
                 "sound": sound_on,
             }
         return None
@@ -2384,8 +2482,9 @@ class CalloutsEngine:
         client: httpx.AsyncClient,
         cfg: Any,
         group_ui: Any,
+        fomo_dir: Any = None,
     ) -> int:
-        """Auto-reprices active quote cards (>=1.5x, >=2.0x, <=0.55x or 15m/60m) with live multiplier PNG."""
+        """60s live ATH & multiplier engine: batches DexScreener lookups, tracks ATH, updates MC button & 2x-10x replies."""
         if not self.active_callouts or not group_ui or not getattr(group_ui, "group_chat_id", ""):
             return 0
         token = str(getattr(cfg, "telegram_bot_token", "") or "").strip()
@@ -2404,9 +2503,51 @@ class CalloutsEngine:
             ],
             key=lambda kv: float(kv[1].get("entry_ts") or 0.0),
             reverse=True,
-        )[:10]
+        )[:15]
         if not candidates:
             return 0
+
+        # Batch DexScreener requests (up to 5 token addresses per call)
+        all_pairs_by_ca: dict[tuple[str, str], list[dict[str, Any]]] = {}
+        chunks = [candidates[i : i + 5] for i in range(0, len(candidates), 5)]
+        for chunk in chunks:
+            csv_addrs = ",".join(str(rec.get("ca") or "") for _, rec in chunk if rec.get("ca"))
+            if not csv_addrs:
+                continue
+            try:
+                r = await client.get(f"https://api.dexscreener.com/latest/dex/tokens/{csv_addrs}", timeout=6.0)
+                if r.status_code != 200:
+                    continue
+                pairs = (r.json() or {}).get("pairs") or []
+                for p in pairs:
+                    if not isinstance(p, dict):
+                        continue
+                    pch = str(p.get("chainId") or "").lower()
+                    pca = str((p.get("baseToken") or {}).get("address") or "").lower()
+                    if pch and pca:
+                        all_pairs_by_ca.setdefault((pch, pca), []).append(p)
+            except Exception as exc:
+                logger.debug("CALLOUTS batch reprice fetch error: %s", _redact_err(exc, token))
+
+        # Fallback single-token lookup only for CAs missing from batch response
+        for _, rec in candidates:
+            ca_m = str(rec.get("ca") or "")
+            ch_m = str(rec.get("chain") or "solana")
+            if not ca_m or (ch_m, ca_m.lower()) in all_pairs_by_ca:
+                continue
+            try:
+                r1 = await client.get(f"https://api.dexscreener.com/latest/dex/tokens/{ca_m}", timeout=6.0)
+                if r1.status_code != 200:
+                    continue
+                for p in (r1.json() or {}).get("pairs") or []:
+                    if not isinstance(p, dict):
+                        continue
+                    pch = str(p.get("chainId") or "").lower()
+                    pca = str((p.get("baseToken") or {}).get("address") or "").lower()
+                    if pch and pca:
+                        all_pairs_by_ca.setdefault((pch, pca), []).append(p)
+            except Exception:
+                pass
 
         updated = 0
         for pair_k, rec in candidates:
@@ -2416,16 +2557,7 @@ class CalloutsEngine:
             if not ca or em <= 0.0:
                 continue
             try:
-                r = await client.get(f"https://api.dexscreener.com/latest/dex/tokens/{ca}", timeout=6.0)
-                if r.status_code != 200:
-                    continue
-                pairs = (r.json() or {}).get("pairs") or []
-                matching = [
-                    p
-                    for p in pairs
-                    if str(p.get("chainId") or "").lower() == ch
-                    and str((p.get("baseToken") or {}).get("address") or "").lower() == ca.lower()
-                ]
+                matching = all_pairs_by_ca.get((ch, ca.lower())) or []
                 if not matching:
                     continue
                 matching.sort(key=lambda p: float((p.get("liquidity") or {}).get("usd") or 0.0), reverse=True)
@@ -2435,16 +2567,20 @@ class CalloutsEngine:
                 vol_h1_u = float((bp.get("volume") or {}).get("h1") or 0.0)
                 if cur_mc <= 0.0 or cur_mc > 50_000_000_000.0:
                     continue
-                # Anti-glitch guard: ignore 1-tick DexScreener spikes >50x on thin liq/vol
-                if (cur_mc / em) > 50.0 and (liq_u < 15_000.0 or vol_h1_u < 5_000.0):
+                # Anti-MEV / thin-LP glitch guard: ignore 1-tick spikes >4x on thin liq/vol or >50x
+                prev_ref_mc = max(float(rec.get("cur_mcap") or 0.0), em)
+                if ((cur_mc / em) > 50.0 or (cur_mc / prev_ref_mc) > 4.0) and (liq_u < 15_000.0 or vol_h1_u < 5_000.0):
                     continue
                 mult = cur_mc / em
                 age_min = (now - float(rec.get("entry_ts") or now)) / 60.0
                 rec["cur_mcap"] = cur_mc
                 rec["peak_mcap"] = max(float(rec.get("peak_mcap") or 0.0), cur_mc)
-                peak_mult = float(rec["peak_mcap"]) / max(em, 1.0)
+                peak_mc = float(rec["peak_mcap"])
+                peak_mult = peak_mc / max(em, 1.0)
                 target_chat = str(rec.get("chat_id") or group_ui.group_chat_id)
-                lead_disp = html.escape(str(rec.get("lead_display") or rec.get("lead_handle") or "trader"))
+                lead_raw = str(rec.get("lead_display") or rec.get("lead_handle") or "trader")
+                lead_w = str(rec.get("lead_wallet") or "")
+                lead_lnk = _buyer_links_html(lead_raw, fomo_dir=fomo_dir, wallet=lead_w, chain=ch, bold_handle=False)
                 sym_disp = html.escape(str(rec.get("symbol") or "TOKEN"))
 
                 # Silent outcome milestone replies (2x / 3x / 5x / 10x) — highest newly crossed only
@@ -2459,10 +2595,12 @@ class CalloutsEngine:
                         if cm <= top_m:
                             ms_rep.add(cm)
                     ms_ico = {2: "🚀", 3: "🔥", 5: "💎", 10: "🏆"}.get(top_m, "🚀")
+                    ath_row = f"\n<b>ATH:</b> <code>{_fmt_usd(peak_mc)}</code> (<b>×{peak_mult:.1f}</b>)" if peak_mc > cur_mc * 1.03 else ""
                     ms_txt = (
                         f"{ms_ico} <b>{top_m}.0x · ${sym_disp}</b>\n"
-                        f"<blockquote><b>Entry:</b> {_fmt_usd(em)} → <b>Now:</b> {_fmt_usd(cur_mc)} "
-                        f"(<b>×{mult:.1f}</b>) · by @{lead_disp}</blockquote>"
+                        f"<blockquote><b>Entry:</b> <code>{_fmt_usd(em)}</code> → <b>Now:</b> <code>{_fmt_usd(cur_mc)}</code> "
+                        f"(<b>×{mult:.1f}</b>){ath_row}\n"
+                        f"by {lead_lnk}</blockquote>"
                     )
                     try:
                         await client.post(
@@ -2517,8 +2655,11 @@ class CalloutsEngine:
                 hit_mult = (
                     (mult >= 1.5 and last_m < 1.5)
                     or (mult >= 2.0 and last_m < 2.0)
+                    or (mult >= 3.0 and last_m < 3.0)
+                    or (mult >= 5.0 and last_m < 5.0)
+                    or (mult >= 10.0 and last_m < 10.0)
                     or (mult <= 0.55 and last_m > 0.55)
-                    or (abs(mult - last_m) / max(last_m, 0.1) >= 0.35)
+                    or (abs(mult - last_m) / max(last_m, 0.1) >= 0.15)
                 )
                 hit_time = (age_min >= 15.0 and 15 not in marks) or (age_min >= 60.0 and 60 not in marks)
                 if not (hit_mult or hit_time):
@@ -2892,7 +3033,7 @@ class CalloutsEngine:
         now_m = time.monotonic()
         if (now_m - self._last_reprice_mono) >= self.REPRICE_INTERVAL_SEC:
             self._last_reprice_mono = now_m
-            await self.reprice_active_callouts(client=client, cfg=cfg, group_ui=group_ui)
+            await self.reprice_active_callouts(client=client, cfg=cfg, group_ui=group_ui, fomo_dir=fomo_dir)
         if self._last_board_mono == 0.0 or (now_m - self._last_board_mono) >= self.BOARD_REFRESH_SEC:
             await self.refresh_live_traders_board(
                 client=client,

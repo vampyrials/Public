@@ -458,6 +458,7 @@ def build_metrics_blockquote(
     buys_pct: int | None = None,
     vol_m5: float | int | None = None,
     holding_status: str = "",
+    catalyst: str = "",
 ) -> str:
     """Строгий Pro-терминал <blockquote> (моноширинные цифры + премиум-полоска Buy/Sell + V/L импульс, <= 38 симв./строку)."""
     delta_s, _ = _format_mc_delta(cur_mcap, entry_mcap)
@@ -487,6 +488,9 @@ def build_metrics_blockquote(
         if extra_bits:
             rows.append(f"<code>{html.escape(' · '.join(extra_bits))}</code>")
     rows.extend(_format_age_and_sec_rows(format_age(age_min), sec_text))
+    cat_clean = str(catalyst or "").strip()
+    if cat_clean:
+        rows.append(f"⚡ <b>Catalyst:</b> <i>{html.escape(cat_clean)}</i>")
     return "<blockquote>" + "\n".join(rows) + "</blockquote>"
 
 
@@ -859,13 +863,98 @@ def _check_anti_chase(
         if tot_tx >= 20 and buys_pct is not None and buys_pct < 48:
             return True, f"sell pressure ({buys_pct}% buys)"
     else:
-        if pc_m5 >= 180.0:
+        # 2+ whale confluence: never block solely on high 1h gain (early runners like +250% 1h are normal);
+        # only guard against vertical 5m blowoff, dead-cat dumps, or heavy sell walls.
+        if pc_m5 >= 250.0:
             return True, f"5m +{pc_m5:.0f}%"
-        if pc_h1 >= 450.0:
-            return True, f"1h +{pc_h1:.0f}%"
-        if tot_tx >= 25 and buys_pct is not None and buys_pct < 44:
+        if pc_m5 <= -35.0:
+            return True, f"5m dump {pc_m5:.0f}%"
+        if pc_h1 <= -55.0:
+            return True, f"1h dump {pc_h1:.0f}%"
+        if tot_tx >= 25 and buys_pct is not None and buys_pct < 40:
             return True, f"heavy sell wall ({buys_pct}% buys)"
     return False, ""
+
+
+_GMGN_CHAIN_SLUG: dict[str, str] = {
+    "solana": "sol",
+    "sol": "sol",
+    "base": "base",
+    "bsc": "bsc",
+    "ethereum": "eth",
+    "eth": "eth",
+}
+
+
+def format_buyer_links_html(
+    handle: str,
+    *,
+    profile_url: str,
+    chain: str = "",
+    wallet: str = "",
+    bold_handle: bool = True,
+) -> str:
+    """Formats a clickable @handle (FOMO/X) + compact GMGN (+ Pump.fun on Solana) wallet links."""
+    h_clean = str(handle or "").strip().lstrip("@")
+    w = str(wallet or "").strip()
+    ch = str(chain or "").strip().lower()
+    if h_clean.lower().startswith("shadow "):
+        base = f"<b>{html.escape(h_clean)}</b>"
+    else:
+        p_url = html.escape(str(profile_url or f"https://fomo.family/profile/{h_clean}"), quote=True)
+        disp = f"<b>@{html.escape(h_clean)}</b>" if bold_handle else f"@{html.escape(h_clean)}"
+        base = f'<a href="{p_url}">{disp}</a>'
+
+    slug = _GMGN_CHAIN_SLUG.get(ch, "")
+    w_valid = bool(
+        w
+        and (
+            (slug == "sol" and len(w) >= 32 and not w.startswith("0x"))
+            or (slug in ("base", "bsc", "eth") and w.lower().startswith("0x") and len(w) == 42)
+        )
+    )
+    if not w_valid:
+        return base
+    w_esc = html.escape(w, quote=True)
+    gmgn_a = f'<a href="https://gmgn.ai/{slug}/address/{w_esc}">GMGN</a>'
+    if slug == "sol":
+        pf_a = f'<a href="https://pump.fun/profile/{w_esc}">PF</a>'
+        return f"{base} ({gmgn_a}·{pf_a})"
+    return f"{base} ({gmgn_a})"
+
+
+def detect_onchain_catalyst(
+    pair: dict[str, Any] | None,
+    liq_usd: float | int | None,
+    buys_pct: int | None,
+    *,
+    is_dex_paid: bool = False,
+    boost_amt: int = 0,
+    insider_cnt: int = 0,
+    whale_cnt: int = 1,
+    is_migration: bool = False,
+) -> str:
+    """Returns a concise 1-line on-chain catalyst explaining why price/flow is moving."""
+    bits: list[str] = []
+    liq_f = float(liq_usd or 0.0)
+    vol_m5 = float(((pair or {}).get("volume") or {}).get("m5") or 0.0) if isinstance(pair, dict) else 0.0
+    if liq_f > 0.0 and vol_m5 > 0.0:
+        vl = vol_m5 / liq_f
+        if vl >= 1.5:
+            bits.append(f"5m Vol {vl:.1f}× LP")
+    if buys_pct is not None and buys_pct >= 62:
+        bits.append(f"{int(buys_pct)}% buys")
+    if insider_cnt >= 1:
+        bits.append(f"Insider ×{int(insider_cnt)}" if insider_cnt > 1 else "Insider flow")
+    elif whale_cnt >= 2:
+        bits.append(f"{int(whale_cnt)}-whale cluster")
+    if is_migration:
+        bits.append("Fresh graduation")
+    if is_dex_paid:
+        bits.append("DEX Paid")
+    if boost_amt and int(boost_amt) > 0:
+        bits.append(f"Boost {int(boost_amt)}")
+    return " · ".join(bits[:3])
 
 
 def build_digest_keyboard(active_tab: str = "coins") -> dict[str, Any]:

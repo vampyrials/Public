@@ -84,6 +84,222 @@ EVM_IGNORED_ADDRESSES: dict[str, set[str]] = {
     },
 }
 
+# Quote tokens used for receipt-based USD fallback on fresh pre-bond tokens (before DexScreener indexes them)
+# address -> (decimals, is_stable, native_key)
+EVM_QUOTE_TOKENS: dict[str, dict[str, tuple[int, bool, str]]] = {
+    "base": {
+        "0x4200000000000000000000000000000000000006": (18, False, "ETH"),  # WETH
+        "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913": (6, True, "USD"),    # USDC
+        "0xd9aaec86b65d86f6a7b5b1b0c42ffa531710b6ca": (6, True, "USD"),    # USDbC
+        "0x50c5725949a6f0c72e6c4a641f24049a917db0cb": (18, True, "USD"),   # DAI
+        "0xfde4c96c8593536e31f229ea8f37b2ada2699bb2": (6, True, "USD"),    # USDT
+    },
+    "bsc": {
+        "0xbb4cdb9cbd36b01bd1cbaebf2de08d9173bc095c": (18, False, "BNB"),  # WBNB
+        "0x55d398326f99059ff775485246999027b3197955": (18, True, "USD"),   # USDT
+        "0x8ac76a51cc950d9822d68b83fe1ad97b32cd580d": (18, True, "USD"),   # USDC
+        "0xe9e7cea3dedca5984780bafc599bd69add087d56": (18, True, "USD"),   # BUSD
+        "0x8d0d000ee44948fc98c9b98a4fa4921476f08b0d": (18, True, "USD"),   # USD1
+    },
+    "ethereum": {
+        "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2": (18, False, "ETH"),  # WETH
+        "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48": (6, True, "USD"),    # USDC
+        "0xdac17f958d2ee523a2206206994597c13d831ec7": (6, True, "USD"),    # USDT
+        "0x6b175474e89094c44da98b954eedeac495271d0f": (18, True, "USD"),   # DAI
+        "0x8d0d000ee44948fc98c9b98a4fa4921476f08b0d": (18, True, "USD"),   # USD1
+    },
+}
+
+FOURMEME_BUY_TOPIC = "0x7db52723a3b2cdd6164364b3b766e65e540d7be48ffa89582956d8eaebe62942"
+FOURMEME_SELL_TOPIC = "0x0a5575b3648bae2210cee56bf33254cc1ddfbc7bf637c0af2ac18b14fb1bae19"
+FLAP_BUY_TOPIC = "0xa800a2038683844fac66747f771bfdfae862eb28b16bcfa387afa9fbacce8ff7"
+FLAP_SELL_TOPIC = "0x03a4693e592f5e75dc7c136acb39b146d2b4966c0e509c34f362dee02b3b861a"
+
+_NATIVE_USD_CACHE: dict[str, tuple[float, float]] = {}  # coin -> (price_usd, ts)
+_NATIVE_USD_FALLBACK: dict[str, float] = {"ETH": 2200.0, "BNB": 600.0}
+
+
+async def _get_evm_native_usd(client: httpx.AsyncClient, chain: str) -> float:
+    coin = "BNB" if chain == "bsc" else "ETH"
+    cached = _NATIVE_USD_CACHE.get(coin)
+    now = time.time()
+    if cached and (now - cached[1]) < 180.0 and cached[0] > 0.0:
+        return cached[0]
+    try:
+        r = await client.post(
+            "https://api.hyperliquid.xyz/info",
+            json={"type": "allMids"},
+            timeout=5.0,
+        )
+        if r.status_code == 200:
+            mids = r.json()
+            if isinstance(mids, dict):
+                for sym in ("ETH", "BNB"):
+                    v = float(mids.get(sym) or 0.0)
+                    if v > 10.0:
+                        _NATIVE_USD_CACHE[sym] = (v, now)
+                if coin in _NATIVE_USD_CACHE:
+                    return _NATIVE_USD_CACHE[coin][0]
+    except Exception:
+        pass
+    return cached[0] if (cached and cached[0] > 0.0) else _NATIVE_USD_FALLBACK.get(coin, 2000.0)
+
+
+def _decode_abi_word_uint(data_hex: str, word_idx: int) -> int | None:
+    s = str(data_hex or "").strip()
+    if s.startswith(("0x", "0X")):
+        s = s[2:]
+    start = word_idx * 64
+    end = start + 64
+    if len(s) < end:
+        return None
+    try:
+        return int(s[start:end], 16)
+    except ValueError:
+        return None
+
+
+def _decode_abi_word_addr(data_hex: str, word_idx: int) -> str:
+    s = str(data_hex or "").strip().lower()
+    if s.startswith("0x"):
+        s = s[2:]
+    start = word_idx * 64
+    end = start + 64
+    if len(s) < end:
+        return ""
+    return "0x" + s[end - 40 : end]
+
+
+def estimate_evm_receipt_quote_usd(
+    receipt: dict[str, Any],
+    chain: str,
+    token_addr: str,
+    wallet_addr: str,
+    side: str,
+    native_usd: float,
+) -> float:
+    """
+    Estimates trade USD size directly from receipt logs (Four.meme V2 / Flap.sh native cost,
+    WETH/WBNB Deposit, or quote ERC-20 Transfers like USDC/USDT/USD1/WBNB/WETH) when DexScreener
+    has not indexed a fresh pre-bond token yet.
+    """
+    if not isinstance(receipt, dict):
+        return 0.0
+    logs = receipt.get("logs")
+    if not isinstance(logs, list) or not logs:
+        return 0.0
+    tok = str(token_addr or "").strip().lower()
+    wal = str(wallet_addr or "").strip().lower()
+    trade_side = str(side or "").strip().lower()
+    q_map = EVM_QUOTE_TOKENS.get(str(chain or "").lower(), {})
+    nat_px = float(native_usd or 0.0)
+
+    launchpad_usd = 0.0
+    weth_dep_usd = 0.0
+    quote_erc20_usd = 0.0
+
+    for rl in logs:
+        if not isinstance(rl, dict):
+            continue
+        topics = rl.get("topics")
+        if not isinstance(topics, list) or not topics:
+            continue
+        t0 = str(topics[0] or "").lower()
+        data_h = str(rl.get("data") or "")
+
+        # Four.meme V2 TokenPurchase/TokenSale: word0=token, word1=account, word4=cost(wei)
+        if (trade_side == "buy" and t0 == FOURMEME_BUY_TOPIC) or (trade_side == "sell" and t0 == FOURMEME_SELL_TOPIC):
+            ev_tok = _decode_abi_word_addr(data_h, 0)
+            ev_cost = _decode_abi_word_uint(data_h, 4)
+            if (not tok or ev_tok == tok) and ev_cost and nat_px > 0.0:
+                u = (float(ev_cost) / 1e18) * nat_px
+                if 1.0 <= u <= 2_000_000.0:
+                    launchpad_usd += u
+            continue
+
+        # Flap.sh TokenBought/TokenSold: word1=token, word4=eth(wei)
+        if (trade_side == "buy" and t0 == FLAP_BUY_TOPIC) or (trade_side == "sell" and t0 == FLAP_SELL_TOPIC):
+            ev_tok = _decode_abi_word_addr(data_h, 1)
+            ev_eth = _decode_abi_word_uint(data_h, 4)
+            if (not tok or ev_tok == tok) and ev_eth and nat_px > 0.0:
+                u = (float(ev_eth) / 1e18) * nat_px
+                if 1.0 <= u <= 2_000_000.0:
+                    launchpad_usd += u
+            continue
+
+        if trade_side == "buy" and t0 == WETH_DEPOSIT_TOPIC and nat_px > 0.0:
+            wad = _parse_hex_uint(data_h)
+            if wad and wad > 0:
+                u = (float(wad) / 1e18) * nat_px
+                if 1.0 <= u <= 2_000_000.0:
+                    weth_dep_usd += u
+            continue
+
+        if t0 == ERC20_TRANSFER_TOPIC and len(topics) == 3:
+            rl_addr = str(rl.get("address") or "").lower()
+            q_info = q_map.get(rl_addr)
+            if not q_info:
+                continue
+            q_dec, is_stable, _ = q_info
+            t_from = _topic_to_addr(topics[1])
+            t_to = _topic_to_addr(topics[2])
+            amt = _parse_hex_uint(data_h)
+            if not amt or amt <= 0:
+                continue
+            px = 1.0 if is_stable else nat_px
+            if px <= 0.0:
+                continue
+            if (trade_side == "buy" and t_from == wal) or (trade_side == "sell" and t_to == wal):
+                u = (float(amt) / float(10 ** q_dec)) * px
+                if 1.0 <= u <= 2_000_000.0:
+                    quote_erc20_usd += u
+
+    if launchpad_usd > 0.0:
+        return launchpad_usd
+    if quote_erc20_usd > 0.0:
+        return quote_erc20_usd
+    return weth_dep_usd
+
+
+async def _get_erc20_symbol(
+    client: httpx.AsyncClient,
+    http_url: str,
+    chain: str,
+    token_addr: str,
+    cache: dict[tuple[str, str], str],
+) -> str:
+    key = (chain, token_addr)
+    if key in cache:
+        return cache[key]
+    sym = ""
+    res = await _evm_rpc_post(
+        client,
+        http_url,
+        "eth_call",
+        [{"to": token_addr, "data": "0x95d89b41"}, "latest"],
+        timeout=4.0,
+    )
+    if isinstance(res, str) and res.startswith("0x") and len(res) >= 66:
+        raw_h = res[2:]
+        try:
+            b = bytes.fromhex(raw_h)
+            if len(b) >= 96:
+                offset = int.from_bytes(b[0:32], "big")
+                if offset + 32 <= len(b):
+                    slen = int.from_bytes(b[offset : offset + 32], "big")
+                    s_bytes = b[offset + 32 : offset + 32 + min(slen, 32)]
+                    sym = s_bytes.decode("utf-8", errors="ignore").strip("\x00 ").strip()
+            if not sym:
+                sym = b[:32].decode("utf-8", errors="ignore").strip("\x00 ").strip()
+        except Exception:
+            sym = ""
+    sym = "".join(ch for ch in sym if ch.isprintable() and ch not in "<>&\"'\n\r\t")[:24].strip().lstrip("$")
+    if len(cache) > 2000:
+        for old_k in list(cache.keys())[:500]:
+            cache.pop(old_k, None)
+    cache[key] = sym
+    return sym
+
 
 def _topic_to_addr(topic: Any) -> str:
     s = str(topic or "").strip().lower()
@@ -278,6 +494,7 @@ async def run_evm_chain_wss_loop(
     consecutive_errors = 0
     seen_tx_keys: dict[tuple[str, str, str, str], float] = {}
     decimals_cache: dict[tuple[str, str], int] = {}
+    symbol_cache: dict[tuple[str, str], str] = {}
     inflight: set[asyncio.Task[Any]] = set()
     sem = asyncio.Semaphore(4)
 
@@ -302,10 +519,21 @@ async def run_evm_chain_wss_loop(
                 fetch_token_price(chain, token_addr),
             )
             price_usd, sym = price_sym if isinstance(price_sym, tuple) and len(price_sym) == 2 else (0.0, "")
-            if price_usd <= 0.0:
-                if on_drop is not None:
-                    on_drop(chain, "no_price")
-                return
+            is_pre_bond = False
+            usd_val = 0.0
+            if price_usd > 0.0:
+                usd_val = (float(raw_amt) / float(10 ** dec)) * float(price_usd)
+            else:
+                native_usd = await _get_evm_native_usd(client, chain)
+                est_usd = estimate_evm_receipt_quote_usd(rcpt, chain, token_addr, wallet_addr, side, native_usd)
+                if est_usd <= 0.0:
+                    if on_drop is not None:
+                        on_drop(chain, "no_price")
+                    return
+                usd_val = est_usd
+                is_pre_bond = True
+                if not sym:
+                    sym = await _get_erc20_symbol(client, http_url, chain, token_addr, symbol_cache)
             sym_clean = str(sym or "").strip().lstrip("$")
             if sym_clean and sym_clean.upper() in MULTICHAIN_IGNORED_SYMBOLS:
                 if on_drop is not None:
@@ -315,7 +543,6 @@ async def run_evm_chain_wss_loop(
                 if on_drop is not None:
                     on_drop(chain, "ignored")
                 return
-            usd_val = (float(raw_amt) / float(10 ** dec)) * float(price_usd)
             min_usd = 200.0 if side == "buy" else 250.0
             if usd_val < min_usd:
                 if on_drop is not None:
@@ -328,6 +555,7 @@ async def run_evm_chain_wss_loop(
                 "trader": handle,
                 "user_id": "",
                 "token": sym_clean or "TOKEN",
+                "pre_bond": is_pre_bond,
                 "token_address": token_addr,
                 "usd_value": round(usd_val, 2),
                 "wallet": wallet_addr,
