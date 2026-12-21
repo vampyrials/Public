@@ -5270,9 +5270,9 @@ async def _handle_solana_ws_event(
             if cur_tier == "ultra" and usd_val >= 300.0:
                 sol_ms = 1
                 trigger_kind = "ultra_solo"
-            elif cur_tier == "ultra_boot" and (
+            elif cur_tier == "ultra_boot" and mcap_val <= 250_000.0 and (
                 (conv["is_high"] and conv["ratio"] >= 3.0 and usd_val >= 400.0)
-                or usd_val >= 1_500.0
+                or usd_val >= 2_000.0
             ):
                 sol_ms = 1
                 trigger_kind = "ultra_solo"
@@ -6077,9 +6077,9 @@ async def _handle_multichain_evm_ws_event(
                 if tier == "ultra" and usd_val >= 1_000.0:
                     mc_ms = 1
                     trigger_kind = "ultra_solo"
-                elif tier == "ultra_boot" and (
+                elif tier == "ultra_boot" and mcap_val <= 250_000.0 and (
                     (conv["is_high"] and conv["ratio"] >= 3.0 and usd_val >= 1_000.0)
-                    or usd_val >= 2_500.0
+                    or usd_val >= 3_000.0
                 ):
                     mc_ms = 1
                     trigger_kind = "ultra_solo"
@@ -6432,6 +6432,9 @@ def _get_watched_sol_wallets(limit: int = 80) -> dict[str, dict[str, Any]]:
                     "handle": "",
                     "is_shadow": True,
                     "role": "winner_dev",
+                    "prev_symbol": str((meta or {}).get("symbol") or ""),
+                    "prev_mult": float((meta or {}).get("peak_mult") or 0.0),
+                    "prev_mcap": float((meta or {}).get("peak_mcap") or 0.0),
                 }
             if len(watched) >= cap:
                 return watched
@@ -6450,6 +6453,8 @@ def _get_watched_sol_wallets(limit: int = 80) -> dict[str, dict[str, Any]]:
         sol_top, _ = _TRADER_STATS.get_leaderboard(min_calls=5, chain_id="solana")
         for row in sol_top:
             h = str(row.get("handle") or "").strip().lstrip("@")
+            if not h or _is_sol_muted_handle(h):
+                continue
             prof = _FOMO_DIR.by_handle.get(h.lower()) if h else None
             sol_pk = str((prof or {}).get("solana") or "").strip()
             if _VALID_SOL_MINT_RE.match(sol_pk) and sol_pk not in watched:
@@ -6508,7 +6513,9 @@ def _get_watched_sol_wallets(limit: int = 80) -> dict[str, dict[str, Any]]:
         for prof in sol_profs:
             sol_pk = str(prof.get("solana") or "").strip()
             h = str(prof.get("handle") or "").strip().lstrip("@")
-            if _VALID_SOL_MINT_RE.match(sol_pk) and sol_pk not in watched and h:
+            if not h or _is_sol_muted_handle(h):
+                continue
+            if _VALID_SOL_MINT_RE.match(sol_pk) and sol_pk not in watched:
                 watched[sol_pk] = {"label": f"@{h}", "handle": h, "is_shadow": False}
             if len(watched) >= cap:
                 break
@@ -6740,6 +6747,135 @@ async def _handle_solana_shadow_ws_sell(
             "source": "helius_ws",
         },
     )
+
+
+async def _handle_solana_winner_dev_launch(
+    client: httpx.AsyncClient,
+    cfg: Config,
+    fomo_radar: ElysiumFomoRadar,
+    stats: BotRuntimeStats,
+    ev: dict[str, Any],
+) -> None:
+    """Ловит свежие запуски проверенных Solana Winner-девов (от 0 SOL dev-buy, без требования DEX PAID/2 shadow)."""
+    if stats.paused or not cfg.enable_fomo_radar:
+        return
+    mint = str(ev.get("mint") or "").strip()
+    dev_wallet = str(ev.get("wallet") or "").strip()
+    if not mint or mint.startswith("0x") or not dev_wallet or is_ignored_token(mint) or fomo_radar.is_token_muted(mint):
+        return
+    if not fomo_radar.mark_ws_event_seen(f"helws_dev:{mint}"):
+        return
+    if _ALPHA_HUNTER is not None and _ALPHA_HUNTER.get_rugger_dev(dev_wallet, min_rugs=1) is not None:
+        logger.info("🛡 Solana PROVEN DEV blocked (rugger blacklist): %s -> %s", dev_wallet[:8], mint[:8])
+        return
+
+    prev_symbol = str(ev.get("prev_symbol") or "").strip()
+    prev_mult = float(ev.get("prev_mult") or 0.0)
+    dev_buy_sol = float(ev.get("dev_buy_sol") or 0.0)
+
+    best_pair: dict[str, Any] | None = None
+    pairs: list[dict[str, Any]] = []
+    mcap_val = 0.0
+    liq_usd = 0.0
+    for wait_s in (6.0, 10.0, 14.0):
+        await asyncio.sleep(wait_s)
+        if stats.paused or fomo_radar.is_token_muted(mint):
+            return
+        tdata = await fetch_dex_token_cached(client, mint, ttl_sec=5.0, timeout=8.0, max_retries=0)
+        raw_pairs = (tdata or {}).get("pairs") if isinstance(tdata, dict) else None
+        if not isinstance(raw_pairs, list) or not raw_pairs:
+            continue
+        cand = select_best_pair(raw_pairs, "solana", mint)
+        if not cand:
+            continue
+        c_liq = float((cand.get("liquidity") or {}).get("usd") or 0.0)
+        c_mc = float(cand.get("marketCap") or cand.get("fdv") or 0.0)
+        if c_mc >= 8_000.0 and c_liq >= 3_000.0:
+            pairs = raw_pairs
+            best_pair = cand
+            mcap_val = c_mc
+            liq_usd = c_liq
+            break
+
+    if not best_pair:
+        return
+
+    sym_raw = str((best_pair.get("baseToken") or {}).get("symbol") or "NEW")
+    if is_ignored_token(mint, sym_raw):
+        return
+    mcap = best_pair.get("marketCap") or best_pair.get("fdv")
+    created_ms = best_pair.get("pairCreatedAt")
+    age_min = max(0.0, (time.time() * 1000.0 - float(created_ms)) / 60_000.0) if created_ms else None
+    _, _, buys_pct = extract_buys_sells(best_pair, age_min)
+    pair_addrs = {
+        str(p.get("pairAddress") or "").strip()
+        for p in pairs
+        if isinstance(p, dict) and p.get("pairAddress")
+    }
+    snap, chart_png = await asyncio.gather(
+        fetch_solana_deep_snapshot(
+            client,
+            mint,
+            pair_addrs,
+            cfg.helius_api_key,
+            _FOMO_DIR,
+            sol_shadow_wallets=(_ALPHA_HUNTER.sol_shadow_wallets if _ALPHA_HUNTER is not None else None),
+        ),
+        _render_live_chart_for_pair(
+            client, best_pair, age_min, entry_mcap=mcap_val, buys_pct=buys_pct, network="solana"
+        ),
+    )
+    if (
+        snap.get("rugged")
+        or snap.get("mint_active")
+        or snap.get("freeze_active")
+        or snap.get("has_toxic_ext")
+    ):
+        logger.info("🛡 Solana PROVEN DEV basic safety blocked: $%s (%s)", sym_raw, mint[:8])
+        return
+
+    t_key = mint.lower()
+    async with _get_token_lock(t_key):
+        if t_key in fomo_radar.tracked_alerts or (fomo_radar.alerted_milestones.get(t_key) or set()):
+            return
+        prev_lbl = (
+            f"${html.escape(prev_symbol)} ×{prev_mult:.1f}"
+            if (prev_symbol and prev_mult > 0)
+            else (f"${html.escape(prev_symbol)}" if prev_symbol else "proven runner")
+        )
+        title_line = f"🏆 <b>PROVEN DEV · ${html.escape(sym_raw)}</b>  <i>SOL · prev: {prev_lbl}</i>"
+        w_url = html.escape(explorer_address_url("solana", dev_wallet), quote=True)
+        dev_buy_s = f" · dev buy <b>{dev_buy_sol:.2f} SOL</b>" if dev_buy_sol >= 0.05 else ""
+        sub_line = f'🏆 Dev <a href="{w_url}"><b>{dev_wallet[:5]}..{dev_wallet[-4:]}</b></a>{dev_buy_s}'
+        targets = await _send_solana_alert_card(
+            client,
+            cfg,
+            fomo_radar,
+            stats,
+            mint=mint,
+            best_pair=best_pair,
+            sym_raw=sym_raw,
+            mcap=mcap,
+            mcap_val=mcap_val,
+            liq_usd=liq_usd,
+            age_min=age_min,
+            snap=snap,
+            title_line=title_line,
+            subtitle_line=sub_line,
+            disable_notification=False,
+            milestone_code=1,
+            pre_rendered_chart=chart_png,
+        )
+        if targets:
+            fomo_radar.set_token_dev_meta(mint, dev_wallet, 0)
+            logger.info(
+                "🏆 Solana PROVEN DEV launch: %s (%s) -> $%s (MC %s, buy %.2f SOL)",
+                dev_wallet[:8],
+                prev_symbol,
+                sym_raw,
+                format_usd(mcap_val),
+                dev_buy_sol,
+            )
 
 
 async def _handle_pumpportal_migration(
@@ -8221,6 +8357,7 @@ async def main() -> None:
                     lambda ev: _handle_solana_shadow_ws_buy(client, cfg, fomo_radar, stats, ev),
                     max_wallets=80,
                     on_sell=lambda ev: _handle_solana_shadow_ws_sell(client, cfg, fomo_radar, stats, ev),
+                    on_dev_launch=lambda ev: _handle_solana_winner_dev_launch(client, cfg, fomo_radar, stats, ev),
                     on_health=_update_stream_health,
                 )
             )

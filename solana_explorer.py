@@ -1281,6 +1281,125 @@ def parse_solana_wallet_sell_tx(
     }
 
 
+_SOL_DEV_LAUNCH_LOG_MARKERS: tuple[str, ...] = (
+    "InitializeMint",
+    "initializeMint",
+    "Instruction: Create",
+    "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+    "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
+)
+
+
+def parse_solana_dev_launch_tx(
+    tx_result: dict[str, Any],
+    dev_wallet: str,
+) -> dict[str, Any] | None:
+    """
+    Определяет создание нового SPL-токена проверенным Winner-девом (даже при 0 SOL dev-buy).
+    Проверяет, что dev_wallet является signer или fee-payer (accountKeys[0]), и извлекает новый mint
+    из initializeMint/initializeMint2 (внешних и внутренних инструкций) или fallback Pump.fun Create.
+    """
+    if not isinstance(tx_result, dict) or not dev_wallet:
+        return None
+    meta = tx_result.get("meta")
+    if not isinstance(meta, dict) or meta.get("err") is not None:
+        return None
+
+    tx_obj = tx_result.get("transaction") or {}
+    msg = tx_obj.get("message") if isinstance(tx_obj, dict) else {}
+    acct_keys_raw = msg.get("accountKeys") if isinstance(msg, dict) else []
+    acct_keys: list[str] = []
+    dev_is_signer = False
+    dev_idx = -1
+    for idx, ak in enumerate(acct_keys_raw or []):
+        if isinstance(ak, dict):
+            pk = str(ak.get("pubkey") or "").strip()
+            signer_flag = bool(ak.get("signer"))
+        elif isinstance(ak, str):
+            pk = ak.strip()
+            signer_flag = False
+        else:
+            continue
+        acct_keys.append(pk)
+        if pk == dev_wallet:
+            dev_idx = idx
+            if idx == 0 or signer_flag:
+                dev_is_signer = True
+    if not dev_is_signer:
+        return None
+
+    def _valid_new_mint(cand: str) -> bool:
+        return bool(
+            cand
+            and _SOLANA_MINT_RE.match(cand)
+            and cand not in SOLANA_IGNORED_MINTS
+            and cand not in _SOL_STABLE_MINTS
+        )
+
+    new_mint = ""
+    all_ixs: list[dict[str, Any]] = []
+    top_ixs = msg.get("instructions") if isinstance(msg, dict) else []
+    if isinstance(top_ixs, list):
+        all_ixs.extend(ix for ix in top_ixs if isinstance(ix, dict))
+    inner_groups = meta.get("innerInstructions") or []
+    if isinstance(inner_groups, list):
+        for grp in inner_groups:
+            if isinstance(grp, dict) and isinstance(grp.get("instructions"), list):
+                all_ixs.extend(ix for ix in grp["instructions"] if isinstance(ix, dict))
+
+    for ix in all_ixs:
+        parsed_ix = ix.get("parsed")
+        if not isinstance(parsed_ix, dict):
+            continue
+        ix_type = str(parsed_ix.get("type") or "").strip()
+        if ix_type in ("initializeMint", "initializeMint2"):
+            info = parsed_ix.get("info") if isinstance(parsed_ix.get("info"), dict) else {}
+            cand = str(info.get("mint") or "").strip()
+            if _valid_new_mint(cand):
+                new_mint = cand
+                break
+
+    if not new_mint:
+        log_msgs = meta.get("logMessages") or []
+        is_pump_create = any(isinstance(ln, str) and "Instruction: Create" in ln for ln in log_msgs)
+        if is_pump_create:
+            pre_mints = {
+                str(r.get("mint") or "").strip()
+                for r in (meta.get("preTokenBalances") or [])
+                if isinstance(r, dict)
+            }
+            cands: list[tuple[int, float, str]] = []
+            for r in (meta.get("postTokenBalances") or []):
+                if not isinstance(r, dict):
+                    continue
+                cand = str(r.get("mint") or "").strip()
+                if cand in pre_mints or not _valid_new_mint(cand):
+                    continue
+                ui_amt = _safe_float(((r.get("uiTokenAmount") or {}).get("uiAmount")), 0.0)
+                cands.append((1 if cand.endswith("pump") else 0, ui_amt, cand))
+            if cands:
+                cands.sort(reverse=True)
+                new_mint = cands[0][2]
+
+    if not new_mint:
+        return None
+
+    dev_buy_sol = 0.0
+    if dev_idx >= 0:
+        pre_bals = meta.get("preBalances") or []
+        post_bals = meta.get("postBalances") or []
+        if dev_idx < len(pre_bals) and dev_idx < len(post_bals):
+            lamports_diff = _safe_int(pre_bals[dev_idx], 0) - _safe_int(post_bals[dev_idx], 0)
+            if lamports_diff > 5_000_000:
+                dev_buy_sol = lamports_diff / 1_000_000_000.0
+
+    return {
+        "side": "dev_launch",
+        "mint": new_mint,
+        "dev_buy_sol": round(max(0.0, dev_buy_sol), 3),
+    }
+
+
 async def run_solana_shadow_ws_loop(
     client: httpx.AsyncClient,
     helius_api_key: str,
@@ -1289,6 +1408,7 @@ async def run_solana_shadow_ws_loop(
     on_buy: Callable[[dict[str, Any]], Awaitable[None]],
     max_wallets: int = 80,
     on_sell: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
+    on_dev_launch: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
     on_health: Callable[[str, bool, str], None] | None = None,
 ) -> None:
     """
@@ -1329,6 +1449,26 @@ async def run_solana_shadow_ws_loop(
             tx_res = resp.get("result") if isinstance(resp, dict) else None
             if not isinstance(tx_res, dict):
                 return
+            if on_dev_launch is not None and w_meta.get("role") == "winner_dev":
+                dl = parse_solana_dev_launch_tx(tx_res, wallet_pk)
+                if dl:
+                    dev_payload = {
+                        "side": "dev_launch",
+                        "mint": dl["mint"],
+                        "dev_buy_sol": dl["dev_buy_sol"],
+                        "wallet": wallet_pk,
+                        "label": str(w_meta.get("label") or f"{wallet_pk[:5]}..{wallet_pk[-4:]}"),
+                        "prev_symbol": str(w_meta.get("prev_symbol") or ""),
+                        "prev_mult": float(w_meta.get("prev_mult") or 0.0),
+                        "prev_mcap": float(w_meta.get("prev_mcap") or 0.0),
+                        "signature": sig,
+                        "source": "helius_ws",
+                    }
+                    try:
+                        await on_dev_launch(dev_payload)
+                    except Exception as exc:
+                        logger.debug("Solana Shadow WS on_dev_launch error: %s", type(exc).__name__)
+                    return
             parsed = parse_solana_wallet_buy_tx(tx_res, wallet_pk)
             if parsed:
                 ev_payload = {
@@ -1459,8 +1599,14 @@ async def run_solana_shadow_ws_loop(
                         if not sig or sig in seen_sigs:
                             continue
                         logs = val.get("logs") or []
+                        w_meta = watched.get(w_pk) or {}
+                        is_win_dev = w_meta.get("role") == "winner_dev"
                         if not any(
-                            isinstance(ln, str) and any(prog in ln for prog in KNOWN_AMM_AND_PROGRAMS)
+                            isinstance(ln, str)
+                            and (
+                                any(prog in ln for prog in KNOWN_AMM_AND_PROGRAMS)
+                                or (is_win_dev and any(mk in ln for mk in _SOL_DEV_LAUNCH_LOG_MARKERS))
+                            )
                             for ln in logs
                         ):
                             continue
@@ -1470,7 +1616,6 @@ async def run_solana_shadow_ws_loop(
                                 seen_sigs.pop(old_s, None)
                         seen_sigs[sig] = time.monotonic()
 
-                        w_meta = watched.get(w_pk) or {}
                         task = asyncio.create_task(_process_log_hit(w_pk, w_meta, sig))
                         inflight.add(task)
                         task.add_done_callback(inflight.discard)

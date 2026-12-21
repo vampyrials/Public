@@ -711,6 +711,130 @@ class TestSmokeAndRegressions(unittest.TestCase):
             self.assertFalse(cfg.enable_elysium_rpc)
             self.assertTrue(cfg.enable_evm_wss_radar)
 
+    def test_solana_parse_dev_launch_tx(self) -> None:
+        from solana_explorer import parse_solana_dev_launch_tx
+
+        dev = "AGarnq3u68TjwS78VELeDeTACFToU5p4xErtYJCZ6fEo"
+        other = "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin"
+        new_mint = "7EYnhQoR9YM3N7UoaKRoA44Uy8JeaZV3qyouov87awMs"
+        pump_mint = "6mfa9HkjJAKo3nBWhyffauGRXw5G1ayAVfyerL96pump"
+
+        # 1. initializeMint2 with 0 SOL dev-buy (dev is fee-payer) -> accepted
+        tx_init = {
+            "meta": {
+                "err": None,
+                "preBalances": [1_000_000_000],
+                "postBalances": [999_000_000],
+                "innerInstructions": [
+                    {
+                        "index": 0,
+                        "instructions": [
+                            {"parsed": {"type": "initializeMint2", "info": {"mint": new_mint}}},
+                        ],
+                    }
+                ],
+                "logMessages": [],
+            },
+            "transaction": {
+                "message": {
+                    "accountKeys": [{"pubkey": dev, "signer": True}],
+                    "instructions": [],
+                }
+            },
+        }
+        res = parse_solana_dev_launch_tx(tx_init, dev)
+        self.assertIsNotNone(res)
+        self.assertEqual(res["side"], "dev_launch")
+        self.assertEqual(res["mint"], new_mint)
+        self.assertEqual(res["dev_buy_sol"], 0.0)
+
+        # 2. Pump.fun Instruction: Create fallback with 1.5 SOL dev-buy -> accepted
+        tx_pump = {
+            "meta": {
+                "err": None,
+                "preBalances": [3_000_000_000],
+                "postBalances": [1_500_000_000],
+                "preTokenBalances": [],
+                "postTokenBalances": [
+                    {"mint": pump_mint, "uiTokenAmount": {"uiAmount": 50_000_000.0}},
+                ],
+                "innerInstructions": [],
+                "logMessages": ["Program log: Instruction: Create"],
+            },
+            "transaction": {
+                "message": {
+                    "accountKeys": [{"pubkey": other, "signer": True}, {"pubkey": dev, "signer": True}],
+                    "instructions": [],
+                }
+            },
+        }
+        # Note: dev is index 1 (not 0), preBalances/postBalances length=1 -> dev_buy_sol stays 0.0 safely
+        res_pump = parse_solana_dev_launch_tx(tx_pump, dev)
+        self.assertIsNotNone(res_pump)
+        self.assertEqual(res_pump["mint"], pump_mint)
+
+        # 3. Dev is NOT a signer/fee-payer -> rejected
+        tx_non_signer = {
+            "meta": {
+                "err": None,
+                "preBalances": [1_000_000_000, 1_000_000_000],
+                "postBalances": [1_000_000_000, 1_000_000_000],
+                "innerInstructions": [],
+                "logMessages": [],
+            },
+            "transaction": {
+                "message": {
+                    "accountKeys": [{"pubkey": other, "signer": True}, {"pubkey": dev, "signer": False}],
+                    "instructions": [{"parsed": {"type": "initializeMint", "info": {"mint": new_mint}}}],
+                }
+            },
+        }
+        self.assertIsNone(parse_solana_dev_launch_tx(tx_non_signer, dev))
+
+    def test_watched_sol_wallets_excludes_muted(self) -> None:
+        import main
+
+        dev_pk = "AGarnq3u68TjwS78VELeDeTACFToU5p4xErtYJCZ6fEo"
+        muted_pk = "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin"
+        good_pk = "7EYnhQoR9YM3N7UoaKRoA44Uy8JeaZV3qyouov87awMs"
+
+        fake_ah = types.SimpleNamespace(
+            sol_winner_dev_wallets=lambda: {
+                dev_pk.lower(): {"raw_wallet": dev_pk, "symbol": "OSTR", "peak_mult": 3.5, "peak_mcap": 150000.0}
+            },
+            sol_shadow_wallets={},
+            sol_early_candidates={},
+        )
+        fake_dir = types.SimpleNamespace(
+            by_handle={
+                "mutedwhale": {"handle": "mutedwhale", "solana": muted_pk, "pnl_7d": 50000.0},
+                "goodwhale": {"handle": "goodwhale", "solana": good_pk, "pnl_7d": 10000.0},
+            },
+            by_solana={
+                muted_pk: {"handle": "mutedwhale", "solana": muted_pk, "pnl_7d": 50000.0},
+                good_pk: {"handle": "goodwhale", "solana": good_pk, "pnl_7d": 10000.0},
+            },
+        )
+        fake_ts = types.SimpleNamespace(
+            get_leaderboard=lambda min_calls=5, chain_id="solana": (
+                [{"handle": "mutedwhale"}, {"handle": "goodwhale"}],
+                [],
+            ),
+            get_tier=lambda h, *a, **kw: "muted" if h.lower() == "mutedwhale" else "vip",
+        )
+        with (
+            patch.object(main, "_ALPHA_HUNTER", fake_ah),
+            patch.object(main, "_FOMO_DIR", fake_dir),
+            patch.object(main, "_TRADER_STATS", fake_ts),
+            patch.object(main, "_GROUP_UI", None),
+        ):
+            watched = main._get_watched_sol_wallets(80)
+        self.assertIn(dev_pk, watched)
+        self.assertEqual(watched[dev_pk]["prev_symbol"], "OSTR")
+        self.assertAlmostEqual(watched[dev_pk]["prev_mult"], 3.5)
+        self.assertNotIn(muted_pk, watched)
+        self.assertIn(good_pk, watched)
+
 
 if __name__ == "__main__":
     unittest.main()
