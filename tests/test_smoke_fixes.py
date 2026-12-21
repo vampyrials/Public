@@ -1002,7 +1002,11 @@ class TestSmokeAndRegressions(unittest.TestCase):
             mm_hedge_w = "0x2222222222222222222222222222222222222222"
             anon_w = "0x4444444444444444444444444444444444444444"
             insider_w = "0x5555555555555555555555555555555555555555"
+            bigpos_w = "0x6666666666666666666666666666666666666666"
+            allin_w = "0x7777777777777777777777777777777777777777"
             cond_id = "0x" + "a" * 64
+            cond_id_2 = "0x" + "b" * 64
+            cond_id_3 = "0x" + "c" * 64
 
             trades_payload = {
                 "data": [
@@ -1038,7 +1042,7 @@ class TestSmokeAndRegressions(unittest.TestCase):
                         "token_id": "tok1",
                         "side": "BUY",
                         "outcome": "Yes",
-                        "size": 60000.0,
+                        "size": 15000.0,
                         "price": 0.40,
                         "timestamp": now_i - 8,
                         "transaction_hash": "0xtx3",
@@ -1058,6 +1062,32 @@ class TestSmokeAndRegressions(unittest.TestCase):
                         "title": "Will Fed cut rates in January?",
                         "event_slug": "fed-cut-jan",
                     },
+                    {
+                        "proxy_wallet": allin_w,
+                        "condition_id": cond_id_2,
+                        "token_id": "tok2",
+                        "side": "BUY",
+                        "outcome": "Yes",
+                        "size": 18000.0,
+                        "price": 0.34,
+                        "timestamp": now_i - 4,
+                        "transaction_hash": "0xtx5",
+                        "title": "Will Variational launch a token in 2026?",
+                        "event_slug": "variational-token-2026",
+                    },
+                    {
+                        "proxy_wallet": bigpos_w,
+                        "condition_id": cond_id_3,
+                        "token_id": "tok3",
+                        "side": "BUY",
+                        "outcome": "No",
+                        "size": 12000.0,
+                        "price": 0.60,
+                        "timestamp": now_i - 3,
+                        "transaction_hash": "0xtx6",
+                        "title": "Will Russia ceasefire happen by March 2027?",
+                        "event_slug": "russia-ceasefire-2027",
+                    },
                 ]
             }
 
@@ -1075,6 +1105,10 @@ class TestSmokeAndRegressions(unittest.TestCase):
                         return types.SimpleNamespace(status_code=200, json=lambda: {"data": [{"type": "TRADE", "condition_id": f"0x{i:064x}", "timestamp": now_i - 86400 * 30} for i in range(25)]})
                     if u == insider_w:
                         return types.SimpleNamespace(status_code=200, json=lambda: {"data": [{"type": "TRADE", "condition_id": cond_id, "timestamp": now_i - 3600}] * 2})
+                    if u == allin_w:
+                        return types.SimpleNamespace(status_code=200, json=lambda: {"data": [{"type": "TRADE", "condition_id": f"0x{i:064x}", "timestamp": now_i - 86400 * 10} for i in range(20)]})
+                    if u == bigpos_w:
+                        return types.SimpleNamespace(status_code=200, json=lambda: {"data": [{"type": "TRADE", "condition_id": f"0x{i:064x}", "timestamp": now_i - 86400 * 15} for i in range(20)]})
                 if url.endswith("/v2/positions"):
                     u = p.get("user")
                     if u == mm_hedge_w:
@@ -1088,13 +1122,17 @@ class TestSmokeAndRegressions(unittest.TestCase):
                             },
                         )
                     if u == anon_w:
-                        return types.SimpleNamespace(status_code=200, json=lambda: {"data": [{"condition_id": cond_id, "outcome": "Yes", "outcome_index": 0, "current_value": 24000.0}]})
+                        return types.SimpleNamespace(status_code=200, json=lambda: {"data": [{"condition_id": cond_id, "outcome": "Yes", "outcome_index": 0, "current_value": 6000.0}]})
                     if u == insider_w:
                         return types.SimpleNamespace(status_code=200, json=lambda: {"data": [{"condition_id": cond_id, "outcome": "No", "outcome_index": 1, "current_value": 12000.0}]})
+                    if u == allin_w:
+                        return types.SimpleNamespace(status_code=200, json=lambda: {"data": [{"condition_id": cond_id_2, "outcome": "Yes", "outcome_index": 0, "current_value": 6500.0}]})
+                    if u == bigpos_w:
+                        return types.SimpleNamespace(status_code=200, json=lambda: {"data": [{"condition_id": cond_id_3, "outcome": "No", "outcome_index": 1, "current_value": 114000.0}]})
                     return types.SimpleNamespace(status_code=200, json=lambda: {"data": []})
                 if url.endswith("/v2/value"):
                     u = p.get("user")
-                    vals = {anon_w: 500000.0, insider_w: 13000.0}
+                    vals = {anon_w: 500000.0, insider_w: 13000.0, allin_w: 10000.0, bigpos_w: 560000.0}
                     return types.SimpleNamespace(status_code=200, json=lambda: {"data": {"value": vals.get(u, 20000.0)}})
                 if url.endswith("/v2/holders"):
                     return types.SimpleNamespace(status_code=200, json=lambda: {"data": [{"holders": [{"outcome_index": 0, "amount": 50000.0}, {"outcome_index": 1, "amount": 25000.0}]}]})
@@ -1134,26 +1172,31 @@ class TestSmokeAndRegressions(unittest.TestCase):
             fake_client = types.SimpleNamespace(get=_fake_get)
             fake_cfg = types.SimpleNamespace(telegram_bot_token="tok")
 
-            # Run whale scanner: MM split, MM hedge, and anon low-conviction whale MUST be dropped; only INSIDER ALERT fires (sound ON)
+            # Run whale scanner: MM split, MM hedge, and anon low-conviction ($6K/1%) MUST be dropped;
+            # INSIDER ALERT, HIGH-CONVICTION (65% of $10K), and BIG POSITION ($114K total) MUST fire (sound ON)
             asyncio.run(eng._poll_pm_whales(fake_client, fake_cfg, None, _fake_send))
-            self.assertEqual(len(sent_alerts), 1)
-            self.assertEqual(sent_alerts[0][0], "polymarket")
-            self.assertFalse(sent_alerts[0][1])  # Sound ON
-            self.assertIn("INSIDER ALERT", sent_alerts[0][2])
-            self.assertIn("40% chance", sent_alerts[0][2])
-            self.assertIn("ALL-IN", sent_alerts[0][2])
-            self.assertIn("Big Holders:", sent_alerts[0][2])
+            self.assertEqual(len(sent_alerts), 3)
+            self.assertTrue(all(a[0] == "polymarket" and not a[1] for a in sent_alerts))
+            joined = "\n".join(a[2] for a in sent_alerts)
+            self.assertIn("INSIDER ALERT", joined)
+            self.assertIn("40% chance", joined)
+            self.assertIn("ALL-IN", joined)
+            self.assertIn("Big Holders:", joined)
+            self.assertIn("HIGH-CONVICTION BET", joined)
+            self.assertIn("65% of wallet", joined)
+            self.assertIn("BIG POSITION", joined)
+            self.assertIn("$114.0K", joined)
             self.assertEqual([b["text"] for b in sent_alerts[0][3]["inline_keyboard"][0]], ["Open Market", "Trader Profile"])
 
             # Run market scanner: seed 30m-old 34% snapshot -> jump to 52% triggers silent BIG ODDS SHIFT
             eng.pm_snapshots["m_shift"] = {"p": 0.34, "ts": float(now_i - 1800), "hist": [[float(now_i - 1800), 0.34]]}
             asyncio.run(eng._poll_polymarket(fake_client, fake_cfg, None, _fake_send))
-            self.assertEqual(len(sent_alerts), 2)
-            self.assertTrue(sent_alerts[1][1])  # Silent!
-            self.assertIn("BIG ODDS SHIFT", sent_alerts[1][2])
-            self.assertIn("34%", sent_alerts[1][2])
-            self.assertIn("52%", sent_alerts[1][2])
-            self.assertEqual([b["text"] for b in sent_alerts[1][3]["inline_keyboard"][0]], ["Open Market"])
+            self.assertEqual(len(sent_alerts), 4)
+            self.assertTrue(sent_alerts[3][1])  # Silent!
+            self.assertIn("BIG ODDS SHIFT", sent_alerts[3][2])
+            self.assertIn("34%", sent_alerts[3][2])
+            self.assertIn("52%", sent_alerts[3][2])
+            self.assertEqual([b["text"] for b in sent_alerts[3][3]["inline_keyboard"][0]], ["Open Market"])
 
 
 if __name__ == "__main__":

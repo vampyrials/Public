@@ -88,18 +88,20 @@ HL_PREMIUM_COOLDOWN_SEC = 6 * 3600.0
 
 PM_MIN_LIQ_USD = 30_000.0
 PM_MIN_VOL24_USD = 60_000.0
-PM_MIN_PROB_DELTA = 0.14
+PM_MIN_PROB_DELTA = 0.10
 PM_COOLDOWN_SEC = 6 * 3600.0
 PM_REFIRE_DELTA = 0.22
 PM_MAX_SHOCKS_24H = 2
 PM_WHALE_MIN_USD = 25_000.0
 PM_SMART_OR_FRESH_MIN_USD = 15_000.0
-PM_FRESH_INSIDER_MIN_USD = 8_000.0
+PM_FRESH_INSIDER_MIN_USD = 5_000.0
 PM_SHARK_MIN_USD = 15_000.0
 PM_SHARK_SELL_MIN_USD = 20_000.0
-PM_ALLIN_CONVICTION_MIN_USD = 25_000.0
-PM_CLUSTER_TRACK_MIN_USD = 12_000.0
-PM_CLUSTER_TOTAL_MIN_USD = 35_000.0
+PM_ALLIN_CONVICTION_MIN_USD = 5_000.0
+PM_BIG_BET_MIN_USD = 20_000.0
+PM_BIG_POS_TOTAL_MIN_USD = 50_000.0
+PM_CLUSTER_TRACK_MIN_USD = 8_000.0
+PM_CLUSTER_TOTAL_MIN_USD = 25_000.0
 PM_EV_COOLDOWN_SEC = 3 * 3600.0
 PM_LADDER_COOLDOWN_SEC = 4 * 3600.0
 PM_ARB_COOLDOWN_SEC = 6 * 3600.0
@@ -2293,7 +2295,7 @@ class MacroRadarsEngine:
                 "conviction_pct": 0,
             }
             need_intel = (shark is None) or (total_usd >= PM_SHARK_MIN_USD)
-            if need_intel and intel_lookups < 10:
+            if need_intel and intel_lookups < 15:
                 intel_lookups += 1
                 intel = await self._fetch_pm_wallet_intel(client, wallet, cond_id, outcome, now)
 
@@ -2363,12 +2365,19 @@ class MacroRadarsEngine:
             is_all_in = bool(
                 side == "BUY"
                 and total_usd >= PM_ALLIN_CONVICTION_MIN_USD
-                and conviction_pct >= 75
-                and 0.10 <= avg_px <= 0.78
+                and conviction_pct >= 60
+                and 0.10 <= avg_px <= 0.80
+            )
+            is_big_pos = bool(
+                side == "BUY"
+                and (
+                    total_usd >= PM_BIG_BET_MIN_USD
+                    or (total_usd >= PM_FRESH_INSIDER_MIN_USD and market_pos_usd >= PM_BIG_POS_TOTAL_MIN_USD)
+                )
             )
 
-            # Sniper gate: skip noisy anonymous low-conviction whales
-            if not (cluster_fired or is_insider or is_shark or is_all_in):
+            # Sniper gate: skip noisy anonymous low-conviction whales (MMs already dropped above)
+            if not (cluster_fired or is_insider or is_shark or is_all_in or is_big_pos):
                 continue
 
             topic_ok = await self._ensure_slot_topic(client, cfg, group_ui, PM_TOPIC_SLOT, PM_TOPIC_TITLE)
@@ -2489,13 +2498,25 @@ class MacroRadarsEngine:
                 conv_tag = f" · {conviction_pct}% of wallet" if conviction_pct >= 25 else ""
                 player_line = f'<a href="{prof_url}">{safe_trader}</a> · Top-{rank_v} {tier_lbl} Shark (+{_fmt_usd(pnl_v)}){conv_tag}'
                 takeaway = f"Proven winning trader (Top-{rank_v} {tier_lbl}) backs {out_label} for a {mult:.2f}x payout."
-            else:
+            elif is_all_in:
                 hdr = f"💎 <b>HIGH-CONVICTION BET · {badge}</b>"
+                conv_lbl = f"<b>ALL-IN ({conviction_pct}% of wallet)</b>" if conviction_pct >= 75 else f"<b>High conviction ({conviction_pct}% of wallet)</b>"
                 player_line = (
-                    f'<a href="{prof_url}">{safe_trader}</a> · <b>ALL-IN ({conviction_pct}% of wallet)</b>'
+                    f'<a href="{prof_url}">{safe_trader}</a> · {conv_lbl}'
                     + (f" ({_fmt_usd(portfolio_usd)} total)" if portfolio_usd >= 1_000.0 else "")
                 )
                 takeaway = f"Trader risked {conviction_pct}% of their entire Polymarket wallet on {out_label} — rare conviction."
+            else:
+                hdr = f"🐋 <b>BIG POSITION · {badge}</b>"
+                shown_pos = max(market_pos_usd, total_usd)
+                if portfolio_usd >= 1_000.0 and conviction_pct > 0:
+                    player_line = (
+                        f'<a href="{prof_url}">{safe_trader}</a> · '
+                        f"<b>{_fmt_usd(shown_pos)}</b> total in this market ({conviction_pct}% of {_fmt_usd(portfolio_usd)} wallet)"
+                    )
+                else:
+                    player_line = f'<a href="{prof_url}">{safe_trader}</a> · <b>{_fmt_usd(shown_pos)}</b> total in this market'
+                takeaway = f"Serious non-bot player built a {_fmt_usd(shown_pos)} position on {out_label} — worth watching."
 
             if side == "SELL":
                 bet_line = f"<b>Sold:</b> <b>{_fmt_usd(total_usd)}</b> of {safe_out} at {int(round(avg_px * 100.0))}¢"
@@ -2667,7 +2688,7 @@ class MacroRadarsEngine:
                         best_ref_p = pt_p
                         best_age = age
 
-            min_req_delta = 0.12 if is_under_24h else PM_MIN_PROB_DELTA
+            min_req_delta = 0.09 if is_under_24h else PM_MIN_PROB_DELTA
             if abs(best_delta) < min_req_delta:
                 continue
             if not ((0.05 <= p0 <= 0.95) or (0.05 <= best_ref_p <= 0.95)):
