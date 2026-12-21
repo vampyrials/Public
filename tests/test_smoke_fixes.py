@@ -451,9 +451,15 @@ class TestSmokeAndRegressions(unittest.TestCase):
             "eth": [],
         }
         html_out = market_pulse.build_market_pulse_html(pools)
-        self.assertIn("$REAL", html_out)
+        self.assertNotIn("$REAL", html_out)
         self.assertNotIn("$SCAM", html_out)
         self.assertNotIn("$SOL</b>", html_out)
+        html_with_sig = market_pulse.build_market_pulse_html(
+            pools,
+            bot_token_signals=[{"symbol": "VERIFIED", "chain": "SOL", "ca": "Mint123", "peak_mult": 2.4, "entry_mcap": 80_000.0}],
+        )
+        self.assertIn("$VERIFIED", html_with_sig)
+        self.assertIn("BOT TOP SIGNALS (24H)", html_with_sig)
 
     def test_13_callouts_split_sell_flipper_and_update_throttle(self) -> None:
         from callouts_engine import CalloutsEngine
@@ -822,14 +828,20 @@ class TestSmokeAndRegressions(unittest.TestCase):
             ),
             get_tier=lambda h, *a, **kw: "muted" if h.lower() == "mutedwhale" else "vip",
         )
+        vip_pk = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
+        fake_dir.by_handle["pinnedvip"] = {"handle": "PinnedVIP", "solana": vip_pk, "pnl_7d": 100.0}
+        fake_callouts = types.SimpleNamespace(pinned_vips={"pinnedvip"})
         with (
             patch.object(main, "_ALPHA_HUNTER", fake_ah),
             patch.object(main, "_FOMO_DIR", fake_dir),
             patch.object(main, "_TRADER_STATS", fake_ts),
+            patch.object(main, "_CALLOUTS", fake_callouts),
             patch.object(main, "_GROUP_UI", None),
         ):
-            watched = main._get_watched_sol_wallets(80)
+            watched = main._get_watched_sol_wallets()
         self.assertIn(dev_pk, watched)
+        self.assertIn(vip_pk, watched)
+        self.assertEqual(watched[vip_pk]["handle"], "PinnedVIP")
         self.assertEqual(watched[dev_pk]["prev_symbol"], "OSTR")
         self.assertAlmostEqual(watched[dev_pk]["prev_mult"], 3.5)
         self.assertNotIn(muted_pk, watched)
@@ -1375,7 +1387,8 @@ class TestSmokeAndRegressions(unittest.TestCase):
         self.assertEqual(mags[0]["side"], "SHORT")
         self.assertAlmostEqual(mags[0]["dist_pct"], 19.6, places=1)
 
-        # 3. Ultra Plays: Velocity Breakout + V-Reversal Dip + clickable GMGN/Dex links
+        # 3. Verified Bot Top Signals (24h) replace raw ULTRA PLAYS shitcoins
+        now_ts = time.time()
         now_iso = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
         pools = {
             "solana": [
@@ -1408,24 +1421,66 @@ class TestSmokeAndRegressions(unittest.TestCase):
             "bsc": [],
             "eth": [],
         }
-        parsed = [
-            market_pulse._parse_pool_entry("SOL", p, time.time())
-            for p in pools["solana"]
-        ]
-        vel, dip = market_pulse.select_ultra_plays([x for x in parsed if x])
-        self.assertEqual([x["symbol"] for x in vel], ["VELO"])
-        self.assertEqual([x["symbol"] for x in dip], ["REBOUND"])
+        fake_ts_pulse = types.SimpleNamespace(
+            active_trades={
+                "solana:abc": {
+                    "chain_id": "solana",
+                    "raw_address": "SMARTADDR999",
+                    "symbol": "ALPHA",
+                    "entry_mcap": 120_000.0,
+                    "peak_mcap": 300_000.0,
+                    "peak_mult": 2.5,
+                    "last_liq": 45_000.0,
+                    "buyers": ["w1", "w2"],
+                    "alert_ts": now_ts - 3600.0,
+                    "is_rug": False,
+                },
+                "solana:rug": {
+                    "chain_id": "solana",
+                    "raw_address": "RUGADDR",
+                    "symbol": "SCAM",
+                    "entry_mcap": 50_000.0,
+                    "peak_mult": 4.0,
+                    "last_liq": 500.0,
+                    "alert_ts": now_ts - 1800.0,
+                    "is_rug": True,
+                },
+            },
+            recent_closed=[],
+        )
+        fake_mr_pulse = types.SimpleNamespace(
+            pm_tracked_bets={
+                "b1": {
+                    "title": "Will BTC hit $100K by Friday?",
+                    "outcome": "Yes",
+                    "entry_px": 0.62,
+                    "usd": 45_000.0,
+                    "trader_name": "whale",
+                    "ts": now_ts - 7200.0,
+                    "resolved": False,
+                }
+            }
+        )
+        bot_toks, bot_pms = market_pulse.select_bot_top_signals(fake_ts_pulse, fake_mr_pulse, now_ts=now_ts)
+        self.assertEqual([x["symbol"] for x in bot_toks], ["ALPHA"])
+        self.assertEqual(len(bot_pms), 1)
 
         html_pulse = market_pulse.build_market_pulse_html(
             pools,
             hl_coin_bias={"BTC": {"long_usd": 10_000_000.0, "short_usd": 90_000_000.0}},
             hl_liq_magnets=mags,
+            bot_token_signals=bot_toks,
+            bot_pm_signals=bot_pms,
             top_carry={"coin": "HYPE", "spread_apr": 82.0, "short_v": "HL", "long_v": "Bybit"},
             slot_label="13:00 MSK",
         )
-        self.assertIn("$VELO", html_pulse)
-        self.assertIn("$REBOUND", html_pulse)
-        self.assertIn("gmgn.ai/sol/token/VELOADDR123", html_pulse)
+        self.assertIn("BOT TOP SIGNALS (24H)", html_pulse)
+        self.assertNotIn("ULTRA PLAYS", html_pulse)
+        self.assertNotIn("$VELO", html_pulse)
+        self.assertNotIn("$REBOUND", html_pulse)
+        self.assertIn("$ALPHA", html_pulse)
+        self.assertIn("gmgn.ai/sol/token/SMARTADDR999", html_pulse)
+        self.assertIn("Will BTC hit $100K", html_pulse)
         self.assertIn("Liq Magnets:", html_pulse)
         self.assertIn("82% APR", html_pulse)
 
@@ -1436,8 +1491,8 @@ class TestSmokeAndRegressions(unittest.TestCase):
             chain_vols={"SOL": 5_000_000.0, "BASE": 2_000_000.0, "BSC": 1_000_000.0, "ETH": 500_000.0},
             hl_coin_bias={"BTC": {"long_usd": 10_000_000.0, "short_usd": 90_000_000.0}},
             hl_liq_magnets=mags,
-            velocity_plays=vel,
-            dip_plays=dip,
+            bot_token_signals=bot_toks,
+            bot_pm_signals=bot_pms,
             top_carry={"coin": "HYPE", "spread_apr": 82.0, "short_v": "HL", "long_v": "Bybit"},
             hot_narratives=[("AI / Agents", 4), ("Memes", 6)],
             pm_snapshots_count=30,
@@ -1621,8 +1676,11 @@ class TestSmokeAndRegressions(unittest.TestCase):
         self.assertNotIn("_unknown_trader", top_handles)
         self.assertNotIn("exit_liq", top_handles)
         self.assertNotIn("rug_farm", top_handles)
-        self.assertEqual(views["top"][0]["chain"], "SOL")
+        # No single-chain lock on trader rows; board routes to PULSE & DIGEST
+        self.assertTrue(all(r["chain"] == "" for k in ("top", "vip", "fade") for r in views[k]))
         self.assertEqual(views["top"][0]["status"], "HOT")
+        fake_gui = types.SimpleNamespace(topics={"callouts": 1144, "digest": 1137})
+        self.assertEqual(eng._board_thread_id(fake_gui), 1137)
 
         vip_handles = [r["handle_low"] for r in views["vip"]]
         self.assertEqual(vip_handles, ["zeta_whale", "mid_vip", "alpha_low"])

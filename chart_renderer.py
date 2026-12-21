@@ -1365,7 +1365,6 @@ def render_live_traders_table(
     f_hdr = _get_font("bold", 13)
     f_rank = _get_font("mono", 18)
     f_handle = _get_font("bold", 20)
-    f_chain = _get_font("bold", 11)
     f_metric = _get_font("mono", 18)
     f_status = _get_font("bold", 13)
     f_foot = _get_font("reg", 13)
@@ -1431,14 +1430,6 @@ def render_live_traders_table(
     draw.text((c_sts + (sts_w - sw_h) // 2, hdr_y), "STATUS", font=f_hdr, fill=TEXT_DIM)
     draw.line([(tx0 + 14, ty0 + 38), (tx1 - 14, ty0 + 38)], fill=BORDER, width=1)
 
-    chain_palette: dict[str, tuple[tuple[int, int, int], tuple[int, int, int]]] = {
-        "SOL": (EMERALD, (10, 44, 32)),
-        "ELY": (CYAN, (14, 34, 48)),
-        "BASE": (CYAN, (14, 34, 48)),
-        "ETH": ((167, 139, 250), (34, 24, 54)),
-        "BSC": (GOLD, (46, 34, 12)),
-    }
-
     row_h = 43
     y = ty0 + 47
     shown = list(rows or [])[:8]
@@ -1450,9 +1441,7 @@ def render_live_traders_table(
         for i, r in enumerate(shown, 1):
             if i % 2 == 0:
                 draw.rounded_rectangle([tx0 + 10, y - 2, tx1 - 10, y + row_h - 5], radius=8, fill=(21, 24, 34))
-            handle_s = _clean_symbol_text(str(r.get("handle") or "trader").lstrip("@"), 24)
-            raw_chain = str(r.get("chain") or "").strip().upper()
-            chain_s = _clean_symbol_text(raw_chain, 4) if raw_chain else ""
+            handle_s = _clean_symbol_text(str(r.get("handle") or "trader").lstrip("@"), 26)
             calls_v = int(r.get("calls") or 0)
             wins_2x = int(r.get("wins_2x") or 0)
             wr_pct = float(r.get("wr_pct") or 0.0)
@@ -1469,20 +1458,10 @@ def render_live_traders_table(
             # Rank
             draw.text((c_idx, y + 8), str(i), font=f_rank, fill=TEXT_DIM)
 
-            # Trader handle + optional chain mini-pill
-            ch_w = 0
-            if chain_s:
-                ch_w = max(38, int(draw.textlength(chain_s, font=f_chain)) + 14)
-            max_handle_w = (c_m1 - c_trd - 16) - (ch_w + 10 if ch_w else 0)
-            disp_h = _fit_text_width(draw, f"@{handle_s}", f_handle, max(120, max_handle_w))
+            # Trader handle (unified multi-chain stats — no single-chain badge)
+            max_handle_w = c_m1 - c_trd - 16
+            disp_h = _fit_text_width(draw, f"@{handle_s}", f_handle, max(160, max_handle_w))
             draw.text((c_trd, y + 7), disp_h, font=f_handle, fill=TEXT_HI)
-            if chain_s:
-                hw = int(draw.textlength(disp_h, font=f_handle))
-                bx0 = c_trd + hw + 10
-                ch_fg, ch_bg = chain_palette.get(chain_s, (TEXT_MID, (28, 32, 44)))
-                draw.rounded_rectangle([bx0, y + 10, bx0 + ch_w, y + 29], radius=5, fill=ch_bg, outline=ch_fg, width=1)
-                ctw = int(draw.textlength(chain_s, font=f_chain))
-                draw.text((bx0 + (ch_w - ctw) // 2, y + 13), chain_s, font=f_chain, fill=ch_fg)
 
             # Tab-specific columns & status pill
             if kind == "vip":
@@ -1570,6 +1549,8 @@ def render_market_pulse_png(
     chain_vols: dict[str, float] | None = None,
     hl_coin_bias: dict[str, dict[str, Any]] | None = None,
     hl_liq_magnets: list[dict[str, Any]] | None = None,
+    bot_token_signals: list[dict[str, Any]] | None = None,
+    bot_pm_signals: list[dict[str, Any]] | None = None,
     velocity_plays: list[dict[str, Any]] | None = None,
     dip_plays: list[dict[str, Any]] | None = None,
     top_carry: dict[str, Any] | None = None,
@@ -1706,36 +1687,38 @@ def render_market_pulse_png(
     else:
         draw.text((px1 + 18, y_row2 + 86), "No whale liq clusters within 35%", font=f_small, fill=TEXT_DIM)
 
-    # --- Panel 4 (Bottom Right): Ultra Plays & Carry ---
+    # --- Panel 4 (Bottom Right): Bot Top Signals (24H) & Carry ---
     draw.rounded_rectangle([px2, y_row2, px2 + pw, y_row2 + ph2], radius=12, fill=PANEL, outline=BORDER, width=1)
-    draw.text((px2 + 18, y_row2 + 14), "ULTRA PLAYS & TOP CARRY", font=f_sec, fill=TEXT_DIM)
+    draw.text((px2 + 18, y_row2 + 14), "BOT TOP SIGNALS (24H) & CARRY", font=f_sec, fill=TEXT_DIM)
     py = y_row2 + 46
-    vel_list = [x for x in (velocity_plays or []) if isinstance(x, dict)][:2]
-    dip_list = [x for x in (dip_plays or []) if isinstance(x, dict)][:1]
-    for it in vel_list:
+    tok_sigs = [x for x in (bot_token_signals or []) if isinstance(x, dict)][:2]
+    pm_sigs = [x for x in (bot_pm_signals or []) if isinstance(x, dict)][: max(0, 2 - len(tok_sigs))]
+    for it in tok_sigs:
         sym = _clean_symbol_text(str(it.get("symbol") or ""), 10)
         ch = str(it.get("chain") or "").upper()
-        vr = float(it.get("vel_ratio") or 0.0)
-        c1 = float(it.get("chg_h1") or 0.0)
-        draw.rounded_rectangle([px2 + 18, py + 2, px2 + 54, py + 22], radius=4, fill=(10, 44, 32), outline=EMERALD, width=1)
-        draw.text((px2 + 23, py + 4), "VEL", font=f_sec, fill=EMERALD)
-        draw.text((px2 + 64, py + 2), _fit_text_width(draw, f"${sym} ({ch})", f_lbl, 175), font=f_lbl, fill=TEXT_HI)
-        rtxt = f"{vr:.1f}x  {c1:+.0f}% 1h"
+        pm = float(it.get("peak_mult") or 0.0)
+        lbl_s = f"${sym} ({ch})" if ch else f"${sym}"
+        draw.rounded_rectangle([px2 + 18, py + 2, px2 + 64, py + 22], radius=4, fill=(10, 44, 32), outline=EMERALD, width=1)
+        draw.text((px2 + 24, py + 4), "CALL", font=f_sec, fill=EMERALD)
+        draw.text((px2 + 74, py + 2), _fit_text_width(draw, lbl_s, f_lbl, 200), font=f_lbl, fill=TEXT_HI)
+        rtxt = f"x{pm:.1f}"
+        rcol = EMERALD if pm >= 2.0 else GOLD
         rw2 = int(draw.textlength(rtxt, font=f_mono))
-        draw.text((px2 + pw - 18 - rw2, py + 2), rtxt, font=f_mono, fill=EMERALD)
-        py += 34
-    for it in dip_list:
-        sym = _clean_symbol_text(str(it.get("symbol") or ""), 10)
-        ch = str(it.get("chain") or "").upper()
-        c24 = float(it.get("chg_h24") or 0.0)
-        c1 = float(it.get("chg_h1") or 0.0)
-        draw.rounded_rectangle([px2 + 18, py + 2, px2 + 54, py + 22], radius=4, fill=(52, 16, 26), outline=CRIMSON, width=1)
-        draw.text((px2 + 24, py + 4), "DIP", font=f_sec, fill=CRIMSON)
-        draw.text((px2 + 64, py + 2), _fit_text_width(draw, f"${sym} ({ch})", f_lbl, 175), font=f_lbl, fill=TEXT_HI)
-        rtxt = f"{c24:+.0f}% -> {c1:+.0f}%"
+        draw.text((px2 + pw - 18 - rw2, py + 2), rtxt, font=f_mono, fill=rcol)
+        py += 38
+    for it in pm_sigs:
+        title_s = str(it.get("title") or "").strip()
+        out_s = str(it.get("outcome") or "Yes").strip()[:10]
+        cents = int(round(float(it.get("entry_px") or 0.0) * 100.0))
+        usd_s = _fmt_compact_usd(float(it.get("usd") or 0.0))
+        draw.rounded_rectangle([px2 + 18, py + 2, px2 + 54, py + 22], radius=4, fill=(14, 34, 48), outline=CYAN, width=1)
+        draw.text((px2 + 26, py + 4), "PM", font=f_sec, fill=CYAN)
+        rtxt = f"{out_s} {cents}c · {usd_s}"
         rw2 = int(draw.textlength(rtxt, font=f_mono))
-        draw.text((px2 + pw - 18 - rw2, py + 2), rtxt, font=f_mono, fill=GOLD)
-        py += 34
+        max_tw = max(100, pw - 104 - rw2)
+        draw.text((px2 + 64, py + 2), _fit_text_width(draw, title_s, f_small, max_tw), font=f_small, fill=TEXT_HI)
+        draw.text((px2 + pw - 18 - rw2, py + 2), rtxt, font=f_mono, fill=CYAN)
+        py += 38
     if isinstance(top_carry, dict) and float(top_carry.get("spread_apr") or 0.0) >= 20.0:
         draw.line([(px2 + 18, y_row2 + ph2 - 52), (px2 + pw - 18, y_row2 + ph2 - 52)], fill=BORDER, width=1)
         cc = str(top_carry.get("coin") or "").upper()
@@ -1746,8 +1729,8 @@ def render_market_pulse_png(
         atxt = f"{apr:.0f}% APR"
         aw = int(draw.textlength(atxt, font=f_mono))
         draw.text((px2 + pw - 18 - aw, y_row2 + ph2 - 40), atxt, font=f_mono, fill=GOLD)
-    elif not vel_list and not dip_list:
-        draw.text((px2 + 18, y_row2 + 86), "No extreme velocity or dip setups", font=f_small, fill=TEXT_DIM)
+    elif not tok_sigs and not pm_sigs:
+        draw.text((px2 + 18, y_row2 + 86), "Quiet tape — no verified 24h breakouts yet", font=f_small, fill=TEXT_DIM)
 
     # Footer
     draw.line([(32, H - 44), (W - 32, H - 44)], fill=BORDER, width=1)

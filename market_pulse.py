@@ -443,11 +443,115 @@ def _extract_narratives(parsed_all: list[dict[str, Any]]) -> list[tuple[str, int
     return out
 
 
+def _norm_chain_short(ch: str) -> str:
+    c = str(ch or "").strip().lower()
+    if c in ("sol", "solana"):
+        return "SOL"
+    if c in ("base",):
+        return "BASE"
+    if c in ("bsc", "bnb"):
+        return "BSC"
+    if c in ("eth", "ethereum"):
+        return "ETH"
+    if c in ("ely", "elysium"):
+        return "ELY"
+    return c[:4].upper() if c else ""
+
+
+def select_bot_top_signals(
+    trader_stats: Any = None,
+    macro_radars: Any = None,
+    *,
+    now_ts: float | None = None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Selects verified 24h bot token runners (no rugs) & top active Polymarket whale/insider bets."""
+    ts = float(now_ts if now_ts is not None else datetime.now(timezone.utc).timestamp())
+    cutoff_tok = ts - 86400.0
+    cutoff_pm = ts - 48 * 3600.0
+
+    best_tokens: dict[tuple[str, str], dict[str, Any]] = {}
+
+    def _consider_trade(rec: dict[str, Any]) -> None:
+        if not isinstance(rec, dict) or bool(rec.get("is_rug")):
+            return
+        raw_ts = float(rec.get("closed_at") or rec.get("alert_ts") or rec.get("opened_at") or rec.get("ts") or 0.0)
+        if raw_ts > 0.0 and raw_ts < cutoff_tok:
+            return
+        entry_mc = float(rec.get("entry_mcap") or 0.0)
+        peak_mc = float(rec.get("peak_mcap") or 0.0)
+        pm = float(rec.get("peak_mult") or 0.0)
+        if pm <= 0.0 and entry_mc > 0.0 and peak_mc > 0.0:
+            pm = peak_mc / entry_mc
+        last_liq = float(rec.get("last_liq") or rec.get("liq_usd") or 0.0)
+        if pm < 1.5 or (last_liq < 10_000.0 and entry_mc < 25_000.0):
+            return
+        ca = str(rec.get("raw_address") or rec.get("token_address") or "").strip()
+        sym = str(rec.get("symbol") or "").strip().lstrip("$")
+        if not sym or sym.upper() in _PULSE_IGNORED_SYMS:
+            return
+        ch = _norm_chain_short(str(rec.get("chain_id") or rec.get("chain") or ""))
+        key = (ch, ca.lower() or sym.upper())
+        buyers = rec.get("buyers") or []
+        prev = best_tokens.get(key)
+        if prev is None or pm > prev["peak_mult"]:
+            best_tokens[key] = {
+                "symbol": sym[:14],
+                "chain": ch,
+                "ca": ca,
+                "peak_mult": round(pm, 2),
+                "entry_mcap": entry_mc,
+                "buyers_cnt": len(buyers) if isinstance(buyers, (list, set, tuple)) else 0,
+            }
+
+    if trader_stats is not None:
+        act = getattr(trader_stats, "active_trades", None)
+        if isinstance(act, dict):
+            for rec in act.values():
+                _consider_trade(rec)
+        closed = getattr(trader_stats, "recent_closed", None)
+        if isinstance(closed, list):
+            for rec in closed[-120:]:
+                _consider_trade(rec)
+
+    top_toks = sorted(best_tokens.values(), key=lambda x: (x["peak_mult"], x["buyers_cnt"]), reverse=True)[:2]
+
+    pm_candidates: list[dict[str, Any]] = []
+    if macro_radars is not None:
+        bets = getattr(macro_radars, "pm_tracked_bets", None)
+        if isinstance(bets, dict):
+            for rec in bets.values():
+                if not isinstance(rec, dict):
+                    continue
+                if rec.get("resolved") is True and rec.get("won") is False:
+                    continue
+                b_ts = float(rec.get("ts") or rec.get("created_at") or 0.0)
+                if b_ts > 0.0 and b_ts < cutoff_pm:
+                    continue
+                usd = float(rec.get("usd") or 0.0)
+                if usd < 5_000.0:
+                    continue
+                title = str(rec.get("title") or "").strip()
+                if not title:
+                    continue
+                pm_candidates.append({
+                    "title": title[:80],
+                    "outcome": str(rec.get("outcome") or "Yes").strip()[:16],
+                    "entry_px": max(0.01, min(0.99, float(rec.get("entry_px") or 0.5))),
+                    "usd": usd,
+                    "trader_name": str(rec.get("trader_name") or "").strip()[:24],
+                    "kind": str(rec.get("kind") or "").strip(),
+                })
+    pm_candidates.sort(key=lambda x: x["usd"], reverse=True)
+    return top_toks, pm_candidates[:2]
+
+
 def build_market_pulse_html(
     pools_by_chain: dict[str, list[dict[str, Any]]],
     *,
     hl_coin_bias: dict[str, dict[str, Any]] | None = None,
     hl_liq_magnets: list[dict[str, Any]] | None = None,
+    bot_token_signals: list[dict[str, Any]] | None = None,
+    bot_pm_signals: list[dict[str, Any]] | None = None,
     top_carry: dict[str, Any] | None = None,
     regime: dict[str, str] | None = None,
     pm_snapshots_count: int = 0,
@@ -471,59 +575,35 @@ def build_market_pulse_html(
             v_sum += item["vol_h24"]
         chain_vols[lbl] = v_sum
 
-    vel_plays, dip_plays = select_ultra_plays(parsed_all)
-    reg = regime if isinstance(regime, dict) else compute_market_regime(hl_coin_bias, len(vel_plays), len(dip_plays))
+    tok_sigs = [x for x in (bot_token_signals or []) if isinstance(x, dict)][:2]
+    pm_sigs = [x for x in (bot_pm_signals or []) if isinstance(x, dict)][:2]
+    reg = regime if isinstance(regime, dict) else compute_market_regime(hl_coin_bias, len(tok_sigs), 0)
     reg_lbl = html.escape(str(reg.get("label") or "CHOP"))
     lines: list[str] = [f"🗺 <b>MARKET PULSE · {html.escape(slot_label)}</b> · <code>{reg_lbl}</code>"]
 
-    # 1. ULTRA PLAYS (Velocity Breakouts + V-Reversal Dip, fallback to Fresh Runners)
-    play_lines: list[str] = []
-    for it in vel_plays:
-        links = _token_links_html(it["chain"], it["token_addr"])
+    # 1. Verified Bot Top Signals (24h) — NO raw GeckoTerminal shitcoins!
+    sig_lines: list[str] = []
+    for it in tok_sigs:
+        links = _token_links_html(str(it.get("chain") or ""), str(it.get("ca") or ""))
         lk_s = f" · {links}" if links else ""
-        play_lines.append(
-            f"🚀 <b>${html.escape(it['symbol'])}</b> <i>{it['chain']}</i> · "
-            f"<code>{_fmt_usd_short(it['fdv'])}</code> · <b>{it['vel_ratio']:.1f}x vol</b> · "
-            f"<code>{it['chg_h1']:+.0f}% 1h</code>{lk_s}"
+        ch_s = f" <i>{html.escape(str(it.get('chain') or ''))}</i>" if it.get("chain") else ""
+        mc_s = f" · MC <code>{_fmt_usd_short(float(it.get('entry_mcap') or 0.0))}</code>" if float(it.get("entry_mcap") or 0.0) > 0 else ""
+        sig_lines.append(
+            f"🟢 <b>${html.escape(str(it.get('symbol') or ''))}</b>{ch_s} · "
+            f"<b>×{float(it.get('peak_mult') or 0.0):.1f}</b>{mc_s}{lk_s}"
         )
-    for it in dip_plays:
-        links = _token_links_html(it["chain"], it["token_addr"])
-        lk_s = f" · {links}" if links else ""
-        play_lines.append(
-            f"🩸 <b>${html.escape(it['symbol'])}</b> <i>{it['chain']}</i> · "
-            f"<code>{it['chg_h24']:+.0f}% 24h → {it['chg_h1']:+.0f}% 1h</code> · "
-            f"liq {_fmt_usd_short(it['liq'])}{lk_s}"
+    for it in pm_sigs:
+        title_s = str(it.get("title") or "").strip()
+        if len(title_s) > 48:
+            title_s = title_s[:47] + "…"
+        cents = int(round(float(it.get("entry_px") or 0.0) * 100.0))
+        sig_lines.append(
+            f"🎯 <b>{html.escape(title_s)}</b> · "
+            f"<b>{html.escape(str(it.get('outcome') or 'Yes'))} @ {cents}¢</b> "
+            f"(<code>{_fmt_usd_short(float(it.get('usd') or 0.0))}</code>)"
         )
-
-    if not play_lines:
-        runners_raw = [
-            x
-            for x in parsed_all
-            if x["age_h"] <= 48.0
-            and x["chg_h24"] >= 20.0
-            and x["fdv"] >= 50_000.0
-            and x["liq"] >= 10_000.0
-            and x["symbol"].upper() not in _PULSE_IGNORED_SYMS
-        ]
-        runners_raw.sort(key=lambda x: (x["vol_h24"] * max(1.0, min(5.0, x["chg_h24"] / 100.0))), reverse=True)
-        seen_r: set[tuple[str, str]] = set()
-        for it in runners_raw:
-            rk = (it["chain"], it["symbol"].upper())
-            if rk in seen_r:
-                continue
-            seen_r.add(rk)
-            links = _token_links_html(it["chain"], it["token_addr"])
-            lk_s = f" · {links}" if links else ""
-            play_lines.append(
-                f"• <b>${html.escape(it['symbol'])}</b> <i>{it['chain']}</i> · "
-                f"<code>{_fmt_usd_short(it['fdv'])}</code> · <b>+{int(round(it['chg_h24']))}%</b> · "
-                f"liq {_fmt_usd_short(it['liq'])}{lk_s}"
-            )
-            if len(play_lines) >= 3:
-                break
-
-    if play_lines:
-        lines.append("<blockquote><b>⚡ ULTRA PLAYS</b>\n" + "\n".join(play_lines) + "</blockquote>")
+    if sig_lines:
+        lines.append("<blockquote><b>🏆 BOT TOP SIGNALS (24H)</b>\n" + "\n".join(sig_lines) + "</blockquote>")
 
     # 2. HL Liq Magnets
     if hl_liq_magnets:
@@ -567,6 +647,7 @@ async def maybe_send_market_pulse(
     macro_radars: Any,
     send_text_fn: Callable[..., Awaitable[int | None]],
     send_photo_fn: Callable[..., Awaitable[int | None]] | None = None,
+    trader_stats: Any = None,
     scanner_stats: dict[str, int] | None = None,
     force_slot_label: str | None = None,
 ) -> bool:
@@ -636,8 +717,8 @@ async def maybe_send_market_pulse(
                     parsed_all.append(item)
                     v_sum += item["vol_h24"]
             chain_vols[lbl] = v_sum
-        vel_plays, dip_plays = select_ultra_plays(parsed_all)
-        regime = compute_market_regime(hl_bias, len(vel_plays), len(dip_plays))
+        bot_token_signals, bot_pm_signals = select_bot_top_signals(trader_stats, macro_radars, now_ts=now_ts)
+        regime = compute_market_regime(hl_bias, len(bot_token_signals), 0)
         narratives = [(nm, cnt) for nm, cnt, _ in _extract_narratives(parsed_all)]
         pm_cnt = len(getattr(macro_radars, "pm_snapshots", None) or {})
 
@@ -645,6 +726,8 @@ async def maybe_send_market_pulse(
             pools_by_chain,
             hl_coin_bias=hl_bias,
             hl_liq_magnets=hl_liq_magnets,
+            bot_token_signals=bot_token_signals,
+            bot_pm_signals=bot_pm_signals,
             top_carry=top_carry,
             regime=regime,
             pm_snapshots_count=pm_cnt,
@@ -663,8 +746,8 @@ async def maybe_send_market_pulse(
                     chain_vols=chain_vols,
                     hl_coin_bias=hl_bias,
                     hl_liq_magnets=hl_liq_magnets,
-                    velocity_plays=vel_plays,
-                    dip_plays=dip_plays,
+                    bot_token_signals=bot_token_signals,
+                    bot_pm_signals=bot_pm_signals,
                     top_carry=top_carry,
                     hot_narratives=narratives,
                     pm_snapshots_count=pm_cnt,

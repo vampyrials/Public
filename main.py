@@ -6521,11 +6521,13 @@ async def _handle_multichain_evm_ws_event(
                 )
 
 
-def _get_watched_sol_wallets(limit: int = 80) -> dict[str, dict[str, Any]]:
+def _get_watched_sol_wallets(limit: int = 150) -> dict[str, dict[str, Any]]:
     """
-    Собирает до 80 лучших Solana-кошельков для живого 0-кредитного Helius WS-радара:
-    1) проверенные sol_winner_dev_wallets и подтверждённые sol_shadow_wallets из AlphaHunter;
-    2) лучшие доказанные Solana-снайперы из TraderStatsEngine;
+    Собирает до 150 лучших Solana-кошельков для живого 0-кредитного Helius WS-радара:
+    0) проверенные sol_winner_dev_wallets;
+    0.5) все Pinned VIP из CalloutsEngine (гарантированное покрытие);
+    1) подтверждённые sol_shadow_wallets из AlphaHunter;
+    2) лучшие доказанные Solana-трейдеры из TraderStatsEngine;
     3) активные ultra / ultra_boot / vip профили Solana по pnl_7d + balance_usd;
     4) топ-кандидаты sol_early_candidates и остальные топ Solana FOMO-профили по 7d PnL.
     """
@@ -6547,6 +6549,24 @@ def _get_watched_sol_wallets(limit: int = 80) -> dict[str, dict[str, Any]]:
                 }
             if len(watched) >= cap:
                 return watched
+
+    # 0.5) Гарантированно включаем Solana-кошельки всех Pinned VIP
+    if _CALLOUTS is not None and _FOMO_DIR is not None:
+        for h_vip in sorted(getattr(_CALLOUTS, "pinned_vips", None) or set()):
+            hl = str(h_vip or "").strip().lower().lstrip("@")
+            if not hl or _is_sol_muted_handle(hl):
+                continue
+            prof = (_FOMO_DIR.by_handle or {}).get(hl)
+            if not isinstance(prof, dict):
+                continue
+            sol_pk = str(prof.get("solana") or "").strip()
+            disp = str(prof.get("handle") or hl).strip().lstrip("@")
+            if _VALID_SOL_MINT_RE.match(sol_pk) and sol_pk not in watched:
+                watched[sol_pk] = {"label": f"★ @{disp}", "handle": disp, "is_shadow": False}
+            if len(watched) >= cap:
+                return watched
+
+    if _ALPHA_HUNTER is not None:
         for pk_low, meta in (_ALPHA_HUNTER.sol_shadow_wallets or {}).items():
             raw_pk = str((meta or {}).get("raw_address") or (meta or {}).get("address") or pk_low).strip()
             if _VALID_SOL_MINT_RE.match(raw_pk) and raw_pk not in watched:
@@ -7910,6 +7930,7 @@ async def _maintenance_loop(
                                 macro_radars=_MACRO_RADARS,
                                 send_text_fn=send_telegram_message,
                                 send_photo_fn=send_telegram_photo,
+                                trader_stats=_TRADER_STATS,
                                 scanner_stats={
                                     "ws_events": len(fomo_radar.seen_ws_events),
                                     "tokens_seen": len(fomo_radar.token_buyers),
@@ -8497,7 +8518,7 @@ async def main() -> None:
                     stop_event,
                     _get_watched_sol_wallets,
                     lambda ev: _handle_solana_shadow_ws_buy(client, cfg, fomo_radar, stats, ev),
-                    max_wallets=80,
+                    max_wallets=150,
                     on_sell=lambda ev: _handle_solana_shadow_ws_sell(client, cfg, fomo_radar, stats, ev),
                     on_dev_launch=lambda ev: _handle_solana_winner_dev_launch(client, cfg, fomo_radar, stats, ev),
                     on_health=_update_stream_health,

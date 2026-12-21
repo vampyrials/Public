@@ -1143,6 +1143,16 @@ class CalloutsEngine:
         tid = int(topics.get(CALLOUTS_TOPIC_SLOT) or topics.get("combo") or 0)
         return tid or None
 
+    def _board_thread_id(self, group_ui: Any) -> int | None:
+        """Routes the pinned LIVE TRADERS board to PULSE & DIGEST (falls back to CALLOUTS)."""
+        if not group_ui:
+            return None
+        topics = getattr(group_ui, "topics", None) or {}
+        tid = int(topics.get("digest") or 0)
+        if tid > 0:
+            return tid
+        return self._target_thread_id(group_ui)
+
     def _build_callout_markup(self, chain: str, ca: str, handle: str, cur_mcap: float, entry_mcap: float, tx_hash: str = "") -> dict[str, Any]:
         """Strictly 2 clean button rows: ⚡ GMGN always #1, Dossier truncated safely <= 64 bytes."""
         ca_norm = _norm_ca(ca)
@@ -2195,7 +2205,7 @@ class CalloutsEngine:
             return {
                 "handle": disp or h_low,
                 "handle_low": h_low,
-                "chain": primary_chain,
+                "chain": "",
                 "calls": calls,
                 "wins_2x": wins_2x,
                 "wr_pct": wr_pct,
@@ -2535,10 +2545,11 @@ class CalloutsEngine:
         cloud_bridge: Any,
         send_photo_fn: Callable[..., Awaitable[int | None]],
         tab: str = "top",
+        force_resend: bool = False,
     ) -> bool:
         if not group_ui or not getattr(group_ui, "group_chat_id", ""):
             return False
-        tid = self._target_thread_id(group_ui)
+        tid = self._board_thread_id(group_ui)
         if not tid:
             return False
         tab = _normalize_board_tab(tab)
@@ -2590,7 +2601,7 @@ class CalloutsEngine:
         cap = tabs_html.get(tab) or tabs_html["top"]
         old_msg_id = int(getattr(group_ui, "live_traders_msg_id", 0) or 0)
         msg_id: int | None = None
-        if old_msg_id > 0:
+        if old_msg_id > 0 and not force_resend:
             # Edit existing pinned board cleanly (delete & resend if media edit unsupported)
             try:
                 r = await client.post(
@@ -2631,6 +2642,15 @@ class CalloutsEngine:
                         )
                     except Exception:
                         pass
+                    if force_resend:
+                        try:
+                            await client.post(
+                                f"https://api.telegram.org/bot{cfg.telegram_bot_token}/deleteMessage",
+                                json={"chat_id": group_ui.group_chat_id, "message_id": int(old_msg_id)},
+                                timeout=8.0,
+                            )
+                        except Exception:
+                            pass
                 group_ui.live_traders_msg_id = int(msg_id)
                 group_ui.save()
                 try:
