@@ -2469,6 +2469,40 @@ class TestSmokeAndRegressions(unittest.TestCase):
         self.assertIn("2.0x · $RATTLE", ms_msgs[0])
         self.assertIn('href="https://fomo.family/profile/whale2"', ms_msgs[0])
 
+    def test_learning_ledger_and_snapshot_aggregator(self) -> None:
+        import main as bot_main
+        from tools.pull_learning_snapshot import aggregate_setup_ev
+
+        bot_main._LEARNING_LEDGER.clear()
+        ca1 = "0x1111111111111111111111111111111111111111"
+        ca2 = "0x2222222222222222222222222222222222222222"
+        bot_main._record_learning_alert(
+            chain="base", ca=ca1, symbol="WINR", source="multichain", setup="consensus",
+            entry_mcap=100_000.0, liq_usd=40_000.0, alpha_score=78, whales=3, lead="whale1",
+        )
+        bot_main._update_learning_outcome("base", ca1, cur_mcap=260_000.0, peak_mcap=310_000.0, liq_usd=60_000.0)
+        bot_main._record_learning_alert(
+            chain="base", ca=ca2, symbol="RUGX", source="multichain", setup="consensus",
+            entry_mcap=80_000.0, liq_usd=20_000.0, alpha_score=55, whales=2, lead="whale2",
+        )
+        bot_main._update_learning_outcome("base", ca2, cur_mcap=12_000.0, peak_mcap=90_000.0, liq_usd=800.0)
+
+        exp = bot_main._export_learning_ledger()
+        self.assertEqual(exp[f"base:{ca1}"]["outcome"], "win_2x")
+        self.assertAlmostEqual(exp[f"base:{ca1}"]["max_mult"], 3.1, places=2)
+        self.assertEqual(exp[f"base:{ca2}"]["outcome"], "rug")
+
+        # Merge preserves higher peak_mcap across restarts
+        bot_main._merge_learning_ledger({f"base:{ca1}": {"entry_mcap": 100_000.0, "peak_mcap": 520_000.0}})
+        self.assertAlmostEqual(bot_main._LEARNING_LEDGER[f"base:{ca1}"]["max_mult"], 5.2, places=2)
+
+        rows = aggregate_setup_ev(bot_main._export_learning_ledger())
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["count"], 2)
+        self.assertEqual(rows[0]["wins_2x"], 1)
+        self.assertEqual(rows[0]["wins_5x"], 1)
+        self.assertEqual(rows[0]["rugs"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

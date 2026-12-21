@@ -310,6 +310,7 @@ class CloudBridge:
         callouts_engine: Any = None,
         macro_radars: Any = None,
         watchdog_state: dict[str, Any] | None = None,
+        on_learning_ledger: Any = None,
     ) -> bool:
         """Синхронизирует Edge-муты (из веб-терминала и мгновенных кнопок) с локальным состоянием бота."""
         state = await self.pull_state(client)
@@ -373,6 +374,11 @@ class CloudBridge:
                 )
                 if wd.get("fomo_ws_was_down") is True:
                     watchdog_state["fomo_ws_was_down"] = True
+            if callable(on_learning_ledger) and isinstance(cloud_ds.get("learning_ledger"), dict):
+                try:
+                    on_learning_ledger(cloud_ds["learning_ledger"])
+                except Exception:
+                    pass
             self._dedup_bootstrapped = True
             logger.info("🛡 Dedup state restored from EDGE_KV across HL/PM/Pulse/FOMO/Callouts")
         self._state_bootstrapped = True

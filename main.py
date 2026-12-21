@@ -4300,6 +4300,8 @@ async def process_fomo_radar_milestones(
             if liq_usd >= 3000.0 and not is_mev_spike and cur_mcap > float(rec.get("peak_mcap") or 0.0):
                 rec["peak_mcap"] = cur_mcap
                 state_dirty = True
+            if not is_mev_spike:
+                _update_learning_outcome(chain_id, raw_ca, cur_mcap, peak_mcap=float(rec.get("peak_mcap") or cur_mcap), liq_usd=liq_usd)
 
             # Живое 60с обновление кнопки MC ([$250K ×2.7]) при движении >= 15%
             last_btn_mc = float(rec.get("last_btn_mcap") or entry_mcap)
@@ -4591,6 +4593,116 @@ def _bump_telemetry(bucket: str, key: str, delta: int = 1) -> None:
     """Лёгкий счётчик событий по WS-потокам и отправленным алертам."""
     b = _STREAM_TELEMETRY.setdefault(bucket, {})
     b[key] = int(b.get(key) or 0) + int(delta)
+
+
+# ── 24/7 Setup EV & Outcome Learning Ledger (persisted privately in EDGE_KV, zero group noise) ──
+_LEARNING_LEDGER: dict[str, dict[str, Any]] = {}
+
+
+def _record_learning_alert(
+    *,
+    chain: str,
+    ca: str,
+    symbol: str,
+    source: str,
+    setup: str,
+    entry_mcap: float,
+    liq_usd: float = 0.0,
+    alpha_score: int = 0,
+    whales: int = 1,
+    lead: str = "",
+) -> None:
+    ch = str(chain or "").strip().lower()
+    ca_l = str(ca or "").strip().lower()
+    em = float(entry_mcap or 0.0)
+    if not ch or not ca_l or em <= 0.0:
+        return
+    key = f"{ch}:{ca_l}"
+    now = time.time()
+    prev = _LEARNING_LEDGER.get(key)
+    if isinstance(prev, dict) and (now - float(prev.get("ts") or 0.0)) < 24 * 3600.0:
+        prev["whales"] = max(int(prev.get("whales") or 1), int(whales or 1))
+        prev["updated_ts"] = now
+        return
+    _LEARNING_LEDGER[key] = {
+        "ts": now,
+        "updated_ts": now,
+        "chain": ch,
+        "ca": ca,
+        "symbol": str(symbol or "TOKEN").strip().lstrip("$")[:24],
+        "source": str(source or "").strip().lower(),
+        "setup": str(setup or "").strip().lower(),
+        "entry_mcap": round(em, 2),
+        "cur_mcap": round(em, 2),
+        "peak_mcap": round(em, 2),
+        "max_mult": 1.0,
+        "liq_usd": round(float(liq_usd or 0.0), 2),
+        "alpha": int(alpha_score or 0),
+        "whales": max(1, int(whales or 1)),
+        "lead": str(lead or "").strip().lstrip("@")[:32],
+        "outcome": "open",
+    }
+    if len(_LEARNING_LEDGER) > 300:
+        oldest = sorted(_LEARNING_LEDGER.items(), key=lambda kv: float(kv[1].get("ts") or 0.0))[:60]
+        for ok, _ in oldest:
+            _LEARNING_LEDGER.pop(ok, None)
+
+
+def _update_learning_outcome(
+    chain: str,
+    ca: str,
+    cur_mcap: float,
+    peak_mcap: float = 0.0,
+    liq_usd: float = 0.0,
+) -> None:
+    key = f"{str(chain or '').strip().lower()}:{str(ca or '').strip().lower()}"
+    rec = _LEARNING_LEDGER.get(key)
+    if not isinstance(rec, dict):
+        return
+    em = float(rec.get("entry_mcap") or 0.0)
+    if em <= 0.0 or float(cur_mcap or 0.0) <= 0.0:
+        return
+    now = time.time()
+    # Freeze final 24h outcome window after 48h so old coins don't drift forever
+    if (now - float(rec.get("ts") or now)) > 48 * 3600.0:
+        return
+    cm = float(cur_mcap)
+    pm = max(float(rec.get("peak_mcap") or em), float(peak_mcap or 0.0), cm)
+    mm = pm / em
+    rec["cur_mcap"] = round(cm, 2)
+    rec["peak_mcap"] = round(pm, 2)
+    rec["max_mult"] = round(mm, 2)
+    if liq_usd > 0.0:
+        rec["liq_usd"] = round(float(liq_usd), 2)
+    rec["updated_ts"] = now
+    if mm >= 5.0:
+        rec["outcome"] = "win_5x"
+    elif mm >= 2.0:
+        rec["outcome"] = "win_2x"
+    elif mm < 1.5 and ((cm / em) <= 0.25 or (0.0 < float(liq_usd or 0.0) < 2_000.0)):
+        rec["outcome"] = "rug"
+    elif rec.get("outcome") not in ("win_2x", "win_5x", "rug"):
+        rec["outcome"] = "open"
+
+
+def _export_learning_ledger() -> dict[str, dict[str, Any]]:
+    items = sorted(_LEARNING_LEDGER.items(), key=lambda kv: float(kv[1].get("ts") or 0.0), reverse=True)[:250]
+    return {k: dict(v) for k, v in items}
+
+
+def _merge_learning_ledger(cloud_data: dict[str, Any]) -> None:
+    if not isinstance(cloud_data, dict):
+        return
+    for k, v in cloud_data.items():
+        if not isinstance(v, dict) or not v.get("entry_mcap"):
+            continue
+        cur = _LEARNING_LEDGER.get(str(k))
+        if cur is None:
+            _LEARNING_LEDGER[str(k)] = dict(v)
+        else:
+            cur["peak_mcap"] = max(float(cur.get("peak_mcap") or 0.0), float(v.get("peak_mcap") or 0.0))
+            em = float(cur.get("entry_mcap") or v.get("entry_mcap") or 1.0)
+            cur["max_mult"] = round(float(cur["peak_mcap"]) / max(em, 1.0), 2)
 
 
 def _export_stream_telemetry() -> dict[str, Any]:
@@ -5901,6 +6013,18 @@ async def _handle_solana_ws_event(
             catalyst=sol_catalyst,
         )
         if targets:
+            _record_learning_alert(
+                chain="solana",
+                ca=mint,
+                symbol=sym_raw,
+                source="solana",
+                setup=trigger_kind,
+                entry_mcap=mcap_val,
+                liq_usd=liq_usd,
+                alpha_score=alpha_sc,
+                whales=max(combo_count, 1),
+                lead=handle,
+            )
             logger.info("🔥 Solana %s: $%s (MC %s, Liq %s, Top10 %.1f%%, Bundle %.1f%%)", trigger_kind.upper(), sym_raw, format_usd(mcap_val), format_usd(liq_usd), float(snap.get("people_top10_pct") or 0.0), float(bundle.get("pct") or 0.0))
             sol_apex = (
                 trigger_kind == "god"
@@ -6753,6 +6877,18 @@ async def _handle_multichain_evm_ws_event(
                 _spawn_bg(_CLOUD_BRIDGE.push_sync(client, snapshots=[{"ca": ca, "holders_html": hld_bq_mc}]))
             _spawn_bg(_bg_attach_multichain_ai(client, cfg, targets, ca, chain, best_pair, links, age_min, stats))
             logger.info("🔥 Multichain %s (%s): $%s (MC %s, Liq %s)", trigger_kind.upper(), chain, sym_raw, format_usd(mcap_val), format_usd(liq_usd))
+            _record_learning_alert(
+                chain=chain,
+                ca=ca,
+                symbol=sym_raw,
+                source="multichain",
+                setup=trigger_kind,
+                entry_mcap=mcap_val,
+                liq_usd=liq_usd,
+                alpha_score=alpha_mc,
+                whales=max(combo_count, 1),
+                lead=handle,
+            )
             evm_apex = (
                 combo_count >= 3
                 or alpha_mc >= 74
@@ -7796,6 +7932,17 @@ async def _dispatch_callout_ws_event(
                     )
                 )
             _bump_telemetry("alerts_sent", "callouts")
+            _record_learning_alert(
+                chain=ch,
+                ca=ca,
+                symbol=sym_h,
+                source="callouts",
+                setup=r_reason or "callout",
+                entry_mcap=mcap_v,
+                liq_usd=liq_v,
+                whales=max(int(res.get("co_cnt") or 1), 1),
+                lead=handle,
+            )
             cid_s = str(res["chat_id"])
             mid_i = int(res["msg_id"])
             ca_norm = str(res.get("ca") or ca)
@@ -8327,7 +8474,7 @@ async def _maintenance_loop(
                     if (now_m - _CLOUD_BRIDGE.last_state_pull_mono) >= 60.0:
                         _CLOUD_BRIDGE.last_state_pull_mono = now_m
                         _maybe_log_telemetry()
-                        _spawn_bg(_CLOUD_BRIDGE.sync_edge_mutes_into_local(client, fomo_radar, _GROUP_UI, callouts_engine=_CALLOUTS, macro_radars=_MACRO_RADARS, watchdog_state=_WATCHDOG_PERSIST))
+                        _spawn_bg(_CLOUD_BRIDGE.sync_edge_mutes_into_local(client, fomo_radar, _GROUP_UI, callouts_engine=_CALLOUTS, macro_radars=_MACRO_RADARS, watchdog_state=_WATCHDOG_PERSIST, on_learning_ledger=_merge_learning_ledger))
                         dedup_kv: dict[str, Any] = {}
                         if _MACRO_RADARS is not None and hasattr(_MACRO_RADARS, "export_dedup_state"):
                             dedup_kv["macro"] = _MACRO_RADARS.export_dedup_state()
@@ -8337,6 +8484,8 @@ async def _maintenance_loop(
                             dedup_kv["callouts"] = _CALLOUTS.export_dedup_state()
                         dedup_kv["watchdog"] = dict(_WATCHDOG_PERSIST)
                         dedup_kv["telemetry"] = _export_stream_telemetry()
+                        if _LEARNING_LEDGER:
+                            dedup_kv["learning_ledger"] = _export_learning_ledger()
                         if dedup_kv:
                             _spawn_bg(_CLOUD_BRIDGE.push_sync(client, kv={"dedup_state": dedup_kv}))
                     if (now_m - _CLOUD_BRIDGE.last_sync_mono) >= 600.0:
@@ -8366,6 +8515,16 @@ async def _maintenance_loop(
                             send_photo_fn=send_telegram_photo,
                             send_doc_fn=send_telegram_document,
                         )
+                        for (_, _ca_k), _crec in list(_CALLOUTS.active_callouts.items()):
+                            _cm_c = float(_crec.get("cur_mcap") or 0.0)
+                            if _cm_c > 0.0:
+                                _update_learning_outcome(
+                                    str(_crec.get("chain") or ""),
+                                    str(_crec.get("ca") or _ca_k),
+                                    _cm_c,
+                                    peak_mcap=float(_crec.get("peak_mcap") or _cm_c),
+                                    liq_usd=float(_crec.get("liq_usd") or 0.0),
+                                )
                     except Exception as exc:
                         logger.debug("Ошибка CALLOUTS maintenance: %s", _redact_secrets(exc))
 
@@ -8743,7 +8902,7 @@ async def main() -> None:
                 await _CALLOUTS.ensure_topic(client, cfg, _GROUP_UI)
         if _CLOUD_BRIDGE is not None and _CLOUD_BRIDGE.is_enabled:
             logger.info("☁️ Cloudflare Edge + D1 Bridge активен (%s) — Webhook-очередь включена", _CLOUD_BRIDGE.base_url)
-            await _CLOUD_BRIDGE.sync_edge_mutes_into_local(client, fomo_radar, _GROUP_UI, callouts_engine=_CALLOUTS, macro_radars=_MACRO_RADARS, watchdog_state=_WATCHDOG_PERSIST)
+            await _CLOUD_BRIDGE.sync_edge_mutes_into_local(client, fomo_radar, _GROUP_UI, callouts_engine=_CALLOUTS, macro_radars=_MACRO_RADARS, watchdog_state=_WATCHDOG_PERSIST, on_learning_ledger=_merge_learning_ledger)
             _spawn_bg(
                 _CLOUD_BRIDGE.push_sync(
                     client,
