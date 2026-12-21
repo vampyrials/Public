@@ -1333,143 +1333,230 @@ def render_live_traders_table(
     total_tracked: int,
     pinned_count: int,
     updated_label: str = "",
+    *,
+    tab_kind: str = "",
+    kpi_mid_label: str = "",
+    kpi_mid_value: str = "",
 ) -> bytes:
     """
-    Obsidian PNG-таблица LIVE TRADERS (960x640) без секретных альт-адресов и без [S]/[A]/[B] бейджей.
-    Колонки: # | TRADER | REP | AVG | HOLD | STATUS.
+    Obsidian PNG-таблица LIVE TRADERS (960x580), Top-8 крупных читаемых строк.
+    Колонки зависят от вкладки (top / vip / fade) — без мёртвых HOLD и REP 0.
     """
-    W, H = 960, 640
+    W, H = 960, 580
     img = Image.new("RGB", (W, H), BG)
     draw = ImageDraw.Draw(img)
     draw.rounded_rectangle([10, 10, W - 11, H - 11], radius=16, fill=BG, outline=BORDER, width=2)
 
-    f_title = _get_font("bold", 26)
-    f_pill = _get_font("bold", 14)
-    f_kpi_lbl = _get_font("reg", 11)
-    f_kpi_val = _get_font("mono", 18)
-    f_hdr = _get_font("mono", 13)
-    f_row = _get_font("reg", 15)
-    f_row_b = _get_font("bold", 15)
-    f_mono = _get_font("mono", 14)
+    title_up = _clean_symbol_text(tab_title or "TOP TRADERS", 20).upper()
+    kind = str(tab_kind or "").strip().lower()
+    if kind not in ("top", "vip", "fade"):
+        if "FADE" in title_up or "FLIP" in title_up or "TOXIC" in title_up:
+            kind = "fade"
+        elif "VIP" in title_up and "TOP" not in title_up:
+            kind = "vip"
+        else:
+            kind = "top"
+
+    f_title = _get_font("bold", 28)
+    f_sub = _get_font("reg", 17)
+    f_pill = _get_font("bold", 15)
+    f_kpi_lbl = _get_font("bold", 12)
+    f_kpi_val = _get_font("mono", 22)
+    f_hdr = _get_font("bold", 13)
+    f_rank = _get_font("mono", 18)
+    f_handle = _get_font("bold", 20)
+    f_chain = _get_font("bold", 11)
+    f_metric = _get_font("mono", 18)
+    f_status = _get_font("bold", 13)
+    f_foot = _get_font("reg", 13)
 
     brand_lt = "HEX // 00"
-    draw.text((32, 24), brand_lt, font=f_title, fill=TEXT_HI)
+    draw.text((32, 22), brand_lt, font=f_title, fill=TEXT_HI)
     bw_lt = int(draw.textlength(brand_lt, font=f_title))
-    draw.text((32 + bw_lt + 16, 30), "LIVE TRADERS", font=f_row, fill=TEXT_MID)
+    draw.text((32 + bw_lt + 16, 29), "LIVE TRADERS", font=f_sub, fill=TEXT_MID)
 
-    pill_txt = _clean_symbol_text(tab_title or "VIP & TOP", 18).upper()
-    pw = int(draw.textlength(pill_txt, font=f_pill))
-    is_flip_tab = "FLIP" in pill_txt or "ФЛИП" in pill_txt
-    pill_col = CRIMSON if is_flip_tab else (CYAN if "PUMP" in pill_txt else EMERALD)
-    pill_bg = (52, 16, 26) if is_flip_tab else ((14, 34, 48) if "PUMP" in pill_txt else (10, 44, 32))
-    draw.rounded_rectangle([W - 32 - pw - 26, 25, W - 32, 53], radius=8, fill=pill_bg, outline=pill_col, width=1)
-    draw.text((W - 32 - pw - 13, 30), pill_txt, font=f_pill, fill=pill_col)
+    if kind == "fade":
+        pill_col, pill_bg = CRIMSON, (52, 16, 26)
+        default_mid_lbl, default_mid_val = "FLAGGED", str(len(rows or []))
+    elif kind == "vip":
+        pill_col, pill_bg = GOLD, (46, 34, 12)
+        default_mid_lbl, default_mid_val = "PINNED VIP", str(int(pinned_count))
+    else:
+        pill_col, pill_bg = EMERALD, (10, 44, 32)
+        default_mid_lbl, default_mid_val = "QUALIFIED", str(len(rows or []))
+
+    pw = int(draw.textlength(title_up, font=f_pill))
+    draw.rounded_rectangle([W - 32 - pw - 28, 23, W - 32, 55], radius=8, fill=pill_bg, outline=pill_col, width=1)
+    draw.text((W - 32 - pw - 14, 29), title_up, font=f_pill, fill=pill_col)
 
     upd_s = updated_label or datetime.now(timezone.utc).strftime("%H:%M UTC")
+    mid_lbl = (kpi_mid_label or default_mid_lbl).upper()
+    mid_val = str(kpi_mid_value if kpi_mid_value != "" else default_mid_val)
     lt_kpis = [
         ("TRACKED", str(int(total_tracked)), CYAN),
-        ("PINNED VIP", str(int(pinned_count)), GOLD),
+        (mid_lbl, mid_val, pill_col),
         ("UPDATED", upd_s, EMERALD),
     ]
     kw = (W - 64 - 28) // 3
     for idx, (kl, kv, kc) in enumerate(lt_kpis):
         kx0 = 32 + idx * (kw + 14)
-        draw.rounded_rectangle([kx0, 66, kx0 + kw, 118], radius=10, fill=PANEL, outline=BORDER, width=1)
-        draw.rounded_rectangle([kx0, 76, kx0 + 4, 108], radius=2, fill=kc)
-        draw.text((kx0 + 16, 73), kl, font=f_kpi_lbl, fill=TEXT_DIM)
-        draw.text((kx0 + 16, 90), kv, font=f_kpi_val, fill=TEXT_HI)
+        draw.rounded_rectangle([kx0, 68, kx0 + kw, 126], radius=10, fill=PANEL, outline=BORDER, width=1)
+        draw.rounded_rectangle([kx0, 78, kx0 + 4, 116], radius=2, fill=kc)
+        draw.text((kx0 + 18, 76), kl, font=f_kpi_lbl, fill=TEXT_DIM)
+        draw.text((kx0 + 18, 95), kv, font=f_kpi_val, fill=TEXT_HI)
 
-    tx0, ty0, tx1, ty1 = 28, 132, W - 28, H - 46
+    tx0, ty0, tx1, ty1 = 28, 140, W - 28, H - 42
     draw.rounded_rectangle([tx0, ty0, tx1, ty1], radius=12, fill=PANEL, outline=BORDER, width=1)
 
-    c_idx = tx0 + 22
-    c_trd = tx0 + 72
-    c_rep = tx0 + 420
-    c_avg = tx0 + 520
-    c_hld = tx0 + 635
-    c_sts = tx0 + 755
+    c_idx = tx0 + 20
+    c_trd = tx0 + 62
+    c_m1 = tx0 + 440
+    c_m2 = tx0 + 615
+    c_sts = tx0 + 782
+    sts_w = 94
 
-    hdr_y = ty0 + 14
+    if kind == "vip":
+        h1, h2 = "7D PNL", "BOT AVG"
+    elif kind == "fade":
+        h1, h2 = "2X RATE", "RUGS / FLIPS"
+    else:
+        h1, h2 = "2X RATE", "AVG PEAK"
+
+    hdr_y = ty0 + 13
     draw.text((c_idx, hdr_y), "#", font=f_hdr, fill=TEXT_DIM)
     draw.text((c_trd, hdr_y), "TRADER", font=f_hdr, fill=TEXT_DIM)
-    draw.text((c_rep, hdr_y), "REP", font=f_hdr, fill=TEXT_DIM)
-    draw.text((c_avg, hdr_y), "AVG/PNL", font=f_hdr, fill=TEXT_DIM)
-    draw.text((c_hld, hdr_y), "HOLD", font=f_hdr, fill=TEXT_DIM)
-    draw.text((c_sts, hdr_y), "STATUS", font=f_hdr, fill=TEXT_DIM)
-    draw.line([(tx0 + 12, ty0 + 38), (tx1 - 12, ty0 + 38)], fill=BORDER, width=1)
+    draw.text((c_m1, hdr_y), h1, font=f_hdr, fill=TEXT_DIM)
+    draw.text((c_m2, hdr_y), h2, font=f_hdr, fill=TEXT_DIM)
+    sw_h = int(draw.textlength("STATUS", font=f_hdr))
+    draw.text((c_sts + (sts_w - sw_h) // 2, hdr_y), "STATUS", font=f_hdr, fill=TEXT_DIM)
+    draw.line([(tx0 + 14, ty0 + 38), (tx1 - 14, ty0 + 38)], fill=BORDER, width=1)
 
-    row_h = 29
-    y = ty0 + 46
-    shown = list(rows or [])[:14]
+    chain_palette: dict[str, tuple[tuple[int, int, int], tuple[int, int, int]]] = {
+        "SOL": (EMERALD, (10, 44, 32)),
+        "ELY": (CYAN, (14, 34, 48)),
+        "BASE": (CYAN, (14, 34, 48)),
+        "ETH": ((167, 139, 250), (34, 24, 54)),
+        "BSC": (GOLD, (46, 34, 12)),
+    }
+
+    row_h = 43
+    y = ty0 + 47
+    shown = list(rows or [])[:8]
     if not shown:
         empty_s = "No traders in this view yet — auto-tracking live flow"
-        ew = int(draw.textlength(empty_s, font=f_row))
-        draw.text((int((W - ew) / 2), ty0 + 200), empty_s, font=f_row, fill=TEXT_DIM)
+        ew = int(draw.textlength(empty_s, font=f_sub))
+        draw.text((int((W - ew) / 2), ty0 + 195), empty_s, font=f_sub, fill=TEXT_DIM)
     else:
         for i, r in enumerate(shown, 1):
             if i % 2 == 0:
-                draw.rounded_rectangle([tx0 + 8, y - 2, tx1 - 8, y + row_h - 6], radius=6, fill=(21, 24, 34))
-            handle_s = _clean_symbol_text(str(r.get("handle") or "trader").lstrip("@"), 26)
-            rep_v = int(r.get("rep") or 0)
-            avg_v = float(r.get("avg_mult") or 0.0)
+                draw.rounded_rectangle([tx0 + 10, y - 2, tx1 - 10, y + row_h - 5], radius=8, fill=(21, 24, 34))
+            handle_s = _clean_symbol_text(str(r.get("handle") or "trader").lstrip("@"), 24)
+            raw_chain = str(r.get("chain") or "").strip().upper()
+            chain_s = _clean_symbol_text(raw_chain, 4) if raw_chain else ""
             calls_v = int(r.get("calls") or 0)
+            wins_2x = int(r.get("wins_2x") or 0)
+            wr_pct = float(r.get("wr_pct") or 0.0)
+            if wr_pct <= 0.0 and calls_v > 0 and wins_2x > 0:
+                wr_pct = wins_2x * 100.0 / calls_v
+            avg_v = float(r.get("avg_mult") or 0.0)
+            rugs_v = int(r.get("rugs") or 0)
+            flips_v = int(r.get("flips") or 0)
             pnl_v = float(r.get("pnl_7d") or r.get("pnl_30d") or 0.0)
-            hold_min = float(r.get("hold_min") or 0.0)
-            status_raw = _clean_symbol_text(str(r.get("status") or "OK"), 14).upper()
-            is_vip_r = bool(r.get("is_vip")) or "VIP" in status_raw
-            is_flip_r = bool(r.get("is_flipper")) or "FLIP" in status_raw
-            is_pump_r = "PUMP" in status_raw
+            status_raw = _clean_symbol_text(str(r.get("status") or ""), 12).upper()
+            is_vip_r = bool(r.get("is_vip")) or status_raw == "VIP"
+            is_flip_r = bool(r.get("is_flipper")) or flips_v > 0 or status_raw == "FLIP"
 
-            rep_col = EMERALD if rep_v > 0 else (CRIMSON if rep_v < 0 else TEXT_MID)
-            rep_s = f"{rep_v:+d}" if rep_v != 0 else "0"
-            if calls_v >= 5 and avg_v > 0.0:
-                avg_s = f"x{avg_v:.1f}"
-                avg_col = TEXT_HI
-            elif abs(pnl_v) >= 100.0:
-                sign_p = "+" if pnl_v > 0 else "-"
-                avg_s = f"{sign_p}{_fmt_compact_usd(abs(pnl_v))}"
-                avg_col = EMERALD if pnl_v > 0 else CRIMSON
-            else:
-                avg_s = "—"
-                avg_col = TEXT_DIM
-            if hold_min >= 60.0:
-                hold_s = f"{hold_min / 60.0:.1f}h"
-            elif hold_min >= 1.0:
-                hold_s = f"{int(round(hold_min))}m"
-            else:
-                hold_s = "—"
+            # Rank
+            draw.text((c_idx, y + 8), str(i), font=f_rank, fill=TEXT_DIM)
 
-            if is_flip_r:
-                st_txt, st_col = "FLIP", CRIMSON
-            elif is_vip_r:
-                st_txt, st_col = "VIP", GOLD
-            elif is_pump_r:
-                st_txt, st_col = "PUMP", CYAN
-            else:
-                st_txt, st_col = "OK", EMERALD
+            # Trader handle + optional chain mini-pill
+            ch_w = 0
+            if chain_s:
+                ch_w = max(38, int(draw.textlength(chain_s, font=f_chain)) + 14)
+            max_handle_w = (c_m1 - c_trd - 16) - (ch_w + 10 if ch_w else 0)
+            disp_h = _fit_text_width(draw, f"@{handle_s}", f_handle, max(120, max_handle_w))
+            draw.text((c_trd, y + 7), disp_h, font=f_handle, fill=TEXT_HI)
+            if chain_s:
+                hw = int(draw.textlength(disp_h, font=f_handle))
+                bx0 = c_trd + hw + 10
+                ch_fg, ch_bg = chain_palette.get(chain_s, (TEXT_MID, (28, 32, 44)))
+                draw.rounded_rectangle([bx0, y + 10, bx0 + ch_w, y + 29], radius=5, fill=ch_bg, outline=ch_fg, width=1)
+                ctw = int(draw.textlength(chain_s, font=f_chain))
+                draw.text((bx0 + (ch_w - ctw) // 2, y + 13), chain_s, font=f_chain, fill=ch_fg)
 
-            draw.text((c_idx, y + 3), str(i), font=f_mono, fill=TEXT_DIM)
-            draw.text((c_trd, y + 3), _fit_text_width(draw, f"@{handle_s}", f_row_b if is_vip_r else f_row, 330), font=f_row_b if is_vip_r else f_row, fill=TEXT_HI)
-            draw.text((c_rep, y + 3), rep_s, font=f_mono, fill=rep_col)
-            draw.text((c_avg, y + 3), avg_s, font=f_mono, fill=avg_col)
-            draw.text((c_hld, y + 3), hold_s, font=f_mono, fill=TEXT_MID if hold_s != "—" else TEXT_DIM)
-            # Crisp tinted STATUS pill matching Obsidian Pro-Terminal palette
-            st_bg = (
-                (52, 16, 26)
-                if is_flip_r
-                else ((46, 34, 12) if is_vip_r else ((14, 34, 48) if is_pump_r else (10, 44, 32)))
-            )
-            sw_p = int(draw.textlength(st_txt, font=f_kpi_lbl)) + 20
-            draw.rounded_rectangle([c_sts, y + 1, c_sts + max(58, sw_p), y + 21], radius=6, fill=st_bg, outline=st_col, width=1)
-            sw_real = int(draw.textlength(st_txt, font=f_kpi_lbl))
-            draw.text((c_sts + (max(58, sw_p) - sw_real) // 2, y + 4), st_txt, font=f_kpi_lbl, fill=st_col)
+            # Tab-specific columns & status pill
+            if kind == "vip":
+                if abs(pnl_v) >= 100.0:
+                    m1_txt = f"{'+' if pnl_v > 0 else '-'}{_fmt_compact_usd(abs(pnl_v))}"
+                    m1_col = EMERALD if pnl_v > 0 else CRIMSON
+                else:
+                    m1_txt, m1_col = "—", TEXT_DIM
+                if calls_v >= 3 and avg_v > 0.0:
+                    m2_txt = f"{avg_v:.1f}x ({calls_v}c)"
+                    m2_col = EMERALD if avg_v >= 2.2 else (TEXT_HI if avg_v >= 1.3 else TEXT_MID)
+                elif calls_v > 0:
+                    m2_txt = "1 call" if calls_v == 1 else f"{calls_v} calls"
+                    m2_col = TEXT_MID
+                else:
+                    m2_txt, m2_col = "0 calls", TEXT_DIM
+                if is_flip_r:
+                    st_txt, st_col, st_bg = "FLIP", CRIMSON, (52, 16, 26)
+                else:
+                    st_txt, st_col, st_bg = "VIP", GOLD, (46, 34, 12)
+            elif kind == "fade":
+                if calls_v > 0:
+                    m1_txt = f"{int(round(wr_pct))}% ({wins_2x}/{calls_v})"
+                    m1_col = CRIMSON if wr_pct < 10.0 else (GOLD if wr_pct < 20.0 else TEXT_MID)
+                else:
+                    m1_txt, m1_col = "—", TEXT_DIM
+                if flips_v > 0 and rugs_v > 0:
+                    m2_txt, m2_col = f"{flips_v}f · {rugs_v}r", CRIMSON
+                elif flips_v > 0:
+                    m2_txt, m2_col = (f"{flips_v} flip" if flips_v == 1 else f"{flips_v} flips"), CRIMSON
+                elif rugs_v > 0:
+                    m2_txt, m2_col = (f"{rugs_v} rug" if rugs_v == 1 else f"{rugs_v} rugs"), CRIMSON
+                else:
+                    m2_txt, m2_col = "0 wins", TEXT_MID
+                if is_flip_r:
+                    st_txt, st_col, st_bg = "FLIP", CRIMSON, (52, 16, 26)
+                elif rugs_v >= 2 or status_raw == "TOXIC":
+                    st_txt, st_col, st_bg = "TOXIC", CRIMSON, (52, 16, 26)
+                else:
+                    st_txt, st_col, st_bg = "FADE", GOLD, (46, 34, 12)
+            else:
+                if calls_v > 0:
+                    m1_txt = f"{int(round(wr_pct))}% ({wins_2x}/{calls_v})"
+                    m1_col = EMERALD if wr_pct >= 35.0 else (TEXT_HI if wr_pct >= 20.0 else TEXT_MID)
+                elif abs(pnl_v) >= 100.0:
+                    m1_txt = f"{'+' if pnl_v > 0 else '-'}{_fmt_compact_usd(abs(pnl_v))}"
+                    m1_col = EMERALD if pnl_v > 0 else CRIMSON
+                else:
+                    m1_txt, m1_col = "—", TEXT_DIM
+                if avg_v > 0.0:
+                    m2_txt = f"{avg_v:.2f}x"
+                    m2_col = EMERALD if avg_v >= 2.5 else (GOLD if avg_v >= 1.8 else TEXT_HI)
+                else:
+                    m2_txt, m2_col = "—", TEXT_DIM
+                if status_raw == "HOT" or (wr_pct >= 35.0 or avg_v >= 2.5):
+                    st_txt, st_col, st_bg = "HOT", EMERALD, (10, 44, 32)
+                elif is_vip_r and status_raw != "PROVEN":
+                    st_txt, st_col, st_bg = "VIP", GOLD, (46, 34, 12)
+                else:
+                    st_txt, st_col, st_bg = "PROVEN", CYAN, (14, 34, 48)
+
+            draw.text((c_m1, y + 8), _fit_text_width(draw, m1_txt, f_metric, c_m2 - c_m1 - 12), font=f_metric, fill=m1_col)
+            draw.text((c_m2, y + 8), _fit_text_width(draw, m2_txt, f_metric, c_sts - c_m2 - 14), font=f_metric, fill=m2_col)
+
+            draw.rounded_rectangle([c_sts, y + 6, c_sts + sts_w, y + 32], radius=7, fill=st_bg, outline=st_col, width=1)
+            sw_real = int(draw.textlength(st_txt, font=f_status))
+            draw.text((c_sts + (sts_w - sw_real) // 2, y + 11), st_txt, font=f_status, fill=st_col)
             y += row_h
 
-    foot_l = "Auto-Rep · Flipper Detector · Public View"
+    foot_l = "Auto-Ranked · All Chains · Public View"
     foot_r = "HEX // ORACLE"
-    draw.text((32, H - 30), foot_l, font=f_hdr, fill=TEXT_DIM)
-    rw = int(draw.textlength(foot_r, font=f_hdr))
-    draw.text((W - 32 - rw, H - 30), foot_r, font=f_hdr, fill=TEXT_DIM)
+    draw.text((32, H - 29), foot_l, font=f_foot, fill=TEXT_MID)
+    rw = int(draw.textlength(foot_r, font=f_foot))
+    draw.text((W - 32 - rw, H - 29), foot_r, font=f_foot, fill=TEXT_MID)
 
     buf = io.BytesIO()
     img.save(buf, format="PNG", compress_level=1)

@@ -581,9 +581,11 @@ async function handleTelegramWebhook(request, env, ctx) {
       return jsonResp({ ok: true });
     }
 
-    // 5b. Live Traders Board tabs: lt:<top|flippers|pump|refresh>
+    // 5b. Live Traders Board tabs: lt:<top|vip|fade|refresh> (legacy flippers->fade, pump->top)
     if (data.startsWith("lt:")) {
-      const tab = data.slice(3).trim().toLowerCase();
+      const rawTab = data.slice(3).trim().toLowerCase();
+      const tabAlias = { flippers: "fade", pump: "top" };
+      const tab = tabAlias[rawTab] || rawTab;
       if (tab === "refresh") {
         const lastRefTs = Number((await getKvJson(env, "live_traders_refresh_ts", 0)) || 0);
         if (!isOwner && (nowSec - lastRefTs) < 30) {
@@ -595,14 +597,15 @@ async function handleTelegramWebhook(request, env, ctx) {
         await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: enqOk ? "⏳ Updating board..." : "⏳ Temporarily busy — retry in a moment" });
         return jsonResp({ ok: true });
       }
-      if (tab !== "top" && tab !== "flippers" && tab !== "pump") {
+      if (tab !== "top" && tab !== "vip" && tab !== "fade") {
         await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: "Unknown tab" });
         return jsonResp({ ok: true });
       }
+      const labelMap = { top: "Top Traders", vip: "Pinned VIP", fade: "Fade / Toxic" };
       const board = await getKvJson(env, "live_traders_board", null);
       const tabHtml = board?.tabs?.[tab];
       if (tabHtml && msgId) {
-        const specs = [["top", "VIP & Top"], ["flippers", "Flippers"], ["pump", "New Pump"]];
+        const specs = [["top", "Top Traders"], ["vip", "Pinned VIP"], ["fade", "Fade / Toxic"]];
         const row1 = specs.map(([k, lbl]) => {
           const b = { text: lbl, callback_data: `lt:${k}` };
           if (k === tab) b.style = "primary";
@@ -615,12 +618,12 @@ async function handleTelegramWebhook(request, env, ctx) {
           ? { chat_id: chatId, message_id: msgId, caption: tabHtml, parse_mode: "HTML", reply_markup: kb }
           : { chat_id: chatId, message_id: msgId, text: tabHtml, parse_mode: "HTML", disable_web_page_preview: true, reply_markup: kb };
         await tgCall(env, method, body);
-        const labelMap = { top: "VIP & Top", flippers: "Flippers", pump: "New Pump" };
-        await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: labelMap[tab] || tab });
-        return jsonResp({ ok: true });
       }
       const enqOk = await enqueueCommand(env, "callback_query", update);
-      await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: enqOk ? "⏳ Updating board..." : "⏳ Temporarily busy — retry in a moment" });
+      await tgCall(env, "answerCallbackQuery", {
+        callback_query_id: cbId,
+        text: enqOk ? `⏳ Loading ${labelMap[tab] || tab}...` : (tabHtml ? (labelMap[tab] || tab) : "⏳ Temporarily busy — retry in a moment"),
+      });
       return jsonResp({ ok: true });
     }
 

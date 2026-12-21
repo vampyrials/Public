@@ -1569,12 +1569,81 @@ class TestSmokeAndRegressions(unittest.TestCase):
         )
         self.assertTrue(q_png.startswith(b"\x89PNG"))
         lt_png = render_live_traders_table(
-            [{"handle": "vip1", "rep": 5, "avg_mult": 2.4, "calls": 10, "hold_min": 120.0, "is_vip": True, "status": "VIP"}],
-            tab_title="VIP & TOP",
+            [{"handle": "vip1", "chain": "SOL", "wins_2x": 4, "wr_pct": 40.0, "avg_mult": 2.4, "calls": 10, "pnl_7d": 50000.0, "is_vip": True, "status": "HOT"}],
+            tab_title="TOP TRADERS",
             total_tracked=100,
             pinned_count=10,
+            tab_kind="top",
         )
         self.assertTrue(lt_png.startswith(b"\x89PNG"))
+
+    def test_live_traders_board_v2_tabs_sorting_and_pngs(self) -> None:
+        from callouts_engine import CalloutsEngine, _normalize_board_tab
+        from chart_renderer import render_live_traders_table
+
+        self.assertEqual(_normalize_board_tab("flippers"), "fade")
+        self.assertEqual(_normalize_board_tab("pump"), "top")
+        self.assertEqual(_normalize_board_tab("vip"), "vip")
+
+        eng = CalloutsEngine()
+        eng.pinned_vips = {"alpha_low", "zeta_whale", "mid_vip"}
+        eng.rep_summary = {
+            "caught_flipper": {"rep_sum": -3, "flipper_cnt": 2},
+            "_unknown_trader": {"rep_sum": -5, "flipper_cnt": 4},
+        }
+        fomo_dir = types.SimpleNamespace(
+            by_handle={
+                "alpha_low": {"handle": "AlphaLow", "userId": "u1", "pnl_7d": 5_000.0},
+                "zeta_whale": {"handle": "ZetaWhale", "userId": "u2", "pnl_7d": 7_100_000.0},
+                "mid_vip": {"handle": "MidVip", "userId": "u3", "pnl_7d": 250_000.0},
+                "ace_sol": {"handle": "AceSol", "userId": "u4", "pnl_7d": 120_000.0},
+            }
+        )
+        trader_stats = types.SimpleNamespace(
+            traders={
+                "_unknown_trader": {"handle": "_unknown_trader", "total_calls": 35, "wins_2x": 0, "rugs": 4, "sum_peak_mult": 20.0},
+                "ely_mid": {"handle": "ElyMid", "total_calls": 10, "wins_2x": 2, "rugs": 0, "sum_peak_mult": 17.0},
+                "exit_liq": {"handle": "ExitLiq", "total_calls": 12, "wins_2x": 0, "rugs": 0, "sum_peak_mult": 12.0},
+                "rug_farm": {"handle": "RugFarm", "total_calls": 20, "wins_2x": 2, "rugs": 3, "sum_peak_mult": 25.0},
+            },
+            sol_traders={
+                "ace_sol": {"handle": "AceSol", "total_calls": 8, "wins_2x": 4, "rugs": 0, "sum_peak_mult": 34.0},
+            },
+            evm_chain_traders={
+                "base": {"base_pro": {"handle": "BasePro", "total_calls": 6, "wins_2x": 2, "rugs": 0, "sum_peak_mult": 15.0}},
+            },
+        )
+        views, tabs_html = eng.build_board_views(fomo_dir, trader_stats, None)
+        self.assertEqual(set(views.keys()), {"top", "vip", "fade"})
+
+        top_handles = [r["handle_low"] for r in views["top"]]
+        self.assertEqual(top_handles[0], "ace_sol")
+        self.assertNotIn("_unknown_trader", top_handles)
+        self.assertNotIn("exit_liq", top_handles)
+        self.assertNotIn("rug_farm", top_handles)
+        self.assertEqual(views["top"][0]["chain"], "SOL")
+        self.assertEqual(views["top"][0]["status"], "HOT")
+
+        vip_handles = [r["handle_low"] for r in views["vip"]]
+        self.assertEqual(vip_handles, ["zeta_whale", "mid_vip", "alpha_low"])
+
+        fade_handles = [r["handle_low"] for r in views["fade"]]
+        self.assertNotIn("_unknown_trader", fade_handles)
+        self.assertEqual(fade_handles[0], "caught_flipper")
+        self.assertIn("rug_farm", fade_handles)
+        self.assertIn("exit_liq", fade_handles)
+
+        for k in ("top", "vip", "fade"):
+            self.assertIn("<a href=", tabs_html[k])
+            self.assertNotIn("Rep +0", tabs_html[k])
+            png = render_live_traders_table(
+                views[k],
+                tab_title=k.upper(),
+                total_tracked=100,
+                pinned_count=3,
+                tab_kind=k,
+            )
+            self.assertTrue(png.startswith(b"\x89PNG"))
 
 
 if __name__ == "__main__":

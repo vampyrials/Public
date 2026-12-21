@@ -145,6 +145,26 @@ def _dex_url(chain: str, ca: str) -> str:
     return f"https://dexscreener.com/{ch}/{ca}"
 
 
+def _normalize_board_tab(tab: str) -> str:
+    t = str(tab or "").strip().lower()
+    if t == "flippers":
+        return "fade"
+    if t == "pump":
+        return "top"
+    if t in ("top", "vip", "fade"):
+        return t
+    return "top"
+
+
+def _is_synthetic_handle(h_low: str) -> bool:
+    h = str(h_low or "").strip().lower().lstrip("@")
+    if not h:
+        return True
+    if h.startswith(("_", "0x", "sol:")):
+        return True
+    return h in {"unknown", "none", "null", "trader"}
+
+
 def _profile_url(handle: str, fomo_dir: Any = None, wallet: str = "", chain: str = "") -> str:
     h = str(handle or "").strip().lstrip("@")
     if h and fomo_dir is not None:
@@ -2083,119 +2103,223 @@ class CalloutsEngine:
         return applied
 
     def build_board_views(self, fomo_dir: Any, trader_stats: Any, alpha_hunter: Any) -> tuple[dict[str, list[dict[str, Any]]], dict[str, str]]:
-        """Prepares public LIVE TRADERS board views across ALL chains + 7d/30d PnL (NO secret alt addresses)."""
-        top_rows: list[dict[str, Any]] = []
-        flip_rows: list[dict[str, Any]] = []
-        pump_rows: list[dict[str, Any]] = []
+        """Prepares public LIVE TRADERS board views across ALL chains (NO secret alt addresses)."""
+        by_handle_dir = getattr(fomo_dir, "by_handle", None) if fomo_dir is not None else None
+        if not isinstance(by_handle_dir, dict):
+            by_handle_dir = {}
 
-        def _trader_metrics(handle_low: str) -> tuple[int, float, float]:
-            calls_sum, avg_m, pnl_v = 0, 0.0, 0.0
-            if trader_stats is not None:
-                all_maps = [
-                    getattr(trader_stats, "traders", {}),
-                    getattr(trader_stats, "sol_traders", {}),
-                    *((getattr(trader_stats, "evm_chain_traders", {}) or {}).values()),
-                ]
-                for mp in all_maps:
-                    r = mp.get(handle_low) if isinstance(mp, dict) else None
-                    if isinstance(r, dict):
-                        c = int(r.get("calls") or r.get("total_calls") or 0)
-                        calls_sum += c
-                        am = float(r.get("avg_mult") or 0.0)
-                        if am <= 0.0 and c > 0:
-                            am = float(r.get("sum_peak_mult") or 0.0) / c
-                        avg_m = max(avg_m, am)
-            if fomo_dir is not None and isinstance(getattr(fomo_dir, "by_handle", None), dict):
-                prof = fomo_dir.by_handle.get(handle_low)
-                if isinstance(prof, dict):
-                    pnl_v = float(prof.get("pnl_7d") or prof.get("pnl_30d") or 0.0)
-            return calls_sum, avg_m, pnl_v
+        agg: dict[str, dict[str, Any]] = {}
 
-        seen_h: set[str] = set()
-        # 1) Pinned VIPs first
-        for h in sorted(self.pinned_vips):
-            info = self.get_rep_info(h)
-            calls, avg_m, pnl_v = _trader_metrics(h)
-            top_rows.append(
-                {
-                    "handle": h,
-                    "rep": int(info.get("rep_sum") or 0),
-                    "avg_mult": avg_m,
-                    "calls": calls,
-                    "pnl_7d": pnl_v,
-                    "hold_min": float(info.get("median_hold_min") or 0.0),
-                    "is_vip": True,
-                    "is_flipper": int(info.get("flipper_cnt") or 0) > 0,
-                    "status": "VIP",
-                }
-            )
-            seen_h.add(h)
+        def _chain_label(ck: str) -> str:
+            c = str(ck or "").strip().lower()
+            if c == "solana":
+                return "SOL"
+            if c == "elysium":
+                return "ELY"
+            if c == "base":
+                return "BASE"
+            if c == "ethereum":
+                return "ETH"
+            if c == "bsc":
+                return "BSC"
+            return c[:4].upper() if c else ""
 
-        # 2) Highest rep non-VIPs + flippers
-        for h, info in sorted(self.rep_summary.items(), key=lambda kv: int(kv[1].get("rep_sum") or 0), reverse=True):
+        def _ingest_map(mp: Any, chain_lbl: str) -> None:
+            if not isinstance(mp, dict):
+                return
+            for hk, r in mp.items():
+                if not isinstance(r, dict):
+                    continue
+                h_low = _norm_handle(hk)
+                if _is_synthetic_handle(h_low):
+                    continue
+                c = int(r.get("total_calls") or r.get("calls") or 0)
+                if c <= 0:
+                    continue
+                w2 = int(r.get("wins_2x") or 0)
+                rugs = int(r.get("rugs") or 0)
+                spm = float(r.get("sum_peak_mult") or 0.0)
+                if spm <= 0.0:
+                    am = float(r.get("avg_mult") or 0.0)
+                    if am > 0.0:
+                        spm = am * c
+                disp = str(r.get("handle") or hk).strip().lstrip("@")
+                if _is_synthetic_handle(disp.lower()):
+                    disp = h_low
+                rec = agg.get(h_low)
+                if rec is None:
+                    rec = {
+                        "handle": disp or h_low,
+                        "calls": 0,
+                        "wins_2x": 0,
+                        "rugs": 0,
+                        "sum_peak_mult": 0.0,
+                        "chain_calls": {},
+                    }
+                    agg[h_low] = rec
+                elif disp and disp != h_low and rec["handle"] == h_low:
+                    rec["handle"] = disp
+                rec["calls"] += c
+                rec["wins_2x"] += w2
+                rec["rugs"] += rugs
+                rec["sum_peak_mult"] += spm
+                if chain_lbl:
+                    rec["chain_calls"][chain_lbl] = rec["chain_calls"].get(chain_lbl, 0) + c
+
+        if trader_stats is not None:
+            _ingest_map(getattr(trader_stats, "traders", None), "ELY")
+            _ingest_map(getattr(trader_stats, "sol_traders", None), "SOL")
+            evm_maps = getattr(trader_stats, "evm_chain_traders", None)
+            if isinstance(evm_maps, dict):
+                for ck, mp in evm_maps.items():
+                    _ingest_map(mp, _chain_label(ck))
+
+        def _row_from_handle(h_low: str, *, is_vip_override: bool | None = None) -> dict[str, Any]:
+            rec = agg.get(h_low) or {}
+            calls = int(rec.get("calls") or 0)
+            wins_2x = int(rec.get("wins_2x") or 0)
+            rugs = int(rec.get("rugs") or 0)
+            avg_m = (float(rec.get("sum_peak_mult") or 0.0) / calls) if calls > 0 else 0.0
+            wr_pct = (wins_2x * 100.0 / calls) if calls > 0 else 0.0
+            chain_calls = rec.get("chain_calls") or {}
+            primary_chain = max(chain_calls.items(), key=lambda kv: kv[1])[0] if chain_calls else ""
+            prof = by_handle_dir.get(h_low)
+            pnl_v = float(prof.get("pnl_7d") or prof.get("pnl_30d") or 0.0) if isinstance(prof, dict) else 0.0
+            disp = str(rec.get("handle") or (prof.get("handle") if isinstance(prof, dict) else "") or h_low).strip().lstrip("@")
+            if _is_synthetic_handle(disp.lower()):
+                disp = h_low
+            info = self.get_rep_info(h_low)
             flips = int(info.get("flipper_cnt") or 0)
             rep_v = int(info.get("rep_sum") or 0)
-            calls, avg_m, pnl_v = _trader_metrics(h)
-            row = {
-                "handle": h,
-                "rep": rep_v,
-                "avg_mult": avg_m,
+            is_vip_f = (h_low in self.pinned_vips) if is_vip_override is None else is_vip_override
+            return {
+                "handle": disp or h_low,
+                "handle_low": h_low,
+                "chain": primary_chain,
                 "calls": calls,
+                "wins_2x": wins_2x,
+                "wr_pct": wr_pct,
+                "avg_mult": avg_m,
+                "rugs": rugs,
+                "flips": flips,
+                "rep": rep_v,
                 "pnl_7d": pnl_v,
-                "hold_min": float(info.get("median_hold_min") or 0.0),
-                "is_vip": h in self.pinned_vips,
+                "is_vip": is_vip_f,
                 "is_flipper": flips > 0,
-                "status": "FLIP" if flips > 0 else "OK",
+                "status": "OK",
             }
-            if flips > 0 or rep_v <= -2:
-                flip_rows.append(row)
-            if h not in seen_h and rep_v >= 0 and flips == 0:
-                top_rows.append(row)
-                seen_h.add(h)
 
-        # 3) New Pump winners (anonymous short labels only — NO raw secret alt addresses or VIP linkage!)
-        if alpha_hunter is not None:
-            sol_cands = list((getattr(alpha_hunter, "sol_shadow_wallets", {}) or {}).values())
-            for idx, sw in enumerate(sol_cands[:14], 1):
-                if not isinstance(sw, dict):
+        # 1) Top Traders — ranked by real tracked 2x win rate & avg peak (no synthetic handles)
+        top_rows: list[dict[str, Any]] = []
+        for h_low, rec in agg.items():
+            calls = int(rec["calls"])
+            wins_2x = int(rec["wins_2x"])
+            rugs = int(rec["rugs"])
+            if calls < 5 or wins_2x < 1:
+                continue
+            if rugs > max(1, int(calls * 0.12)):
+                continue
+            row = _row_from_handle(h_low)
+            if row["flips"] > 0 or row["rep"] <= -2:
+                continue
+            row["status"] = "HOT" if (row["wr_pct"] >= 35.0 or row["avg_mult"] >= 2.5) else "PROVEN"
+            top_rows.append(row)
+        top_rows.sort(
+            key=lambda r: (
+                1 if (r["wr_pct"] >= 25.0 and r["rugs"] == 0) else 0,
+                r["avg_mult"],
+                r["wr_pct"],
+                r["calls"],
+            ),
+            reverse=True,
+        )
+        # Fallback if DB has no tracked stats yet (e.g., fresh deploy / minimal test fixture)
+        if not top_rows:
+            seen_fb: set[str] = set()
+            for h_low in list(self.pinned_vips) + list(self.rep_summary.keys()):
+                hl = _norm_handle(h_low)
+                if _is_synthetic_handle(hl) or hl in seen_fb:
                     continue
-                wins = sw.get("wins") or []
-                mults = [float(w.get("mult") or 0.0) for w in wins if isinstance(w, dict) and float(w.get("mult") or 0.0) > 0]
-                pump_rows.append(
-                    {
-                        "handle": f"pump_alpha_{idx:02d}",
-                        "rep": len(wins),
-                        "avg_mult": (sum(mults) / len(mults)) if mults else 0.0,
-                        "calls": len(wins),
-                        "pnl_7d": 0.0,
-                        "hold_min": 0.0,
-                        "is_vip": False,
-                        "is_flipper": False,
-                        "status": "PUMP",
-                    }
-                )
+                row = _row_from_handle(hl)
+                if row["flips"] > 0 or row["rep"] < 0:
+                    continue
+                row["status"] = "VIP" if row["is_vip"] else "PROVEN"
+                top_rows.append(row)
+                seen_fb.add(hl)
+            top_rows.sort(key=lambda r: (r["avg_mult"], r["pnl_7d"], r["rep"], r["calls"]), reverse=True)
 
-        def _fmt_cap(title: str, items: list[dict[str, Any]]) -> str:
-            lines = [f"<b>HEX // 00 · LIVE TRADERS</b>  <i>{title}</i>"]
-            if not items:
+        # 2) Pinned VIP — strictly sorted by real 7d PnL / avg peak (NOT alphabetical)
+        vip_rows: list[dict[str, Any]] = []
+        for h_low in self.pinned_vips:
+            hl = _norm_handle(h_low)
+            if _is_synthetic_handle(hl):
+                continue
+            row = _row_from_handle(hl, is_vip_override=True)
+            row["status"] = "FLIP" if row["flips"] > 0 else "VIP"
+            vip_rows.append(row)
+        vip_rows.sort(key=lambda r: (r["pnl_7d"], r["avg_mult"], r["calls"], r["rep"]), reverse=True)
+
+        # 3) Fade / Toxic — caught flippers + real 0-win / high-rug exit liquidity
+        fade_handles: set[str] = set()
+        for h_low, info in self.rep_summary.items():
+            hl = _norm_handle(h_low)
+            if _is_synthetic_handle(hl):
+                continue
+            if int(info.get("flipper_cnt") or 0) > 0 or int(info.get("rep_sum") or 0) <= -2:
+                fade_handles.add(hl)
+        for h_low, rec in agg.items():
+            calls = int(rec["calls"])
+            wins_2x = int(rec["wins_2x"])
+            rugs = int(rec["rugs"])
+            wr_pct = (wins_2x * 100.0 / calls) if calls > 0 else 0.0
+            if (calls >= 6 and wins_2x == 0) or (rugs >= 2 and wr_pct < 20.0):
+                fade_handles.add(h_low)
+
+        fade_rows: list[dict[str, Any]] = []
+        for hl in fade_handles:
+            row = _row_from_handle(hl)
+            if row["flips"] > 0:
+                row["status"] = "FLIP"
+            elif row["rugs"] >= 2:
+                row["status"] = "TOXIC"
+            else:
+                row["status"] = "FADE"
+            fade_rows.append(row)
+        fade_rows.sort(key=lambda r: (r["flips"], r["rugs"], r["calls"], -r["wr_pct"]), reverse=True)
+
+        total_tracked = max(len(by_handle_dir), len(agg))
+
+        def _fmt_cap(title: str, subtitle: str, items: list[dict[str, Any]]) -> str:
+            lines = [f"<b>HEX // 00 · LIVE TRADERS</b>  <i>{title}</i>", f"<i>{subtitle}</i>"]
+            if items:
+                links: list[str] = []
+                for it in items[:8]:
+                    h_disp = str(it.get("handle") or "").strip().lstrip("@")
+                    url = _profile_url(h_disp, fomo_dir=fomo_dir)
+                    links.append(f'<a href="{html.escape(url, quote=True)}">@{html.escape(h_disp)}</a>')
+                lines.append("Profiles: " + " · ".join(links))
+            else:
                 lines.append("<i>Empty for now — auto-tracking live flow</i>")
-            for i, it in enumerate(items[:10], 1):
-                mark = "×" if it["is_flipper"] else ("★" if it["is_vip"] else ("▲" if it["status"] == "PUMP" else "●"))
-                extra = ""
-                if int(it.get("calls") or 0) >= 5 and float(it.get("avg_mult") or 0.0) > 0:
-                    extra = f" · ×{float(it['avg_mult']):.1f}"
-                elif abs(float(it.get("pnl_7d") or 0.0)) >= 1000.0:
-                    p = float(it["pnl_7d"])
-                    extra = f" · {'+' if p > 0 else '-'}{_fmt_usd(abs(p))}"
-                lines.append(f"{i}. {mark} <b>@{html.escape(it['handle'])}</b> · Rep {int(it['rep']):+d}{extra}")
             return "\n".join(lines)
 
         tabs_html = {
-            "top": _fmt_cap("VIP & Top", top_rows),
-            "flippers": _fmt_cap("Flippers", flip_rows),
-            "pump": _fmt_cap("New Pump", pump_rows),
+            "top": _fmt_cap(
+                "Top Traders",
+                f"Ranked by verified 2x win rate & avg peak ({len(top_rows)} qualified · {total_tracked} tracked)",
+                top_rows,
+            ),
+            "vip": _fmt_cap(
+                "Pinned VIP",
+                f"{len(vip_rows)} pinned VIPs ranked by 7d PnL & tracked bot avg",
+                vip_rows,
+            ),
+            "fade": _fmt_cap(
+                "Fade / Toxic",
+                f"Caught flippers, high-rug & 0-win exit liquidity ({len(fade_rows)} flagged)",
+                fade_rows,
+            ),
         }
-        return ({"top": top_rows, "flippers": flip_rows, "pump": pump_rows}, tabs_html)
+        return ({"top": top_rows, "vip": vip_rows, "fade": fade_rows}, tabs_html)
 
     async def reprice_active_callouts(
         self,
@@ -2417,18 +2541,43 @@ class CalloutsEngine:
         tid = self._target_thread_id(group_ui)
         if not tid:
             return False
+        tab = _normalize_board_tab(tab)
         views, tabs_html = self.build_board_views(fomo_dir, trader_stats, alpha_hunter)
         self._board_tabs_cache = tabs_html
-        title_map = {"top": "VIP & TOP", "flippers": "FLIPPERS", "pump": "NEW PUMP"}
-        total_tracked = len(getattr(fomo_dir, "by_handle", {}) or {}) if fomo_dir else len(self.pinned_vips)
+        title_map = {"top": "TOP TRADERS", "vip": "PINNED VIP", "fade": "FADE / TOXIC"}
+        mid_kpi_map = {
+            "top": ("QUALIFIED", str(len(views["top"]))),
+            "vip": ("PINNED VIP", str(len(views["vip"]))),
+            "fade": ("FLAGGED", str(len(views["fade"]))),
+        }
+        mid_lbl, mid_val = mid_kpi_map[tab]
+        dir_count = len(getattr(fomo_dir, "by_handle", {}) or {}) if fomo_dir else len(self.pinned_vips)
+        stats_count = 0
+        if trader_stats is not None:
+            tracked_set: set[str] = set()
+            for mp in (
+                getattr(trader_stats, "traders", None),
+                getattr(trader_stats, "sol_traders", None),
+                *((getattr(trader_stats, "evm_chain_traders", None) or {}).values()),
+            ):
+                if isinstance(mp, dict):
+                    for hk in mp.keys():
+                        hl = _norm_handle(hk)
+                        if not _is_synthetic_handle(hl):
+                            tracked_set.add(hl)
+            stats_count = len(tracked_set)
+        total_tracked = max(dir_count, stats_count)
         png = await asyncio.to_thread(
             render_live_traders_table,
-            views.get(tab) or views["top"],
-            tab_title=title_map.get(tab, "VIP & TOP"),
+            views.get(tab) or [],
+            tab_title=title_map[tab],
             total_tracked=total_tracked,
             pinned_count=len(self.pinned_vips),
+            tab_kind=tab,
+            kpi_mid_label=mid_lbl,
+            kpi_mid_value=mid_val,
         )
-        specs = [("top", "VIP & Top"), ("flippers", "Flippers"), ("pump", "New Pump")]
+        specs = [("top", "Top Traders"), ("vip", "Pinned VIP"), ("fade", "Fade / Toxic")]
         row1: list[dict[str, Any]] = []
         for k, lbl in specs:
             b: dict[str, Any] = {"text": lbl, "callback_data": f"lt:{k}"}

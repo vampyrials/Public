@@ -1763,9 +1763,11 @@ async def handle_callback_query(
     lock = _get_msg_lock(chat_id, msg_id) if msg_id else asyncio.Lock()
     async with lock:
         if data.startswith("lt:") and _CALLOUTS is not None:
-            tab = data[3:].strip().lower()
-            if tab in ("top", "flippers", "pump", "refresh"):
-                target_tab = "top" if tab == "refresh" else tab
+            raw_tab = data[3:].strip().lower()
+            tab_alias = {"flippers": "fade", "pump": "top"}
+            norm_tab = tab_alias.get(raw_tab, raw_tab)
+            if norm_tab in ("top", "vip", "fade", "refresh"):
+                target_tab = "top" if norm_tab == "refresh" else norm_tab
                 ok_b = await _CALLOUTS.refresh_live_traders_board(
                     client=client,
                     cfg=cfg,
@@ -1777,7 +1779,8 @@ async def handle_callback_query(
                     send_photo_fn=send_telegram_photo,
                     tab=target_tab,
                 )
-                await answer_callback_query(client, cfg, cb_id, "Updated" if ok_b else "No data")
+                label_map = {"top": "Top Traders", "vip": "Pinned VIP", "fade": "Fade / Toxic"}
+                await answer_callback_query(client, cfg, cb_id, label_map.get(target_tab, "Updated") if ok_b else "No data")
                 return
 
         if data.startswith("dos:") and _CALLOUTS is not None:
