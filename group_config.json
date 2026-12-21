@@ -1,12 +1,12 @@
 {
   "group_chat_id": "-1006018703691",
   "topics": {
-    "combo": 4,
-    "solana": 817,
-    "multichain": 923,
+    "combo": 1141,
+    "solana": 1142,
+    "multichain": 1143,
     "hyperliquid": 926,
     "polymarket": 927,
-    "callouts": 1088,
+    "callouts": 1144,
     "digest": 1137
   },
   "send_to_dm": false,
@@ -15,5 +15,5 @@
   "custom_emojis": {},
   "muted_traders": [],
   "last_digest_pin_msg_id": 1128,
-  "live_traders_msg_id": 1099
+  "live_traders_msg_id": 1145
 }
