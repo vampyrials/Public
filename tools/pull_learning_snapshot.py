@@ -119,12 +119,12 @@ def build_scoreboard_md(
         f"updated: {now_iso}",
         "---",
         "",
-        "# 03 — Setup EV Scoreboard (Live Ground Truth)",
+        "# 01 📊 Статистика сетапов (Live EV)",
         "",
         f"> Автоматически рассчитано скриптом `tools/pull_learning_snapshot.py` из приватного Cloudflare Edge KV/D1 (**0 LLM-выдумок**).  ",
         f"> Обновлено: `{now_iso}` · Отслеживаемых сигналов в ledger: **{len(ledger)}**",
         "",
-        "Связанные заметки: [[00-INDEX]] · [[04-Experiments]] · [[02-Pitfalls-AntiHallucination]]",
+        "Навигация: [[00 🏠 Главная]] · [[02 🧪 Обновления]] · [[04 ❌ Баги]]",
         "",
         "## Таблица эффективности сетапов (Setup EV)",
         "",
@@ -187,10 +187,10 @@ def build_daily_audit_md(
         f"updated: {now_iso}",
         "---",
         "",
-        f"# Daily Audit — {day_str}",
+        f"# 📅 Отчёт за {day_str}",
         "",
         f"> Снимок снят: `{now_iso}` (сухие факты из Edge KV, 0 сообщений в группу).",
-        f"> Навигация: [[00-INDEX]] · [[03-Setup-Scoreboard]] · [[04-Experiments]]",
+        "> Навигация: [[00 🏠 Главная]] · [[01 📊 Статистика]] · [[02 🧪 Обновления]]",
         "",
         "## 1. Здоровье потоков (WS / RPC)",
         "",
@@ -247,8 +247,8 @@ def sync_whales_folder(
     now_iso: str,
     ledger: dict[str, Any],
 ) -> int:
-    """Generates/updates per-whale Markdown notes in 06-Whales/ with YAML properties (Dataview + Graph View)."""
-    whales_dir = vault / "06-Whales"
+    """Generates/updates per-whale Markdown notes in 🐋 Киты/ with YAML properties (Dataview + Graph View)."""
+    whales_dir = vault / "🐋 Киты"
     whales_dir.mkdir(parents=True, exist_ok=True)
 
     by_whale: dict[str, list[dict[str, Any]]] = defaultdict(list)
@@ -288,7 +288,7 @@ def sync_whales_folder(
             "",
             f"- **Статус:** `{status}` · **Сигналов:** **{n}** · **WR 2x+:** **{wr:.0f}%** · **Avg ATH:** **×{avg_m:.2f}** · **Раги:** **{rugs}**",
             f"- **Профиль:** [FOMO](https://fomo.family/profile/{disp}) · [X](https://x.com/{disp})",
-            "- Навигация: [[00-Whales-Overview]] · [[03-Setup-Scoreboard]] · [[00-INDEX]]",
+            "- Навигация: [[🐋 Обзор китов]] · [[01 📊 Статистика]] · [[00 🏠 Главная]]",
             "",
             "## История сигналов",
             "",
@@ -312,20 +312,20 @@ def sync_whales_folder(
         f"updated: {now_iso}",
         "---",
         "",
-        "# 🐋 06 — Whales & Insiders Graph",
+        "# 🐋 Киты и инсайдеры",
         "",
-        f"> Автоматически обновляется из `learning_ledger` (**{written}** активных профилей). Навигация: [[00-INDEX]] · [[03-Setup-Scoreboard]]",
+        f"> Автоматически обновляется из `learning_ledger` (**{written}** активных профилей). Навигация: [[00 🏠 Главная]] · [[01 📊 Статистика]]",
         "",
         "## Живая таблица китов (Dataview)",
         "",
         "```dataview",
-        "TABLE status AS Status, signals AS Calls, wr_pct + \"%\" AS WR, \"×\" + avg_ath AS \"Avg ATH\", rugs AS Rugs, chains AS Chains",
-        "FROM \"06-Whales\" AND #whale",
+        "TABLE status AS Статус, signals AS Сигналов, wr_pct + \"%\" AS WR, \"×\" + avg_ath AS \"Avg ATH\", rugs AS Раги, chains AS Сети",
+        "FROM \"🐋 Киты\" AND #whale",
         "SORT wr_pct DESC, avg_ath DESC",
         "```",
         "",
     ]
-    (whales_dir / "00-Whales-Overview.md").write_text("\n".join(overview), encoding="utf-8")
+    (whales_dir / "🐋 Обзор китов.md").write_text("\n".join(overview), encoding="utf-8")
     return written
 
 
@@ -354,10 +354,10 @@ def main() -> int:
     setup_rows = aggregate_setup_ev(ledger)
 
     vault: Path = args.vault
-    audits_dir = vault / "05-Audits"
+    audits_dir = vault / "📅 Отчёты"
     audits_dir.mkdir(parents=True, exist_ok=True)
 
-    scoreboard_path = vault / "03-Setup-Scoreboard.md"
+    scoreboard_path = vault / "01 📊 Статистика.md"
     scoreboard_path.write_text(
         build_scoreboard_md(now_iso=now_iso, ledger=ledger, setup_rows=setup_rows, learning_7d=learning_7d),
         encoding="utf-8",
