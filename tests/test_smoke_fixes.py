@@ -835,6 +835,116 @@ class TestSmokeAndRegressions(unittest.TestCase):
         self.assertNotIn(muted_pk, watched)
         self.assertIn(good_pk, watched)
 
+    def test_elysium_ws_known_trader_processed_when_rpc_disabled(self) -> None:
+        import asyncio
+        from unittest.mock import AsyncMock
+        import main
+
+        ca = "0x1111111111111111111111111111111111111111"
+        fake_dir = types.SimpleNamespace(
+            by_handle={"knownwhale": {"handle": "knownwhale", "evm": "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}
+        )
+        fake_stats = types.SimpleNamespace(paused=False)
+
+        def _make_radar() -> Any:
+            return types.SimpleNamespace(
+                mark_ws_event_seen=lambda _id: True,
+                is_token_muted=lambda _ca: False,
+                _recent_alerts={},
+                tracked_alerts={},
+                token_buyers={},
+                token_first_buy_ts={},
+                alerted_milestones={},
+                last_combo_ts={},
+                record_buyer_ts=lambda *a, **kw: None,
+                mark_token_activity=lambda *a, **kw: None,
+            )
+
+        ev = {
+            "event_id": "test-elys-buy-1",
+            "chain": "elysium",
+            "alert_type": "buy",
+            "trader": "knownwhale",
+            "token": "TEST",
+            "token_address": ca,
+            "usd_value": 350.0,
+        }
+        dex_mock = AsyncMock(
+            return_value={
+                "pairs": [
+                    {
+                        "chainId": "elysium",
+                        "baseToken": {"address": ca, "symbol": "TEST"},
+                        "liquidity": {"usd": 20000.0},
+                        "marketCap": 50000.0,
+                        "pairCreatedAt": 0,
+                    }
+                ]
+            }
+        )
+
+        # RPC disabled -> known trader $350 buy MUST be processed into token_buyers
+        radar_off = _make_radar()
+        cfg_off = types.SimpleNamespace(enable_fomo_radar=True, enable_elysium_rpc=False, chains={"elysium"})
+        with (
+            patch.object(main, "_FOMO_DIR", fake_dir),
+            patch.object(main, "_TRADER_STATS", None),
+            patch.object(main, "_GROUP_UI", None),
+            patch.object(main, "_CALLOUTS", None),
+            patch.object(main, "fetch_dex_token_cached", dex_mock),
+            patch.object(main, "select_best_pair", lambda pairs, chain, addr: pairs[0]),
+            patch.object(main, "_maybe_send_second_wave_reply", AsyncMock(return_value=False)),
+        ):
+            asyncio.run(main.handle_fomo_ws_event(None, cfg_off, radar_off, fake_stats, ev))
+        self.assertEqual(dex_mock.await_count, 1)
+        self.assertIn(ca, radar_off.token_buyers)
+        self.assertAlmostEqual(radar_off.token_buyers[ca]["knownwhale"], 350.0)
+
+        # RPC enabled -> known trader MUST be skipped (delegated to RPC radar)
+        dex_mock.reset_mock()
+        radar_on = _make_radar()
+        cfg_on = types.SimpleNamespace(enable_fomo_radar=True, enable_elysium_rpc=True, chains={"elysium"})
+        with (
+            patch.object(main, "_FOMO_DIR", fake_dir),
+            patch.object(main, "_TRADER_STATS", None),
+            patch.object(main, "_GROUP_UI", None),
+            patch.object(main, "_CALLOUTS", None),
+            patch.object(main, "fetch_dex_token_cached", dex_mock),
+        ):
+            asyncio.run(main.handle_fomo_ws_event(None, cfg_on, radar_on, fake_stats, ev))
+        self.assertEqual(dex_mock.await_count, 0)
+        self.assertNotIn(ca, radar_on.token_buyers)
+
+    def test_stream_telemetry_counters_and_export(self) -> None:
+        import inspect
+        import evm_wss_radar
+        import main
+
+        sig = inspect.signature(evm_wss_radar.run_evm_multichain_wss_loops)
+        self.assertIn("on_raw_log", sig.parameters)
+
+        orig_tel = {k: dict(v) for k, v in main._STREAM_TELEMETRY.items()}
+        try:
+            main._bump_telemetry("evm_wss_raw", "base:buy", 2)
+            main._bump_telemetry("alerts_sent", "combo", 1)
+            snap = main._export_stream_telemetry()
+            self.assertIn("started_at", snap)
+            self.assertIn("bucket_ts", snap)
+            self.assertEqual(snap["bucket_ts"] % 600, 0)
+            self.assertIn("counts", snap)
+            self.assertIn("streams", snap)
+            self.assertEqual(
+                snap["counts"]["evm_wss_raw"]["base:buy"],
+                orig_tel.get("evm_wss_raw", {}).get("base:buy", 0) + 2,
+            )
+            self.assertEqual(
+                snap["counts"]["alerts_sent"]["combo"],
+                orig_tel.get("alerts_sent", {}).get("combo", 0) + 1,
+            )
+        finally:
+            main._STREAM_TELEMETRY.clear()
+            main._STREAM_TELEMETRY.update(orig_tel)
+
 
 if __name__ == "__main__":
     unittest.main()

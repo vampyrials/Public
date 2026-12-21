@@ -160,6 +160,15 @@ _LAST_ALPHA_SCAN_MONO: float = 0.0
 _LAST_SOL_DEV_DUMP_MONO: float = 0.0
 _LAST_STREAM_WATCHDOG_MONO: float = 0.0
 _STREAM_HEALTH: dict[str, dict[str, Any]] = {}
+_LAST_TELEMETRY_LOG_MONO: float = 0.0
+_TELEMETRY_STARTED_AT: int = int(time.time())
+_STREAM_TELEMETRY: dict[str, Any] = {
+    "fomo_ws": {},
+    "evm_wss_raw": {},
+    "evm_wss_ev": {},
+    "helius_ws": {},
+    "alerts_sent": {},
+}
 _INFLIGHT_SOL_MIGRATIONS: set[str] = set()
 _BACKGROUND_TASKS: set[asyncio.Task[Any]] = set()
 _SNAP_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
@@ -2323,6 +2332,9 @@ async def broadcast_alert(
         ]
         _spawn_bg(_CLOUD_BRIDGE.push_sync(client, cards=card_rows))
 
+    if targets:
+        _bump_telemetry("alerts_sent", str(topic_slot or "other"))
+
     return targets
 
 
@@ -4407,6 +4419,57 @@ def _update_stream_health(
         rec["healthy_since"] = 0.0
         if err:
             rec["last_err"] = str(err)[:120]
+
+
+def _bump_telemetry(bucket: str, key: str, delta: int = 1) -> None:
+    """Лёгкий счётчик событий по WS-потокам и отправленным алертам."""
+    b = _STREAM_TELEMETRY.setdefault(bucket, {})
+    b[key] = int(b.get(key) or 0) + int(delta)
+
+
+def _export_stream_telemetry() -> dict[str, Any]:
+    """Компактный снимок телеметрии потоков для EDGE_KV (без записей в D1)."""
+    return {
+        "started_at": _TELEMETRY_STARTED_AT,
+        "bucket_ts": int(time.time() // 600) * 600,
+        "counts": {k: dict(v) for k, v in _STREAM_TELEMETRY.items()},
+        "streams": {
+            name: {
+                "ok": bool(rec.get("connected")),
+                "quiet_s": int(rec.get("quiet_sec") or 0),
+                "err": str(rec.get("last_err") or "")[:60],
+            }
+            for name, rec in _STREAM_HEALTH.items()
+        },
+    }
+
+
+def _maybe_log_telemetry() -> None:
+    """Раз в 30 минут пишет одну компактную строку со статистикой потоков в лог Actions."""
+    global _LAST_TELEMETRY_LOG_MONO
+    now_m = time.monotonic()
+    if (now_m - _LAST_TELEMETRY_LOG_MONO) < 1800.0:
+        return
+    _LAST_TELEMETRY_LOG_MONO = now_m
+    bad_streams = [
+        f"{name}({'err=' + str(rec.get('last_err') or 'down')[:30] if not rec.get('connected') else 'quiet=' + str(int(rec.get('quiet_sec') or 0)) + 's'})"
+        for name, rec in _STREAM_HEALTH.items()
+        if (not rec.get("connected")) or float(rec.get("quiet_sec") or 0.0) >= 600.0
+    ]
+    def _fmt_bucket(bname: str) -> str:
+        d = _STREAM_TELEMETRY.get(bname) or {}
+        if not d:
+            return "0"
+        return ",".join(f"{k}={v}" for k, v in sorted(d.items()))
+    logger.info(
+        "📡 Telemetry (30m): fomo_ws[%s] | evm_raw[%s] | evm_ev[%s] | helius[%s] | alerts[%s]%s",
+        _fmt_bucket("fomo_ws"),
+        _fmt_bucket("evm_wss_raw"),
+        _fmt_bucket("evm_wss_ev"),
+        _fmt_bucket("helius_ws"),
+        _fmt_bucket("alerts_sent"),
+        f" | warn=[{', '.join(bad_streams)}]" if bad_streams else "",
+    )
 
 
 async def _check_stream_watchdogs(client: httpx.AsyncClient, cfg: Config) -> None:
@@ -6531,6 +6594,7 @@ async def _handle_solana_shadow_ws_buy(
     ev: dict[str, Any],
 ) -> None:
     """Обрабатывает живую ончейн-покупку с Helius WS-радара (ранний вход до FOMO-толпы)."""
+    _bump_telemetry("helius_ws", "buy")
     if stats.paused or not cfg.enable_fomo_radar:
         return
     mint = str(ev.get("mint") or "").strip()
@@ -6711,6 +6775,7 @@ async def _handle_solana_shadow_ws_sell(
     ev: dict[str, Any],
 ) -> None:
     """Обрабатывает живую ончейн-продажу с Helius WS-радара для MASS EXIT без зависимости от FOMO WS."""
+    _bump_telemetry("helius_ws", "sell")
     if stats.paused or not cfg.enable_fomo_radar:
         return
     mint = str(ev.get("mint") or "").strip()
@@ -6757,6 +6822,7 @@ async def _handle_solana_winner_dev_launch(
     ev: dict[str, Any],
 ) -> None:
     """Ловит свежие запуски проверенных Solana Winner-девов (от 0 SOL dev-buy, без требования DEX PAID/2 shadow)."""
+    _bump_telemetry("helius_ws", "dev_launch")
     if stats.paused or not cfg.enable_fomo_radar:
         return
     mint = str(ev.get("mint") or "").strip()
@@ -7319,6 +7385,7 @@ async def _dispatch_callout_ws_event(
                 )
             )
         if isinstance(res, dict) and res.get("action") == "card" and res.get("msg_id"):
+            _bump_telemetry("alerts_sent", "callouts")
             cid_s = str(res["chat_id"])
             mid_i = int(res["msg_id"])
             ca_norm = str(res.get("ca") or ca)
@@ -7384,6 +7451,7 @@ async def handle_fomo_ws_event(
         event_id = str(ev.get("event_id") or "")
         if not fomo_radar.mark_ws_event_seen(event_id):
             return
+        _bump_telemetry("fomo_ws", f"{str(ev.get('chain') or 'elysium').lower()}:{str(ev.get('alert_type') or 'other').lower()}")
 
         if _CALLOUTS is not None:
             _spawn_bg(_dispatch_callout_ws_event(client, cfg, fomo_radar, ev))
@@ -7448,12 +7516,13 @@ async def handle_fomo_ws_event(
             # Тихий режим Elysium: отдельные карточки FOMO THESIS выключены (только реплай к 3+ COMBO)
             return
 
-        # ── ВЕТКА 2: КРУПНАЯ ПОКУПКА НОВОГО КИТА ИЗ WS (ВНЕ НАШИХ 603) ──────────
+        # ── ВЕТКА 2: ПОКУПКА КИТА ИЗ FOMO WS (при выкл. Elysium RPC — все 925+ китов) ──
         if alert_type == "buy":
-            # Если трейдер уже есть в нашей базе 603+ с EVM-кошельком, его поймает наш более быстрый RPC-радар
-            if known_trader is not None and known_trader.get("evm"):
+            # Когда Elysium RPC включён, известных китов ловит RPC-радар; когда выключен — ловим через FOMO WS.
+            if cfg.enable_elysium_rpc and known_trader is not None and known_trader.get("evm"):
                 return
-            if is_muted_solo or usd_val < 1000.0:
+            min_elys_ws_usd = 1000.0 if cfg.enable_elysium_rpc else 200.0
+            if is_muted_solo or usd_val < min_elys_ws_usd:
                 return
             dedupe_key = (h_low, ca)
             if dedupe_key in fomo_radar._recent_alerts:
@@ -7845,6 +7914,7 @@ async def _maintenance_loop(
                     now_m = time.monotonic()
                     if (now_m - _CLOUD_BRIDGE.last_state_pull_mono) >= 60.0:
                         _CLOUD_BRIDGE.last_state_pull_mono = now_m
+                        _maybe_log_telemetry()
                         _spawn_bg(_CLOUD_BRIDGE.sync_edge_mutes_into_local(client, fomo_radar, _GROUP_UI, callouts_engine=_CALLOUTS, macro_radars=_MACRO_RADARS))
                         dedup_kv: dict[str, Any] = {}
                         if _MACRO_RADARS is not None and hasattr(_MACRO_RADARS, "export_dedup_state"):
@@ -7853,6 +7923,7 @@ async def _maintenance_loop(
                             dedup_kv["fomo"] = fomo_radar.export_dedup_state()
                         if _CALLOUTS is not None and hasattr(_CALLOUTS, "export_dedup_state"):
                             dedup_kv["callouts"] = _CALLOUTS.export_dedup_state()
+                        dedup_kv["telemetry"] = _export_stream_telemetry()
                         if dedup_kv:
                             _spawn_bg(_CLOUD_BRIDGE.push_sync(client, kv={"dedup_state": dedup_kv}))
                     if (now_m - _CLOUD_BRIDGE.last_sync_mono) >= 600.0:
@@ -8155,7 +8226,9 @@ async def start_health_server(port: int, stats: BotRuntimeStats) -> asyncio.Abst
 
 
 async def main() -> None:
-    global _FOMO_DIR, _FOMO_RADAR, _ALPHA_HUNTER, _TRADER_STATS, _GROUP_UI, _CLOUD_BRIDGE, _MACRO_RADARS, _CALLOUTS
+    global _FOMO_DIR, _FOMO_RADAR, _ALPHA_HUNTER, _TRADER_STATS, _GROUP_UI, _CLOUD_BRIDGE, _MACRO_RADARS, _CALLOUTS, _LAST_TELEMETRY_LOG_MONO, _TELEMETRY_STARTED_AT
+    _TELEMETRY_STARTED_AT = int(time.time())
+    _LAST_TELEMETRY_LOG_MONO = time.monotonic()
     try:
         cfg = Config.from_env()
         cfg.validate()
@@ -8312,6 +8385,7 @@ async def main() -> None:
             event_id = str(ev.get("event_id") or "")
             if event_id and not fomo_radar.mark_ws_event_seen(event_id):
                 return
+            _bump_telemetry("evm_wss_ev", f"{str(ev.get('chain') or '').lower()}:{str(ev.get('alert_type') or '').lower()}")
             if _CALLOUTS is not None:
                 _spawn_bg(_dispatch_callout_ws_event(client, cfg, fomo_radar, ev))
             await _handle_multichain_evm_ws_event(client, cfg, fomo_radar, stats, ev)
@@ -8337,6 +8411,7 @@ async def main() -> None:
                 on_event=_handle_evm_wss_event,
                 on_health=_update_stream_health,
                 chains=("base", "bsc", "ethereum"),
+                on_raw_log=lambda ch, side: _bump_telemetry("evm_wss_raw", f"{ch}:{side}"),
             )
             if (cfg.enable_evm_wss_radar and cfg.enable_fomo_radar)
             else []

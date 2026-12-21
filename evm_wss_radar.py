@@ -227,6 +227,7 @@ async def run_evm_chain_wss_loop(
     stop_event: asyncio.Event,
     on_event: Callable[[dict[str, Any]], Awaitable[None]],
     on_health: Callable[[str, bool, str], None] | None = None,
+    on_raw_log: Callable[[str, str], None] | None = None,
 ) -> None:
     """
     Бесплатный ($0) realtime WSS-радар ERC-20 покупок и продаж через PublicNode eth_subscribe(logs).
@@ -458,6 +459,11 @@ async def run_evm_chain_wss_loop(
                             for old_k in list(seen_tx_keys.keys())[:500]:
                                 seen_tx_keys.pop(old_k, None)
                         seen_tx_keys[dedup_key] = time.monotonic()
+                        if on_raw_log is not None:
+                            try:
+                                on_raw_log(chain, side)
+                            except Exception:
+                                pass
 
                         task = asyncio.create_task(_process_log(side, tx_hash, token_addr, wallet_addr, handle))
                         inflight.add(task)
@@ -500,6 +506,7 @@ def run_evm_multichain_wss_loops(
     on_event: Callable[[dict[str, Any]], Awaitable[None]],
     on_health: Callable[[str, bool, str], None] | None = None,
     chains: tuple[str, ...] = ("base", "bsc", "ethereum"),
+    on_raw_log: Callable[[str, str], None] | None = None,
 ) -> list[asyncio.Task[Any]]:
     """Запускает независимые realtime WSS-радары для указанных EVM-сетей."""
     tasks: list[asyncio.Task[Any]] = []
@@ -518,6 +525,7 @@ def run_evm_multichain_wss_loops(
                     stop_event=stop_event,
                     on_event=on_event,
                     on_health=on_health,
+                    on_raw_log=on_raw_log,
                 )
             )
         )
