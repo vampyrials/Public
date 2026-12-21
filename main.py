@@ -5339,7 +5339,11 @@ async def _handle_solana_ws_event(
             if t_key in fomo_radar.tracked_alerts and fomo_radar.tracked_alerts[t_key].get("targets"):
                 return
             th_tags: list[str] = ["SOL"]
-            th_w_dev = _ALPHA_HUNTER.get_winner_dev(creator_th, "solana") if (_ALPHA_HUNTER is not None and creator_th) else None
+            th_w_dev = (
+                _ALPHA_HUNTER.get_winner_dev(creator_th, "solana", exclude_token=mint)
+                if (_ALPHA_HUNTER is not None and creator_th)
+                else None
+            )
             if th_w_dev is not None:
                 th_tags.append("🏆 PROVEN DEV")
             if isinstance(dp_th, dict):
@@ -5872,7 +5876,7 @@ async def _handle_solana_ws_event(
         )
         shadow_hits = snap.get("shadow_holders") or []
         sol_w_dev = (
-            _ALPHA_HUNTER.get_winner_dev(creator_s, "solana")
+            _ALPHA_HUNTER.get_winner_dev(creator_s, "solana", exclude_token=mint)
             if (_ALPHA_HUNTER is not None and creator_s)
             else None
         )
@@ -6206,7 +6210,11 @@ async def _handle_multichain_evm_ws_event(
         if _ALPHA_HUNTER is not None and creator_th_mc and _ALPHA_HUNTER.get_rugger_dev(creator_th_mc, min_rugs=1) is not None:
             logger.info("🛡 Multichain THESIS rugger dev blocked (%s) $%s", chain, sym_raw)
             return
-        th_w_dev_mc = _ALPHA_HUNTER.get_winner_dev(creator_th_mc, chain) if (_ALPHA_HUNTER is not None and creator_th_mc) else None
+        th_w_dev_mc = (
+            _ALPHA_HUNTER.get_winner_dev(creator_th_mc, chain, exclude_token=ca)
+            if (_ALPHA_HUNTER is not None and creator_th_mc)
+            else None
+        )
 
         chain_tag = "ETH" if chain == "ethereum" else chain.upper()
         th_tags_mc: list[str] = [chain_tag]
@@ -6636,7 +6644,7 @@ async def _handle_multichain_evm_ws_event(
             logger.info("🛡 Multichain serial rugger dev blocked (%s) $%s", chain, sym_raw)
             return
         mc_w_dev = (
-            _ALPHA_HUNTER.get_winner_dev(creator_addr, chain)
+            _ALPHA_HUNTER.get_winner_dev(creator_addr, chain, exclude_token=ca)
             if (_ALPHA_HUNTER is not None and creator_addr)
             else None
         )
@@ -6950,9 +6958,12 @@ def _get_watched_sol_wallets(limit: int = 250) -> dict[str, dict[str, Any]]:
                 watched[raw_pk] = {
                     "label": f"🏆 Dev ${str((meta or {}).get('symbol') or '')[:8]}",
                     "handle": "",
-                    "is_shadow": True,
+                    "is_shadow": False,
                     "role": "winner_dev",
+                    "track_hop": True,
+                    "hop_depth": 0,
                     "prev_symbol": str((meta or {}).get("symbol") or ""),
+                    "prev_token": str((meta or {}).get("token_address") or ""),
                     "prev_mult": float((meta or {}).get("peak_mult") or 0.0),
                     "prev_mcap": float((meta or {}).get("peak_mcap") or 0.0),
                 }
@@ -6971,7 +6982,7 @@ def _get_watched_sol_wallets(limit: int = 250) -> dict[str, dict[str, Any]]:
             sol_pk = str(prof.get("solana") or "").strip()
             disp = str(prof.get("handle") or hl).strip().lstrip("@")
             if _is_valid_sol_ws_pubkey(sol_pk) and sol_pk not in watched:
-                watched[sol_pk] = {"label": f"★ @{disp}", "handle": disp, "is_shadow": False}
+                watched[sol_pk] = {"label": f"★ @{disp}", "handle": disp, "is_shadow": False, "track_hop": True, "hop_depth": 0}
             if len(watched) >= cap:
                 return watched
 
@@ -6982,7 +6993,7 @@ def _get_watched_sol_wallets(limit: int = 250) -> dict[str, dict[str, Any]]:
             if _is_valid_sol_ws_pubkey(w_pk) and w_pk not in watched:
                 vip_ref = str((meta or {}).get("matched_vip") or "").strip()
                 lbl = f"🕵️ Alt @{vip_ref}" if (meta or {}).get("is_confirmed_alt") and vip_ref else f"🕵️ Insider {w_pk[:5]}..{w_pk[-4:]}"
-                watched[w_pk] = {"label": lbl, "handle": "", "is_shadow": True}
+                watched[w_pk] = {"label": lbl, "handle": "", "is_shadow": True, "track_hop": True, "hop_depth": 0}
             if len(watched) >= cap:
                 return watched
 
@@ -6994,6 +7005,40 @@ def _get_watched_sol_wallets(limit: int = 250) -> dict[str, dict[str, Any]]:
                     "label": f"Shadow {raw_pk[:5]}..{raw_pk[-4:]}",
                     "handle": "",
                     "is_shadow": True,
+                    "track_hop": True,
+                    "hop_depth": 0,
+                }
+            if len(watched) >= cap:
+                return watched
+
+    # 0.9) Тихие Funding-Hop кошельки (TTL 72h, A -> B переезд winner_dev / VIP / инсайдеров)
+    if sol_ws_ih is not None and hasattr(sol_ws_ih, "get_active_funding_hops"):
+        for c_pk, h_meta in (sol_ws_ih.get_active_funding_hops("solana") or {}).items():
+            if not _is_valid_sol_ws_pubkey(c_pk) or c_pk in watched:
+                continue
+            p_role = str((h_meta or {}).get("parent_role") or "insider")
+            h_depth = int((h_meta or {}).get("hop_depth") or 1)
+            if p_role == "winner_dev":
+                watched[c_pk] = {
+                    "label": f"🏆 DevHop ${str((h_meta or {}).get('prev_symbol') or '')[:8]}",
+                    "handle": "",
+                    "is_shadow": False,
+                    "role": "winner_dev",
+                    "track_hop": h_depth < 2,
+                    "hop_depth": h_depth,
+                    "prev_symbol": str((h_meta or {}).get("prev_symbol") or ""),
+                    "prev_token": str((h_meta or {}).get("prev_token") or ""),
+                    "prev_mult": float((h_meta or {}).get("prev_mult") or 0.0),
+                    "prev_mcap": float((h_meta or {}).get("prev_mcap") or 0.0),
+                }
+            else:
+                watched[c_pk] = {
+                    "label": f"🕵️ Hop {c_pk[:5]}..{c_pk[-4:]}",
+                    "handle": "",
+                    "is_shadow": True,
+                    "role": "hop_alt",
+                    "track_hop": h_depth < 2,
+                    "hop_depth": h_depth,
                 }
             if len(watched) >= cap:
                 return watched
@@ -7092,6 +7137,8 @@ async def _handle_solana_shadow_ws_buy(
     _bump_telemetry("helius_ws", "buy")
     if stats.paused or not cfg.enable_fomo_radar:
         return
+    if str(ev.get("role") or "") == "winner_dev":
+        return
     mint = str(ev.get("mint") or "").strip()
     if not mint or mint.startswith("0x") or is_ignored_token(mint) or fomo_radar.is_token_muted(mint):
         return
@@ -7169,7 +7216,9 @@ async def _handle_solana_shadow_ws_buy(
             return
 
         recent_b = fomo_radar.get_recent_buyers(t_key, window_sec=1500.0)
-        shadow_buyers = {h: u for h, u in recent_b.items() if h.startswith("Shadow ")}
+        shadow_buyers = {h: u for h, u in recent_b.items() if h.startswith("Shadow ") or h.startswith("🕵️ ")}
+        if len(shadow_buyers) < 2 and age_min is not None and age_min > 360.0:
+            return
         chase_blocked, _ = _check_anti_chase(best_pair, age_min, is_solo=(len(shadow_buyers) < 2))
         if chase_blocked:
             return
@@ -7195,7 +7244,7 @@ async def _handle_solana_shadow_ws_buy(
             ),
         )
         is_paid_sh = bool(isinstance(dp_info, dict) and dp_info.get("is_paid"))
-        if len(shadow_buyers) < 2 and not is_paid_sh and usd_est < 350.0:
+        if len(shadow_buyers) < 2 and usd_est < 350.0:
             return
 
         lp_l = snap.get("lp_locked_pct")
@@ -7259,6 +7308,19 @@ async def _handle_solana_shadow_ws_buy(
             pre_rendered_chart=chart_png,
             alpha_score=alpha_sh,
         )
+        if sh_targets:
+            _record_learning_alert(
+                chain="solana",
+                ca=mint,
+                symbol=sym_raw,
+                source="solana",
+                setup="insider_onchain",
+                entry_mcap=mcap_val,
+                liq_usd=liq_usd,
+                alpha_score=alpha_sh,
+                whales=max(1, len(shadow_buyers)),
+                lead=sh_label,
+            )
         if sh_targets and (len(shadow_buyers) >= 2 or usd_est >= 500.0):
             _spawn_bg(
                 _mirror_apex_signal(
@@ -7288,6 +7350,8 @@ async def _handle_solana_shadow_ws_sell(
     """Обрабатывает живую ончейн-продажу с Helius WS-радара для MASS EXIT без зависимости от FOMO WS."""
     _bump_telemetry("helius_ws", "sell")
     if stats.paused or not cfg.enable_fomo_radar:
+        return
+    if str(ev.get("role") or "") == "winner_dev":
         return
     mint = str(ev.get("mint") or "").strip()
     if not mint or mint.startswith("0x") or is_ignored_token(mint) or fomo_radar.is_token_muted(mint):
@@ -7347,6 +7411,9 @@ async def _handle_solana_winner_dev_launch(
         return
 
     prev_symbol = str(ev.get("prev_symbol") or "").strip()
+    prev_token = str(ev.get("prev_token") or "").strip().lower()
+    if prev_token and mint.lower() == prev_token:
+        return
     prev_mult = float(ev.get("prev_mult") or 0.0)
     dev_buy_sol = float(ev.get("dev_buy_sol") or 0.0)
 
@@ -7383,6 +7450,9 @@ async def _handle_solana_winner_dev_launch(
     mcap = best_pair.get("marketCap") or best_pair.get("fdv")
     created_ms = best_pair.get("pairCreatedAt")
     age_min = max(0.0, (time.time() * 1000.0 - float(created_ms)) / 60_000.0) if created_ms else None
+    if age_min is not None and age_min > 30.0:
+        logger.info("🛡 Solana PROVEN DEV skipped (not a fresh launch, age %.1fm): $%s (%s)", age_min, sym_raw, mint[:8])
+        return
     _, _, buys_pct = extract_buys_sells(best_pair, age_min)
     pair_addrs = {
         str(p.get("pairAddress") or "").strip()
@@ -7445,6 +7515,18 @@ async def _handle_solana_winner_dev_launch(
         )
         if targets:
             fomo_radar.set_token_dev_meta(mint, dev_wallet, 0)
+            _record_learning_alert(
+                chain="solana",
+                ca=mint,
+                symbol=sym_raw,
+                source="solana",
+                setup="proven_dev_launch",
+                entry_mcap=mcap_val,
+                liq_usd=liq_usd,
+                alpha_score=75,
+                whales=1,
+                lead=f"Dev ${prev_symbol or dev_wallet[:6]}",
+            )
             logger.info(
                 "🏆 Solana PROVEN DEV launch: %s (%s) -> $%s (MC %s, buy %.2f SOL)",
                 dev_wallet[:8],
@@ -7453,6 +7535,68 @@ async def _handle_solana_winner_dev_launch(
                 format_usd(mcap_val),
                 dev_buy_sol,
             )
+
+
+async def _handle_solana_funding_hop(ev: dict[str, Any]) -> dict[str, Any] | None:
+    """
+    Тихо регистрирует переезд winner_dev / VIP / инсайдера на свежий кошелёк (A -> B).
+    НИКОГДА не отправляет сообщения в публичные ветки; возвращает watch_meta для мгновенной подписки WS.
+    """
+    _bump_telemetry("helius_ws", "funding_hop")
+    if _CALLOUTS is None or not hasattr(_CALLOUTS, "insider_hunter"):
+        return None
+    child_pk = str(ev.get("child") or "").strip()
+    parent_pk = str(ev.get("parent") or "").strip()
+    if not _is_valid_sol_ws_pubkey(child_pk) or not parent_pk:
+        return None
+    parent_role = str(ev.get("parent_role") or "insider")
+    rec = _CALLOUTS.insider_hunter.record_funding_hop(
+        chain="solana",
+        parent_wallet=parent_pk,
+        child_wallet=child_pk,
+        parent_role=parent_role,
+        parent_label=str(ev.get("parent_label") or ""),
+        sol_amount=float(ev.get("sol_amount") or 0.0),
+        prev_symbol=str(ev.get("prev_symbol") or ""),
+        prev_token=str(ev.get("prev_token") or ""),
+        prev_mult=float(ev.get("prev_mult") or 0.0),
+        prev_mcap=float(ev.get("prev_mcap") or 0.0),
+        hop_depth=int(ev.get("hop_depth") or 0),
+    )
+    if not rec:
+        return None
+    h_depth = int(rec.get("hop_depth") or 1)
+    if parent_role == "winner_dev":
+        watch_meta: dict[str, Any] = {
+            "label": f"🏆 DevHop ${str(rec.get('prev_symbol') or '')[:8]}",
+            "handle": "",
+            "is_shadow": False,
+            "role": "winner_dev",
+            "track_hop": h_depth < 2,
+            "hop_depth": h_depth,
+            "prev_symbol": str(rec.get("prev_symbol") or ""),
+            "prev_token": str(rec.get("prev_token") or ""),
+            "prev_mult": float(rec.get("prev_mult") or 0.0),
+            "prev_mcap": float(rec.get("prev_mcap") or 0.0),
+        }
+    else:
+        watch_meta = {
+            "label": f"🕵️ Hop {child_pk[:5]}..{child_pk[-4:]}",
+            "handle": "",
+            "is_shadow": True,
+            "role": "hop_alt",
+            "track_hop": h_depth < 2,
+            "hop_depth": h_depth,
+        }
+    logger.info(
+        "🕵️ Silent SOL Funding Hop (d=%d, %s): %s -> %s (%.2f SOL)",
+        h_depth,
+        parent_role,
+        parent_pk[:8],
+        child_pk[:8],
+        float(rec.get("sol_amount") or 0.0),
+    )
+    return {"child": child_pk, "watch_meta": watch_meta}
 
 
 async def _handle_pumpportal_migration(
@@ -8384,18 +8528,49 @@ async def _maintenance_loop(
                     await process_alpha_hunter(client, cfg, stats)
                     if _ALPHA_HUNTER is not None and _FOMO_DIR is not None:
                         def _on_winner_cb(w_ch: str, w_dev: str, w_ca: str, w_sym: str, w_buyers: list[str]) -> None:
-                            if _CALLOUTS is None or not w_dev or not w_buyers:
+                            if _CALLOUTS is None or not w_buyers:
                                 return
-                            new_dev_ins = _CALLOUTS.insider_hunter.record_dev_launch_buyers(
-                                chain=w_ch,
-                                creator_wallet=w_dev,
-                                ca=w_ca,
-                                symbol=w_sym,
-                                early_buyers=w_buyers,
-                                alpha_hunter=_ALPHA_HUNTER,
-                            )
-                            for ins_r in new_dev_ins:
-                                _spawn_bg(_CALLOUTS._notify_owner_private_insider(client, cfg, ins_r))
+                            if w_dev:
+                                new_dev_ins = _CALLOUTS.insider_hunter.record_dev_launch_buyers(
+                                    chain=w_ch,
+                                    creator_wallet=w_dev,
+                                    ca=w_ca,
+                                    symbol=w_sym,
+                                    early_buyers=w_buyers,
+                                    alpha_hunter=_ALPHA_HUNTER,
+                                )
+                                for ins_r in new_dev_ins:
+                                    _spawn_bg(_CALLOUTS._notify_owner_private_insider(client, cfg, ins_r))
+                            # Reverse-Mining feedback loop: record selective early buyers & trace shared funders
+                            vip_w_map: dict[str, str] = {}
+                            if _FOMO_DIR is not None:
+                                for vh in getattr(_CALLOUTS, "pinned_vips", None) or set():
+                                    vp = (_FOMO_DIR.by_handle or {}).get(str(vh).lower())
+                                    if isinstance(vp, dict):
+                                        sp = str(vp.get("solana") or "").strip().lower()
+                                        if sp:
+                                            vip_w_map[sp] = str(vp.get("handle") or vh)
+                            for wb in w_buyers[:12]:
+                                rec_w = _CALLOUTS.insider_hunter.observe_runner_win(
+                                    chain=w_ch,
+                                    ca=w_ca,
+                                    symbol=w_sym,
+                                    wallet=wb,
+                                    entry_mcap=50_000.0,
+                                    peak_mult=4.0,
+                                    source="reverse_miner",
+                                )
+                                if rec_w is not None and len(rec_w.get("runner_wins") or []) >= 2:
+                                    _spawn_bg(
+                                        _CALLOUTS.insider_hunter.maybe_trace_and_promote(
+                                            client,
+                                            wallet=wb,
+                                            helius_api_key=cfg.helius_api_key,
+                                            alpha_hunter=_ALPHA_HUNTER,
+                                            vip_wallet_to_handle=vip_w_map,
+                                            on_owner_notify=lambda r: _CALLOUTS._notify_owner_private_insider(client, cfg, r),
+                                        )
+                                    )
 
                         now_gt_m = time.monotonic()
                         if cfg.enable_elysium_rpc and "elysium" in cfg.chains and (now_gt_m - _ALPHA_HUNTER._last_gt_trending_mono) >= 1800.0:
@@ -9058,6 +9233,7 @@ async def main() -> None:
                     max_wallets=250,
                     on_sell=lambda ev: _handle_solana_shadow_ws_sell(client, cfg, fomo_radar, stats, ev),
                     on_dev_launch=lambda ev: _handle_solana_winner_dev_launch(client, cfg, fomo_radar, stats, ev),
+                    on_funding_hop=_handle_solana_funding_hop,
                     on_health=_update_stream_health,
                     on_raw_log=lambda kind: _bump_telemetry("helius_ws", f"raw_{kind}"),
                 )

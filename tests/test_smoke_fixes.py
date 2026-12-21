@@ -2503,6 +2503,451 @@ class TestSmokeAndRegressions(unittest.TestCase):
         self.assertEqual(rows[0]["wins_5x"], 1)
         self.assertEqual(rows[0]["rugs"], 1)
 
+    def test_winner_dev_only_fresh_launches_never_secondary_buys(self) -> None:
+        import asyncio
+        import json
+        import time
+        from unittest.mock import AsyncMock
+        import main as bot_main
+        import solana_explorer as se
+        from alpha_hunter import AlphaHunter
+
+        dev = "AGarnq3u68TjwS78VELeDeTACFToU5p4xErtYJCZ6fEo"
+        old_mint = "6mfa9HkjJAKo3nBWhyffauGRXw5G1ayAVfyerL96pump"
+        new_mint = "7EYnhQoR9YM3N7UoaKRoA44Uy8JeaZV3qyouov87awMs"
+
+        # 1. _SOL_DEV_LAUNCH_LOG_MARKERS must NOT match generic SPL Token program IDs
+        self.assertNotIn("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA", se._SOL_DEV_LAUNCH_LOG_MARKERS)
+        self.assertNotIn("TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb", se._SOL_DEV_LAUNCH_LOG_MARKERS)
+
+        # 2. CreateIdempotent (ATA creation during secondary buy) must NOT parse as dev_launch
+        tx_ata_buy = {
+            "meta": {
+                "err": None,
+                "preBalances": [5_000_000_000],
+                "postBalances": [3_000_000_000],
+                "preTokenBalances": [],
+                "postTokenBalances": [
+                    {"mint": old_mint, "owner": dev, "uiTokenAmount": {"uiAmount": 100000.0}},
+                ],
+                "innerInstructions": [],
+                "logMessages": [
+                    "Program ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL invoke [1]",
+                    "Program log: Instruction: CreateIdempotent",
+                ],
+            },
+            "transaction": {
+                "message": {
+                    "accountKeys": [{"pubkey": dev, "signer": True}],
+                    "instructions": [],
+                }
+            },
+        }
+        self.assertIsNone(se.parse_solana_dev_launch_tx(tx_ata_buy, dev))
+
+        # 3. _get_watched_sol_wallets marks winner_dev with is_shadow=False and prev_token
+        fake_ah = types.SimpleNamespace(
+            sol_winner_dev_wallets=lambda: {
+                dev.lower(): {
+                    "raw_wallet": dev,
+                    "symbol": "FROGBOY",
+                    "token_address": old_mint,
+                    "peak_mult": 4.2,
+                    "peak_mcap": 277_000.0,
+                }
+            },
+            sol_shadow_wallets={},
+            sol_early_candidates={},
+        )
+        with (
+            patch.object(bot_main, "_ALPHA_HUNTER", fake_ah),
+            patch.object(bot_main, "_FOMO_DIR", None),
+            patch.object(bot_main, "_TRADER_STATS", None),
+            patch.object(bot_main, "_CALLOUTS", None),
+        ):
+            watched = bot_main._get_watched_sol_wallets()
+        self.assertFalse(watched[dev]["is_shadow"])
+        self.assertEqual(watched[dev]["role"], "winner_dev")
+        self.assertEqual(watched[dev]["prev_token"], old_mint)
+
+        # 4. Helius WS loop: winner_dev secondary DEX buy must NEVER fire on_buy or on_dev_launch
+        buys_seen: list[dict] = []
+        sells_seen: list[dict] = []
+        launches_seen: list[dict] = []
+
+        async def _run_ws_scenario() -> None:
+            stop_ev = asyncio.Event()
+            frames = [
+                json.dumps({"jsonrpc": "2.0", "id": 1, "result": 99}),
+                # Frame A: winner_dev normal DEX buy (PumpSwap + CreateIdempotent) -> must NOT fire on_buy or on_dev_launch
+                json.dumps({
+                    "jsonrpc": "2.0",
+                    "method": "logsNotification",
+                    "params": {
+                        "subscription": 99,
+                        "result": {
+                            "value": {
+                                "signature": "sig_dev_buy_old",
+                                "err": None,
+                                "logs": [
+                                    "Program 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P invoke [1]",
+                                    "Program log: Instruction: CreateIdempotent",
+                                    "Program log: Instruction: Buy",
+                                ],
+                            }
+                        },
+                    },
+                }),
+                # Frame B: winner_dev genuine fresh launch -> must fire ONLY on_dev_launch
+                json.dumps({
+                    "jsonrpc": "2.0",
+                    "method": "logsNotification",
+                    "params": {
+                        "subscription": 99,
+                        "result": {
+                            "value": {
+                                "signature": "sig_dev_fresh_launch",
+                                "err": None,
+                                "logs": [
+                                    "Program log: Instruction: InitializeMint2",
+                                ],
+                            }
+                        },
+                    },
+                }),
+            ]
+
+            class _FakeWS:
+                def __init__(self) -> None:
+                    self._idx = 0
+
+                async def __aenter__(self):
+                    return self
+
+                async def __aexit__(self, *a):
+                    return False
+
+                async def send(self, _msg: str) -> None:
+                    return None
+
+                async def recv(self) -> str:
+                    if self._idx < len(frames):
+                        out = frames[self._idx]
+                        self._idx += 1
+                        return out
+                    await asyncio.sleep(0.05)
+                    stop_ev.set()
+                    raise asyncio.TimeoutError()
+
+            tx_launch = {
+                "meta": {
+                    "err": None,
+                    "preBalances": [3_000_000_000],
+                    "postBalances": [2_000_000_000],
+                    "innerInstructions": [
+                        {"index": 0, "instructions": [{"parsed": {"type": "initializeMint2", "info": {"mint": new_mint}}}]}
+                    ],
+                    "logMessages": ["Program log: Instruction: InitializeMint2"],
+                },
+                "transaction": {"message": {"accountKeys": [{"pubkey": dev, "signer": True}], "instructions": []}},
+            }
+
+            async def _fake_rpc(_client, _key, payload, timeout=6.0):
+                sig = (payload.get("params") or [""])[0]
+                if sig == "sig_dev_buy_old":
+                    return {"result": tx_ata_buy}
+                return {"result": tx_launch}
+
+            async def _on_buy(ev: dict) -> None:
+                buys_seen.append(ev)
+
+            async def _on_sell(ev: dict) -> None:
+                sells_seen.append(ev)
+
+            async def _on_launch(ev: dict) -> None:
+                launches_seen.append(ev)
+
+            with (
+                patch.object(se.websockets, "connect", return_value=_FakeWS()),
+                patch.object(se, "_helius_rpc_post", side_effect=_fake_rpc),
+                patch.object(se, "can_spend_helius", return_value=True),
+            ):
+                await se.run_solana_shadow_ws_loop(
+                    client=None,
+                    helius_api_key="test_key",
+                    stop_event=stop_ev,
+                    get_watched_wallets=lambda: watched,
+                    on_buy=_on_buy,
+                    on_sell=_on_sell,
+                    on_dev_launch=_on_launch,
+                )
+
+        asyncio.run(_run_ws_scenario())
+        self.assertEqual(buys_seen, [])
+        self.assertEqual(sells_seen, [])
+        self.assertEqual(len(launches_seen), 1)
+        self.assertEqual(launches_seen[0]["mint"], new_mint)
+        self.assertEqual(launches_seen[0]["prev_token"], old_mint)
+
+        # 5. _handle_solana_winner_dev_launch blocks stale (>30m) token AND prev_token
+        async def _run_stale_launch_check() -> None:
+            fake_cfg = types.SimpleNamespace(enable_fomo_radar=True, helius_api_key="k")
+            fake_stats = types.SimpleNamespace(paused=False)
+            fake_radar = types.SimpleNamespace(
+                is_token_muted=lambda _m: False,
+                mark_ws_event_seen=lambda _k: True,
+                tracked_alerts={},
+                alerted_milestones={},
+            )
+            stale_pair = {
+                "chainId": "solana",
+                "baseToken": {"address": new_mint, "symbol": "AGED"},
+                "marketCap": 38_700.0,
+                "liquidity": {"usd": 13_900.0},
+                "pairCreatedAt": int((time.time() - 27 * 3600) * 1000),
+            }
+            send_mock = AsyncMock(return_value=[])
+            with (
+                patch.object(bot_main, "_ALPHA_HUNTER", None),
+                patch.object(bot_main.asyncio, "sleep", new=AsyncMock()),
+                patch.object(bot_main, "fetch_dex_token_cached", new=AsyncMock(return_value={"pairs": [stale_pair]})),
+                patch.object(bot_main, "_send_solana_alert_card", new=send_mock),
+            ):
+                # Same prev_token -> skipped before DexScreener fetch
+                await bot_main._handle_solana_winner_dev_launch(
+                    None, fake_cfg, fake_radar, fake_stats,
+                    {"mint": old_mint, "wallet": dev, "prev_symbol": "FROGBOY", "prev_token": old_mint},
+                )
+                # Aged 27h token -> skipped by 30m freshness gate
+                await bot_main._handle_solana_winner_dev_launch(
+                    None, fake_cfg, fake_radar, fake_stats,
+                    {"mint": new_mint, "wallet": dev, "prev_symbol": "FROGBOY", "prev_token": old_mint},
+                )
+            self.assertEqual(send_mock.await_count, 0)
+
+        asyncio.run(_run_stale_launch_check())
+
+        # 6. get_winner_dev with exclude_token does not self-reference the same token
+        from pathlib import Path
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            ah = AlphaHunter(Path(td) / "aw.json")
+            ah.sol_winner_devs[dev.lower()] = {
+                "raw_wallet": dev,
+                "symbol": "FROGBOY",
+                "token_address": old_mint,
+                "peak_mult": 4.2,
+                "peak_mcap": 277_000.0,
+                "chain": "solana",
+            }
+            self.assertIsNone(ah.get_winner_dev(dev, "solana", exclude_token=old_mint))
+            self.assertIsNotNone(ah.get_winner_dev(dev, "solana", exclude_token=new_mint))
+
+    def test_insider_engine_v2_funding_hop_shared_funder_and_live_sub(self) -> None:
+        import asyncio
+        import json
+        import main as bot_main
+        import solana_explorer as se
+        from callouts_engine import PrivateInsiderHunter
+
+        dev_a = "AGarnq3u68TjwS78VELeDeTACFToU5p4xErtYJCZ6fEo"
+        child_b = "7EYnhQoR9YM3N7UoaKRoA44Uy8JeaZV3qyouov87awMs"
+        child_c = "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin"
+        child_d = "4Nd1mBQtrMJVYVfKf2PJy9NZUZdTAsp7D4xWLs4gDB4T"
+        donor = "3uTzTX5GBSviaWKH8q1vB7B9bL3m5t2R6k8p9q1w2e3r"
+        cex_binance = "5tzFkiKscXHK5ZXCGbXZxdw7gTjjD1mBwuoFbhUvuAi9"
+
+        # 1. parse_solana_funding_hop_tx accepts clean SOL hop to fresh wallet
+        tx_hop = {
+            "meta": {
+                "err": None,
+                "preBalances": [5_000_000_000, 0],
+                "postBalances": [3_499_995_000, 1_500_000_000],
+                "innerInstructions": [],
+                "logMessages": [
+                    "Program 11111111111111111111111111111111 invoke [1]",
+                    "Program 11111111111111111111111111111111 success",
+                ],
+            },
+            "transaction": {
+                "message": {
+                    "accountKeys": [
+                        {"pubkey": dev_a, "signer": True},
+                        {"pubkey": child_b, "signer": False},
+                    ],
+                    "instructions": [
+                        {"parsed": {"type": "transfer", "info": {"source": dev_a, "destination": child_b, "lamports": 1_500_000_000}}}
+                    ],
+                }
+            },
+        }
+        hop = se.parse_solana_funding_hop_tx(tx_hop, dev_a)
+        self.assertIsNotNone(hop)
+        self.assertEqual(hop["child"], child_b)
+        self.assertAlmostEqual(hop["sol_amount"], 1.5, places=2)
+
+        # Rejects already-active wallet (preBalance > 0.05 SOL)
+        tx_funded_dest = json.loads(json.dumps(tx_hop))
+        tx_funded_dest["meta"]["preBalances"] = [5_000_000_000, 2_000_000_000]
+        self.assertIsNone(se.parse_solana_funding_hop_tx(tx_funded_dest, dev_a))
+
+        # Rejects CEX transfer
+        tx_cex = json.loads(json.dumps(tx_hop))
+        tx_cex["transaction"]["message"]["accountKeys"][1]["pubkey"] = cex_binance
+        tx_cex["transaction"]["message"]["instructions"][0]["parsed"]["info"]["destination"] = cex_binance
+        self.assertIsNone(se.parse_solana_funding_hop_tx(tx_cex, dev_a))
+
+        # Rejects disperser (>3 recipients in one tx)
+        tx_disp = json.loads(json.dumps(tx_hop))
+        tx_disp["transaction"]["message"]["instructions"] = [
+            {"parsed": {"type": "transfer", "info": {"source": dev_a, "destination": dst, "lamports": 500_000_000}}}
+            for dst in (child_b, child_c, child_d, donor)
+        ]
+        self.assertIsNone(se.parse_solana_funding_hop_tx(tx_disp, dev_a))
+
+        # 2. PrivateInsiderHunter funding_hops: max 2 per parent, depth <= 2, cloud round-trip, anti-disperser
+        ih = PrivateInsiderHunter()
+        r1 = ih.record_funding_hop(chain="solana", parent_wallet=dev_a, child_wallet=child_b, parent_role="winner_dev", sol_amount=1.5, prev_symbol="OSTR", hop_depth=0)
+        r2 = ih.record_funding_hop(chain="solana", parent_wallet=dev_a, child_wallet=child_c, parent_role="winner_dev", sol_amount=1.2, prev_symbol="OSTR", hop_depth=0)
+        self.assertIsNotNone(r1)
+        self.assertIsNotNone(r2)
+        self.assertEqual(len(ih.get_active_funding_hops("solana")), 2)
+        # 3rd child from same parent evicts oldest (max 2 active children per parent)
+        r3 = ih.record_funding_hop(chain="solana", parent_wallet=dev_a, child_wallet=child_d, parent_role="winner_dev", sol_amount=2.0, prev_symbol="OSTR", hop_depth=0)
+        self.assertIsNotNone(r3)
+        self.assertEqual(len(ih.get_active_funding_hops("solana")), 2)
+        # Depth >= 2 rejected
+        self.assertIsNone(ih.record_funding_hop(chain="solana", parent_wallet=child_d, child_wallet=donor, parent_role="winner_dev", sol_amount=1.0, hop_depth=2))
+
+        # Cloud state export / load preserves funding_hops
+        payload = ih.export_sync_payload()
+        self.assertEqual(len(payload["funding_hops"]), 2)
+        ih2 = PrivateInsiderHunter()
+        ih2.load_from_cloud_state(payload)
+        self.assertEqual(len(ih2.get_active_funding_hops("solana")), 2)
+
+        # Anti-disperser: >5 hops from same parent within 1h wipes parent's hops
+        ih_disp = PrivateInsiderHunter()
+        for i in range(6):
+            pk = f"{i+1}EYnhQoR9YM3N7UoaKRoA44Uy8JeaZV3qyouov87awM{i+1}"
+            ih_disp.record_funding_hop(chain="solana", parent_wallet=dev_a, child_wallet=pk, parent_role="insider", sol_amount=0.5, hop_depth=0)
+        self.assertIn(dev_a.lower(), ih_disp._disperser_parents)
+        self.assertEqual(len(ih_disp.get_active_funding_hops("solana")), 0)
+
+        # 3. Shared Funder Matching promotes new wallet funded by same donor as known insider
+        ih_sf = PrivateInsiderHunter()
+        ih_sf.insiders[child_b] = {
+            "wallet": child_b,
+            "chain": "solana",
+            "label": "AlphaIns",
+            "status": "promoted",
+            "is_confirmed_alt": True,
+            "funder": donor,
+            "matched_vip": "topwhale",
+            "runner_wins": [{"ca": "m1", "mult": 5.0}, {"ca": "m2", "mult": 6.0}],
+            "updated_at": 100,
+        }
+        ih_sf.observe_runner_win(chain="solana", ca="mint1", symbol="R1", wallet=child_c, entry_mcap=40_000.0, peak_mult=5.0)
+        ih_sf.observe_runner_win(chain="solana", ca="mint2", symbol="R2", wallet=child_c, entry_mcap=45_000.0, peak_mult=6.0)
+
+        async def _run_sf_trace() -> str:
+            with patch.object(se, "get_solana_first_funder", return_value=donor):
+                return await ih_sf.maybe_trace_and_promote(
+                    None,
+                    wallet=child_c,
+                    helius_api_key="k",
+                    alpha_hunter=None,
+                    vip_wallet_to_handle={},
+                )
+
+        res_sf = asyncio.run(_run_sf_trace())
+        self.assertIn(res_sf, ("confirmed", "promoted"))
+        self.assertTrue(ih_sf.insiders[child_c]["is_confirmed_alt"])
+        self.assertEqual(ih_sf.insiders[child_c]["status"], "promoted")
+        self.assertIn("donor:", ih_sf.insiders[child_c]["matched_vip"])
+
+        # 4. Helius WS loop dynamically subscribes to fresh hop child without reconnecting
+        sent_frames: list[dict] = []
+
+        async def _run_live_hop_sub() -> None:
+            stop_ev = asyncio.Event()
+            frames = [
+                json.dumps({"jsonrpc": "2.0", "id": 1, "result": 77}),
+                json.dumps({
+                    "jsonrpc": "2.0",
+                    "method": "logsNotification",
+                    "params": {
+                        "subscription": 77,
+                        "result": {
+                            "value": {
+                                "signature": "sig_dev_hop",
+                                "err": None,
+                                "logs": [
+                                    "Program 11111111111111111111111111111111 invoke [1]",
+                                    "Program 11111111111111111111111111111111 success",
+                                ],
+                            }
+                        },
+                    },
+                }),
+            ]
+
+            class _FakeWS:
+                def __init__(self) -> None:
+                    self._idx = 0
+                    self._idle = 0
+
+                async def __aenter__(self):
+                    return self
+
+                async def __aexit__(self, *a):
+                    return False
+
+                async def send(self, msg: str) -> None:
+                    sent_frames.append(json.loads(msg))
+
+                async def recv(self) -> str:
+                    if self._idx < len(frames):
+                        out = frames[self._idx]
+                        self._idx += 1
+                        return out
+                    await asyncio.sleep(0.05)
+                    self._idle += 1
+                    if self._idle >= 2:
+                        stop_ev.set()
+                    raise asyncio.TimeoutError()
+
+            async def _fake_rpc(_c, _k, _p, timeout=6.0):
+                return {"result": tx_hop}
+
+            fake_co = types.SimpleNamespace(insider_hunter=PrivateInsiderHunter())
+            with (
+                patch.object(bot_main, "_CALLOUTS", fake_co),
+                patch.object(se.websockets, "connect", return_value=_FakeWS()),
+                patch.object(se, "_helius_rpc_post", side_effect=_fake_rpc),
+                patch.object(se, "can_spend_helius", return_value=True),
+            ):
+                await se.run_solana_shadow_ws_loop(
+                    client=None,
+                    helius_api_key="test_key",
+                    stop_event=stop_ev,
+                    get_watched_wallets=lambda: {
+                        dev_a: {"label": "🏆 Dev $OSTR", "handle": "", "is_shadow": False, "role": "winner_dev", "track_hop": True, "hop_depth": 0, "prev_symbol": "OSTR", "prev_token": "oldm"}
+                    },
+                    on_buy=lambda _e: asyncio.sleep(0),
+                    on_dev_launch=lambda _e: asyncio.sleep(0),
+                    on_funding_hop=bot_main._handle_solana_funding_hop,
+                )
+
+        asyncio.run(_run_live_hop_sub())
+        subbed_mentions = [
+            (f.get("params") or [{}])[0].get("mentions", [""])[0]
+            for f in sent_frames
+            if f.get("method") == "logsSubscribe"
+        ]
+        self.assertIn(dev_a, subbed_mentions)
+        self.assertIn(child_b, subbed_mentions)
+
 
 if __name__ == "__main__":
     unittest.main()

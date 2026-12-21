@@ -1135,26 +1135,32 @@ class AlphaHunter:
             return True
         return False
 
-    def get_winner_dev(self, creator_wallet: str, chain: str = "") -> dict[str, Any] | None:
-        """Возвращает запись проверенного дева-победителя (никогда не возвращает рагера из ЧС)."""
+    def get_winner_dev(self, creator_wallet: str, chain: str = "", exclude_token: str = "") -> dict[str, Any] | None:
+        """Возвращает запись проверенного дева-победителя (никогда не возвращает рагера из ЧС или тот же самый токен)."""
         cw = str(creator_wallet or "").strip().lower()
         if not cw or cw in self.rugger_devs:
             return None
+        ex_tok = str(exclude_token or "").strip().lower()
         ch = str(chain or "").strip().lower()
+        rec: dict[str, Any] | None = None
         if ch == "solana":
-            rec = self.sol_winner_devs.get(cw)
-            return rec if isinstance(rec, dict) else None
-        if ch in ("base", "bsc", "ethereum"):
-            rec = self.evm_winner_devs.get(cw)
-            return rec if isinstance(rec, dict) else None
-        if ch == "elysium":
-            rec = self.winner_devs.get(cw)
-            return rec if isinstance(rec, dict) else None
-        for mp in (self.winner_devs, self.evm_winner_devs, self.sol_winner_devs):
-            rec = mp.get(cw)
-            if isinstance(rec, dict):
-                return rec
-        return None
+            r = self.sol_winner_devs.get(cw)
+            rec = r if isinstance(r, dict) else None
+        elif ch in ("base", "bsc", "ethereum"):
+            r = self.evm_winner_devs.get(cw)
+            rec = r if isinstance(r, dict) else None
+        elif ch == "elysium":
+            r = self.winner_devs.get(cw)
+            rec = r if isinstance(r, dict) else None
+        else:
+            for mp in (self.winner_devs, self.evm_winner_devs, self.sol_winner_devs):
+                r = mp.get(cw)
+                if isinstance(r, dict):
+                    rec = r
+                    break
+        if rec is not None and ex_tok and str(rec.get("token_address") or "").strip().lower() == ex_tok:
+            return None
+        return rec
 
     def sol_winner_dev_wallets(self) -> dict[str, dict[str, Any]]:
         """Возвращает проверенных Solana winner-девов для Helius WS мониторинга."""
@@ -1500,7 +1506,7 @@ class AlphaHunter:
                 liq = float(attrs.get("reserve_in_usd") or 0.0)
             except Exception:
                 continue
-            if fdv < 120_000.0 or (liq > 0.0 and liq < 15_000.0):
+            if fdv < 150_000.0 or (liq > 0.0 and liq < 15_000.0):
                 continue
             pc_obj = attrs.get("price_change_percentage") or {}
             try:
@@ -1509,9 +1515,9 @@ class AlphaHunter:
             except (TypeError, ValueError):
                 chg_h24, chg_h6 = 0.0, 0.0
             best_chg = max(chg_h24, chg_h6)
-            if best_chg < 80.0:
+            if best_chg < 100.0 and fdv < 400_000.0:
                 continue
-            est_mult = round(max(2.0, 1.0 + best_chg / 100.0), 1)
+            est_mult = round(max(3.0 if (best_chg >= 200.0 or fdv >= 400_000.0) else 2.0, 1.0 + best_chg / 100.0), 1)
             created_str = str(attrs.get("pool_created_at") or "").strip()
             if created_str:
                 try:

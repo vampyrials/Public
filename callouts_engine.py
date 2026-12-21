@@ -348,6 +348,11 @@ class PrivateInsiderHunter:
         self.co_buy_graph: dict[str, dict[str, Any]] = {}
         self.dev_insider_graph: dict[str, dict[str, Any]] = {}
         self.pre_dexpaid_graph: dict[str, dict[str, Any]] = {}
+        # Silent Funding Hop children: child_wallet -> { parent, child, chain, parent_role, ..., expires_at }
+        self.funding_hops: dict[str, dict[str, Any]] = {}
+        # Anti-disperser rate window: parent_low -> list of recent hop timestamps (1h)
+        self._hop_parent_ts: dict[str, list[float]] = {}
+        self._disperser_parents: set[str] = set()
         # (chain, ca_low) -> list of (ts, vip_handle, vip_wallet)
         self._recent_vip_buys: dict[tuple[str, str], list[tuple[float, str, str]]] = {}
         # (chain, ca_low) -> list of (ts, wallet, handle, mcap_usd) for strictly pre-VIP front-run detection
@@ -378,6 +383,10 @@ class PrivateInsiderHunter:
         for pg in state.get("pre_dexpaid_graph") or []:
             if isinstance(pg, dict) and pg.get("key"):
                 self.pre_dexpaid_graph[str(pg["key"])] = dict(pg)
+        now_ts = int(time.time())
+        for fh in state.get("funding_hops") or []:
+            if isinstance(fh, dict) and fh.get("child") and int(fh.get("expires_at") or 0) > now_ts:
+                self.funding_hops[_norm_ca(fh["child"])] = dict(fh)
         self.last_csv_sent_ts = float(state.get("last_private_csv_ts") or 0.0)
 
     def _can_trace_now(self) -> bool:
@@ -453,6 +462,99 @@ class PrivateInsiderHunter:
             ):
                 out[w_key] = rec
         return out
+
+    def record_funding_hop(
+        self,
+        *,
+        chain: str,
+        parent_wallet: str,
+        child_wallet: str,
+        parent_role: str,
+        parent_label: str = "",
+        sol_amount: float = 0.0,
+        prev_symbol: str = "",
+        prev_token: str = "",
+        prev_mult: float = 0.0,
+        prev_mcap: float = 0.0,
+        hop_depth: int = 0,
+        ttl_sec: int = 72 * 3600,
+    ) -> dict[str, Any] | None:
+        """
+        Silently registers a fresh wallet funded by a tracked winner_dev / VIP / promoted insider:
+        - Max depth 2 (A -> B -> C), TTL 72h, max 2 active children per parent.
+        - Anti-disperser: ignores parents funding >5 fresh wallets within 1h.
+        """
+        if int(hop_depth or 0) >= 2:
+            return None
+        p_raw = str(parent_wallet or "").strip()
+        c_raw = str(child_wallet or "").strip()
+        ch = str(chain or "solana").strip().lower()
+        if not p_raw or not c_raw or p_raw.lower() == c_raw.lower():
+            return None
+        p_low = p_raw.lower()
+        c_key = _norm_ca(c_raw)
+        if p_low in self._disperser_parents:
+            return None
+        now_f = time.time()
+        now_i = int(now_f)
+        # Prune expired hops
+        for k in [k for k, v in self.funding_hops.items() if int((v or {}).get("expires_at") or 0) <= now_i]:
+            self.funding_hops.pop(k, None)
+        if c_key in self.funding_hops:
+            return None
+        # Anti-disperser check (>5 hops in 1h from same parent)
+        recent_p = [t for t in (self._hop_parent_ts.get(p_low) or []) if (now_f - t) < 3600.0]
+        recent_p.append(now_f)
+        self._hop_parent_ts[p_low] = recent_p
+        if len(recent_p) > 5:
+            self._disperser_parents.add(p_low)
+            for k in [k for k, v in self.funding_hops.items() if str((v or {}).get("parent") or "").lower() == p_low]:
+                self.funding_hops.pop(k, None)
+            self.dirty = True
+            return None
+        # Enforce max 2 active children per parent (newest replaces oldest)
+        same_parent = sorted(
+            [
+                (k, int((v or {}).get("created_at") or 0))
+                for k, v in self.funding_hops.items()
+                if str((v or {}).get("parent") or "").lower() == p_low
+            ],
+            key=lambda x: x[1],
+        )
+        while len(same_parent) >= 2:
+            old_k, _ = same_parent.pop(0)
+            self.funding_hops.pop(old_k, None)
+        rec = {
+            "chain": ch,
+            "parent": p_raw,
+            "child": c_key,
+            "parent_role": str(parent_role or "insider"),
+            "parent_label": str(parent_label or "")[:32],
+            "sol_amount": round(float(sol_amount or 0.0), 3),
+            "prev_symbol": str(prev_symbol or "")[:16],
+            "prev_token": str(prev_token or ""),
+            "prev_mult": round(float(prev_mult or 0.0), 2),
+            "prev_mcap": round(float(prev_mcap or 0.0), 1),
+            "hop_depth": int(hop_depth or 0) + 1,
+            "created_at": now_i,
+            "expires_at": now_i + int(ttl_sec),
+        }
+        self.funding_hops[c_key] = rec
+        self.dirty = True
+        return dict(rec)
+
+    def get_active_funding_hops(self, chain: str = "solana") -> dict[str, dict[str, Any]]:
+        ch_l = str(chain or "solana").strip().lower()
+        now_i = int(time.time())
+        expired = [k for k, v in self.funding_hops.items() if int((v or {}).get("expires_at") or 0) <= now_i]
+        for k in expired:
+            self.funding_hops.pop(k, None)
+            self.dirty = True
+        return {
+            k: dict(v)
+            for k, v in self.funding_hops.items()
+            if isinstance(v, dict) and str(v.get("chain") or "").lower() == ch_l
+        }
 
     def record_vip_buy(self, chain: str, ca: str, vip_handle: str, vip_wallet: str = "", ts: float | None = None) -> list[dict[str, Any]]:
         """
@@ -928,6 +1030,28 @@ class PrivateInsiderHunter:
                 rec["funder"] = funder
                 f_low = funder.lower()
                 matched_vip = vip_wallet_to_handle.get(f_low, "")
+                if not matched_vip:
+                    # Shared Funder & Known Insider / Shadow Donor match (catches wallet rotations!)
+                    for other_w, other_r in self.insiders.items():
+                        if other_w.lower() == w_key.lower() or not isinstance(other_r, dict):
+                            continue
+                        if other_r.get("status") == "pruned":
+                            continue
+                        is_known_other = bool(other_r.get("is_confirmed_alt") or other_r.get("status") == "promoted")
+                        if not is_known_other:
+                            continue
+                        other_lbl = str(other_r.get("matched_vip") or other_r.get("label") or other_w[:6])
+                        if other_w.lower() == f_low:
+                            matched_vip = f"alt:{other_lbl}"[:28]
+                            break
+                        other_f = str(other_r.get("funder") or "").strip().lower()
+                        if other_f and other_f == f_low:
+                            matched_vip = f"donor:{other_lbl}"[:28]
+                            break
+                if not matched_vip and alpha_hunter is not None:
+                    sol_sh = getattr(alpha_hunter, "sol_shadow_wallets", None) or {}
+                    if f_low in sol_sh:
+                        matched_vip = f"shadow:{funder[:6]}"
                 if matched_vip:
                     rec["matched_vip"] = matched_vip
                     rec["is_confirmed_alt"] = True
@@ -1026,6 +1150,11 @@ class PrivateInsiderHunter:
                 key=lambda g: (int(g.get("hits") or 0), int(g.get("last_seen") or 0)),
                 reverse=True,
             )[:300],
+            "funding_hops": sorted(
+                self.get_active_funding_hops("solana").values(),
+                key=lambda h: int(h.get("created_at") or 0),
+                reverse=True,
+            )[:80],
             "last_private_csv_ts": self.last_csv_sent_ts,
         }
 

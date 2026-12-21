@@ -689,7 +689,7 @@ async def extract_solana_early_winner_details(
         bt_new = _safe_int(newest.get("blockTime"), 0)
         bt_old = _safe_int(oldest.get("blockTime"), 0)
         if kind == "ata":
-            if len(sigs) >= 15 and bt_new > 0 and bt_old > 0 and (bt_new - bt_old) < 180:
+            if len(sigs) >= 15 and bt_new > 0 and bt_old > 0 and (bt_new - bt_old) < 1800:
                 bad_bots.add(owner_pk)
                 continue
             slot_v = _safe_int(oldest.get("slot"), 0)
@@ -701,7 +701,8 @@ async def extract_solana_early_winner_details(
             if len(sigs) <= 2:
                 bad_bots.add(owner_pk)
                 continue
-            if len(sigs) >= 25 and bt_new > 0 and bt_old > 0 and (bt_new - bt_old) < 180:
+            # Filter spray-and-pray sniper/copy bots (>=25 tx in <1h); keep selective insiders
+            if len(sigs) >= 25 and bt_new > 0 and bt_old > 0 and (bt_new - bt_old) < 3600:
                 bad_bots.add(owner_pk)
 
     if not buy_times:
@@ -1309,8 +1310,6 @@ _SOL_DEV_LAUNCH_LOG_MARKERS: tuple[str, ...] = (
     "InitializeMint",
     "initializeMint",
     "Instruction: Create",
-    "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
-    "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
 )
 
 
@@ -1385,7 +1384,14 @@ def parse_solana_dev_launch_tx(
 
     if not new_mint:
         log_msgs = meta.get("logMessages") or []
-        is_pump_create = any(isinstance(ln, str) and "Instruction: Create" in ln for ln in log_msgs)
+        is_pump_create = any(
+            isinstance(ln, str)
+            and (
+                ln.strip().endswith("Instruction: Create")
+                or ln.strip().endswith("Instruction: CreateV2")
+            )
+            for ln in log_msgs
+        )
         if is_pump_create:
             pre_mints = {
                 str(r.get("mint") or "").strip()
@@ -1424,6 +1430,128 @@ def parse_solana_dev_launch_tx(
     }
 
 
+def _is_clean_sol_transfer_logs(logs: list[Any]) -> bool:
+    """True if logs look like a pure SystemProgram SOL transfer (no AMM/SPL token churn)."""
+    if not isinstance(logs, list) or not (1 <= len(logs) <= 10):
+        return False
+    has_sys = False
+    for ln in logs:
+        if not isinstance(ln, str):
+            continue
+        if (
+            "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA" in ln
+            or "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb" in ln
+            or any(prog in ln for prog in KNOWN_AMM_AND_PROGRAMS)
+        ):
+            return False
+        if f"{SYSTEM_PROGRAM} invoke" in ln:
+            has_sys = True
+    return has_sys
+
+
+def parse_solana_funding_hop_tx(
+    tx_result: dict[str, Any],
+    parent_wallet: str,
+    min_sol: float = 0.25,
+    max_dest_pre_sol: float = 0.05,
+) -> dict[str, Any] | None:
+    """
+    Detects a clean SOL funding hop (parent_wallet -> fresh child wallet) without any AMM swap:
+    - parent_wallet must be signer/fee-payer;
+    - rejects dispersers/airdrops (>3 distinct recipients in the same tx);
+    - destination must be a valid non-CEX, non-program wallet with pre-balance <= max_dest_pre_sol.
+    """
+    if not isinstance(tx_result, dict) or not parent_wallet:
+        return None
+    meta = tx_result.get("meta")
+    if not isinstance(meta, dict) or meta.get("err") is not None:
+        return None
+    log_msgs = meta.get("logMessages") or []
+    if any(isinstance(ln, str) and any(prog in ln for prog in KNOWN_AMM_AND_PROGRAMS) for ln in log_msgs):
+        return None
+
+    tx_obj = tx_result.get("transaction") or {}
+    msg = tx_obj.get("message") if isinstance(tx_obj, dict) else {}
+    acct_keys_raw = msg.get("accountKeys") if isinstance(msg, dict) else []
+    acct_keys: list[str] = []
+    parent_is_signer = False
+    for idx, ak in enumerate(acct_keys_raw or []):
+        if isinstance(ak, dict):
+            pk = str(ak.get("pubkey") or "").strip()
+            signer_flag = bool(ak.get("signer"))
+        elif isinstance(ak, str):
+            pk = ak.strip()
+            signer_flag = False
+        else:
+            continue
+        acct_keys.append(pk)
+        if pk == parent_wallet and (idx == 0 or signer_flag):
+            parent_is_signer = True
+    if not parent_is_signer:
+        return None
+
+    all_ixs: list[dict[str, Any]] = []
+    top_ixs = msg.get("instructions") if isinstance(msg, dict) else []
+    if isinstance(top_ixs, list):
+        all_ixs.extend(ix for ix in top_ixs if isinstance(ix, dict))
+    for grp in (meta.get("innerInstructions") or []):
+        if isinstance(grp, dict) and isinstance(grp.get("instructions"), list):
+            all_ixs.extend(ix for ix in grp["instructions"] if isinstance(ix, dict))
+
+    min_lamports = int(max(0.05, float(min_sol)) * 1_000_000_000)
+    max_pre_lamports = int(max(0.0, float(max_dest_pre_sol)) * 1_000_000_000)
+    out_transfers: dict[str, int] = {}
+    for ix in all_ixs:
+        parsed_ix = ix.get("parsed")
+        if not isinstance(parsed_ix, dict):
+            continue
+        if str(parsed_ix.get("type") or "").strip() != "transfer":
+            continue
+        info = parsed_ix.get("info") if isinstance(parsed_ix.get("info"), dict) else {}
+        src = str(info.get("source") or "").strip()
+        dst = str(info.get("destination") or "").strip()
+        lam = _safe_int(info.get("lamports"), 0)
+        if src != parent_wallet or not dst or dst == parent_wallet or lam <= 0:
+            continue
+        out_transfers[dst] = out_transfers.get(dst, 0) + lam
+
+    # Reject dispersers/airdrops sending to >3 recipients in a single tx
+    if not out_transfers or len(out_transfers) > 3:
+        return None
+
+    pre_bals = meta.get("preBalances") or []
+    best_dst = ""
+    best_lam = 0
+    for dst, lam in out_transfers.items():
+        if lam < min_lamports:
+            continue
+        if (
+            not _SOLANA_MINT_RE.match(dst)
+            or dst == SYSTEM_PROGRAM
+            or dst in KNOWN_AMM_AND_PROGRAMS
+            or dst in KNOWN_CEX_AND_ROUTERS
+            or dst in BURN_ADDRESSES
+            or dst in SOLANA_IGNORED_MINTS
+        ):
+            continue
+        if dst in acct_keys:
+            d_idx = acct_keys.index(dst)
+            if d_idx < len(pre_bals) and _safe_int(pre_bals[d_idx], 0) > max_pre_lamports:
+                continue
+        if lam > best_lam:
+            best_dst = dst
+            best_lam = lam
+
+    if not best_dst:
+        return None
+    return {
+        "side": "funding_hop",
+        "parent": parent_wallet,
+        "child": best_dst,
+        "sol_amount": round(best_lam / 1_000_000_000.0, 3),
+    }
+
+
 async def _fetch_live_sol_usd_price(client: httpx.AsyncClient, fallback: float = 100.0) -> float:
     """Returns live SOL/USD price ($0 via Hyperliquid allMids), falling back cleanly on error."""
     try:
@@ -1452,6 +1580,7 @@ async def run_solana_shadow_ws_loop(
     max_wallets: int = 250,
     on_sell: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
     on_dev_launch: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
+    on_funding_hop: Callable[[dict[str, Any]], Awaitable[dict[str, Any] | None]] | None = None,
     on_health: Callable[[str, bool, str], None] | None = None,
     on_raw_log: Callable[[str], None] | None = None,
 ) -> None:
@@ -1470,6 +1599,7 @@ async def run_solana_shadow_ws_loop(
     consecutive_errors = 0
     seen_sigs: dict[str, float] = {}
     inflight: set[asyncio.Task[Any]] = set()
+    pending_subs: list[tuple[str, dict[str, Any]]] = []
     sem = asyncio.Semaphore(4)
     sol_px_cache: list[float] = [100.0, 0.0]  # [usd_price, fetched_mono]
 
@@ -1501,26 +1631,62 @@ async def run_solana_shadow_ws_loop(
             tx_res = resp.get("result") if isinstance(resp, dict) else None
             if not isinstance(tx_res, dict):
                 return
-            if on_dev_launch is not None and w_meta.get("role") == "winner_dev":
-                dl = parse_solana_dev_launch_tx(tx_res, wallet_pk)
-                if dl:
-                    dev_payload = {
-                        "side": "dev_launch",
-                        "mint": dl["mint"],
-                        "dev_buy_sol": dl["dev_buy_sol"],
-                        "wallet": wallet_pk,
-                        "label": str(w_meta.get("label") or f"{wallet_pk[:5]}..{wallet_pk[-4:]}"),
-                        "prev_symbol": str(w_meta.get("prev_symbol") or ""),
-                        "prev_mult": float(w_meta.get("prev_mult") or 0.0),
-                        "prev_mcap": float(w_meta.get("prev_mcap") or 0.0),
-                        "signature": sig,
-                        "source": "helius_ws",
-                    }
-                    try:
-                        await on_dev_launch(dev_payload)
-                    except Exception as exc:
-                        logger.debug("Solana Shadow WS on_dev_launch error: %s", type(exc).__name__)
-                    return
+            async def _maybe_dispatch_hop() -> bool:
+                if on_funding_hop is None or int(w_meta.get("hop_depth") or 0) >= 2:
+                    return False
+                hop = parse_solana_funding_hop_tx(tx_res, wallet_pk)
+                if not hop:
+                    return False
+                hop_payload = {
+                    "side": "funding_hop",
+                    "parent": wallet_pk,
+                    "child": hop["child"],
+                    "sol_amount": hop["sol_amount"],
+                    "parent_role": str(w_meta.get("role") or ("vip" if w_meta.get("handle") else "insider")),
+                    "parent_label": str(w_meta.get("label") or f"{wallet_pk[:5]}..{wallet_pk[-4:]}"),
+                    "prev_symbol": str(w_meta.get("prev_symbol") or ""),
+                    "prev_token": str(w_meta.get("prev_token") or ""),
+                    "prev_mult": float(w_meta.get("prev_mult") or 0.0),
+                    "prev_mcap": float(w_meta.get("prev_mcap") or 0.0),
+                    "hop_depth": int(w_meta.get("hop_depth") or 0),
+                    "signature": sig,
+                    "source": "helius_ws",
+                }
+                try:
+                    sub_res = await on_funding_hop(hop_payload)
+                    if isinstance(sub_res, dict) and sub_res.get("child") and isinstance(sub_res.get("watch_meta"), dict):
+                        pending_subs.append((str(sub_res["child"]), dict(sub_res["watch_meta"])))
+                except Exception as exc:
+                    logger.debug("Solana Shadow WS on_funding_hop error: %s", type(exc).__name__)
+                return True
+
+            if w_meta.get("role") == "winner_dev":
+                if on_dev_launch is not None:
+                    dl = parse_solana_dev_launch_tx(tx_res, wallet_pk)
+                    if dl:
+                        dev_payload = {
+                            "side": "dev_launch",
+                            "mint": dl["mint"],
+                            "dev_buy_sol": dl["dev_buy_sol"],
+                            "wallet": wallet_pk,
+                            "label": str(w_meta.get("label") or f"{wallet_pk[:5]}..{wallet_pk[-4:]}"),
+                            "prev_symbol": str(w_meta.get("prev_symbol") or ""),
+                            "prev_token": str(w_meta.get("prev_token") or ""),
+                            "prev_mult": float(w_meta.get("prev_mult") or 0.0),
+                            "prev_mcap": float(w_meta.get("prev_mcap") or 0.0),
+                            "signature": sig,
+                            "source": "helius_ws",
+                        }
+                        try:
+                            await on_dev_launch(dev_payload)
+                        except Exception as exc:
+                            logger.debug("Solana Shadow WS on_dev_launch error: %s", type(exc).__name__)
+                        return
+                await _maybe_dispatch_hop()
+                # Winner-dev wallets are tracked strictly for fresh token launches (+ silent hops), never secondary buys/sells.
+                return
+            if w_meta.get("track_hop") and await _maybe_dispatch_hop():
+                return
             sol_usd = await _get_sol_usd()
             parsed = parse_solana_wallet_buy_tx(tx_res, wallet_pk, sol_usd_ref=sol_usd)
             if parsed:
@@ -1613,6 +1779,25 @@ async def run_solana_shadow_ws_loop(
                     consecutive_errors = 0
 
                     while not stop_event.is_set():
+                        while pending_subs:
+                            new_pk, new_meta = pending_subs.pop(0)
+                            if new_pk and new_pk not in watched and len(watched) < cap + 40:
+                                watched[new_pk] = new_meta
+                                req_id_to_wallet[req_seq] = new_pk
+                                try:
+                                    await ws.send(
+                                        json.dumps(
+                                            {
+                                                "jsonrpc": "2.0",
+                                                "id": req_seq,
+                                                "method": "logsSubscribe",
+                                                "params": [{"mentions": [new_pk]}, {"commitment": "confirmed"}],
+                                            }
+                                        )
+                                    )
+                                    req_seq += 1
+                                except Exception:
+                                    pass
                         if (time.monotonic() - subscribed_at) >= 1800.0:
                             latest_w = dict(list((get_watched_wallets() or {}).items())[:cap])
                             if set(latest_w.keys()) != set(watched.keys()):
@@ -1660,12 +1845,22 @@ async def run_solana_shadow_ws_loop(
                         logs = val.get("logs") or []
                         w_meta = watched.get(w_pk) or {}
                         is_win_dev = w_meta.get("role") == "winner_dev"
-                        if not any(
+                        can_hop = bool(
+                            on_funding_hop is not None
+                            and (is_win_dev or w_meta.get("track_hop"))
+                            and int(w_meta.get("hop_depth") or 0) < 2
+                            and _is_clean_sol_transfer_logs(logs)
+                        )
+                        if is_win_dev:
+                            if not can_hop and not any(
+                                isinstance(ln, str)
+                                and any(mk in ln for mk in _SOL_DEV_LAUNCH_LOG_MARKERS)
+                                for ln in logs
+                            ):
+                                continue
+                        elif not can_hop and not any(
                             isinstance(ln, str)
-                            and (
-                                any(prog in ln for prog in KNOWN_AMM_AND_PROGRAMS)
-                                or (is_win_dev and any(mk in ln for mk in _SOL_DEV_LAUNCH_LOG_MARKERS))
-                            )
+                            and any(prog in ln for prog in KNOWN_AMM_AND_PROGRAMS)
                             for ln in logs
                         ):
                             continue
