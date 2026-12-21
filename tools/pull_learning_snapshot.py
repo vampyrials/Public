@@ -236,6 +236,99 @@ def build_daily_audit_md(
     return "\n".join(lines)
 
 
+def _safe_filename(name: str) -> str:
+    cleaned = "".join(ch if (ch.isalnum() or ch in "-_") else "_" for ch in str(name or "").strip().lstrip("@"))
+    return cleaned[:48] or "unknown"
+
+
+def sync_whales_folder(
+    *,
+    vault: Path,
+    now_iso: str,
+    ledger: dict[str, Any],
+) -> int:
+    """Generates/updates per-whale Markdown notes in 06-Whales/ with YAML properties (Dataview + Graph View)."""
+    whales_dir = vault / "06-Whales"
+    whales_dir.mkdir(parents=True, exist_ok=True)
+
+    by_whale: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for rec in (ledger or {}).values():
+        if not isinstance(rec, dict):
+            continue
+        lead = str(rec.get("lead") or "").strip().lstrip("@")
+        if lead:
+            by_whale[lead.lower()].append(rec)
+
+    written = 0
+    for h_low, items in sorted(by_whale.items(), key=lambda kv: len(kv[1]), reverse=True)[:60]:
+        disp = str(items[0].get("lead") or h_low).strip().lstrip("@")
+        n = len(items)
+        wins_2x = sum(1 for x in items if float(x.get("max_mult") or 1.0) >= 2.0)
+        rugs = sum(1 for x in items if str(x.get("outcome") or "") == "rug")
+        avg_m = sum(float(x.get("max_mult") or 1.0) for x in items) / max(n, 1)
+        wr = (wins_2x / max(n, 1)) * 100.0
+        chains = sorted({str(x.get("chain") or "") for x in items if x.get("chain")})
+        status = "core" if (wins_2x >= 2 and rugs == 0) else ("fade" if (n >= 3 and wins_2x == 0) else "watching")
+
+        md_lines = [
+            "---",
+            "tags: [hex-oracle, whale]",
+            f"handle: {disp}",
+            f"status: {status}",
+            f"signals: {n}",
+            f"wins_2x: {wins_2x}",
+            f"rugs: {rugs}",
+            f"wr_pct: {wr:.0f}",
+            f"avg_ath: {avg_m:.2f}",
+            f"chains: [{', '.join(chains)}]",
+            f"updated: {now_iso}",
+            "---",
+            "",
+            f"# 🐋 @{disp}",
+            "",
+            f"- **Статус:** `{status}` · **Сигналов:** **{n}** · **WR 2x+:** **{wr:.0f}%** · **Avg ATH:** **×{avg_m:.2f}** · **Раги:** **{rugs}**",
+            f"- **Профиль:** [FOMO](https://fomo.family/profile/{disp}) · [X](https://x.com/{disp})",
+            "- Навигация: [[00-Whales-Overview]] · [[03-Setup-Scoreboard]] · [[00-INDEX]]",
+            "",
+            "## История сигналов",
+            "",
+            "| Дата UTC | Сеть | Тикер | Сетап | Entry MC | ATH MC | Max × | Исход |",
+            "|---|---|---|---|---:|---:|---:|---|",
+        ]
+        for it in sorted(items, key=lambda x: float(x.get("ts") or 0.0), reverse=True)[:25]:
+            t_str = datetime.fromtimestamp(float(it.get("ts") or 0.0), tz=timezone.utc).strftime("%Y-%m-%d %H:%M")
+            md_lines.append(
+                f"| `{t_str}` | `{it.get('chain')}` | `${it.get('symbol')}` | `{it.get('setup')}` | "
+                f"{_fmt_usd(it.get('entry_mcap'))} | {_fmt_usd(it.get('peak_mcap'))} | "
+                f"×{float(it.get('max_mult') or 1.0):.2f} | `{it.get('outcome')}` |"
+            )
+        md_lines.append("")
+        (whales_dir / f"{_safe_filename(disp)}.md").write_text("\n".join(md_lines), encoding="utf-8")
+        written += 1
+
+    overview = [
+        "---",
+        "tags: [hex-oracle, whales, moc]",
+        f"updated: {now_iso}",
+        "---",
+        "",
+        "# 🐋 06 — Whales & Insiders Graph",
+        "",
+        f"> Автоматически обновляется из `learning_ledger` (**{written}** активных профилей). Навигация: [[00-INDEX]] · [[03-Setup-Scoreboard]]",
+        "",
+        "## Живая таблица китов (Dataview)",
+        "",
+        "```dataview",
+        "TABLE status AS Status, signals AS Calls, wr_pct + \"%\" AS WR, \"×\" + avg_ath AS \"Avg ATH\", rugs AS Rugs, chains AS Chains",
+        "FROM \"06-Whales\" AND #whale",
+        "SORT wr_pct DESC, avg_ath DESC",
+        "```",
+        "",
+    ]
+    (whales_dir / "00-Whales-Overview.md").write_text("\n".join(overview), encoding="utf-8")
+    return written
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Pull HEX // ORACLE learning snapshot into Obsidian Vault.")
     parser.add_argument("--vault", type=Path, default=DEFAULT_VAULT, help="Path to private Obsidian Vault")
@@ -277,11 +370,12 @@ def main() -> int:
         ),
         encoding="utf-8",
     )
+    whales_cnt = sync_whales_folder(vault=vault, now_iso=now_iso, ledger=ledger)
 
     if args.print_summary:
         counts = telemetry.get("counts") if isinstance(telemetry.get("counts"), dict) else {}
         print(f"Vault updated: {vault}")
-        print(f"Ledger alerts: {len(ledger)} | Setup buckets: {len(setup_rows)}")
+        print(f"Ledger alerts: {len(ledger)} | Setup buckets: {len(setup_rows)} | Whales notes: {whales_cnt}")
         print(f"Helius WS: {counts.get('helius_ws', {})}")
         print(f"EVM WSS ev: {counts.get('evm_wss_ev', {})} | drop: {counts.get('evm_wss_drop', {})}")
         print(f"Alerts sent: {counts.get('alerts_sent', {})}")
