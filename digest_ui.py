@@ -65,7 +65,7 @@ def format_digest_tab_caption(
         multi_d = digest.get("multichain") if isinstance(digest.get("multichain"), dict) else None
         evm_snipers = (multi_d.get("top_snipers") or [])[:5] if multi_d else (digest.get("top_snipers") or [])[:5]
         if evm_snipers:
-            bq: list[str] = ["<b>🌐 EVM + Elysium:</b>"]
+            bq: list[str] = ["<b>🌐 EVM (Base · BSC · ETH):</b>"]
             for i, t in enumerate(evm_snipers, 1):
                 h = str(t.get("handle") or "")
                 h_lbl = (h[:12] + "…") if len(h) > 13 else h
@@ -216,7 +216,11 @@ def format_digest_tab_caption(
         "",
         "<blockquote>" + "\n".join(bq_lines) + "</blockquote>",
     ]
-    runners = (digest.get("top_runners") or [])[:6]
+    runners = [
+        item
+        for item in (digest.get("top_runners") or [])
+        if str(item.get("chain_id") or item.get("chain") or "").lower() not in ("elysium", "ely", "")
+    ][:6]
     if runners:
         for i, item in enumerate(runners, 1):
             sym = html.escape(str(item.get("symbol") or "TOKEN")[:12])

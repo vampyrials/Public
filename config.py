@@ -94,10 +94,10 @@ class Config:
 
     @classmethod
     def from_env(cls) -> Config:
-        raw_chains = os.getenv("CHAINS", "elysium")
+        raw_chains = os.getenv("CHAINS", "base,bsc,ethereum,solana")
         chains = {c.strip().lower() for c in raw_chains.split(",") if c.strip()}
         if not chains:
-            chains = {"elysium"}
+            chains = {"base", "bsc", "ethereum", "solana"}
 
         base_dir = Path(__file__).resolve().parent
         seen_file_raw = os.getenv("SEEN_TOKENS_FILE", "seen_tokens.json").strip()

@@ -48,19 +48,25 @@ KNOWN_AMM_AND_PROGRAMS: set[str] = {
     "39azUYFWPz3VHgKCf3VChUwbpURdCHRxjWVowf5jUJjg",
     "Ce6TQqeHC9p8KetsN6JsjHK7UTZk7nasjjnr7XxXp9F1",
     "pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA",
-    # Raydium
+    # Raydium & LaunchLab / LetsBonk
     "5Q544fKrFoe6tsEbD7S8EmxGTJYAKtTVhAW5Q5pge4j1",
     "675kPX9MHTjS2zt1qfr1NYHuzeLXfQM9H24wFSUt1Mp8",
     "CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C",
     "GpMZbSM2GgvTKHJirzeGfMFoaZ8UR2X7F4v8vHTvxFbL",
     "CAMMCzo5YL8w4VFF8KVHrK22GGUsp5VTaW7grrKgrWqK",
-    # Meteora
+    "LanMV9sAd7wArD4vJFi2qDdfnVhFxYSUg6eADduJ3uj",  # Raydium LaunchLab / LetsBonk
+    # Meteora & Dynamic Bonding Curve (Bags / Believe)
     "LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo",
     "Eo7WjKq67rjJQSZxS6z3YkapzY3eMj6Xy8X5EQVn5UaB",
     "cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG",
-    # Orca / Jupiter
+    "dbcij3LWUppWqq96dh6gJWwBifmcGfLSB5D4DuSMaqN",  # Meteora DBC
+    # Orca / Jupiter / Aggregators & Launchpads
     "whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc",
     "JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4",
+    "6m2CDdhRgxpH4WjvdzxAYbGxwdGUz5MziiL5jek2kBma",  # OKX DEX Router
+    "DF1ow4tspfHX9JwWJsAb9epbkA8hmpSEAtxXy1V27QBH",  # DFlow Aggregator
+    "MoonCVVNZFSYkqNXP6bxHLPL6QQJiMagDL3qcqUQTrG",  # Moonshot
+    "boop8hVGQGqehUK2iVEMEnMrL5RbjywRzHKBmBE7ry4",  # Boop.fun
 }
 
 KNOWN_CEX_AND_ROUTERS: set[str] = {
@@ -1104,6 +1110,11 @@ def parse_solana_wallet_buy_tx(
             acct_keys.append(str(ak.get("pubkey") or "").strip())
         elif isinstance(ak, str):
             acct_keys.append(ak.strip())
+    loaded = meta.get("loadedAddresses")
+    if isinstance(loaded, dict):
+        for lk in (loaded.get("writable") or []) + (loaded.get("readonly") or []):
+            if isinstance(lk, str) and lk.strip():
+                acct_keys.append(lk.strip())
 
     sol_spent = 0.0
     if wallet_pubkey in acct_keys:
@@ -1129,7 +1140,11 @@ def parse_solana_wallet_buy_tx(
             mint_s = str(row.get("mint") or "").strip()
             if not mint_s:
                 continue
-            ui_amt = _safe_float(((row.get("uiTokenAmount") or {}).get("uiAmount")), 0.0)
+            ui_tok = row.get("uiTokenAmount") or {}
+            ui_raw = ui_tok.get("uiAmount")
+            if ui_raw is None:
+                ui_raw = ui_tok.get("uiAmountString")
+            ui_amt = _safe_float(ui_raw, 0.0)
             target_map[mint_s] = target_map.get(mint_s, 0.0) + ui_amt
 
     wsol_mint = "So11111111111111111111111111111111111111112"
@@ -1203,6 +1218,11 @@ def parse_solana_wallet_sell_tx(
             acct_keys.append(str(ak.get("pubkey") or "").strip())
         elif isinstance(ak, str):
             acct_keys.append(ak.strip())
+    loaded = meta.get("loadedAddresses")
+    if isinstance(loaded, dict):
+        for lk in (loaded.get("writable") or []) + (loaded.get("readonly") or []):
+            if isinstance(lk, str) and lk.strip():
+                acct_keys.append(lk.strip())
 
     sol_received = 0.0
     if wallet_pubkey in acct_keys:
@@ -1228,7 +1248,11 @@ def parse_solana_wallet_sell_tx(
             mint_s = str(row.get("mint") or "").strip()
             if not mint_s:
                 continue
-            ui_amt = _safe_float(((row.get("uiTokenAmount") or {}).get("uiAmount")), 0.0)
+            ui_tok = row.get("uiTokenAmount") or {}
+            ui_raw = ui_tok.get("uiAmount")
+            if ui_raw is None:
+                ui_raw = ui_tok.get("uiAmountString")
+            ui_amt = _safe_float(ui_raw, 0.0)
             target_map[mint_s] = target_map.get(mint_s, 0.0) + ui_amt
 
     wsol_mint = "So11111111111111111111111111111111111111112"
@@ -1400,6 +1424,25 @@ def parse_solana_dev_launch_tx(
     }
 
 
+async def _fetch_live_sol_usd_price(client: httpx.AsyncClient, fallback: float = 100.0) -> float:
+    """Returns live SOL/USD price ($0 via Hyperliquid allMids), falling back cleanly on error."""
+    try:
+        r = await client.post(
+            "https://api.hyperliquid.xyz/info",
+            json={"type": "allMids"},
+            timeout=4.0,
+        )
+        if r.status_code == 200:
+            data = r.json()
+            if isinstance(data, dict):
+                px = _safe_float(data.get("SOL"), 0.0)
+                if 5.0 <= px <= 5000.0:
+                    return px
+    except Exception:
+        pass
+    return fallback
+
+
 async def run_solana_shadow_ws_loop(
     client: httpx.AsyncClient,
     helius_api_key: str,
@@ -1410,6 +1453,7 @@ async def run_solana_shadow_ws_loop(
     on_sell: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
     on_dev_launch: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
     on_health: Callable[[str, bool, str], None] | None = None,
+    on_raw_log: Callable[[str], None] | None = None,
 ) -> None:
     """
     0-кредитный Helius WebSocket-радар (logsSubscribe) для топ-250 Shadow / VIP / Sniper кошельков Solana:
@@ -1427,6 +1471,14 @@ async def run_solana_shadow_ws_loop(
     seen_sigs: dict[str, float] = {}
     inflight: set[asyncio.Task[Any]] = set()
     sem = asyncio.Semaphore(4)
+    sol_px_cache: list[float] = [100.0, 0.0]  # [usd_price, fetched_mono]
+
+    async def _get_sol_usd() -> float:
+        now_m = time.monotonic()
+        if sol_px_cache[1] <= 0.0 or (now_m - sol_px_cache[1]) >= 600.0:
+            sol_px_cache[0] = await _fetch_live_sol_usd_price(client, fallback=sol_px_cache[0])
+            sol_px_cache[1] = now_m
+        return sol_px_cache[0]
 
     async def _process_log_hit(wallet_pk: str, w_meta: dict[str, Any], sig: str) -> None:
         async with sem:
@@ -1469,7 +1521,8 @@ async def run_solana_shadow_ws_loop(
                     except Exception as exc:
                         logger.debug("Solana Shadow WS on_dev_launch error: %s", type(exc).__name__)
                     return
-            parsed = parse_solana_wallet_buy_tx(tx_res, wallet_pk)
+            sol_usd = await _get_sol_usd()
+            parsed = parse_solana_wallet_buy_tx(tx_res, wallet_pk, sol_usd_ref=sol_usd)
             if parsed:
                 ev_payload = {
                     "mint": parsed["mint"],
@@ -1489,7 +1542,7 @@ async def run_solana_shadow_ws_loop(
                     logger.debug("Solana Shadow WS on_buy error: %s", type(exc).__name__)
                 return
             if on_sell is not None:
-                parsed_sell = parse_solana_wallet_sell_tx(tx_res, wallet_pk)
+                parsed_sell = parse_solana_wallet_sell_tx(tx_res, wallet_pk, sol_usd_ref=sol_usd)
                 if parsed_sell:
                     sell_payload = {
                         "side": "sell",
@@ -1621,6 +1674,11 @@ async def run_solana_shadow_ws_loop(
                             for old_s in list(seen_sigs.keys())[:150]:
                                 seen_sigs.pop(old_s, None)
                         seen_sigs[sig] = time.monotonic()
+                        if on_raw_log is not None:
+                            try:
+                                on_raw_log("dex_log")
+                            except Exception:
+                                pass
 
                         task = asyncio.create_task(_process_log_hit(w_pk, w_meta, sig))
                         inflight.add(task)

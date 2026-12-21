@@ -468,6 +468,7 @@ def render_token_chart_png(
     draw.rounded_rectangle([10, 10, W - 11, H - 11], radius=16, fill=BG, outline=BORDER, width=2)
     draw.rounded_rectangle([12, 12, W - 13, 68], radius=14, fill=PANEL)
     draw.rectangle([12, 54, W - 13, 69], fill=PANEL)
+    draw.line([(12, 69), (W - 13, 69)], fill=BORDER, width=1)
 
     # Верхний HUD-бар с динамической защитой от коллизий (DejaVu Linux vs Segoe/Arial)
     f_title = _get_font("bold", 28)
@@ -475,10 +476,21 @@ def render_token_chart_png(
     f_mono_lg = _get_font("mono", 24)
     f_mono_sm = _get_font("mono", 14)
 
-    # Сначала считаем правый блок (текущая капа + 1h%), чтобы точно знать доступную ширину слева
+    # Сначала считаем правый блок (текущая капа + live delta от ENTRY или 1h%), чтобы точно знать ширину слева
     mc_str = _fmt_compact_usd(cur_mcap)
-    pct_str = _fmt_pct_1h(pc_h1) if pc_h1 is not None else ""
-    pct_col = EMERALD if (pc_h1 or 0.0) >= 0 else CRIMSON
+    entry_ratio = (cur_mcap / entry_mcap) if (entry_mcap > 0.0 and abs(cur_mcap - entry_mcap) / entry_mcap >= 0.05) else 0.0
+    if entry_ratio >= 1.2:
+        pct_str = f"  x{entry_ratio:.1f}"
+        pct_col = EMERALD
+    elif entry_ratio >= 1.05:
+        pct_str = f"  +{int(round((entry_ratio - 1.0) * 100))}%"
+        pct_col = EMERALD
+    elif 0.0 < entry_ratio <= 0.95:
+        pct_str = f"  {int(round((entry_ratio - 1.0) * 100))}%"
+        pct_col = CRIMSON
+    else:
+        pct_str = _fmt_pct_1h(pc_h1) if pc_h1 is not None else ""
+        pct_col = EMERALD if (pc_h1 or 0.0) >= 0 else CRIMSON
     mc_w = int(draw.textlength(mc_str, font=f_mono_lg))
     pct_w = int(draw.textlength(pct_str, font=f_sub)) if pct_str else 0
     right_edge = W - 30
@@ -1570,11 +1582,14 @@ def render_market_pulse_png(
     f_mono = _get_font("mono", 14)
     f_small = _get_font("reg", 13)
 
-    # Header
+    # Header HUD bar
+    draw.rounded_rectangle([12, 12, W - 13, 64], radius=14, fill=PANEL)
+    draw.rectangle([12, 50, W - 13, 64], fill=PANEL)
+    draw.line([(12, 64), (W - 13, 64)], fill=BORDER, width=1)
     brand = "HEX // 00"
-    draw.text((32, 24), brand, font=f_title, fill=TEXT_HI)
+    draw.text((32, 21), brand, font=f_title, fill=TEXT_HI)
     bw = int(draw.textlength(brand, font=f_title))
-    draw.text((32 + bw + 18, 30), f"MARKET PULSE  ·  {slot_label}", font=f_sub, fill=TEXT_MID)
+    draw.text((32 + bw + 18, 28), f"MARKET PULSE  ·  {slot_label}", font=f_sub, fill=TEXT_MID)
 
     reg_d = regime if isinstance(regime, dict) else {}
     reg_lbl = str(reg_d.get("label") or "CHOP").upper()[:18]
@@ -1603,7 +1618,8 @@ def render_market_pulse_png(
     # --- Panel 1 (Top Left): Chain Rotation ---
     px1 = pad
     draw.rounded_rectangle([px1, y_row1, px1 + pw, y_row1 + ph1], radius=12, fill=PANEL, outline=BORDER, width=1)
-    draw.text((px1 + 18, y_row1 + 14), "CHAIN ROTATION (24H TRENDING VOL)", font=f_sec, fill=TEXT_DIM)
+    draw.rounded_rectangle([px1 + 14, y_row1 + 14, px1 + 18, y_row1 + 28], radius=2, fill=CYAN)
+    draw.text((px1 + 26, y_row1 + 14), "CHAIN ROTATION (24H TRENDING VOL)", font=f_sec, fill=TEXT_DIM)
     cvols = chain_vols if isinstance(chain_vols, dict) else {}
     tot_v = sum(max(0.0, float(v or 0.0)) for v in cvols.values())
     ordered_c = sorted(
@@ -1631,10 +1647,11 @@ def render_market_pulse_png(
         meta = f"{int(round(sh * 100)):>2d}%  {_fmt_compact_usd(cv)}" if tot_v > 0 else "—"
         draw.text((bx0 + bmw + 12, yy + 2), meta, font=f_mono, fill=TEXT_MID)
 
-    # --- Panel 2 (Top Right): HL Top-25 Whale Bias ---
+    # --- Panel 2 (Top Right): HL Top-40 Whale Bias ---
     px2 = pad + pw + gap
     draw.rounded_rectangle([px2, y_row1, px2 + pw, y_row1 + ph1], radius=12, fill=PANEL, outline=BORDER, width=1)
-    draw.text((px2 + 18, y_row1 + 14), "HL TOP-25 WHALE BIAS", font=f_sec, fill=TEXT_DIM)
+    draw.rounded_rectangle([px2 + 14, y_row1 + 14, px2 + 18, y_row1 + 28], radius=2, fill=EMERALD)
+    draw.text((px2 + 26, y_row1 + 14), "HL TOP-40 WHALE BIAS", font=f_sec, fill=TEXT_DIM)
     hb = hl_coin_bias if isinstance(hl_coin_bias, dict) else {}
     shown_hb = 0
     for coin in ("BTC", "ETH", "SOL", "HYPE"):
@@ -1689,7 +1706,8 @@ def render_market_pulse_png(
 
     # --- Panel 4 (Bottom Right): Bot Top Signals (24H) & Carry ---
     draw.rounded_rectangle([px2, y_row2, px2 + pw, y_row2 + ph2], radius=12, fill=PANEL, outline=BORDER, width=1)
-    draw.text((px2 + 18, y_row2 + 14), "BOT TOP SIGNALS (24H) & CARRY", font=f_sec, fill=TEXT_DIM)
+    draw.rounded_rectangle([px2 + 14, y_row2 + 14, px2 + 18, y_row2 + 28], radius=2, fill=GOLD)
+    draw.text((px2 + 26, y_row2 + 14), "BOT TOP SIGNALS (24H) & CARRY", font=f_sec, fill=TEXT_DIM)
     py = y_row2 + 46
     tok_sigs = [x for x in (bot_token_signals or []) if isinstance(x, dict)][:2]
     pm_sigs = [x for x in (bot_pm_signals or []) if isinstance(x, dict)][: max(0, 2 - len(tok_sigs))]

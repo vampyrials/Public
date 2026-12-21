@@ -378,16 +378,55 @@ class PrivateInsiderHunter:
             return
         now = float(ts or time.time())
         key = (str(chain or "").lower(), _norm_ca(ca).lower())
-        lst = [(t, w, h, mc) for (t, w, h, mc) in (self._recent_non_vip_buys.get(key) or []) if (now - t) <= 1200.0]
+        lst = [(t, w, h, mc) for (t, w, h, mc) in (self._recent_non_vip_buys.get(key) or []) if (now - t) <= 1800.0]
         lst.append((now, w_key, h_low, float(mcap_usd or 0.0)))
         self._recent_non_vip_buys[key] = lst[-25:]
         if len(self._recent_non_vip_buys) > 500:
             oldest_k = next(iter(self._recent_non_vip_buys))
             self._recent_non_vip_buys.pop(oldest_k, None)
 
+    def is_tracked_insider(self, wallet: str) -> dict[str, Any] | None:
+        """Returns insider record if wallet is a confirmed alt, promoted insider, or 2+ pre-VIP front-runner."""
+        w_key = _norm_ca(wallet)
+        if not w_key:
+            return None
+        rec = self.insiders.get(w_key) or self.insiders.get(w_key.lower())
+        if not isinstance(rec, dict) or rec.get("status") == "pruned":
+            return None
+        if (
+            rec.get("is_confirmed_alt")
+            or rec.get("status") == "promoted"
+            or int(rec.get("co_buy_hits") or 0) >= 2
+            or len(rec.get("runner_wins") or []) >= 2
+        ):
+            return rec
+        return None
+
+    def get_promoted_wallets(self, chain: str) -> dict[str, dict[str, Any]]:
+        """Returns active promoted / confirmed-alt insider wallets for the given chain."""
+        ch_l = str(chain or "").strip().lower()
+        out: dict[str, dict[str, Any]] = {}
+        for w_key, rec in self.insiders.items():
+            if not isinstance(rec, dict) or rec.get("status") == "pruned":
+                continue
+            r_ch = str(rec.get("chain") or "").strip().lower()
+            if ch_l == "evm":
+                if r_ch not in ("base", "bsc", "ethereum", "eth", "evm"):
+                    continue
+            elif r_ch != ch_l:
+                continue
+            if (
+                rec.get("is_confirmed_alt")
+                or rec.get("status") == "promoted"
+                or int(rec.get("co_buy_hits") or 0) >= 2
+                or len(rec.get("runner_wins") or []) >= 2
+            ):
+                out[w_key] = rec
+        return out
+
     def record_vip_buy(self, chain: str, ca: str, vip_handle: str, vip_wallet: str = "", ts: float | None = None) -> list[dict[str, Any]]:
         """
-        Records a Pinned VIP buy/thesis and checks for wallets that bought STRICTLY 2-15m BEFORE
+        Records a Pinned VIP buy/thesis and checks for wallets that bought 30s-30m BEFORE
         the VIP (true pre-VIP front-runners / alt wallets, excluding post-VIP copytraders).
         """
         now = float(ts or time.time())
@@ -396,7 +435,7 @@ class PrivateInsiderHunter:
         vh = _norm_handle(vip_handle)
         key = (ch, ca_low)
         lst = self._recent_vip_buys.setdefault(key, [])
-        lst = [(t, h, w) for (t, h, w) in lst if (now - t) <= self.CO_BUY_WINDOW_SEC * 2]
+        lst = [(t, h, w) for (t, h, w) in lst if (now - t) <= 1800.0]
         lst.append((now, vh, str(vip_wallet or "").strip()))
         self._recent_vip_buys[key] = lst[-10:]
         if len(self._recent_vip_buys) > 400:
@@ -409,7 +448,7 @@ class PrivateInsiderHunter:
         seen_w: set[str] = set()
         for buy_ts, w_key, h_low, mc_u in (self._recent_non_vip_buys.get(key) or []):
             delta = now - buy_ts
-            if not (120.0 <= delta <= 900.0):
+            if not (30.0 <= delta <= 1800.0):
                 continue
             if w_key.lower() in seen_w:
                 continue
@@ -1354,6 +1393,9 @@ class CalloutsEngine:
                 return (True, True, "pinned_vip_solo", max(1, co_cnt))
             if co_cnt >= 2:
                 return (True, True, "consensus", co_cnt)
+            # High-conviction Core/Insider solo buy when clean LP >= $10K (keeps Callouts alive during FOMO WS downtime)
+            if trader_class == "core" and usd_val >= 1_500.0 and (liq_usd <= 0.0 or liq_usd >= 10_000.0):
+                return (True, False, "core_whale", max(1, co_cnt))
         return (False, False, "", co_cnt)
 
     def check_crowd_top(
@@ -1921,7 +1963,8 @@ class CalloutsEngine:
         reason_meta = {
             "vip_thesis": "★ VIP THESIS",
             "thesis": "THESIS",
-            "pinned_vip_solo": "★ VIP BUY",
+            "pinned_vip_solo": "★ VIP ENTRY",
+            "core_whale": "🐳 CORE WHALE",
             "consensus": f"{max(2, co_cnt)} WHALES",
         }
         r_badge = reason_meta.get(reason, "SIGNAL")
@@ -2320,7 +2363,11 @@ class CalloutsEngine:
             ),
             "vip": _fmt_cap(
                 "Pinned VIP",
-                f"{len(vip_rows)} pinned VIPs ranked by 7d PnL & tracked bot avg",
+                (
+                    f"Top 8 of {len(vip_rows)} pinned VIPs ranked by 7d PnL & tracked bot avg"
+                    if len(vip_rows) > 8
+                    else f"{len(vip_rows)} pinned VIPs ranked by 7d PnL & tracked bot avg"
+                ),
                 vip_rows,
             ),
             "fade": _fmt_cap(

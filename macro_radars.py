@@ -420,8 +420,8 @@ async def _fetch_clob_details(
         out["best_ask"] = best_ask
         out["total_usd"] = total_5c
         out["line"] = (
-            f"📖 <b>Book ({safe_out}):</b> <code>{bid_pct}% Bid {_fmt_usd(bid_5c)} / {ask_pct}% Ask {_fmt_usd(ask_5c)}</code>"
-            f" · Spread <code>{spread_c:.1f}¢</code>{thin_tag}"
+            f"📖 <b>Book ({safe_out}):</b> <code>{bid_pct}% Bid {_fmt_usd(bid_5c)}</code> / "
+            f"<code>{ask_pct}% Ask {_fmt_usd(ask_5c)}</code> · Spread <code>{spread_c:.1f}¢</code>{thin_tag}"
         )
         return out
     except Exception:
@@ -1220,7 +1220,7 @@ class MacroRadarsEngine:
             dom = f"{int(round(long_pct_v))}% long"
         else:
             dom = f"{int(round((su / tot) * 100.0))}% short"
-        lbl = "Other Top-25 whales" if is_excluded else "Top-25 whales"
+        lbl = "Other Top-40 whales" if is_excluded else "Top-40 whales"
         return f"🧭 <b>{lbl}:</b> {bar} {dom} · {ln}L ({_fmt_usd(lu)}) vs {sn}S ({_fmt_usd(su)})"
 
     async def _fetch_hl_cross_funding_data(self, client: httpx.AsyncClient, coin: str) -> dict[str, float]:
@@ -1621,10 +1621,11 @@ class MacroRadarsEngine:
                 bias_lm = self._format_hl_bias_line(coin)
                 orders_lm = await _fetch_hl_whale_orders(client, addr, coin, side_lm, float(cur.get("entry_px") or mk_lm))
                 orders_lm_line = _format_hl_orders_line(orders_lm, float(cur.get("entry_px") or mk_lm), side_lm)
+                eq_lm = f" · <b>Equity:</b> {_fmt_usd(margin_av)}" if margin_av >= 100.0 else ""
                 bq_lm = [
                     f"{danger_bar} <b>{abs(signed_dist_pct):.1f}% to liq</b>",
                     f"<b>Position:</b> {_fmt_usd(ntl_lm)} {side_lm} · <b>Mark:</b> {mk_s} · <b>Liq:</b> {liq_s}",
-                    f"<b>Whale:</b> <a href=\"{scan_url}\">{safe_whale}</a> · <b>Equity:</b> {_fmt_usd(margin_av)}",
+                    f"<b>Whale:</b> <a href=\"{scan_url}\">{safe_whale}</a>{eq_lm}",
                 ]
                 if orders_lm_line:
                     bq_lm.append(orders_lm_line)
@@ -1814,9 +1815,10 @@ class MacroRadarsEngine:
                         u_sign = "+" if upnl_v > 0 else ""
                         bq_lines.append(f"<b>Unrealized PnL:</b> {u_sign}{_fmt_usd(upnl_v)}")
                 tier_tag = " · 🔥 Hot 7d" if whale.get("tier") == "hot_7d" else ""
+                eq_open = f" · <b>Equity:</b> {_fmt_usd(margin_av)}" if margin_av >= 100.0 else ""
                 bq_lines.extend(
                     [
-                        f"<b>Whale:</b> <a href=\"{scan_url}\">{safe_whale}</a>{tier_tag} · <b>Equity:</b> {_fmt_usd(margin_av)}",
+                        f"<b>Whale:</b> <a href=\"{scan_url}\">{safe_whale}</a>{tier_tag}{eq_open}",
                         f"<b>30d PnL:</b> +{_fmt_usd(float(whale.get('month_pnl') or 0.0))} ({roi_pct:+.0f}%)",
                     ]
                 )
@@ -1978,7 +1980,8 @@ class MacroRadarsEngine:
                 if realized_pnl != 0.0:
                     pnl_sign = "+" if realized_pnl > 0 else ""
                     bq_lines.append(f"<b>Result:</b> {pnl_sign}{_fmt_usd(realized_pnl)} ({roe_ex:+.0f}% ROE)")
-                bq_lines.append(f"<b>Whale:</b> <a href=\"{scan_url}\">{safe_whale}</a> · <b>Equity:</b> {_fmt_usd(margin_av)}")
+                eq_close = f" · <b>Equity:</b> {_fmt_usd(margin_av)}" if margin_av >= 100.0 else ""
+                bq_lines.append(f"<b>Whale:</b> <a href=\"{scan_url}\">{safe_whale}</a>{eq_close}")
                 bias_line = self._format_hl_bias_line(coin)
                 if bias_line:
                     bq_lines.append(bias_line)
@@ -2162,23 +2165,23 @@ class MacroRadarsEngine:
                         if funding_apr > 0:
                             if whales_tot >= 500_000.0 and (100.0 - w_long_pct) >= 65.0:
                                 hdr = f"🔥 <b>PRIME DUMP SETUP · ${safe_coin}</b>"
-                                essence = "Crowd is overpaying to long while Top-25 whales are SHORT against them — high dump risk."
+                                essence = "Crowd is overpaying to long while Top-40 whales are SHORT against them — high dump risk."
                             else:
                                 hdr = f"⚡ <b>CROWDED LONGS · ${safe_coin}</b>"
                                 essence = "Crowd is heavily long and paying shorts — sharp flush risk."
                                 if whales_lu > whales_su * 1.5 and whales_lu > 0:
-                                    essence += " Top-25 whales are still holding longs."
+                                    essence += " Top-40 whales are still holding longs."
                         else:
                             if whales_tot >= 500_000.0 and w_long_pct >= 65.0:
                                 hdr = f"🔥 <b>PRIME SQUEEZE SETUP · ${safe_coin}</b>"
-                                essence = "Crowd is crowded short paying longs while Top-25 whales are LONG — strong squeeze risk."
+                                essence = "Crowd is crowded short paying longs while Top-40 whales are LONG — strong squeeze risk."
                             else:
                                 hdr = f"🧲 <b>SHORT SQUEEZE RISK · ${safe_coin}</b>"
                                 essence = "Crowd is crowded short and paying longs — risk of sharp move up."
                                 if whales_su > whales_lu * 1.5 and whales_su > 0:
-                                    essence += " Top-25 whales are still short."
+                                    essence += " Top-40 whales are still short."
                         bq = [
-                            f"<b>Funding:</b> {funding_hr * 100:+.4f}%/h ({daily_fund_pct:.2f}%/day · <b>{_fmt_apr(funding_apr)}</b>)",
+                            f"<b>Funding:</b> <code>{funding_hr * 100:+.4f}%/h</code> (<code>{daily_fund_pct:.2f}%/day</code> · <b>{_fmt_apr(funding_apr)}</b>)",
                             f"<b>Price:</b> {_fmt_price(mark_px)} ({chg24:+.1f}% 24h) · <b>OI:</b> {_fmt_usd(oi_usd)}",
                             f"<b>24h Vol:</b> {_fmt_usd(vol24)}",
                         ]
@@ -2251,7 +2254,7 @@ class MacroRadarsEngine:
                                 long_v = best_alt_v if hl_apr > best_alt_apr else "HL"
                                 daily_yield = best_spread / 365.0
                                 bq_fa = [
-                                    f"<b>Spread:</b> <b>{best_spread:.0f}% APR</b> (~{daily_yield:.2f}%/day carry)",
+                                    f"<b>Spread:</b> <b>{best_spread:.0f}% APR</b> (<code>~{daily_yield:.2f}%/day</code> carry)",
                                     f"<b>Legs:</b> SHORT <code>{short_v}</code> ({_fmt_apr(max(hl_apr, best_alt_apr))}) · LONG <code>{long_v}</code> ({_fmt_apr(min(hl_apr, best_alt_apr))})",
                                     f"<b>OI:</b> {_fmt_usd(oi_usd)} · <b>24h Vol:</b> {_fmt_usd(vol24)}",
                                 ]
@@ -2608,7 +2611,8 @@ class MacroRadarsEngine:
             end_i = int(round(end_p * 100.0))
             delta_i = end_i - start_i
             spark = _sparkline(series, width=6)
-            spark_part = f" {spark}" if spark else ""
+            spark_spaced = "\u2009".join(spark) if spark else ""
+            spark_part = f" <code>{spark_spaced}</code>" if spark_spaced else ""
             out["start_p"] = start_p
             out["end_p"] = end_p
             out["delta_pct"] = delta_i
@@ -2915,7 +2919,17 @@ class MacroRadarsEngine:
             )
             trend_line = str((trend_res or {}).get("line") or "")
             trend_delta = int((trend_res or {}).get("delta_pct") or 0)
-            end_str = _format_end_countdown((meta or {}).get("endDate"), now_ts=now)
+            raw_end_w = (meta or {}).get("endDate")
+            if raw_end_w:
+                try:
+                    dt_ew = datetime.fromisoformat(str(raw_end_w).replace("Z", "+00:00"))
+                    if dt_ew.tzinfo is None:
+                        dt_ew = dt_ew.replace(tzinfo=timezone.utc)
+                    if dt_ew.timestamp() <= now:
+                        continue
+                except Exception:
+                    pass
+            end_str = _format_end_countdown(raw_end_w, now_ts=now)
             tot_book = float((clob_det or {}).get("total_usd") or 0.0)
             spread_c = float((clob_det or {}).get("spread_c") or 0.0)
             thin_warn = (0.0 < tot_book < 1_000.0) or (spread_c >= 6.0)
@@ -3185,15 +3199,21 @@ class MacroRadarsEngine:
             outcome_label = str(outcomes[0] if outcomes else "Yes").strip() or "Yes"
             is_under_24h = False
             hrs_left = 0.0
+            is_expired_market = False
             if raw_end:
                 try:
                     dt_e = datetime.fromisoformat(str(raw_end).replace("Z", "+00:00"))
                     if dt_e.tzinfo is None:
                         dt_e = dt_e.replace(tzinfo=timezone.utc)
                     hrs_left = (dt_e.timestamp() - now) / 3600.0
-                    is_under_24h = 0.0 < hrs_left <= 24.0
+                    if hrs_left <= 0.0:
+                        is_expired_market = True
+                    else:
+                        is_under_24h = hrs_left <= 24.0
                 except Exception:
                     pass
+            if is_expired_market:
+                continue
 
             prev_rec = self.pm_snapshots.get(mid)
             if prev_rec is None:

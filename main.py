@@ -1606,8 +1606,9 @@ async def _mirror_apex_signal(
     title: str,
     body_lines: list[str],
     markup: dict[str, Any] | None = None,
+    edge: str = "",
 ) -> bool:
-    """Mirrors only the top 2-5 absolute bangers/day into FOMO COMBO (_4) with sound ON."""
+    """Mirrors top S-tier setups across all 5 branches into 🔥 APEX · BEST ONLY with sound ON."""
     if _GROUP_UI is None or not _GROUP_UI.group_chat_id:
         return False
     combo_tid = _GROUP_UI.topics.get("combo")
@@ -1622,7 +1623,16 @@ async def _mirror_apex_signal(
     if len(_APEX_MIRROR_SEEN) > 400:
         for k_old in sorted(_APEX_MIRROR_SEEN, key=_APEX_MIRROR_SEEN.get)[:150]:
             _APEX_MIRROR_SEEN.pop(k_old, None)
-    text = f"🔥 <b>APEX · {html.escape(source.upper())}</b>\n<b>{title}</b>\n<blockquote>" + "\n".join(body_lines[:4]) + "</blockquote>"
+    clean_body = [ln for ln in body_lines[:4] if str(ln or "").strip()]
+    parts = [
+        f"🔥 <b>APEX · {html.escape(source.upper())}</b>",
+        f"<b>{title}</b>",
+    ]
+    if clean_body:
+        parts.append("<blockquote>" + "\n".join(clean_body) + "</blockquote>")
+    if edge and str(edge).strip():
+        parts.append(f"💡 <b>Edge:</b> <i>{html.escape(str(edge).strip()[:180])}</i>")
+    text = "\n".join(parts)
     msg_id = await send_telegram_message(
         client,
         cfg,
@@ -1633,6 +1643,8 @@ async def _mirror_apex_signal(
         disable_notification=False,
         priority_sound=True,
     )
+    if msg_id:
+        _bump_telemetry("alerts_sent", "apex")
     return bool(msg_id)
 
 
@@ -5378,10 +5390,19 @@ async def _handle_solana_ws_event(
         fomo_radar.record_buyer_ts(t_key, handle, now_ts)
 
         active_buyers = {h: float(v or 0.0) for h, v in buyers_map.items() if float(v or 0.0) > 0.0}
-        # Для новых карточек считаем скользящее 25-минутное окно и исключаем китов, уже продавших до алерта
-        eval_buyers = active_buyers if has_card else fomo_radar.get_recent_buyers(t_key, window_sec=1500.0)
+        # Для новых карточек считаем скользящее 45-минутное окно и исключаем китов, уже продавших до алерта
+        eval_buyers = active_buyers if has_card else fomo_radar.get_recent_buyers(t_key, window_sec=2700.0)
         if not eval_buyers:
             eval_buyers = active_buyers
+        pinned_vips_sol = getattr(_CALLOUTS, "pinned_vips", set()) if _CALLOUTS is not None else set()
+        is_pinned_vip_sol = h_low in pinned_vips_sol
+        ev_wallet_sol = str(ev.get("wallet") or "").strip()
+        sol_ih = getattr(_CALLOUTS, "insider_hunter", None) if _CALLOUTS is not None else None
+        sol_insider_rec = (
+            sol_ih.is_tracked_insider(ev_wallet_sol)
+            if (sol_ih is not None and ev_wallet_sol and hasattr(sol_ih, "is_tracked_insider"))
+            else None
+        )
         buyer_tiers = {h: _get_sol_tier(h) for h in eval_buyers}
         non_muted_buyers = {h: u for h, u in eval_buyers.items() if buyer_tiers.get(h) != "muted"}
         ultra_buyers = {h: u for h, u in non_muted_buyers.items() if buyer_tiers.get(h) == "ultra"}
@@ -5389,7 +5410,7 @@ async def _handle_solana_ws_event(
         vip_buyers = {
             h: u
             for h, u in non_muted_buyers.items()
-            if buyer_tiers.get(h) in ("ultra", "ultra_boot", "vip")
+            if buyer_tiers.get(h) in ("ultra", "ultra_boot", "vip") or h.lower() in pinned_vips_sol
         }
         eff_whale_weight = sum(
             2.0 if buyer_tiers.get(h) == "ultra" else (1.5 if buyer_tiers.get(h) == "ultra_boot" else 1.0)
@@ -5417,8 +5438,8 @@ async def _handle_solana_ws_event(
             and 15_000.0 <= mcap_val < 30_000.0
             and liq_usd >= 8_000.0
         )
-        in_entry_range = (30_000.0 <= mcap_val <= 500_000.0) and (liq_usd >= 12_000.0)
-        in_tracked_range = (mcap_val >= 30_000.0) and (liq_usd >= 12_000.0)
+        in_entry_range = (20_000.0 <= mcap_val <= 600_000.0) and (liq_usd >= 10_000.0)
+        in_tracked_range = (mcap_val >= 20_000.0) and (liq_usd >= 10_000.0)
         is_mature = _is_mature_token(mcap_val, age_min)
 
         is_dex_paid = False
@@ -5474,28 +5495,36 @@ async def _handle_solana_ws_event(
             not has_card
             and sol_ms is None
             and not sent_milestones
-            and in_entry_range
             and not conv["is_dust"]
         ):
             cur_tier = buyer_tiers.get(handle, "normal")
-            if cur_tier == "ultra" and usd_val >= 300.0:
+            if sol_insider_rec is not None and usd_val >= 400.0 and 15_000.0 <= mcap_val <= 1_000_000.0 and liq_usd >= 8_000.0:
+                sol_ms = 1
+                trigger_kind = "insider_solo"
+            elif is_pinned_vip_sol and usd_val >= 600.0 and 20_000.0 <= mcap_val <= 1_000_000.0 and liq_usd >= 10_000.0:
                 sol_ms = 1
                 trigger_kind = "ultra_solo"
-            elif cur_tier == "ultra_boot" and mcap_val <= 250_000.0 and (
-                (conv["is_high"] and conv["ratio"] >= 3.0 and usd_val >= 400.0)
-                or usd_val >= 2_000.0
+            elif in_entry_range and cur_tier == "ultra" and usd_val >= 300.0:
+                sol_ms = 1
+                trigger_kind = "ultra_solo"
+            elif in_entry_range and cur_tier in ("ultra_boot", "vip") and (
+                (conv["is_high"] and conv["ratio"] >= 2.0 and usd_val >= 500.0)
+                or usd_val >= 800.0
             ):
                 sol_ms = 1
                 trigger_kind = "ultra_solo"
+            elif in_entry_range and liq_usd >= 12_000.0 and usd_val >= 2_000.0:
+                sol_ms = 1
+                trigger_kind = "whale_solo"
 
-        # Ultra-Risky Pre-Migration Degen Sniper (pump.fun $15K-$30K MC, <=45m)
+        # Early Pre-Migration Launch lane (pump.fun $15K-$30K MC, <=45m)
         if (
             sol_ms is None
             and is_pre_bond
             and not sent_milestones
             and (
-                (len(non_muted_buyers) >= 2 and total_non_muted_u >= 600.0)
-                or (buyer_tiers.get(handle) in ("ultra", "ultra_boot") and usd_val >= 400.0)
+                (len(non_muted_buyers) >= 2 and total_non_muted_u >= 500.0)
+                or ((buyer_tiers.get(handle) in ("ultra", "ultra_boot", "vip") or is_pinned_vip_sol) and usd_val >= 350.0)
             )
         ):
             sol_ms = 1
@@ -5719,10 +5748,8 @@ async def _handle_solana_ws_event(
             alpha_sc = min(100, alpha_sc + 14)
         if len(shadow_hits) >= 2:
             alpha_sc = min(100, alpha_sc + 10)
-        if trigger_kind == "ultra_solo" and alpha_sc < 56 and sol_w_dev is None and not sol_sideways:
-            fomo_radar.mark_token_activity(mint, is_mature=is_mature)
-            logger.info("🔇 Low alpha_score (%d) suppressed Solana ultra_solo $%s", alpha_sc, sym_raw)
-            return
+        if sol_insider_rec is not None:
+            alpha_sc = min(100, alpha_sc + 12)
 
         tags: list[str] = ["SOL"]
         if trigger_kind == "pre_mig_degen":
@@ -5731,6 +5758,8 @@ async def _handle_solana_ws_event(
             tags.append(_risk_gauge_label(float(snap.get("people_top10_pct") or 0.0), float(bundle.get("pct") or 0.0), float(snap.get("creator_pct") or 0.0), mcap_val, liq_usd))
         if alpha_sc >= 78:
             tags.append("🔥 STRONG")
+        if sol_insider_rec is not None:
+            tags.append("🕵️ INSIDER")
         if sol_w_dev is not None:
             tags.append("🏆 PROVEN DEV")
         if sol_sideways:
@@ -5749,23 +5778,27 @@ async def _handle_solana_ws_event(
             tags.append(f"🕵️ {len(shadow_hits)} insider{'s' if len(shadow_hits) != 1 else ''}")
 
         if trigger_kind == "pre_mig_degen":
-            title_line = f"⚡ <b>PRE-MIGRATION DEGEN · ${symbol}</b>  <i>{' · '.join(tags)}</i>"
+            title_line = f"⚡ <b>EARLY LAUNCH · ${symbol}</b>  <i>{' · '.join(tags)}</i>"
         elif trigger_kind == "god":
             title_line = f"🔥 <b>GOD SIGNAL · ${symbol}</b>  <i>{' · '.join(tags)}</i>"
+        elif trigger_kind == "insider_solo":
+            title_line = f"🕵️ <b>INSIDER ENTRY · ${symbol}</b>  <i>{' · '.join(tags)}</i>"
         elif trigger_kind == "ultra_solo":
-            title_line = f"👑 <b>TOP WHALE · ${symbol}</b>  <i>{' · '.join(tags)}</i>"
+            title_line = f"👑 <b>VIP ENTRY · ${symbol}</b>  <i>{' · '.join(tags)}</i>"
+        elif trigger_kind == "whale_solo":
+            title_line = f"🐳 <b>WHALE ENTRY · ${symbol}</b>  <i>{' · '.join(tags)}</i>"
         elif trigger_kind == "vip2":
             tags.append(f"{len(vip_buyers)} VIP")
-            title_line = f"{_ui_emoji('vip')} <b>VIP COMBO · ${symbol}</b>  <i>{' · '.join(tags)} · {speed_lbl}</i>"
+            title_line = f"{_ui_emoji('vip')} <b>VIP CONFLUENCE · ${symbol}</b>  <i>{' · '.join(tags)} · {speed_lbl}</i>"
         elif trigger_kind == "early2":
             if ultra_buyers or boot_ultra_buyers:
                 u_cnt = len(ultra_buyers) + len(boot_ultra_buyers)
                 tags.append("👑 TOP + " + _ru_whales(max(1, len(non_muted_buyers) - u_cnt)))
             else:
                 tags.append(f"{_ru_whales(len(non_muted_buyers))}")
-            title_line = f"{_ui_emoji('combo')} <b>EARLY COMBO · ${symbol}</b>  <i>{' · '.join(tags)} · {speed_lbl}</i>"
+            title_line = f"{_ui_emoji('combo')} <b>EARLY CONFLUENCE · ${symbol}</b>  <i>{' · '.join(tags)} · {speed_lbl}</i>"
         else:
-            combo_title = "FAST COMBO" if elapsed_s <= 300.0 else "COMBO"
+            combo_title = "FAST CONFLUENCE" if elapsed_s <= 300.0 else "CONFLUENCE"
             tags.append(_ru_whales(combo_count))
             title_line = f"{_ui_emoji('combo')} <b>{combo_title} · ${symbol}</b>  <i>{' · '.join(tags)} · {speed_lbl}</i>"
 
@@ -5810,18 +5843,33 @@ async def _handle_solana_ws_event(
         )
         if targets:
             logger.info("🔥 Solana %s: $%s (MC %s, Liq %s, Top10 %.1f%%, Bundle %.1f%%)", trigger_kind.upper(), sym_raw, format_usd(mcap_val), format_usd(liq_usd), float(snap.get("people_top10_pct") or 0.0), float(bundle.get("pct") or 0.0))
-            if trigger_kind == "god" or (alpha_sc >= 82 and (combo_count >= 3 or len(shadow_hits) >= 2)):
+            sol_apex = (
+                trigger_kind == "god"
+                or combo_count >= 3
+                or alpha_sc >= 74
+                or (is_pinned_vip_sol and usd_val >= 2_500.0)
+                or (sol_insider_rec is not None and usd_val >= 500.0)
+                or len(shadow_hits) >= 2
+                or sol_w_dev is not None
+            )
+            if sol_apex:
+                sol_apex_lbl = (
+                    "GOD SIGNAL"
+                    if trigger_kind == "god"
+                    else ("INSIDER ENTRY" if sol_insider_rec is not None else ("PROVEN DEV" if sol_w_dev is not None else (f"{combo_count} WHALES" if combo_count >= 3 else f"ALPHA {alpha_sc}")))
+                )
                 _spawn_bg(
                     _mirror_apex_signal(
                         client,
                         cfg,
                         source="SOLANA",
                         dedup_key=t_key,
-                        title=f"${symbol} · {'GOD SIGNAL' if trigger_kind == 'god' else f'ALPHA {alpha_sc}'}",
+                        title=f"${symbol} · {sol_apex_lbl}",
                         body_lines=[
-                            f"<b>MC</b> <code>{format_usd(mcap_val)}</code> · <b>LIQ</b> <code>{format_usd(liq_usd)}</code>",
-                            f"<b>Whales:</b> {combo_count} ({format_usd(total_combo_u)}) · Top-10 <code>{float(snap.get('people_top10_pct') or 0.0):.1f}%</code>",
+                            f"<b>Lead:</b> @{html.escape(handle)} ({format_usd(usd_val)}) · <b>Total:</b> {combo_count} ({format_usd(total_combo_u)})",
+                            f"<b>MC</b> <code>{format_usd(mcap_val)}</code> · <b>LIQ</b> <code>{format_usd(liq_usd)}</code> · <b>Top-10</b> <code>{float(snap.get('people_top10_pct') or 0.0):.1f}%</code>",
                         ],
+                        edge="Clean anti-bundle + smart money conviction on Solana.",
                         markup=build_pro_keyboard(cfg=cfg, token_address=mint, dex_url=str(best_pair.get("url") or f"https://dexscreener.com/solana/{mint}"), tx_url=f"https://solscan.io/token/{mint}", cur_mcap=mcap, entry_mcap=mcap_val, topic_slot="solana", handle=handle, tx_label="Solscan", chain="solana"),
                     )
                 )
@@ -6237,15 +6285,31 @@ async def _handle_multichain_evm_ws_event(
         fomo_radar.record_buyer_ts(ca, handle, now_ts)
 
         active_buyers = {h: float(v or 0.0) for h, v in buyers_map.items() if float(v or 0.0) > 0.0}
-        eval_buyers = active_buyers if has_card else fomo_radar.get_recent_buyers(ca, window_sec=1800.0)
+        eval_buyers = active_buyers if has_card else fomo_radar.get_recent_buyers(ca, window_sec=2700.0)
         if not eval_buyers:
             eval_buyers = active_buyers
+        pinned_vips_mc = getattr(_CALLOUTS, "pinned_vips", set()) if _CALLOUTS is not None else set()
+        is_pinned_vip_mc = h_low in pinned_vips_mc
+        ev_wallet_mc = str(ev.get("wallet") or "").strip().lower()
+        mc_ih = getattr(_CALLOUTS, "insider_hunter", None) if _CALLOUTS is not None else None
+        mc_insider_rec = (
+            mc_ih.is_tracked_insider(ev_wallet_mc)
+            if (mc_ih is not None and ev_wallet_mc and hasattr(mc_ih, "is_tracked_insider"))
+            else None
+        )
+        is_shadow_evm = bool(
+            _ALPHA_HUNTER is not None
+            and ev_wallet_mc
+            and ev_wallet_mc in (_ALPHA_HUNTER.shadow_wallets or {})
+        )
+        is_insider_mc = bool(mc_insider_rec is not None or is_shadow_evm)
         buyer_tiers = {h: _get_multichain_tier(h, chain) for h in eval_buyers}
         non_muted_buyers = {h: u for h, u in eval_buyers.items() if buyer_tiers.get(h) != "muted"}
         combo_count = len(non_muted_buyers)
         total_combo_u = sum(non_muted_buyers.values())
         has_ultra_in_combo = any(
-            buyer_tiers.get(h) in ("ultra", "ultra_boot") for h in non_muted_buyers
+            buyer_tiers.get(h) in ("ultra", "ultra_boot", "vip") or h.lower() in pinned_vips_mc
+            for h in non_muted_buyers
         )
         sent_milestones = fomo_radar.alerted_milestones.setdefault(ca, set())
         last_combo = float(fomo_radar.last_combo_ts.get(ca, 0.0))
@@ -6266,18 +6330,23 @@ async def _handle_multichain_evm_ws_event(
                     if cand_ms >= 10 or last_combo <= 0.0 or (now_ts - last_combo) >= 900.0:
                         mc_ms = cand_ms
                         trigger_kind = "combo"
-        elif mc_sideways_pre and not sent_milestones and mcap_val <= 5_000_000.0 and usd_val >= 8_000.0:
-            # Сетап «боковик + тяжёлый кит» (как кейс $善绵绵 на BSC до пампа от @unipcs)
+        elif mc_sideways_pre and not sent_milestones and mcap_val <= 5_000_000.0 and usd_val >= 6_000.0:
             mc_ms = 2 if combo_count >= 2 else 1
             trigger_kind = "sideways_whale"
+        elif is_insider_mc and not sent_milestones and mcap_val <= 1_000_000.0 and usd_val >= 400.0:
+            mc_ms = 2 if combo_count >= 2 else 1
+            trigger_kind = "insider_solo"
+        elif is_pinned_vip_mc and not sent_milestones and mcap_val <= 1_500_000.0 and usd_val >= 800.0:
+            mc_ms = 2 if combo_count >= 2 else 1
+            trigger_kind = "ultra_solo"
         elif mcap_val < 30_000.0:
-            # Ultra-Risky Micro-Cap Snipe lane ($15K..$30K MC, Liq >= $8K)
-            if combo_count >= 2 and total_combo_u >= 800.0 and not sent_milestones:
+            # Early Micro-Cap lane ($15K..$30K MC, Liq >= $8K)
+            if combo_count >= 2 and total_combo_u >= 600.0 and not sent_milestones:
                 mc_ms = 2
                 trigger_kind = "micro_cap"
         elif mcap_val <= 600_000.0:
             # Коридор Early Alpha: $15K..$600K MC, Liq >= $10K
-            combo_floor = 800.0 if has_ultra_in_combo else 1_200.0
+            combo_floor = 600.0 if has_ultra_in_combo else 800.0
             if combo_count >= 2 and total_combo_u >= combo_floor:
                 cand_ms = next((m for m in (10, 5, 3, 2) if combo_count >= m), None)
                 if cand_ms is not None and cand_ms not in sent_milestones:
@@ -6285,24 +6354,28 @@ async def _handle_multichain_evm_ws_event(
                         mc_ms = cand_ms
                         trigger_kind = "combo"
             elif not sent_milestones and not conv["is_dust"]:
-                if tier == "ultra" and usd_val >= 1_000.0:
+                if tier == "ultra" and usd_val >= 800.0:
                     mc_ms = 1
                     trigger_kind = "ultra_solo"
-                elif tier == "ultra_boot" and mcap_val <= 250_000.0 and (
-                    (conv["is_high"] and conv["ratio"] >= 3.0 and usd_val >= 1_000.0)
-                    or usd_val >= 3_000.0
+                elif tier in ("ultra_boot", "vip") and (
+                    (conv["is_high"] and conv["ratio"] >= 2.0 and usd_val >= 800.0)
+                    or usd_val >= 1_200.0
                 ):
                     mc_ms = 1
                     trigger_kind = "ultra_solo"
+                elif liq_usd >= 15_000.0 and usd_val >= 2_500.0:
+                    mc_ms = 1
+                    trigger_kind = "whale_solo"
         else:
-            # Коридор Midcap Breakout: $600K..$3M MC, Liq >= $35K, 3+ китов + живой импульс
+            # Коридор Midcap Breakout: $600K..$3M MC, Liq >= $30K, 2+ китов (с VIP) или 3+ китов
             if (
-                liq_usd >= 35_000.0
-                and combo_count >= 3
-                and total_combo_u >= 3_500.0
-                and (is_breakout or (buys_pct_chk is not None and buys_pct_chk >= 55))
+                liq_usd >= 30_000.0
+                and (
+                    (combo_count >= 3 and total_combo_u >= 2_500.0)
+                    or (combo_count >= 2 and has_ultra_in_combo and total_combo_u >= 2_500.0)
+                )
             ):
-                cand_ms = next((m for m in (10, 5, 3) if combo_count >= m), None)
+                cand_ms = next((m for m in (10, 5, 3, 2) if combo_count >= m), None)
                 if cand_ms is not None and cand_ms not in sent_milestones:
                     if cand_ms >= 10 or last_combo <= 0.0 or (now_ts - last_combo) >= 900.0:
                         mc_ms = cand_ms
@@ -6332,9 +6405,9 @@ async def _handle_multichain_evm_ws_event(
                 logger.info("🔥 Multichain SCALE-IN (%s): $%s (%s)", chain, sym_raw, _ru_whales(combo_count))
             return
 
-        if combo_count < 5 and trigger_kind != "sideways_whale":
+        if combo_count < 5 and trigger_kind not in ("sideways_whale", "insider_solo"):
             chase_blocked, chase_reason = _check_anti_chase(
-                best_pair, age_min, is_solo=(trigger_kind == "ultra_solo")
+                best_pair, age_min, is_solo=(trigger_kind in ("ultra_solo", "whale_solo"))
             )
             if chase_blocked:
                 logger.info("🛑 Multichain Anti-Chase blocked (%s) $%s: %s", chain, sym_raw, chase_reason)
@@ -6434,9 +6507,8 @@ async def _handle_multichain_evm_ws_event(
             alpha_mc = min(100, alpha_mc + 15)
         if mc_sideways:
             alpha_mc = min(100, alpha_mc + 14)
-        if trigger_kind == "ultra_solo" and alpha_mc < 56 and mc_w_dev is None and not mc_sideways:
-            logger.info("🔇 Low alpha_score (%d) suppressed Multichain ultra_solo (%s) $%s", alpha_mc, chain, sym_raw)
-            return
+        if is_insider_mc:
+            alpha_mc = min(100, alpha_mc + 12)
 
         vol_m5_val_chk = float((best_pair.get("volume") or {}).get("m5") or 0.0)
         vl_m5_ratio = (vol_m5_val_chk / liq_usd) if liq_usd > 0.0 else 0.0
@@ -6451,6 +6523,8 @@ async def _handle_multichain_evm_ws_event(
             tags.append(_risk_gauge_label(float(mc_sec.get("top10_pct") or 0.0), 0.0, float(mc_sec.get("dev_pct") or 0.0), mcap_val, liq_usd))
         if alpha_mc >= 78:
             tags.append("🔥 STRONG")
+        if is_insider_mc:
+            tags.append("🕵️ INSIDER")
         if has_vol_explosion:
             tags.append(f"🔥 VOL {vl_m5_ratio:.1f}×")
         if mc_w_dev is not None:
@@ -6471,18 +6545,22 @@ async def _handle_multichain_evm_ws_event(
             tags.append(f"⚡ BOOST {boost_amt_mc}")
 
         if trigger_kind == "micro_cap":
-            title_line = f"⚡ <b>MICRO-CAP SNIPE · ${symbol}</b>  <i>{' · '.join(tags)}</i>"
+            title_line = f"⚡ <b>EARLY MICRO-CAP · ${symbol}</b>  <i>{' · '.join(tags)}</i>"
         elif trigger_kind == "sideways_whale":
             title_line = f"💎 <b>SIDEWAYS + WHALE · ${symbol}</b>  <i>{' · '.join(tags)}</i>"
+        elif trigger_kind == "insider_solo":
+            title_line = f"🕵️ <b>INSIDER ENTRY · ${symbol}</b>  <i>{' · '.join(tags)}</i>"
         elif trigger_kind == "ultra_solo":
-            title_line = f"👑 <b>TOP WHALE · ${symbol}</b>  <i>{' · '.join(tags)}</i>"
+            title_line = f"👑 <b>VIP ENTRY · ${symbol}</b>  <i>{' · '.join(tags)}</i>"
+        elif trigger_kind == "whale_solo":
+            title_line = f"🐳 <b>WHALE ENTRY · ${symbol}</b>  <i>{' · '.join(tags)}</i>"
         else:
-            combo_title = "FAST COMBO" if elapsed_s <= 300.0 else "COMBO"
+            combo_title = "FAST CONFLUENCE" if elapsed_s <= 300.0 else "CONFLUENCE"
             tags.append(_ru_whales(combo_count))
             title_line = f"{_ui_emoji('combo')} <b>{combo_title} · ${symbol}</b>  <i>{' · '.join(tags)} · {speed_lbl}</i>"
 
         prof_url = html.escape(_fomo_profile_url(handle), quote=True)
-        lead_ico = "👑" if buyer_tiers.get(handle) in ("ultra", "ultra_boot") else _ui_emoji("user")
+        lead_ico = "🕵️" if is_insider_mc else ("👑" if (buyer_tiers.get(handle) in ("ultra", "ultra_boot") or is_pinned_vip_mc) else _ui_emoji("user"))
         lead_avg_b = _TRADER_STATS.format_badge(handle, chain_id=chain) if _TRADER_STATS is not None else ""
         lead_meta: list[str] = [f"<b>{format_usd(usd_val)}</b>"]
         if lead_avg_b:
@@ -6492,10 +6570,12 @@ async def _handle_multichain_evm_ws_event(
         subtitle_line = f'{lead_ico} <a href="{prof_url}"><b>@{html.escape(handle)}</b></a> · {" · ".join(lead_meta)}'
         if has_vol_explosion:
             subtitle_line += f"\n💡 <b>Takeaway:</b> <i>5m volume exploded {vl_m5_ratio:.1f}× pool liquidity with smart money entering.</i>"
+        elif trigger_kind == "insider_solo":
+            subtitle_line += "\n💡 <b>Takeaway:</b> <i>Tracked insider wallet entered early with clean GoPlus check.</i>"
         elif trigger_kind == "sideways_whale":
             subtitle_line += "\n💡 <b>Takeaway:</b> <i>Large whale entered in a quiet range — possible pre-pump accumulation.</i>"
         elif trigger_kind == "micro_cap":
-            subtitle_line += "\n💡 <b>Takeaway:</b> <i>Ultra-early micro-cap snipe with clean GoPlus check — size accordingly.</i>"
+            subtitle_line += "\n💡 <b>Takeaway:</b> <i>Ultra-early micro-cap confluence with clean GoPlus check — size accordingly.</i>"
         elif mc_w_dev is not None:
             wd_sym = html.escape(str(mc_w_dev.get("symbol") or "TOKEN"))
             wd_m = float(mc_w_dev.get("peak_mult") or 0.0)
@@ -6606,18 +6686,31 @@ async def _handle_multichain_evm_ws_event(
                 _spawn_bg(_CLOUD_BRIDGE.push_sync(client, snapshots=[{"ca": ca, "holders_html": hld_bq_mc}]))
             _spawn_bg(_bg_attach_multichain_ai(client, cfg, targets, ca, chain, best_pair, links, age_min, stats))
             logger.info("🔥 Multichain %s (%s): $%s (MC %s, Liq %s)", trigger_kind.upper(), chain, sym_raw, format_usd(mcap_val), format_usd(liq_usd))
-            if alpha_mc >= 82 or combo_count >= 5:
+            evm_apex = (
+                combo_count >= 3
+                or alpha_mc >= 74
+                or (is_pinned_vip_mc and usd_val >= 3_000.0)
+                or (is_insider_mc and usd_val >= 500.0)
+                or mc_w_dev is not None
+            )
+            if evm_apex:
+                evm_apex_lbl = (
+                    "INSIDER ENTRY"
+                    if is_insider_mc
+                    else ("PROVEN DEV" if mc_w_dev is not None else (f"{combo_count} WHALES" if combo_count >= 3 else f"ALPHA {alpha_mc}"))
+                )
                 _spawn_bg(
                     _mirror_apex_signal(
                         client,
                         cfg,
                         source=f"EVM · {chain_tag}",
                         dedup_key=ca,
-                        title=f"${symbol} · {'5+ WHALES' if combo_count >= 5 else f'ALPHA {alpha_mc}'}",
+                        title=f"${symbol} · {evm_apex_lbl}",
                         body_lines=[
+                            f"<b>Lead:</b> @{html.escape(handle)} ({format_usd(usd_val)}) · <b>Total:</b> {combo_count} ({format_usd(total_combo_u)})",
                             f"<b>MC</b> <code>{format_usd(mcap_val)}</code> · <b>LIQ</b> <code>{format_usd(liq_usd)}</code>",
-                            f"<b>Whales:</b> {combo_count} ({format_usd(total_combo_u)})",
                         ],
+                        edge="Clean GoPlus check + high-conviction EVM smart money flow.",
                         markup=markup,
                     )
                 )
@@ -6676,6 +6769,17 @@ def _get_watched_sol_wallets(limit: int = 250) -> dict[str, dict[str, Any]]:
             disp = str(prof.get("handle") or hl).strip().lstrip("@")
             if _is_valid_sol_ws_pubkey(sol_pk) and sol_pk not in watched:
                 watched[sol_pk] = {"label": f"★ @{disp}", "handle": disp, "is_shadow": False}
+            if len(watched) >= cap:
+                return watched
+
+    # 0.7) Промоутированные Solana-инсайдеры и подтверждённые альты из PrivateInsiderHunter
+    sol_ws_ih = getattr(_CALLOUTS, "insider_hunter", None) if _CALLOUTS is not None else None
+    if sol_ws_ih is not None and hasattr(sol_ws_ih, "get_promoted_wallets"):
+        for w_pk, meta in (sol_ws_ih.get_promoted_wallets("solana") or {}).items():
+            if _is_valid_sol_ws_pubkey(w_pk) and w_pk not in watched:
+                vip_ref = str((meta or {}).get("matched_vip") or "").strip()
+                lbl = f"🕵️ Alt @{vip_ref}" if (meta or {}).get("is_confirmed_alt") and vip_ref else f"🕵️ Insider {w_pk[:5]}..{w_pk[-4:]}"
+                watched[w_pk] = {"label": lbl, "handle": "", "is_shadow": True}
             if len(watched) >= cap:
                 return watched
 
@@ -6888,7 +6992,7 @@ async def _handle_solana_shadow_ws_buy(
             ),
         )
         is_paid_sh = bool(isinstance(dp_info, dict) and dp_info.get("is_paid"))
-        if len(shadow_buyers) < 2 and not is_paid_sh:
+        if len(shadow_buyers) < 2 and not is_paid_sh and usd_est < 350.0:
             return
 
         lp_l = snap.get("lp_locked_pct")
@@ -6927,10 +7031,10 @@ async def _handle_solana_shadow_ws_buy(
             tags.append(early_b)
         if is_paid_sh:
             tags.append("💎 DEX PAID")
-        title_line = f"🕵️ <b>SHADOW SMART · ${html.escape(sym_raw)}</b>  <i>{' · '.join(tags)}</i>"
+        title_line = f"🕵️ <b>INSIDER ENTRY · ${html.escape(sym_raw)}</b>  <i>{' · '.join(tags)}</i>"
         w_url = html.escape(explorer_address_url("solana", wallet_pk), quote=True)
         sub_line = f'🕵️ <a href="{w_url}"><b>{html.escape(sh_label)}</b></a> · <b>~{format_usd(usd_est)}</b>'
-        await _send_solana_alert_card(
+        sh_targets = await _send_solana_alert_card(
             client,
             cfg,
             fomo_radar,
@@ -6947,12 +7051,28 @@ async def _handle_solana_shadow_ws_buy(
             subtitle_line=sub_line,
             buyers_items=(shadow_buyers if len(shadow_buyers) >= 2 else None),
             lead_handle="",
-            disable_notification=(len(shadow_buyers) < 2),
+            disable_notification=(len(shadow_buyers) < 2 and usd_est < 500.0),
             milestone_code=(2 if len(shadow_buyers) >= 2 else 1),
             pre_rendered_chart=chart_png,
             alpha_score=alpha_sh,
         )
-        logger.info("🕵️ Helius WS SHADOW SMART: $%s (MC %s, %d shadow)", sym_raw, format_usd(mcap_val), len(shadow_buyers))
+        if sh_targets and (len(shadow_buyers) >= 2 or usd_est >= 500.0):
+            _spawn_bg(
+                _mirror_apex_signal(
+                    client,
+                    cfg,
+                    source="SOL INSIDER",
+                    dedup_key=t_key,
+                    title=f"🕵️ ${html.escape(sym_raw)} · {sh_label}",
+                    body_lines=[
+                        f"<b>Entry:</b> ~{format_usd(usd_est)} ({len(shadow_buyers)} insider{'s' if len(shadow_buyers) != 1 else ''})",
+                        f"<b>MC</b> <code>{format_usd(mcap_val)}</code> · <b>LIQ</b> <code>{format_usd(liq_usd)}</code>",
+                    ],
+                    edge="Confirmed on-chain Solana insider entered early with clean bundle check.",
+                    markup=build_pro_keyboard(cfg=cfg, token_address=mint, dex_url=str(best_pair.get("url") or f"https://dexscreener.com/solana/{mint}"), tx_url=f"https://solscan.io/token/{mint}", cur_mcap=mcap, entry_mcap=mcap_val, topic_slot="solana", handle="", tx_label="Solscan", chain="solana"),
+                )
+            )
+        logger.info("🕵️ Helius WS INSIDER ENTRY: $%s (MC %s, %d shadow)", sym_raw, format_usd(mcap_val), len(shadow_buyers))
 
 
 async def _handle_solana_shadow_ws_sell(
@@ -7461,6 +7581,8 @@ async def _dispatch_callout_ws_event(
         return
     try:
         ch = str(ev.get("chain") or "elysium").lower()
+        if ch == "elysium" and "elysium" not in cfg.chains:
+            return
         ca = str(ev.get("token_address") or "").strip()
         sym_h = str(ev.get("token") or "TOKEN").strip().lstrip("$")
         handle = str(ev.get("trader") or "").strip().lstrip("@")
@@ -7475,12 +7597,14 @@ async def _dispatch_callout_ws_event(
         wallet = str(ev.get("wallet") or (prof or {}).get("solana" if ch == "solana" else "evm") or "")
         is_muted = _GROUP_UI.is_trader_muted(handle)
 
-        # Fetch fresh DexScreener pair (and live candlestick chart for buy-only callouts)
+        # Fetch fresh DexScreener pair (and live candlestick chart for VIP, >=$800, or consensus co-buys)
         mcap_v = float(ev.get("mcap") or 0.0)
         liq_v = 0.0
         bp: dict[str, Any] | None = None
         candlestick_png: bytes | None = None
-        if alert_type == "thesis" or handle.lower() in _CALLOUTS.pinned_vips or usd_val >= 1500.0:
+        pair_key_co = (ch, ca.lower())
+        has_prior_co_buyer = bool(_CALLOUTS.recent_buys.get(pair_key_co))
+        if alert_type == "thesis" or handle.lower() in _CALLOUTS.pinned_vips or usd_val >= 800.0 or has_prior_co_buyer:
             tdata = await fetch_dex_token_cached(client, ca, ttl_sec=20.0, timeout=7.0, max_retries=1)
             pairs = (tdata or {}).get("pairs") if isinstance(tdata, dict) else None
             if isinstance(pairs, list) and pairs:
@@ -7558,21 +7682,40 @@ async def _dispatch_callout_ws_event(
                     ],
                 )
             )
-        elif isinstance(res, dict) and int(res.get("growing_milestone") or 0) >= 250_000:
+        elif isinstance(res, dict) and int(res.get("growing_milestone") or 0) >= 100_000:
+            gm_k = int(int(res.get("growing_milestone") or 100_000) // 1000)
             _spawn_bg(
                 _mirror_apex_signal(
                     client,
                     cfg,
                     source="GROWING INTEREST",
-                    dedup_key=f"gi:{ca.lower()}:250k",
-                    title=f"🔥 ${html.escape(str(res.get('symbol') or sym_h))} · $250K+ LOADED",
+                    dedup_key=f"gi:{ca.lower()}:{gm_k}k",
+                    title=f"🔥 ${html.escape(str(res.get('symbol') or sym_h))} · ${gm_k}K+ LOADED",
                     body_lines=[
                         f"<b>Total:</b> <code>{format_usd(res.get('total_loaded') or 0)}</code> ({int(res.get('whales_count') or 0)} whales)",
                         f"<b>MC:</b> <code>{format_usd(res.get('entry_mcap') or 0)} → {format_usd(res.get('cur_mcap') or 0)}</code>",
                     ],
+                    edge="Heavy cumulative whale loading detected on an active callout.",
                 )
             )
         if isinstance(res, dict) and res.get("action") == "card" and res.get("msg_id"):
+            r_reason = str(res.get("reason") or "")
+            if r_reason == "vip_thesis" or (r_reason == "consensus" and int(res.get("co_cnt") or 0) >= 3):
+                _spawn_bg(
+                    _mirror_apex_signal(
+                        client,
+                        cfg,
+                        source="CALLOUTS",
+                        dedup_key=f"co:{ca.lower()}",
+                        title=f"${html.escape(sym_h)} · {'VIP THESIS' if r_reason == 'vip_thesis' else '3+ WHALE CONSENSUS'}",
+                        body_lines=[
+                            f"<b>Lead:</b> @{html.escape(handle)} · <b>Buy:</b> <code>{format_usd(usd_val)}</code>",
+                            f"<b>MC:</b> <code>{format_usd(mcap_v)}</code> · <b>LIQ:</b> <code>{format_usd(liq_v)}</code>",
+                        ],
+                        edge="High-conviction callout from top tracked traders.",
+                        markup=res.get("markup"),
+                    )
+                )
             _bump_telemetry("alerts_sent", "callouts")
             cid_s = str(res["chat_id"])
             mid_i = int(res["msg_id"])
@@ -8195,20 +8338,34 @@ async def _macro_send_with_apex(
                     best_v = val_u
             return best_v
         max_usd = _extract_max_usd_k(plain)
+        apr_m = re.search(r"(\d+(?:\.\d+)?)%\s*APR", plain, re.IGNORECASE)
+        max_apr = float(apr_m.group(1)) if apr_m else 0.0
         is_hl_apex = topic_slot == "hyperliquid" and (
-            "PRIME SQUEEZE SETUP" in plain
+            "WHALE CLUSTER" in plain
+            or "PRIME SQUEEZE SETUP" in plain
             or "PRIME DUMP SETUP" in plain
             or ("LIQ MAGNET" in plain and max_usd >= 2_000_000.0)
+            or ("FUNDING ARB" in plain and max_apr >= 100.0)
+            or ("WHALE OPENED" in plain and max_usd >= 3_000_000.0)
         )
         is_pm_apex = topic_slot == "polymarket" and (
-            ("INSIDER ALERT" in plain and max_usd >= 20_000.0)
-            or ("WHALE CLUSTER" in plain and max_usd >= 50_000.0)
-            or ("HIGH-CONVICTION" in plain and max_usd >= 50_000.0)
+            ("INSIDER ALERT" in plain and max_usd >= 15_000.0)
+            or ("WHALE CLUSTER" in plain and max_usd >= 35_000.0)
+            or ("TOP SHARK" in plain and max_usd >= 25_000.0)
+            or ("BIG POSITION" in plain and max_usd >= 40_000.0)
+            or "ALL-IN" in plain
         )
         if is_hl_apex or is_pm_apex:
-            lines = [ln.strip() for ln in plain.splitlines() if ln.strip()][:4]
-            head = html.escape(lines[0]) if lines else topic_slot.upper()
-            b_lines = [html.escape(ln[:90]) for ln in lines[1:4]]
+            raw_lines = [ln.strip() for ln in plain.splitlines() if ln.strip()]
+            head = html.escape(raw_lines[0]) if raw_lines else topic_slot.upper()
+            edge_txt = ""
+            b_lines: list[str] = []
+            for ln in raw_lines[1:]:
+                if "Takeaway:" in ln:
+                    edge_txt = ln.split("Takeaway:", 1)[1].strip()
+                    continue
+                if len(b_lines) < 3:
+                    b_lines.append(html.escape(ln[:110]))
             _spawn_bg(
                 _mirror_apex_signal(
                     client,
@@ -8217,6 +8374,7 @@ async def _macro_send_with_apex(
                     dedup_key=head[:40],
                     title=head,
                     body_lines=b_lines,
+                    edge=edge_txt,
                     markup=reply_markup,
                 )
             )
@@ -8563,20 +8721,37 @@ async def main() -> None:
                 except Exception as exc:
                     logger.debug("Warm EDGE_KV board/dossiers error: %s", _redact_secrets(exc))
         def _get_evm_wallets_map() -> dict[str, str]:
-            if _FOMO_DIR is None:
-                return {}
             out: dict[str, str] = {}
-            for w_addr, prof in (_FOMO_DIR.by_evm or {}).items():
-                if not isinstance(prof, dict):
-                    continue
-                h = str(prof.get("handle") or "").strip().lstrip("@")
-                if w_addr and h:
-                    out[str(w_addr).lower()] = h
+            if _FOMO_DIR is not None:
+                for w_addr, prof in (_FOMO_DIR.by_evm or {}).items():
+                    if not isinstance(prof, dict):
+                        continue
+                    h = str(prof.get("handle") or "").strip().lstrip("@")
+                    if w_addr and h:
+                        out[str(w_addr).lower()] = h
+            if _ALPHA_HUNTER is not None:
+                for w_addr in (_ALPHA_HUNTER.shadow_wallets or {}).keys():
+                    wl = str(w_addr or "").strip().lower()
+                    if wl.startswith("0x") and len(wl) == 42 and wl not in out:
+                        out[wl] = f"Insider_{wl[2:6]}"
+            evm_ws_ih = getattr(_CALLOUTS, "insider_hunter", None) if _CALLOUTS is not None else None
+            if evm_ws_ih is not None and hasattr(evm_ws_ih, "get_promoted_wallets"):
+                for w_addr, meta in (evm_ws_ih.get_promoted_wallets("evm") or {}).items():
+                    wl = str(w_addr or "").strip().lower()
+                    if wl.startswith("0x") and len(wl) == 42 and wl not in out:
+                        vref = str((meta or {}).get("matched_vip") or "").strip()
+                        out[wl] = f"Alt_{vref}" if (meta or {}).get("is_confirmed_alt") and vref else f"Insider_{wl[2:6]}"
             return out
 
         def _is_evm_sell_tracked(token_addr: str) -> bool:
             ca_l = str(token_addr or "").lower()
-            return ca_l in fomo_radar.tracked_alerts or ca_l in fomo_radar.token_buyers
+            if ca_l in fomo_radar.tracked_alerts or ca_l in fomo_radar.token_buyers:
+                return True
+            if _CALLOUTS is not None:
+                for ch_k in ("base", "bsc", "ethereum"):
+                    if (ch_k, ca_l) in _CALLOUTS.active_callouts or (ch_k, ca_l) in _CALLOUTS.recent_buys:
+                        return True
+            return False
 
         async def _fetch_evm_price_and_symbol(chain_id: str, token_addr: str) -> tuple[float, str]:
             tdata = await fetch_dex_token_cached(client, token_addr, ttl_sec=12.0, timeout=8.0, max_retries=1)
@@ -8646,6 +8821,7 @@ async def main() -> None:
                     on_sell=lambda ev: _handle_solana_shadow_ws_sell(client, cfg, fomo_radar, stats, ev),
                     on_dev_launch=lambda ev: _handle_solana_winner_dev_launch(client, cfg, fomo_radar, stats, ev),
                     on_health=_update_stream_health,
+                    on_raw_log=lambda kind: _bump_telemetry("helius_ws", f"raw_{kind}"),
                 )
             )
             if cfg.helius_api_key

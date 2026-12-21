@@ -17,11 +17,22 @@ logger = logging.getLogger("dexscreener-bot")
 
 ERC20_TRANSFER_TOPIC = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"
 WETH_DEPOSIT_TOPIC = "0xe1fffcc4923d04b559f4d29a8bfc6cda04eb5b0d3c460751c2402c5c5cc9109c"
+ERC4337_USEROP_TOPIC = "0x49628fd1471006c1482da88028e9ce4dbb080b815c9b0344d39e5a8e6ec1419f"
 
-EVM_SWAP_TOPICS: set[str] = set(DEX_SWAP_TOPICS) | {
+# Native-currency DEX/launchpad swap events that accept ETH/BNB directly without emitting WETH.deposit
+NATIVE_SWAP_TOPICS: set[str] = {
+    "0x40e9cecb9f5f1f1c5b9c97dec2917b7ee92e57ba5563708daca94dd84ad7112f",  # Uniswap v4 Swap
+    "0x04206ad2b7c0f463bff3dd4f33c5735b0f2957a351e4f79763a4fa9e775dd237",  # PancakeSwap Infinity (v4) CLPoolManager Swap
+    "0x7db52723a3b2cdd6164364b3b766e65e540d7be48ffa89582956d8eaebe62942",  # Four.meme V2 BSC TokenPurchase
+    "0xa800a2038683844fac66747f771bfdfae862eb28b16bcfa387afa9fbacce8ff7",  # Flap.sh BSC TokenBought
+}
+
+EVM_SWAP_TOPICS: set[str] = set(DEX_SWAP_TOPICS) | NATIVE_SWAP_TOPICS | {
     "0xb3e2773606abfd36b5bd91394b3a54d1398336c65005baf7bf7a05efeffaf75b",  # Aerodrome / Velodrome v2 Swap
-    "0x6869791f0a34781b29882982cc39e882768cf2c96981c2bc62426c0c7e65963e",  # Solidly / Velodrome v1 Swap
-    "0x7db52723a3b2cdd6164364b3b766e0c754a4062662a479a1e7be7c2685b27848",  # Four.meme BSC TokenPurchase
+    "0x0a5575b3648bae2210cee56bf33254cc1ddfbc7bf637c0af2ac18b14fb1bae19",  # Four.meme V2 BSC TokenSale
+    "0x03a4693e592f5e75dc7c136acb39b146d2b4966c0e509c34f362dee02b3b861a",  # Flap.sh BSC TokenSold
+    "0x2170c741c41531aec20e7c107c24eecfdd15e69c9bb0a8dd37b1840b9e0b207b",  # Balancer V2 Swap
+    "0x8b3e96f2b889fa771c53c981b40daf005f63f637f1869f707052d15a3dd97140",  # Curve TokenExchange
 }
 
 EVM_WSS_CHAINS: dict[str, dict[str, str]] = {
@@ -109,7 +120,9 @@ def classify_evm_receipt_trade(
         return None
 
     has_dex_swap = False
+    has_native_dex_swap = False
     has_native_wrap = False
+    aa_wallet_sender = False
     raw_in = 0
     raw_out = 0
     unique_recipients: set[str] = set()
@@ -125,8 +138,13 @@ def classify_evm_receipt_trade(
         t0 = str(topics[0] or "").lower()
         if t0 in EVM_SWAP_TOPICS:
             has_dex_swap = True
+            if t0 in NATIVE_SWAP_TOPICS:
+                has_native_dex_swap = True
         elif t0 == WETH_DEPOSIT_TOPIC:
             has_native_wrap = True
+        elif t0 == ERC4337_USEROP_TOPIC and len(topics) >= 3:
+            if _topic_to_addr(topics[2]) == wal:
+                aa_wallet_sender = True
         if t0 != ERC20_TRANSFER_TOPIC or len(topics) != 3:
             continue
         rl_addr = str(rl.get("address") or "").lower()
@@ -149,11 +167,14 @@ def classify_evm_receipt_trade(
     if trade_side == "buy":
         if raw_in <= 0:
             return None
-        # Anti-airdrop: wallet initiated tx, smart-wallet swapped quote token, OR AA/relayer swapped native ETH/BNB
+        # Anti-airdrop: wallet initiated tx (EOA or ERC-4337 AA sender), smart-wallet swapped quote token,
+        # wrapped native ETH/BNB on v2/v3, OR swapped directly on native-currency v4/Four.meme/Flap.sh pools
         if not (
             (tx_from == wal)
+            or (aa_wallet_sender and has_dex_swap)
             or (has_dex_swap and wallet_sent_other_token)
-            or (has_dex_swap and has_native_wrap and len(unique_recipients) <= 3)
+            or (has_dex_swap and has_native_wrap and len(unique_recipients) <= 4)
+            or (has_native_dex_swap and len(unique_recipients) <= 4)
         ):
             return None
         # Anti-MEV / same-tx roundtrip
@@ -263,6 +284,10 @@ async def run_evm_chain_wss_loop(
     async def _process_log(side: str, tx_hash: str, token_addr: str, wallet_addr: str, handle: str) -> None:
         async with sem:
             rcpt = await _evm_rpc_post(client, http_url, "eth_getTransactionReceipt", [tx_hash], timeout=6.0)
+            if not isinstance(rcpt, dict):
+                # PublicNode HTTP load-balancer can lag 200-800ms behind realtime WSS block logs
+                await asyncio.sleep(0.8)
+                rcpt = await _evm_rpc_post(client, http_url, "eth_getTransactionReceipt", [tx_hash], timeout=6.0)
             if not isinstance(rcpt, dict):
                 if on_drop is not None:
                     on_drop(chain, "no_rcpt")
@@ -396,6 +421,7 @@ async def run_evm_chain_wss_loop(
                         elif "id" in msg_i and msg_i.get("error"):
                             rid = int(msg_i["id"])
                             req_id_to_side.pop(rid, None)
+                            logger.warning("EVM WSS (%s) eth_subscribe error: %s", chain.upper(), str(msg_i.get("error"))[:180])
 
                     if ok_subs == 0:
                         raise RuntimeError(f"no subscriptions accepted on {chain}")

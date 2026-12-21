@@ -1235,6 +1235,9 @@ class TraderStatsEngine:
         for item in self.recent_closed:
             if not bool(item.get("alerted")):
                 continue
+            ch_item = str(item.get("chain_id") or item.get("chain") or "elysium").strip().lower()
+            if ch_item in ("elysium", "ely"):
+                continue
             item_ts = float(item.get("alert_ts") or item.get("closed_at") or 0.0)
             if item_ts < cutoff:
                 continue
@@ -1248,6 +1251,9 @@ class TraderStatsEngine:
         active_tracking_cnt = 0
         for trade in self.active_trades.values():
             if not bool(trade.get("alerted")) or bool(trade.get("alert_finalized")):
+                continue
+            ch_tr = str(trade.get("chain_id") or trade.get("chain") or "elysium").strip().lower()
+            if ch_tr in ("elysium", "ely"):
                 continue
             addr = str(trade.get("token_address") or "").lower()
             sym = str(trade.get("symbol") or "TOKEN")

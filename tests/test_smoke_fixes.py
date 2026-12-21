@@ -1975,6 +1975,229 @@ class TestSmokeAndRegressions(unittest.TestCase):
             self.assertEqual(len(sent_dms), 2)
             self.assertIn("back online", sent_dms[1])
 
+    def test_browser_audit_critical_fixes(self) -> None:
+        from evm_wss_radar import ERC20_TRANSFER_TOPIC, EVM_SWAP_TOPICS, classify_evm_receipt_trade
+        from solana_explorer import (
+            KNOWN_AMM_AND_PROGRAMS,
+            parse_solana_wallet_buy_tx,
+            parse_solana_wallet_sell_tx,
+        )
+        from macro_radars import MacroRadarsEngine
+        from callouts_engine import CalloutsEngine
+
+        # 1. Verified BSC Four.meme V2, Flap.sh, and PancakeSwap Infinity CL topics + native AA buy (no WETH deposit)
+        four_buy = "0x7db52723a3b2cdd6164364b3b766e65e540d7be48ffa89582956d8eaebe62942"
+        four_sell = "0x0a5575b3648bae2210cee56bf33254cc1ddfbc7bf637c0af2ac18b14fb1bae19"
+        pcs_inf = "0x04206ad2b7c0f463bff3dd4f33c5735b0f2957a351e4f79763a4fa9e775dd237"
+        flap_buy = "0xa800a2038683844fac66747f771bfdfae862eb28b16bcfa387afa9fbacce8ff7"
+        for t0 in (four_buy, four_sell, pcs_inf, flap_buy):
+            self.assertIn(t0, EVM_SWAP_TOPICS)
+        self.assertNotIn("0x7db52723a3b2cdd6164364b3b766e0c754a4062662a479a1e7be7c2685b27848", EVM_SWAP_TOPICS)
+
+        tok = "0x1111111111111111111111111111111111111111"
+        wallet = "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        pool = "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        relayer = "0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        fee_r = "0xffffffffffffffffffffffffffffffffffffffff"
+        router = "0x2222222222222222222222222222222222222222"
+        pad = lambda a: "0x" + ("0" * 24) + a[2:]
+        # AA relayer native-BNB Four.meme buy with NO WETH.deposit and 3 recipients (router, fee, wallet)
+        native_aa_buy = {
+            "status": "0x1",
+            "from": relayer,
+            "logs": [
+                {"address": pool, "topics": [four_buy], "data": "0x"},
+                {"address": tok, "topics": [ERC20_TRANSFER_TOPIC, pad(pool), pad(router)], "data": hex(500 * 10**18)},
+                {"address": tok, "topics": [ERC20_TRANSFER_TOPIC, pad(router), pad(fee_r)], "data": hex(5 * 10**18)},
+                {"address": tok, "topics": [ERC20_TRANSFER_TOPIC, pad(router), pad(wallet)], "data": hex(495 * 10**18)},
+            ],
+        }
+        self.assertEqual(classify_evm_receipt_trade(native_aa_buy, tok, wallet, "buy"), 495 * 10**18)
+        # Non-EOA spray (>4 recipients even with swap) still rejected
+        spray_aa = {
+            "status": "0x1",
+            "from": relayer,
+            "logs": [
+                {"address": pool, "topics": [pcs_inf], "data": "0x"},
+                *[
+                    {"address": tok, "topics": [ERC20_TRANSFER_TOPIC, pad(pool), pad(f"0x{i+1:040x}")], "data": hex(10 * 10**18)}
+                    for i in range(4)
+                ],
+                {"address": tok, "topics": [ERC20_TRANSFER_TOPIC, pad(pool), pad(wallet)], "data": hex(500 * 10**18)},
+            ],
+        }
+        self.assertIsNone(classify_evm_receipt_trade(spray_aa, tok, wallet, "buy"))
+
+        # 2. Solana LaunchLab/DBC in KNOWN_AMM_AND_PROGRAMS + uiAmountString fallback + loadedAddresses + live SOL price
+        self.assertIn("LanMV9sAd7wArD4vJFi2qDdfnVhFxYSUg6eADduJ3uj", KNOWN_AMM_AND_PROGRAMS)
+        self.assertIn("dbcij3LWUppWqq96dh6gJWwBifmcGfLSB5D4DuSMaqN", KNOWN_AMM_AND_PROGRAMS)
+        sol_w = "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin"
+        sol_m = "7EYnhQoR9YM3N7UoaKRoA44Uy8JeaZV3qyouov87awMs"
+        tx_alt_buy = {
+            "transaction": {"message": {"accountKeys": ["FeePayer11111111111111111111111111111111111"]}},
+            "meta": {
+                "err": None,
+                "loadedAddresses": {"writable": [sol_w], "readonly": []},
+                "preBalances": [10_000_000_000, 5_000_000_000],
+                "postBalances": [9_999_000_000, 3_000_000_000],  # 2.0 SOL spent via ALT
+                "preTokenBalances": [],
+                "postTokenBalances": [
+                    {"owner": sol_w, "mint": sol_m, "uiTokenAmount": {"uiAmount": None, "uiAmountString": "12345.67"}}
+                ],
+            },
+        }
+        parsed_b = parse_solana_wallet_buy_tx(tx_alt_buy, sol_w, sol_usd_ref=57.0)
+        self.assertIsNotNone(parsed_b)
+        self.assertAlmostEqual(parsed_b["usd_est"], 114.0, places=1)
+        self.assertAlmostEqual(parsed_b["token_amount"], 12345.67, places=2)
+
+        tx_alt_sell = {
+            "transaction": {"message": {"accountKeys": ["FeePayer11111111111111111111111111111111111"]}},
+            "meta": {
+                "err": None,
+                "loadedAddresses": {"writable": [sol_w], "readonly": []},
+                "preBalances": [10_000_000_000, 1_000_000_000],
+                "postBalances": [9_999_000_000, 4_000_000_000],  # +3.0 SOL received
+                "preTokenBalances": [
+                    {"owner": sol_w, "mint": sol_m, "uiTokenAmount": {"uiAmount": None, "uiAmountString": "10000"}}
+                ],
+                "postTokenBalances": [],
+            },
+        }
+        parsed_s = parse_solana_wallet_sell_tx(tx_alt_sell, sol_w, sol_usd_ref=57.0)
+        self.assertIsNotNone(parsed_s)
+        self.assertAlmostEqual(parsed_s["usd_est"], 171.0, places=1)
+
+        # 3. Polymarket: expired markets skipped & sparkline wrapped cleanly in <code>
+        with tempfile.TemporaryDirectory() as td:
+            mr = MacroRadarsEngine(Path(td) / "macro_state.json")
+            mr.pm_snapshots["expired_m"] = {"p": 0.40, "ts": time.time() - 600, "hist": [[time.time() - 600, 0.40]]}
+            sent_pm: list[str] = []
+
+            async def _fake_send(_c, _cfg, _slot, txt, **_kw):
+                sent_pm.append(txt)
+                return []
+
+            class _FakePmClient:
+                async def get(self, url, params=None, **_kw):
+                    if "prices-history" in url:
+                        return types.SimpleNamespace(
+                            status_code=200,
+                            json=lambda: {"data": [{"price": 0.20}, {"price": 0.18}, {"price": 0.15}]},
+                        )
+                    if "gamma-api.polymarket.com/markets" in url and (params or {}).get("offset", 0) == 0:
+                        return types.SimpleNamespace(
+                            status_code=200,
+                            json=lambda: [
+                                {
+                                    "id": "expired_m",
+                                    "question": "Expired Fear & Greed market?",
+                                    "slug": "expired-fg",
+                                    "conditionId": "0x" + "1" * 64,
+                                    "liquidityNum": 50000,
+                                    "volume24hr": 100000,
+                                    "outcomes": '["Yes","No"]',
+                                    "outcomePrices": '["0.10","0.90"]',
+                                    "endDate": "2025-01-01T00:00:00Z",
+                                }
+                            ],
+                        )
+                    return types.SimpleNamespace(status_code=200, json=lambda: [])
+
+            fake_gui = types.SimpleNamespace(group_chat_id="-1001", topics={"polymarket": 927})
+            asyncio.run(mr._poll_polymarket(_FakePmClient(), types.SimpleNamespace(), fake_gui, _fake_send))
+            self.assertEqual(len(sent_pm), 0)
+            tr = asyncio.run(mr._fetch_pm_24h_trend(_FakePmClient(), "tok1", 0.15))
+            self.assertIn("<code>", tr["line"])
+            self.assertIn("\u2009", tr["line"])
+
+        # 4. CalloutsEngine LIVE TRADERS caption states "Top 8 of 10 pinned VIPs" when >8 VIPs exist
+        ce = CalloutsEngine()
+        ce.pinned_vips = {f"vip_{i}" for i in range(10)}
+        _, tabs = ce.build_board_views(None, None, None)
+        self.assertIn("Top 8 of 10 pinned VIPs", tabs["vip"])
+
+    def test_v2_elysium_purge_insiders_and_apex_ui(self) -> None:
+        from market_pulse import select_bot_top_signals
+        from callouts_engine import PrivateInsiderHunter
+        from chart_renderer import render_market_pulse_png, render_token_chart_png
+        import main
+
+        now = time.time()
+        # 1. Market Pulse Bot Top Signals must NEVER include Elysium or unalerted trades
+        fake_stats = types.SimpleNamespace(
+            active_trades={
+                "elysium:0x1": {
+                    "chain_id": "elysium", "symbol": "HERMES", "raw_address": "0x" + "1" * 40,
+                    "entry_mcap": 50000, "peak_mcap": 200000, "peak_mult": 4.0, "last_liq": 30000,
+                    "alerted": True, "opened_at": now - 1000,
+                },
+                "base:0x2": {
+                    "chain_id": "base", "symbol": "SILENT", "raw_address": "0x" + "2" * 40,
+                    "entry_mcap": 50000, "peak_mcap": 150000, "peak_mult": 3.0, "last_liq": 30000,
+                    "alerted": False, "opened_at": now - 1000,
+                },
+                "base:0x3": {
+                    "chain_id": "base", "symbol": "REALBASE", "raw_address": "0x" + "3" * 40,
+                    "entry_mcap": 80000, "peak_mcap": 240000, "peak_mult": 3.0, "last_liq": 40000,
+                    "alerted": True, "opened_at": now - 1000, "buyers": ["a", "b"],
+                },
+            },
+            recent_closed=[],
+        )
+        toks, _ = select_bot_top_signals(fake_stats, None, now_ts=now)
+        self.assertEqual(len(toks), 1)
+        self.assertEqual(toks[0]["symbol"], "REALBASE")
+        self.assertEqual(toks[0]["chain"], "BASE")
+
+        # 2. PrivateInsiderHunter catches pre-VIP front-runners in 30s..1800s window & exposes is_tracked_insider
+        ih = PrivateInsiderHunter()
+        ins_w = "0x" + "a" * 40
+        ih.observe_non_vip_buy(chain="base", ca="0x" + "b" * 40, wallet=ins_w, handle="stealth1", mcap_usd=40000, ts=now - 60)
+        m1 = ih.record_vip_buy("base", "0x" + "b" * 40, "unipcs", ts=now)
+        self.assertEqual(len(m1), 1)
+        ih.observe_non_vip_buy(chain="base", ca="0x" + "c" * 40, wallet=ins_w, handle="stealth1", mcap_usd=45000, ts=now - 60)
+        m2 = ih.record_vip_buy("base", "0x" + "c" * 40, "unipcs", ts=now)
+        self.assertEqual(len(m2), 1)
+        self.assertIsNotNone(ih.is_tracked_insider(ins_w))
+        self.assertIn(ins_w, ih.get_promoted_wallets("evm"))
+
+        # 3. APEX Pro-Terminal card formats cleanly with Edge line
+        sent_apex: list[str] = []
+        async def _fake_send(_c, _cfg, text, **_kw):
+            sent_apex.append(text)
+            return 999
+        fake_gui = types.SimpleNamespace(group_chat_id="-1001", topics={"combo": 1141})
+        main._APEX_MIRROR_SEEN.clear()
+        with (
+            patch.object(main, "_GROUP_UI", fake_gui),
+            patch.object(main, "send_telegram_message", new=_fake_send),
+        ):
+            ok = asyncio.run(
+                main._mirror_apex_signal(
+                    None, types.SimpleNamespace(), source="EVM · BASE", dedup_key="0xtest",
+                    title="$TEST · INSIDER ENTRY", body_lines=["<b>MC</b> <code>$100K</code>"],
+                    edge="Confirmed insider entered early.",
+                )
+            )
+        self.assertTrue(ok)
+        self.assertIn("APEX · EVM · BASE", sent_apex[0])
+        self.assertIn("💡 <b>Edge:</b>", sent_apex[0])
+
+        # 4. Obsidian V2 PNG renderers succeed cleanly
+        mp_png = render_market_pulse_png(
+            slot_label="21:00 MSK",
+            regime={"label": "RISK-ON", "color_key": "emerald"},
+            chain_vols={"SOL": 50e6, "BASE": 40e6, "BSC": 30e6, "ETH": 20e6},
+            hl_coin_bias={"BTC": {"long_usd": 100e6, "short_usd": 20e6}},
+            bot_token_signals=toks,
+        )
+        self.assertTrue(mp_png[:8] == b"\x89PNG\r\n\x1a\n")
+        candles = [[now - (10 - i) * 60, 0.01 + i * 0.001, 0.012 + i * 0.001, 0.009 + i * 0.001, 0.011 + i * 0.001, 1000.0] for i in range(10)]
+        ch_png = render_token_chart_png("REALBASE", "1m", candles, 240000.0, 0.02, entry_mcap=80000.0, network="base", liq_usd=40000.0, buys_pct=68)
+        self.assertIsNotNone(ch_png)
+        self.assertTrue(ch_png[:8] == b"\x89PNG\r\n\x1a\n")
+
 
 if __name__ == "__main__":
     unittest.main()

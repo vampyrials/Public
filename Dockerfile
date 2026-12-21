@@ -9,7 +9,7 @@ RUN apt-get update \
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY config.py main.py fomo_tracker.py fomo_ws.py alpha_hunter.py trader_stats.py chart_renderer.py group_ui.py elysium_explorer.py solana_explorer.py cloud_bridge.py macro_radars.py ./
+COPY config.py main.py fomo_tracker.py fomo_ws.py alpha_hunter.py trader_stats.py chart_renderer.py group_ui.py elysium_explorer.py solana_explorer.py cloud_bridge.py macro_radars.py callouts_engine.py digest_ui.py evm_wss_radar.py formatting_ui.py market_pulse.py telegram_io.py web_intel.py ./
 COPY fomo_kols.json trader_stats.json group_config.json fomo_radar_state.json alpha_wallets.json seen_tokens.json macro_radar_state.json ./
 COPY launch_check_pkg ./launch_check_pkg
 

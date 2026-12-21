@@ -251,13 +251,13 @@ def compute_market_regime(
         return {
             "label": "BEARISH WHALES",
             "color_key": "crimson",
-            "summary": f"Top-25 HL whales are {int(round(short_pct))}% short on majors — keep sizes tight, favor fast dips & squeeze plays.",
+            "summary": f"Top-40 HL whales are {int(round(short_pct))}% short on majors — keep sizes tight, favor fast dips & squeeze plays.",
         }
     if tot >= 5_000_000.0 and short_pct <= 32.0:
         return {
             "label": "RISK-ON",
             "color_key": "emerald",
-            "summary": f"Top-25 HL whales are {int(round(100.0 - short_pct))}% long on majors — trend favors momentum & fresh breakouts.",
+            "summary": f"Top-40 HL whales are {int(round(100.0 - short_pct))}% long on majors — trend favors momentum & fresh breakouts.",
         }
     if velocity_count >= 2:
         return {
@@ -269,7 +269,7 @@ def compute_market_regime(
         return {
             "label": "CHOP / REVERSAL",
             "color_key": "cyan",
-            "summary": "Choppy tape with capitulation bounces — snipe liquid V-reversals only, avoid chasing late candles.",
+            "summary": "Choppy tape with capitulation bounces — focus on liquid V-reversals only, avoid chasing late candles.",
         }
     return {
         "label": "CHOP / NEUTRAL",
@@ -474,6 +474,13 @@ def select_bot_top_signals(
     def _consider_trade(rec: dict[str, Any]) -> None:
         if not isinstance(rec, dict) or bool(rec.get("is_rug")):
             return
+        # Strictly show real bot signals (alerted=True) and exclude retired Elysium chain
+        if rec.get("alerted") is False:
+            return
+        raw_ch = str(rec.get("chain_id") or rec.get("chain") or "").strip().lower()
+        ch = _norm_chain_short(raw_ch)
+        if not ch or ch == "ELY" or raw_ch in ("ely", "elysium", ""):
+            return
         raw_ts = float(rec.get("closed_at") or rec.get("alert_ts") or rec.get("opened_at") or rec.get("ts") or 0.0)
         if raw_ts > 0.0 and raw_ts < cutoff_tok:
             return
@@ -489,7 +496,6 @@ def select_bot_top_signals(
         sym = str(rec.get("symbol") or "").strip().lstrip("$")
         if not sym or sym.upper() in _PULSE_IGNORED_SYMS:
             return
-        ch = _norm_chain_short(str(rec.get("chain_id") or rec.get("chain") or ""))
         key = (ch, ca.lower() or sym.upper())
         buyers = rec.get("buyers") or []
         prev = best_tokens.get(key)
