@@ -6,6 +6,7 @@ import html
 import json
 import logging
 import re
+import time
 from typing import Any
 
 import httpx
@@ -239,8 +240,55 @@ async def send_telegram_message(
         client, "POST", url, json_body=payload, timeout=10.0, max_retries=2
     )
     if resp and resp.get("ok"):
-        return int((resp.get("result") or {}).get("message_id") or 1)
+        mid = int((resp.get("result") or {}).get("message_id") or 1)
+        _record_sent_msg(str(payload["chat_id"]), message_thread_id, mid, "text")
+        return mid
     return None
+
+
+_RECENT_SENT_MSGS: list[dict[str, Any]] = []
+
+
+def _record_sent_msg(chat_id: str, thread_id: int | None, msg_id: int, kind: str = "text") -> None:
+    if int(msg_id or 0) <= 1 or not str(chat_id or "").strip():
+        return
+    _RECENT_SENT_MSGS.append(
+        {
+            "ts": int(time.time()),
+            "chat_id": str(chat_id),
+            "thread_id": int(thread_id) if thread_id else 0,
+            "msg_id": int(msg_id),
+            "kind": str(kind or "text"),
+        }
+    )
+    if len(_RECENT_SENT_MSGS) > 120:
+        del _RECENT_SENT_MSGS[:-100]
+
+
+def export_recent_sent_msgs() -> list[dict[str, Any]]:
+    now_i = int(time.time())
+    return [m for m in _RECENT_SENT_MSGS if (now_i - int(m.get("ts") or 0)) <= 48 * 3600][-100:]
+
+
+async def delete_telegram_message(
+    client: httpx.AsyncClient,
+    cfg: Config,
+    chat_id: str,
+    message_id: int,
+) -> bool:
+    """Тихо удаляет сообщение бота (в пределах 48ч, fail-safe при already-deleted / >48h)."""
+    if not chat_id or int(message_id or 0) <= 1:
+        return False
+    url = f"https://api.telegram.org/bot{cfg.telegram_bot_token}/deleteMessage"
+    resp = await request_json_safe(
+        client,
+        "POST",
+        url,
+        json_body={"chat_id": str(chat_id), "message_id": int(message_id)},
+        timeout=8.0,
+        max_retries=0,
+    )
+    return bool(resp and resp.get("ok"))
 
 
 async def pin_telegram_message(
@@ -331,7 +379,9 @@ async def send_telegram_photo(
                 continue
             res = r.json() if r.status_code == 200 else None
             if isinstance(res, dict) and res.get("ok"):
-                return int((res.get("result") or {}).get("message_id") or 1)
+                mid = int((res.get("result") or {}).get("message_id") or 1)
+                _record_sent_msg(str(data["chat_id"]), message_thread_id, mid, "photo")
+                return mid
             logger.warning("sendPhoto HTTP %s: %s", r.status_code, _redact_secrets(r.text[:200]))
             return None
         except httpx.TimeoutException:

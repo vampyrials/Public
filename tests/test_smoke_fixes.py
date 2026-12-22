@@ -3172,6 +3172,84 @@ class TestSmokeAndRegressions(unittest.TestCase):
             self.assertIn(ca2, r2.pullback_alerted_set)
             self.assertTrue(r2.tracked_alerts[ca2]["pullback_alerted"])
 
+    def test_pinned_vip_active_first_and_market_pulse_auto_delete(self) -> None:
+        import asyncio
+        from pathlib import Path
+        import tempfile
+        from callouts_engine import CalloutsEngine
+        from macro_radars import MacroRadarsEngine
+        import market_pulse
+        import telegram_io
+
+        # 1. Pinned VIP tab ranks active call-makers ABOVE 0-call ghosts
+        eng = CalloutsEngine()
+        eng.pinned_vips = {"ghost_whale", "active_alpha"}
+        fake_dir = types.SimpleNamespace(
+            by_handle={
+                "ghost_whale": {"handle": "ghost_whale", "pnl_7d": 9_000_000.0},
+                "active_alpha": {"handle": "active_alpha", "pnl_7d": 50_000.0},
+            }
+        )
+        fake_ts = types.SimpleNamespace(
+            traders={},
+            sol_traders={
+                "active_alpha": {"handle": "active_alpha", "calls": 4, "wins_2x": 3, "rugs": 0, "sum_peak_mult": 9.6},
+            },
+            evm_chain_traders={},
+        )
+        tabs_data, _ = eng.build_board_views(fake_dir, fake_ts, None)
+        vip_handles = [r["handle"] for r in tabs_data["vip"]]
+        self.assertEqual(vip_handles[0], "active_alpha")
+        self.assertEqual(vip_handles[1], "ghost_whale")
+
+        # 2. Market Pulse auto-deletes previous pulse msg_id and persists new one in dedup_state
+        with tempfile.TemporaryDirectory() as td:
+            mr = MacroRadarsEngine(Path(td) / "mr.json")
+            mr.last_market_pulse_msg_id = 555
+            mr.last_market_pulse_slot = "2026-12-21:PM"
+            deleted_ids: list[int] = []
+
+            async def _fake_send_photo(_c, _cfg, _png, _cap, **_kw):
+                return 777
+
+            async def _fake_del(_c, _cfg, _chat_id, msg_id):
+                deleted_ids.append(int(msg_id))
+                return True
+
+            fake_gui = types.SimpleNamespace(group_chat_id="-1006018703691", topics={"digest": 1137}, is_configured=True)
+            fake_pools = {"solana": [{}], "base": [{}], "bsc": [{}]}
+
+            async def _fake_fetch_pools(_c):
+                return fake_pools
+
+            with (
+                patch.object(market_pulse, "fetch_trending_pools_all_chains", side_effect=_fake_fetch_pools),
+                patch.object(market_pulse, "current_pulse_slot", return_value=("2026-12-22:AM", "13:00 MSK")),
+            ):
+                ok = asyncio.run(
+                    market_pulse.maybe_send_market_pulse(
+                        client=None,
+                        cfg=types.SimpleNamespace(telegram_bot_token="t"),
+                        group_ui=fake_gui,
+                        macro_radars=mr,
+                        send_text_fn=_fake_send_photo,
+                        send_photo_fn=_fake_send_photo,
+                        delete_msg_fn=_fake_del,
+                    )
+                )
+            self.assertTrue(ok)
+            self.assertEqual(deleted_ids, [555])
+            self.assertEqual(mr.last_market_pulse_msg_id, 777)
+            exp = mr.export_dedup_state()
+            self.assertEqual(exp["last_market_pulse_msg_id"], 777)
+
+        # 3. telegram_io recent sent msg ring buffer records & exports cleanly
+        telegram_io._RECENT_SENT_MSGS.clear()
+        telegram_io._record_sent_msg("-1006018703691", 1143, 9991, "photo")
+        rec_out = telegram_io.export_recent_sent_msgs()
+        self.assertEqual(len(rec_out), 1)
+        self.assertEqual(rec_out[0]["msg_id"], 9991)
+
 
 if __name__ == "__main__":
     unittest.main()

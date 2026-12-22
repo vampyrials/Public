@@ -832,6 +832,7 @@ class MacroRadarsEngine:
         self.pm_tracked_bets: dict[str, dict[str, Any]] = {}
         self.pm_outcomes: list[dict[str, Any]] = []
         self.last_market_pulse_slot: str = ""
+        self.last_market_pulse_msg_id: int = 0
         self._pm_funder_ts: list[float] = []
         self._hl_mark_prices: dict[str, float] = {}
         self._hl_mids_ts: float = 0.0
@@ -927,6 +928,7 @@ class MacroRadarsEngine:
                     dict(x) for x in raw["pm_outcomes"] if isinstance(x, dict) and "won" in x
                 ][-300:]
             self.last_market_pulse_slot = str(raw.get("last_market_pulse_slot") or "")
+            self.last_market_pulse_msg_id = int(raw.get("last_market_pulse_msg_id") or 0)
         except Exception as exc:
             logger.warning("Не удалось загрузить %s: %s", self.state_path.name, exc)
 
@@ -1037,6 +1039,7 @@ class MacroRadarsEngine:
             "pm_tracked_bets": self.pm_tracked_bets,
             "pm_outcomes": self.pm_outcomes[-300:],
             "last_market_pulse_slot": self.last_market_pulse_slot,
+            "last_market_pulse_msg_id": int(self.last_market_pulse_msg_id or 0),
         }
         try:
             _save_json_atomic(self.state_path, payload)
@@ -1062,6 +1065,7 @@ class MacroRadarsEngine:
                 if (now - float(v or 0.0)) <= 48 * 3600.0
             },
             "last_market_pulse_slot": str(self.last_market_pulse_slot or ""),
+            "last_market_pulse_msg_id": int(self.last_market_pulse_msg_id or 0),
             "pm_seen_txs": list(self.pm_seen_txs)[-150:],
             "pm_last_trade_ts": int(self.pm_last_trade_ts or 0),
             "pm_tracked_bets": dict(list(self.pm_tracked_bets.items())[-60:]),
@@ -1089,6 +1093,10 @@ class MacroRadarsEngine:
         cloud_slot = str(data.get("last_market_pulse_slot") or "")
         if cloud_slot and cloud_slot > str(self.last_market_pulse_slot or ""):
             self.last_market_pulse_slot = cloud_slot
+            self._dirty = True
+        cloud_mp_id = int(data.get("last_market_pulse_msg_id") or 0)
+        if cloud_mp_id > int(self.last_market_pulse_msg_id or 0):
+            self.last_market_pulse_msg_id = cloud_mp_id
             self._dirty = True
         cloud_txs = data.get("pm_seen_txs")
         if isinstance(cloud_txs, list) and cloud_txs:

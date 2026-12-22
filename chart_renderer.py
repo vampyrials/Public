@@ -1482,14 +1482,14 @@ def render_live_traders_table(
                     m1_col = EMERALD if pnl_v > 0 else CRIMSON
                 else:
                     m1_txt, m1_col = "—", TEXT_DIM
-                if calls_v >= 3 and avg_v > 0.0:
+                if calls_v >= 1 and avg_v > 0.0:
                     m2_txt = f"{avg_v:.1f}x ({calls_v}c)"
                     m2_col = EMERALD if avg_v >= 2.2 else (TEXT_HI if avg_v >= 1.3 else TEXT_MID)
                 elif calls_v > 0:
                     m2_txt = "1 call" if calls_v == 1 else f"{calls_v} calls"
                     m2_col = TEXT_MID
                 else:
-                    m2_txt, m2_col = "0 calls", TEXT_DIM
+                    m2_txt, m2_col = "watching", TEXT_DIM
                 if is_flip_r:
                     st_txt, st_col, st_bg = "FLIP", CRIMSON, (52, 16, 26)
                 else:

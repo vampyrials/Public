@@ -112,6 +112,8 @@ from telegram_io import (
     send_telegram_message,
     pin_telegram_message,
     unpin_telegram_message,
+    delete_telegram_message,
+    export_recent_sent_msgs,
     send_telegram_photo,
     send_telegram_document,
     edit_telegram_caption,
@@ -8742,6 +8744,7 @@ async def _maintenance_loop(
                                 macro_radars=_MACRO_RADARS,
                                 send_text_fn=send_telegram_message,
                                 send_photo_fn=send_telegram_photo,
+                                delete_msg_fn=delete_telegram_message,
                                 trader_stats=_TRADER_STATS,
                                 scanner_stats={
                                     "ws_events": len(fomo_radar.seen_ws_events),
@@ -8805,6 +8808,9 @@ async def _maintenance_loop(
                             dedup_kv["callouts"] = _CALLOUTS.export_dedup_state()
                         dedup_kv["watchdog"] = dict(_WATCHDOG_PERSIST)
                         dedup_kv["telemetry"] = _export_stream_telemetry()
+                        recent_m = export_recent_sent_msgs()
+                        if recent_m:
+                            dedup_kv["recent_msgs"] = recent_m
                         if _LEARNING_LEDGER:
                             dedup_kv["learning_ledger"] = _export_learning_ledger()
                         if dedup_kv:

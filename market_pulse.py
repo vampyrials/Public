@@ -624,6 +624,7 @@ async def maybe_send_market_pulse(
     macro_radars: Any,
     send_text_fn: Callable[..., Awaitable[int | None]],
     send_photo_fn: Callable[..., Awaitable[int | None]] | None = None,
+    delete_msg_fn: Callable[..., Awaitable[bool]] | None = None,
     trader_stats: Any = None,
     scanner_stats: dict[str, int] | None = None,
     force_slot_label: str | None = None,
@@ -751,8 +752,15 @@ async def maybe_send_market_pulse(
                 disable_notification=True,
             )
         if msg_id:
+            prev_mp_id = int(getattr(macro_radars, "last_market_pulse_msg_id", 0) or 0)
+            if delete_msg_fn is not None and prev_mp_id > 1 and prev_mp_id != int(msg_id):
+                try:
+                    await delete_msg_fn(client, cfg, group_ui.group_chat_id, prev_mp_id)
+                except Exception:
+                    pass
             if slot_id:
                 macro_radars.last_market_pulse_slot = slot_id
+                macro_radars.last_market_pulse_msg_id = int(msg_id)
                 macro_radars._dirty = True
                 macro_radars.save(force=True)
             logger.info("🗺 Market Pulse (%s) sent to PULSE & DIGEST", slot_id or "PREVIEW")

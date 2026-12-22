@@ -97,15 +97,15 @@ DEX_EXPLORER_TX: dict[str, str] = {
 
 SEED_PINNED_VIPS_FALLBACK: tuple[str, ...] = (
     "unipcs",
-    "shibzero",
-    "thepumponomics",
-    "marvolo_hl",
-    "caprix",
-    "dumbcrayoneater",
-    "brrrgrrrz",
-    "natan_benish",
     "thedazzlenovak",
+    "inyourwalls",
+    "notarandomuser",
+    "technologically",
+    "bystevenr",
+    "trenches_eth",
+    "dumbcrayoneater",
     "surveillor",
+    "brrrgrrrz",
 )
 
 
@@ -2528,7 +2528,7 @@ class CalloutsEngine:
                 seen_fb.add(hl)
             top_rows.sort(key=lambda r: (r["avg_mult"], r["pnl_7d"], r["rep"], r["calls"]), reverse=True)
 
-        # 2) Pinned VIP — strictly sorted by real 7d PnL / avg peak (NOT alphabetical)
+        # 2) Pinned VIP — active call-makers first (by avg peak & calls), then 7d PnL
         vip_rows: list[dict[str, Any]] = []
         for h_low in self.pinned_vips:
             hl = _norm_handle(h_low)
@@ -2537,7 +2537,10 @@ class CalloutsEngine:
             row = _row_from_handle(hl, is_vip_override=True)
             row["status"] = "FLIP" if row["flips"] > 0 else "VIP"
             vip_rows.append(row)
-        vip_rows.sort(key=lambda r: (r["pnl_7d"], r["avg_mult"], r["calls"], r["rep"]), reverse=True)
+        vip_rows.sort(
+            key=lambda r: (1 if r["calls"] > 0 else 0, r["avg_mult"], r["calls"], r["pnl_7d"], r["rep"]),
+            reverse=True,
+        )
 
         # 3) Fade / Toxic — caught flippers + real 0-win / high-rug exit liquidity
         fade_handles: set[str] = set()
