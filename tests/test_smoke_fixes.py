@@ -3131,6 +3131,23 @@ class TestSmokeAndRegressions(unittest.TestCase):
             self.assertNotIn("BondWhale", sent[0])
             self.assertNotIn("thinks it HAPPENS", sent[0])
 
+    def test_hyperliquid_compact_bias_and_strict_near_liq_thresholds(self) -> None:
+        from pathlib import Path
+        import tempfile
+        import macro_radars as mr
+
+        self.assertGreaterEqual(mr.HL_LIQ_MAGNET_MAJOR_MIN_USD, 5_000_000.0)
+        self.assertLessEqual(mr.HL_LIQ_MAGNET_PCT, 0.030)
+        self.assertGreaterEqual(mr.HL_LIQ_MAGNET_COOLDOWN_SEC, 24 * 3600.0)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            eng = mr.MacroRadarsEngine(Path(tmp) / "macro_state.json")
+            eng.hl_coin_bias["BTC"] = {"long_n": 5, "short_n": 11, "long_usd": 11_700_000.0, "short_usd": 179_300_000.0}
+            line = eng._format_hl_bias_line("BTC")
+            self.assertIn("🧭 <b>Whales:</b>", line)
+            self.assertIn("94% SHORT", line)
+            self.assertEqual(line.count("🟩") + line.count("🟥"), 5)
+
 
 if __name__ == "__main__":
     unittest.main()

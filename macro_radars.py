@@ -70,8 +70,9 @@ HL_MAJOR_ABS_OVERRIDE_USD = 1_500_000.0
 HL_WHALE_COIN_COOLDOWN_SEC = 2 * 3600.0
 HL_WHALE_GLOBAL_COOLDOWN_SEC = 5400.0  # 90m global solo cooldown per whale
 HL_LIQ_MAGNET_MIN_USD = 1_000_000.0
-HL_LIQ_MAGNET_PCT = 0.045
-HL_LIQ_MAGNET_COOLDOWN_SEC = 6 * 3600.0
+HL_LIQ_MAGNET_MAJOR_MIN_USD = 5_000_000.0
+HL_LIQ_MAGNET_PCT = 0.030
+HL_LIQ_MAGNET_COOLDOWN_SEC = 24 * 3600.0
 HL_FUNDING_ARB_SPREAD_APR = 60.0
 HL_FUNDING_ARB_COOLDOWN_SEC = 8 * 3600.0
 HL_EXIT_MIN_PNL_USD = 15_000.0
@@ -1212,16 +1213,16 @@ class MacroRadarsEngine:
         if (ln + sn) <= 0 or tot <= 0.0:
             return ""
         long_pct_v = (lu / tot) * 100.0
-        g_tiles = max(0, min(8, round(long_pct_v / 100.0 * 8)))
+        g_tiles = max(0, min(5, round(long_pct_v / 100.0 * 5)))
         if 0 < long_pct_v < 100:
-            g_tiles = max(1, min(7, g_tiles))
-        bar = ("🟩" * g_tiles) + ("🟥" * (8 - g_tiles))
+            g_tiles = max(1, min(4, g_tiles))
+        bar = ("🟩" * g_tiles) + ("🟥" * (5 - g_tiles))
         if lu >= su:
-            dom = f"{int(round(long_pct_v))}% long"
+            dom = f"{int(round(long_pct_v))}% LONG"
         else:
-            dom = f"{int(round((su / tot) * 100.0))}% short"
-        lbl = "Other Top-40 whales" if is_excluded else "Top-40 whales"
-        return f"🧭 <b>{lbl}:</b> {bar} {dom} · {ln}L ({_fmt_usd(lu)}) vs {sn}S ({_fmt_usd(su)})"
+            dom = f"{int(round((su / tot) * 100.0))}% SHORT"
+        lbl = "Other Whales" if is_excluded else "Whales"
+        return f"🧭 <b>{lbl}:</b> {bar} {dom} ({_fmt_usd(lu)} vs {_fmt_usd(su)})"
 
     async def _fetch_hl_cross_funding_data(self, client: httpx.AsyncClient, coin: str) -> dict[str, float]:
         now_m = time.monotonic()
@@ -1286,7 +1287,7 @@ class MacroRadarsEngine:
         if not items:
             return ""
         parts = [f"{lbl} {_fmt_apr(val)}" for lbl, val in items]
-        prefix = "Other venues (next 1h):" if exclude_hl else "Cross-venue APR forecast:"
+        prefix = "Venues:" if exclude_hl else "Cross-venue APR:"
         return f"🌐 <b>{prefix}</b> {' · '.join(parts)}"
 
     def _record_hl_tracked_alert(
@@ -1605,14 +1606,15 @@ class MacroRadarsEngine:
             else:
                 eq_tag = ""
 
-            # 0. ULTRA-RISKY LIQ MAGNET: Top-25 whale >= $1M within 4.5% of liquidation
+            # 0. ULTRA-RISKY WHALE NEAR LIQ: >= $5M on BTC/ETH or >= $1M on alts, strictly <= 3.0% away, 24h cooldown
             for coin, cur in curr_positions.items():
                 if alerts_sent >= 3:
                     break
                 ntl_lm = float(cur.get("notional") or 0.0)
                 liq_lm = float(cur.get("liq_px") or 0.0)
                 mk_lm = float(self._hl_mark_prices.get(coin) or 0.0)
-                if ntl_lm < HL_LIQ_MAGNET_MIN_USD or liq_lm <= 0.0 or mk_lm <= 0.0:
+                min_lm_usd = HL_LIQ_MAGNET_MAJOR_MIN_USD if coin in ("BTC", "ETH") else HL_LIQ_MAGNET_MIN_USD
+                if ntl_lm < min_lm_usd or liq_lm <= 0.0 or mk_lm <= 0.0:
                     continue
                 side_lm = str(cur.get("side") or "").upper()
                 if side_lm == "LONG":
@@ -1635,22 +1637,22 @@ class MacroRadarsEngine:
                     continue
                 self.cooldowns[lm_cd] = now
                 self._dirty = True
-                side_lm = str(cur.get("side") or "LONG").upper()
                 abs_dist_pct = abs(((liq_lm - mk_lm) / mk_lm) * 100.0)
-                move_noun = "drop" if side_lm == "LONG" else "rise"
-                move_verb = "drops" if side_lm == "LONG" else "rises"
-                danger_tiles = max(1, min(10, round((1.0 - min(1.0, dist_frac / HL_LIQ_MAGNET_PCT)) * 10)))
-                danger_bar = ("🟥" * danger_tiles) + ("⬜" * (10 - danger_tiles))
+                dist_sgn = "-" if side_lm == "LONG" else "+"
                 mk_s, liq_s = _fmt_price_pair(mk_lm, liq_lm)
+                ent_lm = float(cur.get("entry_px") or 0.0)
+                ent_s = f" · Entry {_fmt_price(ent_lm)}" if ent_lm > 0.0 else ""
+                m_pnl_lm = float(whale.get("month_pnl") or 0.0)
+                pnl_lm_s = f" · 30d +{_fmt_usd(m_pnl_lm)}" if m_pnl_lm >= 1_000.0 else ""
                 safe_coin_lm = html.escape(coin)
                 trade_url_lm = f"https://app.hyperliquid.xyz/trade/{quote(coin, safe='')}"
                 bias_lm = self._format_hl_bias_line(coin)
-                orders_lm = await _fetch_hl_whale_orders(client, addr, coin, side_lm, float(cur.get("entry_px") or mk_lm))
-                orders_lm_line = _format_hl_orders_line(orders_lm, float(cur.get("entry_px") or mk_lm), side_lm)
+                orders_lm = await _fetch_hl_whale_orders(client, addr, coin, side_lm, ent_lm or mk_lm)
+                orders_lm_line = _format_hl_orders_line(orders_lm, ent_lm or mk_lm, side_lm)
                 bq_lm = [
-                    f"{danger_bar} <b>{abs_dist_pct:.1f}% {move_noun} to liquidation</b>",
-                    f"<b>Position:</b> {_fmt_usd(ntl_lm)} {side_lm} · <b>Mark:</b> {mk_s} → <b>Liq:</b> {liq_s}",
-                    f"<b>Whale:</b> <a href=\"{scan_url}\">{safe_whale}</a>{eq_tag}",
+                    f"<b>Liq:</b> <b>{liq_s}</b> (<code>{dist_sgn}{abs_dist_pct:.1f}%</code> from {mk_s})",
+                    f"<b>Pos:</b> <b>{_fmt_usd(ntl_lm)}</b> {side_lm}{ent_s}",
+                    f"<b>Whale:</b> <a href=\"{scan_url}\">{safe_whale}</a>{pnl_lm_s}{eq_tag}",
                 ]
                 if orders_lm_line:
                     bq_lm.append(orders_lm_line)
@@ -1658,8 +1660,7 @@ class MacroRadarsEngine:
                     bq_lm.append(bias_lm)
                 lm_txt = (
                     f"⚠️ <b>WHALE NEAR LIQ · ${safe_coin_lm} ({side_lm})</b>\n\n"
-                    "<blockquote>" + "\n".join(bq_lm) + "</blockquote>\n"
-                    f"💡 <b>Takeaway:</b> Whale's {_fmt_usd(ntl_lm)} {side_lm} gets liquidated if ${safe_coin_lm} {move_verb} {abs_dist_pct:.1f}% to {liq_s} — watch for stop-hunt."
+                    "<blockquote>" + "\n".join(bq_lm) + "</blockquote>"
                 )
                 kb_lm = {
                     "inline_keyboard": [
@@ -1751,8 +1752,7 @@ class MacroRadarsEngine:
                         body_lines.append(conf_bias)
                     text = (
                         f"🔥 <b>WHALE CLUSTER · {side_icon} {side} ${safe_coin}</b>\n\n"
-                        "<blockquote>" + "\n".join(body_lines) + "</blockquote>\n"
-                        f"💡 <b>Takeaway:</b> {len(entries)} profitable whales piled into the same side within 2h — strong confluence."
+                        "<blockquote>" + "\n".join(body_lines) + "</blockquote>"
                     )
                     cl_targets = await send_fn(client, cfg, HL_TOPIC_SLOT, text, reply_markup=kb)
                     self._record_hl_tracked_alert(
@@ -1849,10 +1849,10 @@ class MacroRadarsEngine:
                 if bias_line:
                     bq_lines.append(bias_line)
 
+                hedge_note = f"\n⚠️ {essence}" if conv.get("kind") in ("pair_hedge", "hedge") else ""
                 text = (
                     f"{side_icon} <b>{hdr_act} · ${safe_coin}</b>\n\n"
-                    "<blockquote>" + "\n".join(bq_lines) + "</blockquote>\n"
-                    f"💡 <b>Takeaway:</b> {essence}"
+                    "<blockquote>" + "\n".join(bq_lines) + "</blockquote>" + hedge_note
                 )
                 sent_targets = await send_fn(client, cfg, HL_TOPIC_SLOT, text, reply_markup=kb)
                 if action_tag in ("NEW", "FLIP"):
@@ -2190,28 +2190,24 @@ class MacroRadarsEngine:
                                     self.cooldowns[f"hl_farb:{coin}"] = now
                         except Exception:
                             pass
+                        warn_note = ""
                         if funding_apr > 0:
                             if whales_tot >= 500_000.0 and (100.0 - w_long_pct) >= 65.0:
                                 hdr = f"🔥 <b>PRIME DUMP SETUP · ${safe_coin}</b>"
-                                essence = "Crowd is overpaying to long while Top-40 whales are SHORT against them — high dump risk."
                             else:
                                 hdr = f"⚡ <b>CROWDED LONGS · ${safe_coin}</b>"
-                                essence = "Crowd is heavily long and paying shorts — sharp flush risk."
                                 if whales_lu > whales_su * 1.5 and whales_lu > 0:
-                                    essence += " Top-40 whales are still holding longs."
+                                    warn_note = "⚠️ Whales are still LONG"
                         else:
                             if whales_tot >= 500_000.0 and w_long_pct >= 65.0:
                                 hdr = f"🔥 <b>PRIME SQUEEZE SETUP · ${safe_coin}</b>"
-                                essence = "Crowd is crowded short paying longs while Top-40 whales are LONG — strong squeeze risk."
                             else:
                                 hdr = f"🧲 <b>SHORT SQUEEZE RISK · ${safe_coin}</b>"
-                                essence = "Crowd is crowded short and paying longs — risk of sharp move up."
                                 if whales_su > whales_lu * 1.5 and whales_su > 0:
-                                    essence += " Top-40 whales are still short."
+                                    warn_note = "⚠️ Whales are still SHORT"
                         bq = [
-                            f"<b>Funding:</b> <code>{funding_hr * 100:+.4f}%/h</code> (<code>{daily_fund_pct:.2f}%/day</code> · <b>{_fmt_apr(funding_apr)}</b>)",
-                            f"<b>Price:</b> {_fmt_price(mark_px)} ({chg24:+.1f}% 24h) · <b>OI:</b> {_fmt_usd(oi_usd)}",
-                            f"<b>24h Vol:</b> {_fmt_usd(vol24)}",
+                            f"<b>Funding:</b> <b>{_fmt_apr(funding_apr)}</b> (<code>{funding_hr * 100:+.4f}%/h</code> · <code>{daily_fund_pct:.2f}%/day</code>)",
+                            f"<b>Price:</b> {_fmt_price(mark_px)} ({chg24:+.1f}% 24h) · <b>OI</b> {_fmt_usd(oi_usd)} · <b>Vol</b> {_fmt_usd(vol24)}",
                         ]
                         if cross_line:
                             bq.append(cross_line)
@@ -2219,7 +2215,9 @@ class MacroRadarsEngine:
                             bq.append(arb_line)
                         if bias_line:
                             bq.append(bias_line)
-                        text = f"{hdr}\n\n<blockquote>" + "\n".join(bq) + f"</blockquote>\n💡 <b>Takeaway:</b> {essence}"
+                        if warn_note:
+                            bq.append(warn_note)
+                        text = f"{hdr}\n\n<blockquote>" + "\n".join(bq) + "</blockquote>"
                         await send_fn(client, cfg, HL_TOPIC_SLOT, text, reply_markup=kb)
                         alerts_sent += 1
 
@@ -2282,16 +2280,15 @@ class MacroRadarsEngine:
                                 long_v = best_alt_v if hl_apr > best_alt_apr else "HL"
                                 daily_yield = best_spread / 365.0
                                 bq_fa = [
-                                    f"<b>Spread:</b> <b>{best_spread:.0f}% APR</b> (<code>~{daily_yield:.2f}%/day</code> carry)",
-                                    f"<b>Legs:</b> SHORT <code>{short_v}</code> ({_fmt_apr(max(hl_apr, best_alt_apr))}) · LONG <code>{long_v}</code> ({_fmt_apr(min(hl_apr, best_alt_apr))})",
-                                    f"<b>OI:</b> {_fmt_usd(oi_usd)} · <b>24h Vol:</b> {_fmt_usd(vol24)}",
+                                    f"<b>Spread:</b> <b>{best_spread:.0f}% APR</b> (<code>~{daily_yield:.2f}%/day</code>)",
+                                    f"<b>Trade:</b> SHORT <code>{short_v}</code> ({_fmt_apr(max(hl_apr, best_alt_apr))}) · LONG <code>{long_v}</code> ({_fmt_apr(min(hl_apr, best_alt_apr))})",
+                                    f"<b>OI:</b> {_fmt_usd(oi_usd)} · <b>Vol:</b> {_fmt_usd(vol24)}",
                                 ]
                                 if bias_line:
                                     bq_fa.append(bias_line)
                                 fa_txt = (
                                     f"⚡ <b>FUNDING ARB · ${safe_coin} ({best_spread:.0f}% APR)</b>\n\n"
-                                    "<blockquote>" + "\n".join(bq_fa) + "</blockquote>\n"
-                                    f"💡 <b>Takeaway:</b> Delta-neutral carry opportunity — funding diverges sharply between HL and {best_alt_v}."
+                                    "<blockquote>" + "\n".join(bq_fa) + "</blockquote>"
                                 )
                                 await send_fn(client, cfg, HL_TOPIC_SLOT, fa_txt, reply_markup=kb)
                                 alerts_sent += 1
