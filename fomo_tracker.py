@@ -1382,6 +1382,7 @@ class ElysiumFomoRadar:
         self.tracked_alerts: dict[str, dict[str, Any]] = {}
         self.muted_tokens: dict[str, float] = {}
         self.x_milestones_sent: dict[str, set[int]] = {}
+        self.pullback_alerted_set: set[str] = set()
         # Единый атомарный LRU-кэш карточек: "chat_id:msg_id" -> {"html": str, "markup": dict|None, "is_photo": bool}
         self.alert_cache: dict[str, dict[str, Any]] = {}
         self.last_fomo_refresh_ts: float = 0.0
@@ -1829,6 +1830,19 @@ class ElysiumFomoRadar:
                 for k, v in self.dex_paid_seen.items()
                 if (now - float(v or 0.0)) <= 48 * 3600.0
             },
+            "x_milestones_sent": {
+                str(k).lower(): sorted(v)
+                for k, v in self.x_milestones_sent.items()
+                if v
+            },
+            "pullback_alerted": sorted(
+                self.pullback_alerted_set
+                | {
+                    str(k).lower()
+                    for k, rec in self.tracked_alerts.items()
+                    if isinstance(rec, dict) and rec.get("pullback_alerted")
+                }
+            )[-300:],
         }
 
     def merge_dedup_state(self, data: dict[str, Any]) -> None:
@@ -1851,6 +1865,34 @@ class ElysiumFomoRadar:
                     if mi not in cur:
                         cur.add(mi)
                         changed = True
+        xms_map = data.get("x_milestones_sent")
+        if isinstance(xms_map, dict):
+            for k, vals in xms_map.items():
+                if not isinstance(vals, list):
+                    continue
+                ks = str(k).lower()
+                cur_x = self.x_milestones_sent.setdefault(ks, set())
+                for m in vals:
+                    try:
+                        mi = int(m)
+                    except (TypeError, ValueError):
+                        continue
+                    if mi not in cur_x:
+                        cur_x.add(mi)
+                        changed = True
+        pb_list = data.get("pullback_alerted")
+        if isinstance(pb_list, list):
+            for k in pb_list:
+                ks = str(k or "").strip().lower()
+                if not ks:
+                    continue
+                if ks not in self.pullback_alerted_set:
+                    self.pullback_alerted_set.add(ks)
+                    changed = True
+                tr_pb = self.tracked_alerts.get(ks)
+                if isinstance(tr_pb, dict) and not tr_pb.get("pullback_alerted"):
+                    tr_pb["pullback_alerted"] = True
+                    changed = True
         for attr, ttl in (
             ("last_combo_ts", 24 * 3600.0),
             ("last_ws_buy_alert_ts", 24 * 3600.0),

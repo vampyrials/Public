@@ -4425,10 +4425,12 @@ async def process_fomo_radar_milestones(
                             if upd_mk:
                                 await edit_telegram_reply_markup(client, cfg, t_chat, t_msg_id, upd_mk)
 
-            # 2. Реплаи иксов 1.5x (+50%) / 2x / 3x / 5x / 10x (тихие, Pro-терминал)
+            # 2. Реплаи иксов 1.5x (+50%) / 2x / 3x / 5x / 10x (тихие, Pro-терминал, НИКОГДА на падении от старого пика!)
             if liq_usd < 3000.0:
                 continue
             mult = cur_mcap / entry_mcap
+            peak_mc_ms = max(float(rec.get("peak_mcap") or 0.0), cur_mcap)
+            is_crashing_from_ath = bool(peak_mc_ms > 0.0 and cur_mcap < peak_mc_ms * 0.80)
             sent_set = fomo_radar.x_milestones_sent.setdefault(ca, set())
             crossed = [m for m in (2, 3, 5, 10) if mult >= float(m) and m not in sent_set]
             if crossed:
@@ -4439,22 +4441,19 @@ async def process_fomo_radar_milestones(
                         sent_set.add(m)
                 state_dirty = True
 
+                if is_crashing_from_ath:
+                    # Token already peaked much higher before restart — silently mark crossed milestones, do not celebrate on a dump!
+                    continue
+
                 sym_raw = str(rec.get("symbol") or (best_pair.get("baseToken") or {}).get("symbol") or "TOKEN")
                 sym = html.escape(sym_raw)
-                pc_h1 = (best_pair.get("priceChange") or {}).get("h1")
                 ico = _ui_emoji("combo") if top_m >= 5 else _ui_emoji("gem")
-                peak_mc_ms = max(float(rec.get("peak_mcap") or 0.0), cur_mcap)
-                ath_row_ms = (
-                    f"\n<b>ATH</b> <code>{format_usd(peak_mc_ms)}</code> (<b>×{peak_mc_ms / entry_mcap:.1f}</b>)"
-                    if peak_mc_ms > cur_mcap * 1.03
-                    else ""
-                )
-                plan_row_ms = "\n✅ <b>Plan:</b> Take initial out (free moonbag)" if top_m == 2 else ""
+                plan_row_ms = "\n✅ <b>Take initial out</b> (free moonbag)" if top_m == 2 else ""
                 msg_text = (
                     f"{ico} <b>${sym} · ×{mult:.1f}</b>\n"
                     f"<blockquote>"
-                    f"<b>MC</b> <code>{format_usd(entry_mcap)} → {format_usd(cur_mcap)}</code>{ath_row_ms}\n"
-                    f"<b>LIQ</b> <code>{format_usd(liq_usd)}</code> · <b>1h</b> <code>{format_pct(pc_h1)}</code>{plan_row_ms}"
+                    f"<b>MC</b> <code>{format_usd(entry_mcap)} → {format_usd(cur_mcap)}</code> · <b>LIQ</b> <code>{format_usd(liq_usd)}</code>"
+                    f"{plan_row_ms}"
                     f"</blockquote>"
                 )
                 for t_chat, t_reply_id, t_thread_id in _reply_targets_for(fomo_radar, ca, rec.get("targets")):
@@ -4525,25 +4524,28 @@ async def process_fomo_radar_milestones(
                     )
                 logger.info("📈 +50%% ориентир отправлен: $%s %.2fx (%s -> %s)", sym_raw, mult, format_usd(entry_mcap), format_usd(cur_mcap))
 
-            # 3. Уведомление об откате от пика (Peak Pullback Alert) при -35%+ от пика >= 1.8x
+            # 3. Уведомление об откате от пика (здоровый дип 35%..65% от пика >= 2.0x, монета жива >= 0.85x от входа!)
             peak_mc_pb = float(rec.get("peak_mcap") or 0.0)
             peak_mult_pb = (peak_mc_pb / entry_mcap) if entry_mcap > 0 else 0.0
             drawdown_pb = ((peak_mc_pb - cur_mcap) / peak_mc_pb * 100.0) if peak_mc_pb > 0 else 0.0
             if (
-                peak_mult_pb >= 1.8
-                and drawdown_pb >= 35.0
-                and liq_usd >= 5_000.0
+                peak_mult_pb >= 2.0
+                and 35.0 <= drawdown_pb <= 65.0
+                and cur_mcap >= entry_mcap * 0.85
+                and liq_usd >= 8_000.0
                 and not rec.get("pullback_alerted")
+                and ca not in getattr(fomo_radar, "pullback_alerted_set", set())
             ):
                 rec["pullback_alerted"] = True
+                if hasattr(fomo_radar, "pullback_alerted_set"):
+                    fomo_radar.pullback_alerted_set.add(ca)
                 state_dirty = True
                 sym_pb = html.escape(str(rec.get("symbol") or (best_pair.get("baseToken") or {}).get("symbol") or "TOKEN"))
-                hold_line_pb = f"\n<b>Whales</b> <code>{hold_lbl}</code>" if hold_lbl else ""
+                hold_part = f" · <code>{hold_lbl}</code>" if hold_lbl else ""
                 pb_text = (
-                    f"📉 <b>PULLBACK · ${sym_pb}</b>  <code>-{drawdown_pb:.0f}% from peak</code>\n"
+                    f"📉 <b>DIP · ${sym_pb}</b>  <code>-{drawdown_pb:.0f}% from ×{peak_mult_pb:.1f}</code>\n"
                     f"<blockquote>"
-                    f"<b>Peak</b> <code>×{peak_mult_pb:.1f} → Now ×{mult:.1f}</code> · <b>MC</b> <code>{format_usd(cur_mcap)}</code>"
-                    f"{hold_line_pb}"
+                    f"<b>MC</b> <code>{format_usd(cur_mcap)}</code> (<code>×{mult:.1f}</code>){hold_part}"
                     f"</blockquote>"
                 )
                 for t_chat, t_reply_id, t_thread_id in _reply_targets_for(fomo_radar, ca, rec.get("targets")):
@@ -4554,9 +4556,9 @@ async def process_fomo_radar_milestones(
                         chat_id=t_chat,
                         reply_to_message_id=t_reply_id,
                         message_thread_id=t_thread_id,
-                        disable_notification=(peak_mult_pb < 2.5),
+                        disable_notification=True,
                     )
-                logger.info("📉 PULLBACK алерт: $%s -%.0f%% от пика ×%.1f", rec.get("symbol"), drawdown_pb, peak_mult_pb)
+                logger.info("📉 DIP алерт: $%s -%.0f%% от пика ×%.1f", rec.get("symbol"), drawdown_pb, peak_mult_pb)
 
     if state_dirty:
         fomo_radar.save_state()

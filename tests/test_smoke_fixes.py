@@ -3148,6 +3148,30 @@ class TestSmokeAndRegressions(unittest.TestCase):
             self.assertIn("94% SHORT", line)
             self.assertEqual(line.count("🟩") + line.count("🟥"), 5)
 
+    def test_fomo_dedup_persists_x_milestones_and_pullback_across_restarts(self) -> None:
+        from pathlib import Path
+        import tempfile
+        from fomo_tracker import ElysiumFomoRadar
+
+        ca1 = "0x1111111111111111111111111111111111111111"
+        ca2 = "0x2222222222222222222222222222222222222222"
+        with tempfile.TemporaryDirectory() as td:
+            r1 = ElysiumFomoRadar(Path(td) / "s1.json")
+            r1.x_milestones_sent[ca1] = {1, 2, 3}
+            r1.pullback_alerted_set.add(ca2)
+            r1.tracked_alerts[ca2] = {"pullback_alerted": True}
+            exported = r1.export_dedup_state()
+            self.assertEqual(exported["x_milestones_sent"][ca1], [1, 2, 3])
+            self.assertIn(ca2, exported["pullback_alerted"])
+
+            # Fresh instance after restart merges cloud dedup_state -> zero duplicate replies!
+            r2 = ElysiumFomoRadar(Path(td) / "s2.json")
+            r2.tracked_alerts[ca2] = {"pullback_alerted": False}
+            r2.merge_dedup_state(exported)
+            self.assertEqual(r2.x_milestones_sent[ca1], {1, 2, 3})
+            self.assertIn(ca2, r2.pullback_alerted_set)
+            self.assertTrue(r2.tracked_alerts[ca2]["pullback_alerted"])
+
 
 if __name__ == "__main__":
     unittest.main()
