@@ -981,15 +981,15 @@ class TestSmokeAndRegressions(unittest.TestCase):
         self.assertFalse(_is_crypto_price_ladder("Will a Solana ETF be approved in 2026?", "solana-etf-approved-2026"))
         self.assertFalse(_is_crypto_price_ladder("Will Satoshi move any Bitcoin in 2026?", "will-satoshi-move-any-bitcoin-in-2026"))
 
-        # 3. Beginner-friendly NO direction line shows YES event chance (not inverted!)
+        # 3. Compact direction line shows YES event chance (not inverted!)
         no_line, no_yes_prob = _pm_bet_direction_line("No", 0.74, side="BUY")
         self.assertAlmostEqual(no_yes_prob, 0.26, places=2)
         self.assertIn("26% chance", no_line)
-        self.assertIn("Betting <b>NO</b> (thinks it WON'T happen)", no_line)
+        self.assertIn("Betting <b>NO</b>", no_line)
         yes_line, yes_prob = _pm_bet_direction_line("Yes", 0.32, side="BUY")
         self.assertAlmostEqual(yes_prob, 0.32, places=2)
         self.assertIn("32% chance", yes_line)
-        self.assertIn("Betting <b>YES</b> (thinks it HAPPENS)", yes_line)
+        self.assertIn("Betting <b>YES</b>", yes_line)
 
         # 4. Sparkline helper handles trends, flat series, and empty inputs
         self.assertEqual(_sparkline([]), "")
@@ -1193,7 +1193,7 @@ class TestSmokeAndRegressions(unittest.TestCase):
             self.assertIn("INSIDER ALERT", joined)
             self.assertIn("40% chance", joined)
             self.assertIn("ALL-IN", joined)
-            self.assertIn("Big Holders:", joined)
+            self.assertIn("Holders:", joined)
             self.assertIn("HIGH-CONVICTION BET", joined)
             self.assertIn("65% of wallet", joined)
             self.assertIn("BIG POSITION", joined)
@@ -3069,6 +3069,67 @@ class TestSmokeAndRegressions(unittest.TestCase):
         )
         self.assertIn("Pre-chart:", bq)
         self.assertIn("SAFE", bq)
+
+    def test_polymarket_all_time_pnl_display_and_loser_low_upside_filter(self) -> None:
+        import asyncio
+        from pathlib import Path
+        import tempfile
+        import time
+        from macro_radars import MacroRadarsEngine
+
+        with tempfile.TemporaryDirectory() as tmp:
+            eng = MacroRadarsEngine(Path(tmp) / "macro_state.json")
+            now_i = int(time.time())
+            eng.pm_leaderboard = {}
+            eng.pm_leaderboard_ts = float(now_i)
+            eng.pm_last_trade_ts = now_i - 120
+
+            w_win = "0x111111111111111111111111111111111111aaaa"
+            w_lose = "0x222222222222222222222222222222222222bbbb"
+            w_bond = "0x333333333333333333333333333333333333cccc"
+
+            async def _fake_get(url: str, params: dict | None = None, timeout: float = 5.0):
+                p = params or {}
+                if url.endswith("/v2/trades"):
+                    return types.SimpleNamespace(
+                        status_code=200,
+                        json=lambda: {
+                            "data": [
+                                {"proxy_wallet": w_win, "name": "SharkWin", "side": "BUY", "outcome": "Yes", "price": 0.25, "size": 120_000.0, "timestamp": now_i - 30, "condition_id": "c_win", "token_id": "t_win", "title": "Will Fed cut rates?", "event_slug": "fed-cut"},
+                                {"proxy_wallet": w_lose, "name": "DegenLoser", "side": "BUY", "outcome": "Yes", "price": 0.30, "size": 100_000.0, "timestamp": now_i - 25, "condition_id": "c_lose", "token_id": "t_lose", "title": "Will X happen?", "event_slug": "x-happen"},
+                                {"proxy_wallet": w_bond, "name": "BondWhale", "side": "BUY", "outcome": "Yes", "price": 0.86, "size": 40_000.0, "timestamp": now_i - 20, "condition_id": "c_bond", "token_id": "t_bond", "title": "Will Fed hike 25bps?", "event_slug": "fed-hike"},
+                            ]
+                        },
+                    )
+                if url.endswith("/v2/leaderboard") and p.get("user"):
+                    u = p["user"]
+                    if u == w_win:
+                        return types.SimpleNamespace(status_code=200, json=lambda: {"data": {"pnl": 142_000.0, "volume": 900_000.0, "rank_pnl": 412}})
+                    if u == w_lose:
+                        return types.SimpleNamespace(status_code=200, json=lambda: {"data": {"pnl": -55_000.0, "volume": 500_000.0, "rank_pnl": 999999}})
+                    return types.SimpleNamespace(status_code=200, json=lambda: {"data": {"pnl": 20_000.0, "volume": 200_000.0, "rank_pnl": 5000}})
+                if url.endswith("/v2/activity"):
+                    return types.SimpleNamespace(status_code=200, json=lambda: {"data": [{"type": "TRADE", "condition_id": f"m{i}", "timestamp": now_i - 999999} for i in range(15)]})
+                if url.endswith("/v2/positions"):
+                    return types.SimpleNamespace(status_code=200, json=lambda: {"data": []})
+                if url.endswith("/v2/value"):
+                    return types.SimpleNamespace(status_code=200, json=lambda: {"data": {"value": 100_000.0}})
+                return types.SimpleNamespace(status_code=200, json=lambda: {"data": []})
+
+            sent: list[str] = []
+
+            async def _fake_send(_c, _cfg, _slot, text, reply_markup=None, disable_notification=False):
+                sent.append(text)
+                return []
+
+            asyncio.run(eng._poll_pm_whales(types.SimpleNamespace(get=_fake_get), types.SimpleNamespace(telegram_bot_token="t"), None, _fake_send))
+            # Only w_win passes; w_lose (PnL -$55K) and w_bond (86c <1.25x) are filtered!
+            self.assertEqual(len(sent), 1)
+            self.assertIn("SharkWin", sent[0])
+            self.assertIn("PnL <b>+$142.0K</b> (#412)", sent[0])
+            self.assertNotIn("DegenLoser", sent[0])
+            self.assertNotIn("BondWhale", sent[0])
+            self.assertNotIn("thinks it HAPPENS", sent[0])
 
 
 if __name__ == "__main__":

@@ -534,7 +534,7 @@ def _pm_bet_direction_line(outcome: str, bet_px: float, side: str = "BUY") -> tu
         bar = _prob_bar(yes_prob, up=False)
         verb = "Exiting" if is_sell else "Betting"
         return (
-            f"{bar} <b>{int(round(yes_prob * 100.0))}% chance</b> · {verb} <b>NO</b> (thinks it WON'T happen)",
+            f"{bar} <b>{int(round(yes_prob * 100.0))}% chance</b> · {verb} <b>NO</b>",
             yes_prob,
         )
     if ol == "yes":
@@ -542,14 +542,14 @@ def _pm_bet_direction_line(outcome: str, bet_px: float, side: str = "BUY") -> tu
         bar = _prob_bar(yes_prob, up=(not is_sell))
         verb = "Exiting" if is_sell else "Betting"
         return (
-            f"{bar} <b>{int(round(yes_prob * 100.0))}% chance</b> · {verb} <b>YES</b> (thinks it HAPPENS)",
+            f"{bar} <b>{int(round(yes_prob * 100.0))}% chance</b> · {verb} <b>YES</b>",
             yes_prob,
         )
     safe_out = html.escape(o[:32])
     bar = _prob_bar(px, up=(not is_sell))
     verb = "Exiting" if is_sell else "Betting"
     return (
-        f'{bar} <b>{int(round(px * 100.0))}% chance</b> · {verb} <b>"{safe_out}"</b> (thinks they WIN)',
+        f'{bar} <b>{int(round(px * 100.0))}% chance</b> · {verb} <b>"{safe_out}"</b>',
         px,
     )
 
@@ -2421,7 +2421,7 @@ class MacroRadarsEngine:
         outcome: str,
         now: float,
     ) -> dict[str, Any]:
-        """Free ($0) v2 activity + positions + value check with anti-MM / hedge detection."""
+        """Free ($0) v2 activity + positions + value + all-time PnL check with anti-MM / hedge detection."""
         out: dict[str, Any] = {
             "n_acts": 0,
             "n_mkts": 0,
@@ -2433,6 +2433,9 @@ class MacroRadarsEngine:
             "market_pos_usd": 0.0,
             "market_avg_px": 0.0,
             "conviction_pct": 0,
+            "all_time_pnl": None,
+            "all_time_vol": 0.0,
+            "rank_pnl": 0,
         }
 
         async def _get_json(url: str, params: dict[str, Any]) -> Any:
@@ -2444,11 +2447,20 @@ class MacroRadarsEngine:
                 logger.debug("PM wallet intel %s error for %s: %s", url.rsplit("/", 1)[-1], _short_addr(wallet), exc)
             return None
 
-        act_json, pos_json, val_json = await asyncio.gather(
+        act_json, pos_json, val_json, lb_json = await asyncio.gather(
             _get_json(PM_ACTIVITY_URL, {"user": wallet, "limit": 50}),
             _get_json(PM_POSITIONS_URL, {"user": wallet, "limit": 50}),
             _get_json(PM_VALUE_URL, {"user": wallet}),
+            _get_json(PM_LEADERBOARD_URL, {"user": wallet, "timePeriod": "ALL"}),
         )
+        lb_data = (lb_json or {}).get("data") if isinstance(lb_json, dict) else None
+        if isinstance(lb_data, dict) and lb_data.get("pnl") is not None:
+            try:
+                out["all_time_pnl"] = float(lb_data.get("pnl"))
+                out["all_time_vol"] = float(lb_data.get("volume") or 0.0)
+                out["rank_pnl"] = int(lb_data.get("rank_pnl") or lb_data.get("rank") or 0)
+            except (TypeError, ValueError):
+                pass
 
         # 1. Activity: freshness + SPLIT/MERGE market-maker check
         act_rows = (act_json or {}).get("data") if isinstance(act_json, dict) else None
@@ -2590,10 +2602,7 @@ class MacroRadarsEngine:
                 return ""
             yes_pct = int(round((yes_usd / tot) * 100.0))
             no_pct = 100 - yes_pct
-            return (
-                f"<b>Big Holders:</b> {yes_pct}% YES ({_fmt_usd(yes_usd)}) vs "
-                f"{no_pct}% NO ({_fmt_usd(no_usd)})"
-            )
+            return f"<b>Holders:</b> {yes_pct}% YES / {no_pct}% NO"
         except Exception:
             return ""
 
@@ -2884,6 +2893,8 @@ class MacroRadarsEngine:
             conviction_pct = int(intel.get("conviction_pct") or 0)
             portfolio_usd = float(intel.get("portfolio_usd") or 0.0)
             market_pos_usd = float(intel.get("market_pos_usd") or 0.0)
+            all_time_pnl = intel.get("all_time_pnl")
+            rank_pnl = int(intel.get("rank_pnl") or 0)
 
             is_insider = bool(
                 side == "BUY"
@@ -2909,6 +2920,8 @@ class MacroRadarsEngine:
             )
             is_big_pos = bool(
                 side == "BUY"
+                and avg_px <= 0.80
+                and (all_time_pnl is None or float(all_time_pnl) >= -10_000.0)
                 and (
                     total_usd >= PM_BIG_BET_MIN_USD
                     or (total_usd >= PM_FRESH_INSIDER_MIN_USD and market_pos_usd >= PM_BIG_POS_TOTAL_MIN_USD)
@@ -2979,31 +2992,24 @@ class MacroRadarsEngine:
                     for b in cl_rows[-4:]
                 ]
                 cl_bq = [
-                    f"<b>Total:</b> <b>{_fmt_usd(cl_tot_usd)}</b> ({len(cl_rows)} wallets) at {int(round(w_avg_px * 100.0))}¢ → <b>{w_mult:.2f}x</b> (+{_fmt_usd(w_prof)} profit if right)",
-                    f"<b>Players:</b> " + ", ".join(who_bits),
+                    f"<b>Total:</b> <b>{_fmt_usd(cl_tot_usd)}</b> {safe_out} @ {int(round(w_avg_px * 100.0))}¢ → <b>{w_mult:.2f}×</b> (+{_fmt_usd(w_prof)})",
+                    f"<b>Wallets ({len(cl_rows)}):</b> " + ", ".join(who_bits),
                 ]
-                if trend_line or end_str:
-                    ctx_parts = []
-                    if trend_line:
-                        ctx_parts.append(f"<b>24h:</b> {trend_line}")
-                    if end_str:
-                        ctx_parts.append(f"<b>Ends:</b> {end_str}")
-                    cl_bq.append(" · ".join(ctx_parts))
+                meta_bits = []
+                if end_str:
+                    meta_bits.append(f"<b>Ends:</b> {end_str}")
                 if holders_line:
-                    cl_bq.append(holders_line)
+                    meta_bits.append(holders_line)
+                if meta_bits:
+                    cl_bq.append(" · ".join(meta_bits))
                 if thin_warn:
-                    cl_bq.append("⚠️ <b>Thin liquidity</b> — price may slip if you enter")
+                    cl_bq.append("⚠️ <b>Thin book</b>")
 
-                takeaway = (
-                    f"{len(cl_rows)} separate big players piled {_fmt_usd(cl_tot_usd)} into {out_label} within 2h — "
-                    + ("strong crowd-free conviction." if abs(trend_delta) < 12 else "move is already underway, don't chase blindly.")
-                )
                 cl_text = (
                     f"🔥 <b>WHALE CLUSTER · {badge}</b>\n"
                     f"<b>{safe_title}</b>\n\n"
                     f"{cl_dir_line}\n\n"
-                    "<blockquote>" + "\n".join(cl_bq) + "</blockquote>\n"
-                    f"💡 <b>Takeaway:</b> {takeaway}"
+                    "<blockquote>" + "\n".join(cl_bq) + "</blockquote>"
                 )
                 cl_kb = {
                     "inline_keyboard": [
@@ -3034,83 +3040,85 @@ class MacroRadarsEngine:
             age_txt = _fmt_wallet_age_simple(wallet_age_sec)
             tr_lbl = "trade" if n_acts == 1 else "trades"
 
-            # Header & Player line & Plain-English Takeaway
+            def _fmt_pm_pnl_tag(pnl_val: float | None, r_pnl: int = 0) -> str:
+                if pnl_val is None:
+                    return ""
+                pv = float(pnl_val)
+                if abs(pv) < 100.0:
+                    return ""
+                sgn = "+" if pv >= 0.0 else "-"
+                rk_s = f" (#{r_pnl})" if 1 <= r_pnl <= 10_000 else ""
+                return f"PnL <b>{sgn}{_fmt_usd(abs(pv))}</b>{rk_s}"
+
+            pnl_tag = _fmt_pm_pnl_tag(all_time_pnl, rank_pnl)
+            conv_short = f"{conviction_pct}% of wallet" if conviction_pct >= 20 else ""
+
+            # Compact, crystal-clear Header & Trader track-record line (shows real All-Time PnL!)
             if side == "SELL" and shark is not None:
                 rank_v = int(shark.get("rank") or 0)
-                tier_lbl = str(shark.get("tier") or "MONTH").capitalize()
                 pnl_v = float(shark.get("pnl") or 0.0)
                 hdr = f"💰 <b>TOP SHARK EXIT · {badge}</b>"
-                player_line = f'<a href="{prof_url}">{safe_trader}</a> · Top-{rank_v} {tier_lbl} Shark (+{_fmt_usd(pnl_v)})'
-                takeaway = f"Top-{rank_v} profitable trader is taking chips off {out_label} — possible top or risk trim."
+                player_line = f'<a href="{prof_url}">{safe_trader}</a> · Top-#{rank_v} (<b>+{_fmt_usd(pnl_v)}</b>)'
             elif is_insider:
                 hdr = f"🚨 <b>INSIDER ALERT · {badge}</b>"
-                conv_tag = f"<b>ALL-IN ({conviction_pct}% of wallet)</b> · " if conviction_pct >= 75 else (
-                    f"High conviction ({conviction_pct}% of wallet) · " if conviction_pct >= 45 else ""
-                )
+                bits_p = [f'<a href="{prof_url}">{safe_trader}</a>']
                 age_part = f", {age_txt}" if age_txt else ""
-                player_line = f'<a href="{prof_url}">{safe_trader}</a> · {conv_tag}New account ({n_acts} {tr_lbl}{age_part})'
-                early_note = "price hasn't run away yet." if abs(trend_delta) < 10 else "odds already moved sharply — watch your entry."
+                bits_p.append(f"New wallet ({n_acts} {tr_lbl}{age_part})")
                 if conviction_pct >= 75:
-                    takeaway = f"Brand-new wallet put {conviction_pct}% of its balance into {out_label} — classic insider pattern, and {early_note}"
-                else:
-                    takeaway = f"Fresh account with only {n_acts} {tr_lbl} placed {_fmt_usd(total_usd)} on {out_label} — {early_note}"
+                    bits_p.append(f"<b>ALL-IN ({conviction_pct}%)</b>")
+                elif conv_short:
+                    bits_p.append(conv_short)
+                player_line = " · ".join(bits_p)
             elif is_shark and shark is not None:
                 rank_v = int(shark.get("rank") or 0)
-                tier_lbl = str(shark.get("tier") or "MONTH").capitalize()
                 pnl_v = float(shark.get("pnl") or 0.0)
                 hdr = f"🏆 <b>TOP SHARK · {badge}</b>"
-                conv_tag = f" · {conviction_pct}% of wallet" if conviction_pct >= 25 else ""
-                player_line = f'<a href="{prof_url}">{safe_trader}</a> · Top-{rank_v} {tier_lbl} Shark (+{_fmt_usd(pnl_v)}){conv_tag}'
-                takeaway = f"Proven winning trader (Top-{rank_v} {tier_lbl}) backs {out_label} for a {mult:.2f}x payout."
+                bits_p = [f'<a href="{prof_url}">{safe_trader}</a>', f"Top-#{rank_v} (<b>+{_fmt_usd(pnl_v)}</b>)"]
+                if conv_short:
+                    bits_p.append(conv_short)
+                player_line = " · ".join(bits_p)
             elif is_all_in:
                 hdr = f"💎 <b>HIGH-CONVICTION BET · {badge}</b>"
-                conv_lbl = f"<b>ALL-IN ({conviction_pct}% of wallet)</b>" if conviction_pct >= 75 else f"<b>High conviction ({conviction_pct}% of wallet)</b>"
-                player_line = (
-                    f'<a href="{prof_url}">{safe_trader}</a> · {conv_lbl}'
-                    + (f" ({_fmt_usd(portfolio_usd)} total)" if portfolio_usd >= 1_000.0 else "")
-                )
-                takeaway = f"Trader risked {conviction_pct}% of their entire Polymarket wallet on {out_label} — rare conviction."
+                bits_p = [f'<a href="{prof_url}">{safe_trader}</a>']
+                if pnl_tag:
+                    bits_p.append(pnl_tag)
+                bits_p.append(f"<b>ALL-IN ({conviction_pct}% of wallet)</b>" if conviction_pct >= 75 else f"<b>{conviction_pct}% of wallet</b>")
+                player_line = " · ".join(bits_p)
             else:
                 hdr = f"🐋 <b>BIG POSITION · {badge}</b>"
-                shown_pos = max(market_pos_usd, total_usd)
-                if portfolio_usd >= 1_000.0 and conviction_pct > 0:
-                    player_line = (
-                        f'<a href="{prof_url}">{safe_trader}</a> · '
-                        f"<b>{_fmt_usd(shown_pos)}</b> total in this market ({conviction_pct}% of {_fmt_usd(portfolio_usd)} wallet)"
-                    )
-                else:
-                    player_line = f'<a href="{prof_url}">{safe_trader}</a> · <b>{_fmt_usd(shown_pos)}</b> total in this market'
-                takeaway = f"Serious non-bot player built a {_fmt_usd(shown_pos)} position on {out_label} — worth watching."
+                bits_p = [f'<a href="{prof_url}">{safe_trader}</a>']
+                if pnl_tag:
+                    bits_p.append(pnl_tag)
+                elif portfolio_usd >= 1_000.0:
+                    bits_p.append(f"Wallet {_fmt_usd(portfolio_usd)}")
+                if conv_short:
+                    bits_p.append(conv_short)
+                player_line = " · ".join(bits_p)
 
             if side == "SELL":
-                bet_line = f"<b>Sold:</b> <b>{_fmt_usd(total_usd)}</b> of {safe_out} at {int(round(avg_px * 100.0))}¢"
+                bet_line = f"<b>Sold:</b> <b>{_fmt_usd(total_usd)}</b> {safe_out} @ {int(round(avg_px * 100.0))}¢"
             else:
-                pos_note = ""
-                if market_pos_usd >= total_usd * 1.35:
-                    pos_note = f" (total pos: {_fmt_usd(market_pos_usd)})"
+                pos_note = f" (pos {_fmt_usd(market_pos_usd)})" if market_pos_usd >= total_usd * 1.35 else ""
                 bet_line = (
-                    f"<b>Bet:</b> <b>{_fmt_usd(total_usd)}</b> at {int(round(avg_px * 100.0))}¢ → "
-                    f"<b>{mult:.2f}x</b> (+{_fmt_usd(profit_usd)} profit if right){pos_note}"
+                    f"<b>Bet:</b> <b>{_fmt_usd(total_usd)}</b> {safe_out} @ {int(round(avg_px * 100.0))}¢ → "
+                    f"<b>{mult:.2f}×</b> (+{_fmt_usd(profit_usd)}){pos_note}"
                 )
 
-            bq_lines = [bet_line, f"<b>Player:</b> {player_line}"]
-            if trend_line or end_str:
-                ctx_parts = []
-                if trend_line:
-                    ctx_parts.append(f"<b>24h:</b> {trend_line}")
-                if end_str:
-                    ctx_parts.append(f"<b>Ends:</b> {end_str}")
-                bq_lines.append(" · ".join(ctx_parts))
+            bq_lines = [bet_line, f"<b>Trader:</b> {player_line}"]
+            ctx_parts = []
+            if end_str:
+                ctx_parts.append(f"<b>Ends:</b> {end_str}")
             if holders_line:
-                bq_lines.append(holders_line)
+                ctx_parts.append(holders_line)
+            if ctx_parts:
+                bq_lines.append(" · ".join(ctx_parts))
             if thin_warn:
-                bq_lines.append("⚠️ <b>Thin liquidity</b> — price may slip if you enter")
+                bq_lines.append("⚠️ <b>Thin book</b> — watch slippage")
 
             text = (
                 f"{hdr}\n<b>{safe_title}</b>\n\n"
                 f"{dir_line}\n\n"
-                "<blockquote>" + "\n".join(bq_lines) + "</blockquote>\n"
-                f"💡 <b>Takeaway:</b> {takeaway}"
+                "<blockquote>" + "\n".join(bq_lines) + "</blockquote>"
             )
             kb = {
                 "inline_keyboard": [
@@ -3347,22 +3355,19 @@ class MacroRadarsEngine:
                 takeaway = f"Confidence in \"{out_lbl}\" dropped fast — possible bearish news or profit-taking."
 
             bq_lines = [
-                f"<b>Move:</b> {dir_word} from <b>{old_i}%</b> → <b>{new_i}%</b> ({diff_pct:+d}% in {mins}m)",
-                f"<b>Volume:</b> {_fmt_usd(vol24)}/24h · <b>Ends:</b> {end_str}",
+                f"<b>Move:</b> <b>{old_i}%</b> → <b>{new_i}%</b> ({diff_pct:+d}% in {mins}m)",
+                f"<b>Vol:</b> {_fmt_usd(vol24)}/24h · <b>Ends:</b> {end_str}",
             ]
-            if trend_line:
-                bq_lines.append(f"<b>24h:</b> {trend_line}")
             if holders_line:
                 bq_lines.append(holders_line)
             if thin_warn:
-                bq_lines.append("⚠️ <b>Thin liquidity</b> — wide spread, be careful entering")
+                bq_lines.append("⚠️ <b>Thin book</b> — wide spread")
 
             text = (
                 f"{arrow} <b>{hdr_txt} · {badge}</b>\n"
                 f"<b>{safe_q}</b>\n\n"
                 f"{bar} <b>{new_i}% chance</b> ({safe_out} {diff_pct:+d}%)\n\n"
-                "<blockquote>" + "\n".join(bq_lines) + "</blockquote>\n"
-                f"💡 <b>Takeaway:</b> {takeaway}"
+                "<blockquote>" + "\n".join(bq_lines) + "</blockquote>"
             )
             kb = {"inline_keyboard": [[{"text": "Open Market", "url": pm_url}]]}
             s_targets = await send_fn(client, cfg, PM_TOPIC_SLOT, text, reply_markup=kb, disable_notification=True)
