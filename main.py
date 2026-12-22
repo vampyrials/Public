@@ -76,6 +76,9 @@ from formatting_ui import (
     format_buyer_links_html,
     detect_onchain_catalyst,
     build_digest_keyboard,
+    PreChartEventEngine,
+    detect_pre_chart_vol_ignition,
+    build_entry_plan_html,
 )
 from web_intel import (
     DEX_TOKENS_URL,
@@ -4098,6 +4101,13 @@ async def process_dexscreener_paid_boosts(
             fomo_radar.sol_dex_paid_cache[cache_k] = now_ts
             if ev_chain == "solana":
                 fomo_radar.sol_dex_paid_cache[ca_key] = now_ts
+        _PRE_CHART.record_event(
+            ev_chain,
+            ca_key,
+            "dex_paid",
+            "DEX Paid" if kind == "paid" else "Boost",
+            ts=now_ts,
+        )
         if kind == "paid" and _CALLOUTS is not None:
             pre_buyers_dp: list[tuple[str, str]] = []
             b_map_dp = _CALLOUTS.recent_buys.get((ev_chain, ca_key)) or {}
@@ -4439,11 +4449,12 @@ async def process_fomo_radar_milestones(
                     if peak_mc_ms > cur_mcap * 1.03
                     else ""
                 )
+                plan_row_ms = "\n✅ <b>Plan:</b> Take initial out (free moonbag)" if top_m == 2 else ""
                 msg_text = (
                     f"{ico} <b>${sym} · ×{mult:.1f}</b>\n"
                     f"<blockquote>"
                     f"<b>MC</b> <code>{format_usd(entry_mcap)} → {format_usd(cur_mcap)}</code>{ath_row_ms}\n"
-                    f"<b>LIQ</b> <code>{format_usd(liq_usd)}</code> · <b>1h</b> <code>{format_pct(pc_h1)}</code>"
+                    f"<b>LIQ</b> <code>{format_usd(liq_usd)}</code> · <b>1h</b> <code>{format_pct(pc_h1)}</code>{plan_row_ms}"
                     f"</blockquote>"
                 )
                 for t_chat, t_reply_id, t_thread_id in _reply_targets_for(fomo_radar, ca, rec.get("targets")):
@@ -4597,6 +4608,7 @@ def _bump_telemetry(bucket: str, key: str, delta: int = 1) -> None:
 
 # ── 24/7 Setup EV & Outcome Learning Ledger (persisted privately in EDGE_KV, zero group noise) ──
 _LEARNING_LEDGER: dict[str, dict[str, Any]] = {}
+_PRE_CHART = PreChartEventEngine()
 
 
 def _record_learning_alert(
@@ -5075,6 +5087,8 @@ async def _send_solana_alert_card(
     pre_rendered_chart: bytes | None = None,
     alpha_score: int = 0,
     catalyst: str = "",
+    pre_chart: str = "",
+    entry_plan: str = "",
 ) -> list[tuple[str, int, int | None]]:
     """Единый рендерер и отправитель Pro-Terminal карточки Solana (GOD CONFLUENCE / EARLY COMBO / CLEAN MIGRATION)."""
     t_key = mint.lower()
@@ -5133,7 +5147,20 @@ async def _send_solana_alert_card(
     head_lines.append(
         ("\n" if not head_lines[-1].endswith("</blockquote>") else "")
         + build_metrics_blockquote(
-            mcap, liq_usd, vol_h1, pc_m5, pc_h1, age_min, sec_text=sec_line, buys=buys, sells=sells, buys_pct=buys_pct, vol_m5=vol_m5, catalyst=sol_cat
+            mcap,
+            liq_usd,
+            vol_h1,
+            pc_m5,
+            pc_h1,
+            age_min,
+            sec_text=sec_line,
+            buys=buys,
+            sells=sells,
+            buys_pct=buys_pct,
+            vol_m5=vol_m5,
+            catalyst=sol_cat,
+            pre_chart=pre_chart,
+            entry_plan=entry_plan,
         )
     )
     soc_s = format_socials_inline(links)
@@ -5606,7 +5633,18 @@ async def _handle_solana_ws_event(
         in_tracked_range = (mcap_val >= 20_000.0) and (liq_usd >= 10_000.0)
         is_mature = _is_mature_token(mcap_val, age_min)
 
-        is_dex_paid = False
+        is_dex_paid = bool(
+            f"solana:{t_key}" in fomo_radar.sol_dex_paid_cache or t_key in fomo_radar.sol_dex_paid_cache
+        )
+        # Feed silent Pre-Chart Event Engine (Mode 1: high precision, zero spam)
+        _PRE_CHART.record_event("solana", t_key, "insider_buy" if sol_insider_rec is not None else "whale_buy", "Insider" if sol_insider_rec is not None else "Whale", ts=now_ts)
+        if is_fresh_migration:
+            _PRE_CHART.record_event("solana", t_key, "migration", "Migration", ts=float((mig_rec or {}).get("ts") or now_ts))
+        if is_dex_paid:
+            _PRE_CHART.record_event("solana", t_key, "dex_paid", "DEX Paid", ts=now_ts)
+        if detect_pre_chart_vol_ignition(best_pair, liq_usd):
+            _PRE_CHART.record_event("solana", t_key, "vol_ignition", "Vol Ignition", ts=now_ts)
+
         dp_info: dict[str, Any] = {}
         if (
             is_fresh_migration
@@ -5616,6 +5654,8 @@ async def _handle_solana_ws_event(
         ):
             dp_info = await check_chain_dex_paid(client, "solana", mint, fomo_radar.sol_dex_paid_cache)
             is_dex_paid = bool(dp_info.get("is_paid"))
+            if is_dex_paid:
+                _PRE_CHART.record_event("solana", t_key, "dex_paid", "DEX Paid", ts=now_ts)
 
         sol_ms: int | None = None
         trigger_kind = ""
@@ -5680,6 +5720,20 @@ async def _handle_solana_ws_event(
             elif in_entry_range and liq_usd >= 12_000.0 and usd_val >= 2_000.0:
                 sol_ms = 1
                 trigger_kind = "whale_solo"
+
+        # Mode 1 Pre-Chart Ready lane (>=3 distinct pre-chart signals, score >= 60, clean flow)
+        sol_pc_pre = _PRE_CHART.evaluate("solana", t_key, best_pair=best_pair, liq_usd=liq_usd, now_ts=now_ts)
+        if (
+            not has_card
+            and sol_ms is None
+            and not sent_milestones
+            and in_entry_range
+            and not conv["is_dust"]
+            and sol_pc_pre["ready"]
+            and usd_val >= 300.0
+        ):
+            sol_ms = 1
+            trigger_kind = "pre_pump"
 
         # Early Pre-Migration Launch lane (pump.fun $15K-$30K MC, <=45m)
         if (
@@ -5943,6 +5997,8 @@ async def _handle_solana_ws_event(
 
         if trigger_kind == "pre_mig_degen":
             title_line = f"⚡ <b>EARLY LAUNCH · ${symbol}</b>  <i>{' · '.join(tags)}</i>"
+        elif trigger_kind == "pre_pump":
+            title_line = f"⚡ <b>PRE-PUMP READY · ${symbol}</b>  <i>{' · '.join(tags)}</i>"
         elif trigger_kind == "god":
             title_line = f"🔥 <b>GOD SIGNAL · ${symbol}</b>  <i>{' · '.join(tags)}</i>"
         elif trigger_kind == "insider_solo":
@@ -5992,6 +6048,30 @@ async def _handle_solana_ws_event(
             and combo_count < 3
         )
 
+        if is_dex_paid:
+            _PRE_CHART.record_event("solana", t_key, "dex_paid", "DEX Paid", ts=now_ts)
+        if sol_w_dev is not None:
+            _PRE_CHART.record_event("solana", t_key, "proven_dev", "Proven Dev", ts=now_ts)
+        sol_pc_final = _PRE_CHART.evaluate(
+            "solana",
+            t_key,
+            best_pair=best_pair,
+            liq_usd=liq_usd,
+            top10_pct=float(snap.get("people_top10_pct") or 0.0),
+            bundle_pct=float(bundle.get("pct") or 0.0),
+            lp_locked_pct=snap.get("lp_locked_pct"),
+            is_rugger=(r_meta is not None),
+            now_ts=now_ts,
+        )
+        sol_entry_plan = build_entry_plan_html(
+            mcap_val=mcap_val,
+            liq_usd=liq_usd,
+            pc_m5=(best_pair.get("priceChange") or {}).get("m5"),
+            top10_pct=float(snap.get("people_top10_pct") or 0.0),
+            bundle_pct=float(bundle.get("pct") or 0.0),
+            dev_pct=float(snap.get("creator_pct") or 0.0),
+            whale_cnt=max(combo_count, 1),
+        )
         targets = await _send_solana_alert_card(
             client,
             cfg,
@@ -6015,6 +6095,8 @@ async def _handle_solana_ws_event(
             pre_rendered_chart=chart_png,
             alpha_score=alpha_sc,
             catalyst=sol_catalyst,
+            pre_chart=sol_pc_final["timeline"],
+            entry_plan=sol_entry_plan,
         )
         if targets:
             _record_learning_alert(
@@ -6032,6 +6114,7 @@ async def _handle_solana_ws_event(
             logger.info("🔥 Solana %s: $%s (MC %s, Liq %s, Top10 %.1f%%, Bundle %.1f%%)", trigger_kind.upper(), sym_raw, format_usd(mcap_val), format_usd(liq_usd), float(snap.get("people_top10_pct") or 0.0), float(bundle.get("pct") or 0.0))
             sol_apex = (
                 trigger_kind == "god"
+                or (trigger_kind == "pre_pump" and sol_pc_final["score"] >= 80)
                 or combo_count >= 3
                 or alpha_sc >= 74
                 or (is_pinned_vip_sol and usd_val >= 2_500.0)
@@ -6512,6 +6595,16 @@ async def _handle_multichain_evm_ws_event(
         mc_sideways_pre = _is_sideways_accumulation_entry(
             best_pair, age_min, liq_usd, total_combo_u, usd_val
         )
+        # Feed silent Pre-Chart Event Engine on EVM (Mode 1: high precision, zero spam)
+        _PRE_CHART.record_event(chain, ca, "insider_buy" if is_insider_mc else "whale_buy", "Insider" if is_insider_mc else "Whale", ts=now_ts)
+        if f"{chain}:{ca}" in fomo_radar.sol_dex_paid_cache:
+            _PRE_CHART.record_event(chain, ca, "dex_paid", "DEX Paid", ts=now_ts)
+        if age_min is not None and age_min <= 45.0 and liq_usd >= 10_000.0:
+            _PRE_CHART.record_event(chain, ca, "migration", "Fresh Pool", ts=now_ts)
+        if detect_pre_chart_vol_ignition(best_pair, liq_usd):
+            _PRE_CHART.record_event(chain, ca, "vol_ignition", "Vol Ignition", ts=now_ts)
+        mc_pc_pre = _PRE_CHART.evaluate(chain, ca, best_pair=best_pair, liq_usd=liq_usd, now_ts=now_ts)
+
         mc_ms: int | None = None
         trigger_kind = ""
         if has_card:
@@ -6571,6 +6664,19 @@ async def _handle_multichain_evm_ws_event(
                     if cand_ms >= 10 or last_combo <= 0.0 or (now_ts - last_combo) >= 900.0:
                         mc_ms = cand_ms
                         trigger_kind = "combo"
+
+        if (
+            mc_ms is None
+            and not has_card
+            and not sent_milestones
+            and not conv["is_dust"]
+            and 20_000.0 <= mcap_val <= 600_000.0
+            and liq_usd >= 10_000.0
+            and mc_pc_pre["ready"]
+            and usd_val >= 350.0
+        ):
+            mc_ms = 1
+            trigger_kind = "pre_pump"
 
         if mc_ms is None:
             return
@@ -6737,6 +6843,8 @@ async def _handle_multichain_evm_ws_event(
 
         if trigger_kind == "micro_cap":
             title_line = f"⚡ <b>EARLY MICRO-CAP · ${symbol}</b>  <i>{' · '.join(tags)}</i>"
+        elif trigger_kind == "pre_pump":
+            title_line = f"⚡ <b>PRE-PUMP READY · ${symbol}</b>  <i>{' · '.join(tags)}</i>"
         elif trigger_kind == "sideways_whale":
             title_line = f"💎 <b>SIDEWAYS + WHALE · ${symbol}</b>  <i>{' · '.join(tags)}</i>"
         elif trigger_kind == "insider_solo":
@@ -6818,10 +6926,44 @@ async def _handle_multichain_evm_ws_event(
             insider_cnt=(1 if is_insider_mc else 0),
             whale_cnt=max(combo_count, 1),
         )
+        if is_dex_paid_mc:
+            _PRE_CHART.record_event(chain, ca, "dex_paid", "DEX Paid", ts=now_ts)
+        if mc_w_dev is not None:
+            _PRE_CHART.record_event(chain, ca, "proven_dev", "Proven Dev", ts=now_ts)
+        mc_pc_final = _PRE_CHART.evaluate(
+            chain,
+            ca,
+            best_pair=best_pair,
+            liq_usd=liq_usd,
+            top10_pct=float(mc_sec.get("top10_pct") or 0.0),
+            is_rugger=(r_meta_mc is not None),
+            now_ts=now_ts,
+        )
+        mc_entry_plan = build_entry_plan_html(
+            mcap_val=mcap_val,
+            liq_usd=liq_usd,
+            pc_m5=pc_m5,
+            top10_pct=float(mc_sec.get("top10_pct") or 0.0),
+            dev_pct=float(mc_sec.get("dev_pct") or 0.0),
+            whale_cnt=max(combo_count, 1),
+        )
         head_lines.append(
             ("\n" if not head_lines[-1].endswith("</blockquote>") else "")
             + build_metrics_blockquote(
-                mcap, liq_usd, vol_h1, pc_m5, pc_h1, age_min, sec_text=mc_sec_text, buys=buys, sells=sells, buys_pct=buys_pct, vol_m5=vol_m5_mc, catalyst=mc_catalyst
+                mcap,
+                liq_usd,
+                vol_h1,
+                pc_m5,
+                pc_h1,
+                age_min,
+                sec_text=mc_sec_text,
+                buys=buys,
+                sells=sells,
+                buys_pct=buys_pct,
+                vol_m5=vol_m5_mc,
+                catalyst=mc_catalyst,
+                pre_chart=mc_pc_final["timeline"],
+                entry_plan=mc_entry_plan,
             )
         )
         soc_s = format_socials_inline(links)
@@ -6898,7 +7040,8 @@ async def _handle_multichain_evm_ws_event(
                 lead=handle,
             )
             evm_apex = (
-                combo_count >= 3
+                (trigger_kind == "pre_pump" and mc_pc_final["score"] >= 80)
+                or combo_count >= 3
                 or alpha_mc >= 74
                 or (is_pinned_vip_mc and usd_val >= 3_000.0)
                 or (is_insider_mc and usd_val >= 500.0)
@@ -7622,6 +7765,7 @@ async def _handle_pumpportal_migration(
         "sig": str(ev.get("signature") or ""),
         "evaluated": False,
     }
+    _PRE_CHART.record_event("solana", t_key, "migration", "Migration")
     fomo_radar.save_state()
 
 

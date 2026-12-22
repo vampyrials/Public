@@ -459,6 +459,8 @@ def build_metrics_blockquote(
     vol_m5: float | int | None = None,
     holding_status: str = "",
     catalyst: str = "",
+    pre_chart: str = "",
+    entry_plan: str = "",
 ) -> str:
     """Строгий Pro-терминал <blockquote> (моноширинные цифры + премиум-полоска Buy/Sell + V/L импульс, <= 38 симв./строку)."""
     delta_s, _ = _format_mc_delta(cur_mcap, entry_mcap)
@@ -491,6 +493,12 @@ def build_metrics_blockquote(
     cat_clean = str(catalyst or "").strip()
     if cat_clean:
         rows.append(f"⚡ <b>Catalyst:</b> <i>{html.escape(cat_clean)}</i>")
+    pc_clean = str(pre_chart or "").strip()
+    if pc_clean:
+        rows.append(f"🧭 <b>Pre-chart:</b> <i>{html.escape(pc_clean)}</i>")
+    ep_clean = str(entry_plan or "").strip()
+    if ep_clean:
+        rows.append(ep_clean)
     return "<blockquote>" + "\n".join(rows) + "</blockquote>"
 
 
@@ -974,3 +982,197 @@ def build_digest_keyboard(active_tab: str = "coins") -> dict[str, Any]:
             btn["style"] = "primary"
         row.append(btn)
     return {"inline_keyboard": [row]}
+
+
+def detect_pre_chart_vol_ignition(
+    best_pair: dict[str, Any] | None,
+    liq_usd: float | int | None,
+) -> bool:
+    """
+    Orderflow Ignition BEFORE the green candle:
+    5m volume >= 1.5x liquidity, buys >= 68%, >= 15 txns, while 5m price move is still < +35%.
+    """
+    if not isinstance(best_pair, dict):
+        return False
+    liq_f = float(liq_usd or 0.0)
+    if liq_f < 8_000.0:
+        return False
+    vol_m5 = float((best_pair.get("volume") or {}).get("m5") or 0.0)
+    if vol_m5 < liq_f * 1.5:
+        return False
+    tx_m5 = (best_pair.get("txns") or {}).get("m5") or {}
+    b5 = int(tx_m5.get("buys") or 0)
+    s5 = int(tx_m5.get("sells") or 0)
+    tot5 = b5 + s5
+    if tot5 < 15 or (b5 / tot5) < 0.68:
+        return False
+    try:
+        pc_m5 = float((best_pair.get("priceChange") or {}).get("m5") or 0.0)
+    except (TypeError, ValueError):
+        pc_m5 = 0.0
+    return -15.0 <= pc_m5 < 35.0
+
+
+def build_entry_plan_html(
+    *,
+    mcap_val: float,
+    liq_usd: float,
+    pc_m5: float | int | None,
+    top10_pct: float = 0.0,
+    bundle_pct: float = 0.0,
+    dev_pct: float = 0.0,
+    whale_cnt: int = 1,
+) -> str:
+    """Crisp 1-line Anti-Anxiety entry verdict + risk size guidance."""
+    try:
+        m5_f = float(pc_m5 or 0.0)
+    except (TypeError, ValueError):
+        m5_f = 0.0
+    mc_f = float(mcap_val or 0.0)
+    liq_f = float(liq_usd or 0.0)
+
+    if m5_f >= 45.0:
+        return f"⚠️ <b>Entry:</b> Extended (<code>+{m5_f:.0f}% 5m</code>) · <i>Wait dip</i>"
+
+    is_clean = (
+        (top10_pct <= 0.0 or top10_pct <= 24.0)
+        and bundle_pct < 12.0
+        and dev_pct <= 3.0
+    )
+    if is_clean and liq_f >= 25_000.0 and mc_f >= 60_000.0 and whale_cnt >= 2:
+        size_lbl = "Normal"
+        head = "🛡 <b>Entry:</b> SAFE"
+    elif mc_f < 60_000.0 or liq_f < 20_000.0:
+        size_lbl = "0.5× Early"
+        head = "⚡ <b>Entry:</b> EARLY"
+    else:
+        size_lbl = "0.7× Normal"
+        head = "🛡 <b>Entry:</b> CLEAN"
+
+    m5_s = f"{m5_f:+.0f}%" if abs(m5_f) >= 1.0 else "flat"
+    return f"{head} (<code>{m5_s} 5m</code>) · Size: <b>{size_lbl}</b>"
+
+
+class PreChartEventEngine:
+    """
+    Silent in-memory Pre-Chart Event Engine (Mode 1 — high precision, ~6-9 alerts/day):
+    Collects micro-events per token over a 60m rolling window without spamming Telegram,
+    then fires `ready=True` ONLY when >= 3 distinct pre-chart signals align (score >= 60)
+    and all hard safety/anti-chase vetoes pass.
+    """
+
+    WINDOW_SEC: float = 3600.0
+    READY_SCORE: int = 60
+    READY_MIN_SIGNALS: int = 3
+    WEIGHTS: dict[str, int] = {
+        "whale_buy": 25,
+        "insider_buy": 25,
+        "migration": 20,
+        "dex_paid": 20,
+        "vol_ignition": 20,
+        "proven_dev": 15,
+    }
+
+    def __init__(self) -> None:
+        # (chain, ca_low) -> { kind: (ts, short_label) }
+        self._events: dict[tuple[str, str], dict[str, tuple[float, str]]] = {}
+
+    def record_event(
+        self,
+        chain: str,
+        ca: str,
+        kind: str,
+        label: str = "",
+        ts: float | None = None,
+    ) -> None:
+        ch = str(chain or "").strip().lower()
+        ca_l = str(ca or "").strip().lower()
+        k = str(kind or "").strip().lower()
+        if not ch or not ca_l or k not in self.WEIGHTS:
+            return
+        now = float(ts if ts is not None else time.time())
+        key = (ch, ca_l)
+        bucket = self._events.setdefault(key, {})
+        # Prune expired entries inside bucket
+        for ek in [ek for ek, (ets, _) in bucket.items() if (now - ets) > self.WINDOW_SEC]:
+            bucket.pop(ek, None)
+        if k not in bucket:
+            default_lbl = {
+                "migration": "Migration",
+                "dex_paid": "DEX Paid",
+                "whale_buy": "Whale",
+                "insider_buy": "Insider",
+                "vol_ignition": "Vol Ignition",
+                "proven_dev": "Proven Dev",
+            }.get(k, k)
+            bucket[k] = (now, str(label or default_lbl)[:20])
+        if len(self._events) > 1200:
+            oldest_k = next(iter(self._events))
+            self._events.pop(oldest_k, None)
+
+    def evaluate(
+        self,
+        chain: str,
+        ca: str,
+        *,
+        best_pair: dict[str, Any] | None = None,
+        liq_usd: float = 0.0,
+        top10_pct: float = 0.0,
+        bundle_pct: float = 0.0,
+        lp_locked_pct: float | None = None,
+        is_rugger: bool = False,
+        now_ts: float | None = None,
+    ) -> dict[str, Any]:
+        ch = str(chain or "").strip().lower()
+        ca_l = str(ca or "").strip().lower()
+        now = float(now_ts if now_ts is not None else time.time())
+        bucket = self._events.get((ch, ca_l)) or {}
+        fresh = {
+            k: v for k, v in bucket.items()
+            if (now - float(v[0])) <= self.WINDOW_SEC
+        }
+        if not fresh and (ch, ca_l) in self._events:
+            self._events.pop((ch, ca_l), None)
+
+        score = min(100, sum(self.WEIGHTS.get(k, 0) for k in fresh))
+        sig_cnt = len(fresh)
+
+        # Hard safety & anti-chase vetoes
+        pc_m5 = 0.0
+        if isinstance(best_pair, dict):
+            try:
+                pc_m5 = float((best_pair.get("priceChange") or {}).get("m5") or 0.0)
+            except (TypeError, ValueError):
+                pc_m5 = 0.0
+        vetoed = bool(
+            is_rugger
+            or bundle_pct >= 18.0
+            or (top10_pct > 30.0)
+            or (lp_locked_pct is not None and float(lp_locked_pct) < 80.0)
+            or pc_m5 >= 80.0
+            or (liq_usd > 0.0 and liq_usd < 10_000.0)
+        )
+        ready = bool(
+            not vetoed
+            and score >= self.READY_SCORE
+            and sig_cnt >= self.READY_MIN_SIGNALS
+        )
+
+        # Compact chronological timeline string (when >= 2 signals exist)
+        ordered = sorted(fresh.items(), key=lambda kv: float(kv[1][0]))
+        timeline_str = ""
+        if len(ordered) >= 2:
+            parts = []
+            for _, (ets, lbl) in ordered[:4]:
+                hm = time.strftime("%H:%M", time.gmtime(ets))
+                parts.append(f"{hm} {lbl}")
+            timeline_str = " → ".join(parts)
+
+        return {
+            "score": score,
+            "signal_count": sig_cnt,
+            "kinds": [k for k, _ in ordered],
+            "ready": ready,
+            "vetoed": vetoed,
+            "timeline": timeline_str,
+        }

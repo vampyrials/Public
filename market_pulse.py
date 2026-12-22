@@ -581,49 +581,26 @@ def build_market_pulse_html(
             v_sum += item["vol_h24"]
         chain_vols[lbl] = v_sum
 
-    tok_sigs = [x for x in (bot_token_signals or []) if isinstance(x, dict)][:2]
-    pm_sigs = [x for x in (bot_pm_signals or []) if isinstance(x, dict)][:2]
+    tok_sigs = [x for x in (bot_token_signals or []) if isinstance(x, dict)][:3]
     reg = regime if isinstance(regime, dict) else compute_market_regime(hl_coin_bias, len(tok_sigs), 0)
     reg_lbl = html.escape(str(reg.get("label") or "CHOP"))
     lines: list[str] = [f"🗺 <b>MARKET PULSE · {html.escape(slot_label)}</b> · <code>{reg_lbl}</code>"]
 
-    # 1. Verified Bot Top Signals (24h) — NO raw GeckoTerminal shitcoins!
+    # 1. Verified Bot Top Signals (24h) — tokens only (no truncated Polymarket clutter; PM lives in its own topic/tab)
     sig_lines: list[str] = []
     for it in tok_sigs:
         links = _token_links_html(str(it.get("chain") or ""), str(it.get("ca") or ""))
         lk_s = f" · {links}" if links else ""
         ch_s = f" <i>{html.escape(str(it.get('chain') or ''))}</i>" if it.get("chain") else ""
-        mc_s = f" · MC <code>{_fmt_usd_short(float(it.get('entry_mcap') or 0.0))}</code>" if float(it.get("entry_mcap") or 0.0) > 0 else ""
+        mc_s = f" · <code>{_fmt_usd_short(float(it.get('entry_mcap') or 0.0))}</code>" if float(it.get("entry_mcap") or 0.0) > 0 else ""
         sig_lines.append(
             f"🟢 <b>${html.escape(str(it.get('symbol') or ''))}</b>{ch_s} · "
             f"<b>×{float(it.get('peak_mult') or 0.0):.1f}</b>{mc_s}{lk_s}"
         )
-    for it in pm_sigs:
-        title_s = str(it.get("title") or "").strip()
-        if len(title_s) > 48:
-            title_s = title_s[:47] + "…"
-        cents = int(round(float(it.get("entry_px") or 0.0) * 100.0))
-        sig_lines.append(
-            f"🎯 <b>{html.escape(title_s)}</b> · "
-            f"<b>{html.escape(str(it.get('outcome') or 'Yes'))} @ {cents}¢</b> "
-            f"(<code>{_fmt_usd_short(float(it.get('usd') or 0.0))}</code>)"
-        )
     if sig_lines:
         lines.append("<blockquote><b>🏆 BOT TOP SIGNALS (24H)</b>\n" + "\n".join(sig_lines) + "</blockquote>")
 
-    # 2. HL Liq Magnets
-    if hl_liq_magnets:
-        mag_bits = []
-        for m in hl_liq_magnets[:2]:
-            side_l = "shorts" if str(m.get("side")).upper() == "SHORT" else "longs"
-            sign_d = "+" if side_l == "shorts" else "-"
-            mag_bits.append(
-                f"<b>{html.escape(str(m['coin']))}</b> {_fmt_usd_short(float(m['notional']))} {side_l} @ "
-                f"<code>{_fmt_px_short(float(m['liq_px']))}</code> ({sign_d}{float(m['dist_pct']):.1f}%)"
-            )
-        lines.append("🧲 <b>Liq Magnets:</b> " + " · ".join(mag_bits))
-
-    # 3. Top Funding Carry
+    # 2. Top Funding Carry (compact 1-liner; Liq Magnets & Narratives are already visualized on the PNG above)
     if isinstance(top_carry, dict) and float(top_carry.get("spread_apr") or 0.0) >= 20.0:
         lines.append(
             f"⚡ <b>Top Carry:</b> <b>${html.escape(str(top_carry['coin']))}</b> · "
@@ -631,13 +608,7 @@ def build_market_pulse_html(
             f"(SHORT {html.escape(str(top_carry['short_v']))} / LONG {html.escape(str(top_carry['long_v']))})"
         )
 
-    # 4. Compact Narratives
-    narratives = _extract_narratives(parsed_all)
-    if narratives:
-        n_txt = " · ".join(f"{html.escape(nm)} ({cnt})" for nm, cnt, _ in narratives[:3])
-        lines.append(f"🔥 <b>Narratives:</b> {n_txt}")
-
-    # 5. Playbook Takeaway
+    # 3. Playbook Takeaway
     summary = str(reg.get("summary") or "").strip()
     if summary:
         lines.append(f"💡 <b>Playbook:</b> {html.escape(summary)}")

@@ -1480,8 +1480,9 @@ class TestSmokeAndRegressions(unittest.TestCase):
         self.assertNotIn("$REBOUND", html_pulse)
         self.assertIn("$ALPHA", html_pulse)
         self.assertIn("gmgn.ai/sol/token/SMARTADDR999", html_pulse)
-        self.assertIn("Will BTC hit $100K", html_pulse)
-        self.assertIn("Liq Magnets:", html_pulse)
+        # Compact Market Pulse caption omits truncated PM questions & duplicate Liq Magnets (already on PNG)
+        self.assertNotIn("Will BTC hit $100K", html_pulse)
+        self.assertNotIn("Liq Magnets:", html_pulse)
         self.assertIn("82% APR", html_pulse)
 
         # 4. Both Obsidian PNGs render cleanly
@@ -3004,6 +3005,70 @@ class TestSmokeAndRegressions(unittest.TestCase):
             self.assertTrue((vpath / "🕸 Связи" / "Hop_7EYnhQ.md").exists())
             self.assertTrue((vpath / "🕸 Связи" / "Донор_3uTzTX.md").exists())
             self.assertTrue((vpath / "🕸 Связи" / "Дев_agarnq.md").exists())
+
+    def test_pre_chart_event_engine_vol_ignition_and_entry_plan(self) -> None:
+        from formatting_ui import (
+            PreChartEventEngine,
+            build_entry_plan_html,
+            build_metrics_blockquote,
+            detect_pre_chart_vol_ignition,
+        )
+
+        # 1. Vol Ignition BEFORE the candle (+14% 5m, 75% buys, 2.0x LP) -> True; extended (+50% 5m) -> False
+        pair_ignite = {
+            "volume": {"m5": 40_000.0},
+            "txns": {"m5": {"buys": 30, "sells": 10}},
+            "priceChange": {"m5": 14.0},
+        }
+        self.assertTrue(detect_pre_chart_vol_ignition(pair_ignite, 20_000.0))
+        pair_ext = dict(pair_ignite, priceChange={"m5": 50.0})
+        self.assertFalse(detect_pre_chart_vol_ignition(pair_ext, 20_000.0))
+        pair_sell = dict(pair_ignite, txns={"m5": {"buys": 15, "sells": 25}})
+        self.assertFalse(detect_pre_chart_vol_ignition(pair_sell, 20_000.0))
+
+        # 2. PreChartEventEngine Mode 1: requires >=3 distinct signals & score >= 60 + passes vetoes
+        eng = PreChartEventEngine()
+        t0 = 1_700_000_000.0
+        eng.record_event("solana", "mint_a", "migration", "Migration", ts=t0)
+        eng.record_event("solana", "mint_a", "dex_paid", "DEX Paid", ts=t0 + 120)
+        ev2 = eng.evaluate("solana", "mint_a", best_pair=pair_ignite, liq_usd=25_000.0, now_ts=t0 + 180)
+        self.assertFalse(ev2["ready"])
+        self.assertEqual(ev2["signal_count"], 2)
+        self.assertIn("Migration", ev2["timeline"])
+        self.assertIn("DEX Paid", ev2["timeline"])
+
+        eng.record_event("solana", "mint_a", "whale_buy", "Whale", ts=t0 + 240)
+        ev3 = eng.evaluate(
+            "solana", "mint_a", best_pair=pair_ignite, liq_usd=25_000.0,
+            top10_pct=19.0, bundle_pct=6.0, lp_locked_pct=100.0, now_ts=t0 + 250,
+        )
+        self.assertTrue(ev3["ready"])
+        self.assertEqual(ev3["score"], 65)
+        self.assertEqual(ev3["signal_count"], 3)
+
+        # Hard vetoes block ready even with 3+ signals
+        ev_bundle = eng.evaluate("solana", "mint_a", best_pair=pair_ignite, liq_usd=25_000.0, bundle_pct=22.0, now_ts=t0 + 250)
+        self.assertFalse(ev_bundle["ready"])
+        self.assertTrue(ev_bundle["vetoed"])
+        ev_rug = eng.evaluate("solana", "mint_a", best_pair=pair_ignite, liq_usd=25_000.0, is_rugger=True, now_ts=t0 + 250)
+        self.assertFalse(ev_rug["ready"])
+
+        # 3. Entry plan verdict & blockquote rendering
+        ep_safe = build_entry_plan_html(mcap_val=90_000.0, liq_usd=30_000.0, pc_m5=12.0, top10_pct=18.0, bundle_pct=5.0, dev_pct=0.0, whale_cnt=2)
+        self.assertIn("SAFE", ep_safe)
+        self.assertIn("Normal", ep_safe)
+        ep_early = build_entry_plan_html(mcap_val=35_000.0, liq_usd=14_000.0, pc_m5=8.0, top10_pct=20.0, whale_cnt=1)
+        self.assertIn("EARLY", ep_early)
+        self.assertIn("0.5× Early", ep_early)
+        ep_ext = build_entry_plan_html(mcap_val=150_000.0, liq_usd=40_000.0, pc_m5=55.0, whale_cnt=2)
+        self.assertIn("Wait dip", ep_ext)
+
+        bq = build_metrics_blockquote(
+            90_000.0, 30_000.0, 80_000.0, 12.0, 25.0, 15.0,
+            catalyst="DEX Paid", pre_chart=ev3["timeline"], entry_plan=ep_safe,
+        )
+        self.assertIn("Pre-chart:", bq)
+        self.assertIn("SAFE", bq)
 
 
 if __name__ == "__main__":
