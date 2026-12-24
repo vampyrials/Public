@@ -1378,7 +1378,7 @@ class ElysiumFomoRadar:
         self.mature_tokens: set[str] = set()
         self.ai_sent_at: dict[str, float] = {}
         self.onchain_sent_at: dict[str, float] = {}
-        # Smart Exit + X-Milestone tracking: token_lower -> metadata of alerted tokens (12h persisted)
+        # Smart Exit + X-Milestone tracking: token_lower -> metadata of alerted tokens (48h persisted)
         self.tracked_alerts: dict[str, dict[str, Any]] = {}
         self.muted_tokens: dict[str, float] = {}
         self.x_milestones_sent: dict[str, set[int]] = {}
@@ -1456,7 +1456,7 @@ class ElysiumFomoRadar:
         for ca in [
             k
             for k, rec in self.tracked_alerts.items()
-            if now_ts - float(rec.get("alerted_at_ts") or 0.0) > 12 * 3600.0
+            if now_ts - float(rec.get("alerted_at_ts") or 0.0) > 48 * 3600.0
         ]:
             self.tracked_alerts.pop(ca, None)
             self.x_milestones_sent.pop(ca, None)

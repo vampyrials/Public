@@ -168,10 +168,70 @@ function isHotKvKey(key) {
   const k = String(key || "");
   return HOT_KV_EXACT.has(k) || k.startsWith("digest_msg:");
 }
+function mergeLearningLedger(existingLedger, incomingLedger) {
+  const out = {};
+  const take = (src) => {
+    if (!src || typeof src !== "object") return;
+    for (const [k, v] of Object.entries(src)) {
+      if (!v || typeof v !== "object") continue;
+      const key = String(k);
+      const cur = out[key];
+      if (!cur) {
+        out[key] = Object.assign({}, v);
+        continue;
+      }
+      const merged = Object.assign({}, cur, v);
+      const peak = Math.max(Number(cur.peak_mcap || 0), Number(v.peak_mcap || 0), Number(merged.peak_mcap || 0));
+      merged.peak_mcap = peak;
+      const em = Number(merged.entry_mcap || cur.entry_mcap || v.entry_mcap || 0);
+      const multFromPeak = em > 0 ? Math.round((peak / em) * 100) / 100 : 0;
+      merged.max_mult = Math.max(
+        Number(cur.max_mult || 0),
+        Number(v.max_mult || 0),
+        Number(merged.max_mult || 0),
+        multFromPeak
+      );
+      out[key] = merged;
+    }
+  };
+  take(existingLedger);
+  take(incomingLedger);
+  const entries = Object.entries(out);
+  if (entries.length <= 250) return out;
+  entries.sort((a, b) => {
+    const tb = Number((b[1] && b[1].ts) || 0);
+    const ta = Number((a[1] && a[1].ts) || 0);
+    return (Number.isFinite(tb) ? tb : 0) - (Number.isFinite(ta) ? ta : 0);
+  });
+  const capped = {};
+  for (let i = 0; i < 250; i++) {
+    capped[entries[i][0]] = entries[i][1];
+  }
+  return capped;
+}
+
+function mergeDedupStateForKv(existingState, incomingState) {
+  if (!incomingState || typeof incomingState !== "object") return incomingState;
+  const merged = Object.assign({}, incomingState);
+  const existingLedger = existingState && typeof existingState === "object" ? existingState.learning_ledger : null;
+  merged.learning_ledger = mergeLearningLedger(existingLedger, incomingState.learning_ledger);
+  return merged;
+}
+
 async function putHotKv(env, key, val, ttlSec = 172800) {
   if (!env.EDGE_KV || !isHotKvKey(key)) return false;
   try {
-    await env.EDGE_KV.put("kv:" + String(key), JSON.stringify(val), { expirationTtl: ttlSec });
+    let toStore = val;
+    if (String(key) === "dedup_state") {
+      let existing = null;
+      try {
+        existing = await env.EDGE_KV.get("kv:dedup_state", "json");
+      } catch (err) {
+        existing = null;
+      }
+      toStore = mergeDedupStateForKv(existing, val);
+    }
+    await env.EDGE_KV.put("kv:" + String(key), JSON.stringify(toStore), { expirationTtl: ttlSec });
     return true;
   } catch (err) {
     console.error(JSON.stringify({ event: "edge_kv_write_error", key, err: String(err) }));

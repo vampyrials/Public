@@ -4718,7 +4718,44 @@ def _merge_learning_ledger(cloud_data: dict[str, Any]) -> None:
         else:
             cur["peak_mcap"] = max(float(cur.get("peak_mcap") or 0.0), float(v.get("peak_mcap") or 0.0))
             em = float(cur.get("entry_mcap") or v.get("entry_mcap") or 1.0)
-            cur["max_mult"] = round(float(cur["peak_mcap"]) / max(em, 1.0), 2)
+            cur["max_mult"] = round(
+                max(float(cur.get("max_mult") or 0.0), float(v.get("max_mult") or 0.0), float(cur["peak_mcap"]) / max(em, 1.0)),
+                2,
+            )
+    if len(_LEARNING_LEDGER) > 250:
+        keep = sorted(_LEARNING_LEDGER.items(), key=lambda kv: float(kv[1].get("ts") or 0.0), reverse=True)[:250]
+        _LEARNING_LEDGER.clear()
+        _LEARNING_LEDGER.update(keep)
+
+
+def _build_dedup_kv_payload(fomo_radar: Any) -> dict[str, Any]:
+    """Build the EDGE_KV dedup_state snapshot. Always include learning_ledger so a replace cannot drop it."""
+    dedup_kv: dict[str, Any] = {}
+    if _MACRO_RADARS is not None and hasattr(_MACRO_RADARS, "export_dedup_state"):
+        dedup_kv["macro"] = _MACRO_RADARS.export_dedup_state()
+    if fomo_radar is not None and hasattr(fomo_radar, "export_dedup_state"):
+        dedup_kv["fomo"] = fomo_radar.export_dedup_state()
+    if _CALLOUTS is not None and hasattr(_CALLOUTS, "export_dedup_state"):
+        dedup_kv["callouts"] = _CALLOUTS.export_dedup_state()
+    dedup_kv["watchdog"] = dict(_WATCHDOG_PERSIST)
+    dedup_kv["telemetry"] = _export_stream_telemetry()
+    recent_m = export_recent_sent_msgs()
+    if recent_m:
+        dedup_kv["recent_msgs"] = recent_m
+    dedup_kv["learning_ledger"] = _export_learning_ledger()
+    return dedup_kv
+
+
+async def _persist_dedup_state_now(client: Any, fomo_radar: Any) -> bool:
+    """Await a final ledger+dedup sync (used on session shutdown / handover)."""
+    if _CLOUD_BRIDGE is None or not getattr(_CLOUD_BRIDGE, "is_enabled", False):
+        return False
+    try:
+        dedup_kv = _build_dedup_kv_payload(fomo_radar)
+        return bool(await _CLOUD_BRIDGE.push_sync(client, kv={"dedup_state": dedup_kv}))
+    except Exception as exc:
+        logger.debug("Dedup/ledger persist error: %s", _redact_secrets(exc))
+        return False
 
 
 def _export_stream_telemetry() -> dict[str, Any]:
@@ -8799,20 +8836,7 @@ async def _maintenance_loop(
                         _CLOUD_BRIDGE.last_state_pull_mono = now_m
                         _maybe_log_telemetry()
                         _spawn_bg(_CLOUD_BRIDGE.sync_edge_mutes_into_local(client, fomo_radar, _GROUP_UI, callouts_engine=_CALLOUTS, macro_radars=_MACRO_RADARS, watchdog_state=_WATCHDOG_PERSIST, on_learning_ledger=_merge_learning_ledger))
-                        dedup_kv: dict[str, Any] = {}
-                        if _MACRO_RADARS is not None and hasattr(_MACRO_RADARS, "export_dedup_state"):
-                            dedup_kv["macro"] = _MACRO_RADARS.export_dedup_state()
-                        if hasattr(fomo_radar, "export_dedup_state"):
-                            dedup_kv["fomo"] = fomo_radar.export_dedup_state()
-                        if _CALLOUTS is not None and hasattr(_CALLOUTS, "export_dedup_state"):
-                            dedup_kv["callouts"] = _CALLOUTS.export_dedup_state()
-                        dedup_kv["watchdog"] = dict(_WATCHDOG_PERSIST)
-                        dedup_kv["telemetry"] = _export_stream_telemetry()
-                        recent_m = export_recent_sent_msgs()
-                        if recent_m:
-                            dedup_kv["recent_msgs"] = recent_m
-                        if _LEARNING_LEDGER:
-                            dedup_kv["learning_ledger"] = _export_learning_ledger()
+                        dedup_kv = _build_dedup_kv_payload(fomo_radar)
                         if dedup_kv:
                             _spawn_bg(_CLOUD_BRIDGE.push_sync(client, kv={"dedup_state": dedup_kv}))
                     if (now_m - _CLOUD_BRIDGE.last_sync_mono) >= 600.0:
@@ -9434,6 +9458,10 @@ async def main() -> None:
                     _ALPHA_HUNTER.save()
                 if _MACRO_RADARS is not None:
                     _MACRO_RADARS.save(force=True)
+            except Exception:
+                pass
+            try:
+                await _persist_dedup_state_now(client, fomo_radar)
             except Exception:
                 pass
             tg_task.cancel()

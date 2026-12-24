@@ -6,10 +6,12 @@ from datetime import datetime, timedelta, timezone
 from email.utils import format_datetime
 from pathlib import Path
 import sys
+import subprocess
 import tempfile
 import time
 import types
 import unittest
+from typing import Any
 from unittest.mock import AsyncMock, patch
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -3249,6 +3251,211 @@ class TestSmokeAndRegressions(unittest.TestCase):
         rec_out = telegram_io.export_recent_sent_msgs()
         self.assertEqual(len(rec_out), 1)
         self.assertEqual(rec_out[0]["msg_id"], 9991)
+
+    def test_learning_ledger_merge_does_not_drop_existing_keys(self) -> None:
+        import main as bot_main
+
+        bot_main._LEARNING_LEDGER.clear()
+        keep_key = "base:0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        add_key = "base:0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        bot_main._LEARNING_LEDGER[keep_key] = {
+            "entry_mcap": 100_000.0,
+            "peak_mcap": 180_000.0,
+            "max_mult": 1.8,
+            "ts": time.time(),
+        }
+        bot_main._merge_learning_ledger(
+            {add_key: {"entry_mcap": 50_000.0, "peak_mcap": 90_000.0, "max_mult": 1.8}}
+        )
+        self.assertIn(keep_key, bot_main._LEARNING_LEDGER)
+        self.assertIn(add_key, bot_main._LEARNING_LEDGER)
+        bot_main._merge_learning_ledger({})
+        self.assertIn(keep_key, bot_main._LEARNING_LEDGER)
+        self.assertAlmostEqual(bot_main._LEARNING_LEDGER[keep_key]["peak_mcap"], 180_000.0, places=2)
+
+        js_path = ROOT / "cloudflare-worker" / "src" / "index.js"
+        node_script = (
+            "const fs = require('fs');\n"
+            "const src = fs.readFileSync(process.argv[1], 'utf8');\n"
+            "const start = src.indexOf('function mergeLearningLedger');\n"
+            "const end = src.indexOf('async function putHotKv');\n"
+            "if (start < 0 || end < 0 || end <= start) process.exit(2);\n"
+            "eval(src.slice(start, end));\n"
+            "const existing = { 'base:aaa': { entry_mcap: 100, peak_mcap: 300, max_mult: 3 } };\n"
+            "const incoming = { 'base:bbb': { entry_mcap: 50, peak_mcap: 80, max_mult: 1.6 } };\n"
+            "const merged = mergeDedupStateForKv({ learning_ledger: existing, fomo: { a: 1 } }, { fomo: { b: 2 }, learning_ledger: incoming });\n"
+            "if (!merged.learning_ledger['base:aaa'] || !merged.learning_ledger['base:bbb']) process.exit(3);\n"
+            "const kept = mergeDedupStateForKv({ learning_ledger: existing }, { fomo: { b: 2 } });\n"
+            "if (!kept.learning_ledger['base:aaa']) process.exit(4);\n"
+            "const peaked = mergeLearningLedger(\n"
+            "  { 'base:aaa': { entry_mcap: 100, peak_mcap: 200, max_mult: 2 } },\n"
+            "  { 'base:aaa': { entry_mcap: 100, peak_mcap: 500, max_mult: 4 } }\n"
+            ");\n"
+            "if (peaked['base:aaa'].peak_mcap !== 500) process.exit(5);\n"
+            "if (peaked['base:aaa'].max_mult < 5) process.exit(6);\n"
+            "console.log('ok');\n"
+        )
+        proc = subprocess.run(
+            ["node", "-e", node_script, str(js_path)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
+        self.assertIn("ok", proc.stdout)
+
+    def test_learning_ledger_merge_caps_to_250_newest(self) -> None:
+        import main as bot_main
+
+        bot_main._LEARNING_LEDGER.clear()
+        for i in range(251):
+            key = f"base:0x{i:040x}"
+            bot_main._LEARNING_LEDGER[key] = {
+                "entry_mcap": 10_000.0 + i,
+                "peak_mcap": 20_000.0 + i,
+                "max_mult": 2.0,
+                "ts": float(i + 1),
+            }
+        bot_main._merge_learning_ledger(
+            {
+                "base:0x" + ("f" * 40): {
+                    "entry_mcap": 99_000.0,
+                    "peak_mcap": 120_000.0,
+                    "max_mult": 1.2,
+                    "ts": 10_000.0,
+                }
+            }
+        )
+        self.assertEqual(len(bot_main._LEARNING_LEDGER), 250)
+        self.assertNotIn("base:0x" + ("0" * 40), bot_main._LEARNING_LEDGER)
+        self.assertIn("base:0x" + ("f" * 40), bot_main._LEARNING_LEDGER)
+        self.assertIn("base:0x" + f"{250:040x}", bot_main._LEARNING_LEDGER)
+
+        js_path = ROOT / "cloudflare-worker" / "src" / "index.js"
+        node_script = (
+            "const fs = require('fs');\n"
+            "const src = fs.readFileSync(process.argv[1], 'utf8');\n"
+            "const start = src.indexOf('function mergeLearningLedger');\n"
+            "const end = src.indexOf('async function putHotKv');\n"
+            "if (start < 0 || end < 0 || end <= start) process.exit(2);\n"
+            "eval(src.slice(start, end));\n"
+            "const existing = {};\n"
+            "for (let i = 0; i < 251; i++) {\n"
+            "  existing['base:' + i] = { entry_mcap: 100 + i, peak_mcap: 200 + i, max_mult: 2, ts: i + 1 };\n"
+            "}\n"
+            "const incoming = { 'base:new': { entry_mcap: 50, peak_mcap: 80, max_mult: 1.6, ts: 10000 } };\n"
+            "const merged = mergeDedupStateForKv({ learning_ledger: existing }, { learning_ledger: incoming });\n"
+            "const keys = Object.keys(merged.learning_ledger);\n"
+            "if (keys.length !== 250) process.exit(3);\n"
+            "if (merged.learning_ledger['base:0']) process.exit(4);\n"
+            "if (!merged.learning_ledger['base:new'] || !merged.learning_ledger['base:250']) process.exit(5);\n"
+            "const partialExisting = { 'base:aaa': { entry_mcap: 100, peak_mcap: 300, max_mult: 3, ts: 1 } };\n"
+            "const kept = mergeDedupStateForKv({ learning_ledger: partialExisting }, { fomo: { b: 2 } });\n"
+            "if (!kept.learning_ledger['base:aaa']) process.exit(6);\n"
+            "console.log('ok');\n"
+        )
+        proc = subprocess.run(
+            ["node", "-e", node_script, str(js_path)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
+        self.assertIn("ok", proc.stdout)
+
+    def test_dedup_export_includes_learning_ledger(self) -> None:
+        import main as bot_main
+        from fomo_tracker import ElysiumFomoRadar
+
+        bot_main._LEARNING_LEDGER.clear()
+        ca = "0xcccccccccccccccccccccccccccccccccccccccc"
+        bot_main._record_learning_alert(
+            chain="base",
+            ca=ca,
+            symbol="LEDG",
+            source="multichain",
+            setup="consensus",
+            entry_mcap=40_000.0,
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            radar = ElysiumFomoRadar(Path(tmp) / "state.json")
+            payload = bot_main._build_dedup_kv_payload(radar)
+        self.assertIn("learning_ledger", payload)
+        self.assertIn(f"base:{ca}", payload["learning_ledger"])
+
+        bot_main._LEARNING_LEDGER.clear()
+        with tempfile.TemporaryDirectory() as tmp:
+            radar = ElysiumFomoRadar(Path(tmp) / "state.json")
+            empty_payload = bot_main._build_dedup_kv_payload(radar)
+        self.assertIn("learning_ledger", empty_payload)
+        self.assertEqual(empty_payload["learning_ledger"], {})
+
+    def test_shutdown_path_persists_learning_ledger(self) -> None:
+        import main as bot_main
+        from fomo_tracker import ElysiumFomoRadar
+
+        bot_main._LEARNING_LEDGER.clear()
+        ca = "0xdddddddddddddddddddddddddddddddddddddddd"
+        bot_main._record_learning_alert(
+            chain="solana",
+            ca=ca,
+            symbol="HAND",
+            source="insider_onchain",
+            setup="insider",
+            entry_mcap=28_000.0,
+        )
+        captured: dict[str, Any] = {}
+
+        class _FakeBridge:
+            is_enabled = True
+
+            async def push_sync(self, client, kv=None, **_kw):
+                captured["kv"] = kv
+                return True
+
+        prev_bridge = bot_main._CLOUD_BRIDGE
+        bot_main._CLOUD_BRIDGE = _FakeBridge()
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                radar = ElysiumFomoRadar(Path(tmp) / "state.json")
+                ok = asyncio.run(bot_main._persist_dedup_state_now(None, radar))
+        finally:
+            bot_main._CLOUD_BRIDGE = prev_bridge
+        self.assertTrue(ok)
+        dedup = ((captured.get("kv") or {}).get("dedup_state") or {})
+        self.assertIn("learning_ledger", dedup)
+        self.assertIn(f"solana:{ca}", dedup["learning_ledger"])
+
+        src = (ROOT / "main.py").read_text(encoding="utf-8")
+        finally_idx = src.rfind("finally:")
+        persist_idx = src.find("await _persist_dedup_state_now(client, fomo_radar)", finally_idx)
+        cancel_idx = src.find("tg_task.cancel()", finally_idx)
+        self.assertGreater(persist_idx, finally_idx)
+        self.assertGreater(cancel_idx, persist_idx)
+
+    def test_tracked_alerts_kept_until_48h_then_pruned(self) -> None:
+        from fomo_tracker import ElysiumFomoRadar
+
+        young_ca = "0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        old_ca = "0xffffffffffffffffffffffffffffffffffffffff"
+        now_ts = time.time()
+        with tempfile.TemporaryDirectory() as tmp:
+            radar = ElysiumFomoRadar(Path(tmp) / "state.json")
+            radar.tracked_alerts[young_ca] = {
+                "symbol": "YOUNG",
+                "alerted_at_ts": now_ts - (47 * 3600.0),
+            }
+            radar.tracked_alerts[old_ca] = {
+                "symbol": "OLD",
+                "alerted_at_ts": now_ts - (49 * 3600.0),
+            }
+            radar.x_milestones_sent[young_ca] = {2}
+            radar.x_milestones_sent[old_ca] = {2}
+            radar._prune_state()
+            self.assertIn(young_ca, radar.tracked_alerts)
+            self.assertNotIn(old_ca, radar.tracked_alerts)
+            self.assertIn(young_ca, radar.x_milestones_sent)
+            self.assertNotIn(old_ca, radar.x_milestones_sent)
 
 
 if __name__ == "__main__":

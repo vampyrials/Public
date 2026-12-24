@@ -378,6 +378,7 @@ class CloudBridge:
                 )
                 if wd.get("fomo_ws_was_down") is True:
                     watchdog_state["fomo_ws_was_down"] = True
+            # Merge only when the cloud payload actually carries a ledger; a missing key must not wipe local memory.
             if callable(on_learning_ledger) and isinstance(cloud_ds.get("learning_ledger"), dict):
                 try:
                     on_learning_ledger(cloud_ds["learning_ledger"])
