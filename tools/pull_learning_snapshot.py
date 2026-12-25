@@ -4,7 +4,7 @@ from __future__ import annotations
 Deterministic (0-LLM, 0-hallucination) snapshot analyzer for HEX // ORACLE.
 Pulls live telemetry, setup EV ledger, and D1 learning summary from private Cloudflare Edge,
 then writes clean Markdown reports directly into the private Obsidian vault
-(C:\\Users\\zero\\Documents\\HEX-Oracle-Brain).
+(~/Documents/HEX-Oracle-Brain).
 
 NEVER posts to Telegram. NEVER writes secrets to disk.
 """
@@ -20,7 +20,7 @@ from typing import Any
 
 import httpx
 
-DEFAULT_VAULT = Path(r"C:\Users\zero\Documents\HEX-Oracle-Brain")
+DEFAULT_VAULT = Path.home() / "Documents" / "HEX-Oracle-Brain"
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
