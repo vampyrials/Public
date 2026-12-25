@@ -1306,6 +1306,82 @@ def parse_solana_wallet_sell_tx(
     }
 
 
+def parse_solana_wallet_token_transfer_out_tx(
+    tx_result: dict[str, Any],
+    wallet_pubkey: str,
+    tracked_mints: set[str],
+) -> dict[str, Any] | None:
+    """
+    Detects stealth SPL token transfers out of a tracked lead wallet without a DEX swap
+    (e.g. moving >= 50% of a tracked bag to a fresh burner wallet to dump later).
+    """
+    if not isinstance(tx_result, dict) or not wallet_pubkey or not tracked_mints:
+        return None
+    meta = tx_result.get("meta")
+    if not isinstance(meta, dict) or meta.get("err") is not None:
+        return None
+    log_msgs = meta.get("logMessages") or []
+    if any(isinstance(ln, str) and any(prog in ln for prog in KNOWN_AMM_AND_PROGRAMS) for ln in log_msgs):
+        return None
+
+    norm_mints = {str(m or "").strip().lower() for m in tracked_mints if m}
+    if not norm_mints:
+        return None
+
+    pre_self: dict[str, float] = {}
+    post_self: dict[str, float] = {}
+    pre_other: dict[tuple[str, str], float] = {}
+    post_other: dict[tuple[str, str], float] = {}
+    mint_canonical: dict[str, str] = {}
+
+    for b_list, self_map, other_map in (
+        (meta.get("preTokenBalances") or [], pre_self, pre_other),
+        (meta.get("postTokenBalances") or [], post_self, post_other),
+    ):
+        for row in b_list:
+            if not isinstance(row, dict):
+                continue
+            mint_s = str(row.get("mint") or "").strip()
+            mint_low = mint_s.lower()
+            if mint_low not in norm_mints:
+                continue
+            owner_s = str(row.get("owner") or "").strip()
+            if not owner_s:
+                continue
+            ui_tok = row.get("uiTokenAmount") or {}
+            ui_raw = ui_tok.get("uiAmount")
+            if ui_raw is None:
+                ui_raw = ui_tok.get("uiAmountString")
+            ui_amt = _safe_float(ui_raw, 0.0)
+            mint_canonical[mint_low] = mint_s
+            if owner_s == wallet_pubkey:
+                self_map[mint_low] = self_map.get(mint_low, 0.0) + ui_amt
+            elif owner_s not in BURN_ADDRESSES:
+                ok = (mint_low, owner_s)
+                other_map[ok] = other_map.get(ok, 0.0) + ui_amt
+
+    for mint_low, pre_u in pre_self.items():
+        if pre_u <= 0.0:
+            continue
+        post_u = post_self.get(mint_low, 0.0)
+        delta_u = pre_u - post_u
+        if delta_u < pre_u * 0.50:
+            continue
+        other_received = any(
+            m_k == mint_low and (p_val - pre_other.get((m_k, o_k), 0.0)) > 0.0
+            for (m_k, o_k), p_val in post_other.items()
+        )
+        if not other_received:
+            continue
+        return {
+            "side": "transfer_out",
+            "mint": mint_canonical.get(mint_low, mint_low),
+            "token_amount": delta_u,
+            "moved_pct": round(min(100.0, (delta_u / pre_u) * 100.0), 1),
+        }
+    return None
+
+
 _SOL_DEV_LAUNCH_LOG_MARKERS: tuple[str, ...] = (
     "InitializeMint",
     "initializeMint",
@@ -1583,6 +1659,7 @@ async def run_solana_shadow_ws_loop(
     on_funding_hop: Callable[[dict[str, Any]], Awaitable[dict[str, Any] | None]] | None = None,
     on_health: Callable[[str, bool, str], None] | None = None,
     on_raw_log: Callable[[str], None] | None = None,
+    get_tracked_sol_exit_targets: Callable[[], tuple[set[str], set[str]]] | None = None,
 ) -> None:
     """
     0-кредитный Helius WebSocket-радар (logsSubscribe) для топ-250 Shadow / VIP / Sniper кошельков Solana:
@@ -1696,6 +1773,10 @@ async def run_solana_shadow_ws_loop(
                     "label": str(w_meta.get("label") or f"{wallet_pk[:5]}..{wallet_pk[-4:]}"),
                     "handle": str(w_meta.get("handle") or ""),
                     "is_shadow": bool(w_meta.get("is_shadow")),
+                    "role": str(w_meta.get("role") or ""),
+                    "insider_tier": str(w_meta.get("insider_tier") or ""),
+                    "insider_badge": str(w_meta.get("insider_badge") or ""),
+                    "hop_depth": int(w_meta.get("hop_depth") or 0),
                     "sol_spent": parsed["sol_spent"],
                     "token_amount": parsed["token_amount"],
                     "usd_est": parsed["usd_est"],
@@ -1717,6 +1798,7 @@ async def run_solana_shadow_ws_loop(
                         "label": str(w_meta.get("label") or f"{wallet_pk[:5]}..{wallet_pk[-4:]}"),
                         "handle": str(w_meta.get("handle") or ""),
                         "is_shadow": bool(w_meta.get("is_shadow")),
+                        "role": str(w_meta.get("role") or ""),
                         "sol_received": parsed_sell["sol_received"],
                         "token_amount": parsed_sell["token_amount"],
                         "usd_est": parsed_sell["usd_est"],
@@ -1727,6 +1809,33 @@ async def run_solana_shadow_ws_loop(
                         await on_sell(sell_payload)
                     except Exception as exc:
                         logger.debug("Solana Shadow WS on_sell error: %s", type(exc).__name__)
+                    return
+                if get_tracked_sol_exit_targets is not None:
+                    try:
+                        tr_mints, _tr_wallets = get_tracked_sol_exit_targets()
+                    except Exception:
+                        tr_mints = set()
+                    if tr_mints:
+                        parsed_xfer = parse_solana_wallet_token_transfer_out_tx(tx_res, wallet_pk, tr_mints)
+                        if parsed_xfer:
+                            xfer_payload = {
+                                "side": "transfer_out",
+                                "mint": parsed_xfer["mint"],
+                                "moved_pct": parsed_xfer["moved_pct"],
+                                "token_amount": parsed_xfer["token_amount"],
+                                "wallet": wallet_pk,
+                                "label": str(w_meta.get("label") or f"{wallet_pk[:5]}..{wallet_pk[-4:]}"),
+                                "handle": str(w_meta.get("handle") or ""),
+                                "is_shadow": bool(w_meta.get("is_shadow")),
+                                "role": str(w_meta.get("role") or ""),
+                                "usd_est": 0.0,
+                                "signature": sig,
+                                "source": "helius_ws",
+                            }
+                            try:
+                                await on_sell(xfer_payload)
+                            except Exception as exc:
+                                logger.debug("Solana Shadow WS on_sell (transfer_out) error: %s", type(exc).__name__)
 
     try:
         while not stop_event.is_set():
@@ -1851,6 +1960,22 @@ async def run_solana_shadow_ws_loop(
                             and int(w_meta.get("hop_depth") or 0) < 2
                             and _is_clean_sol_transfer_logs(logs)
                         )
+                        is_tracked_spl_xfer = False
+                        if not is_win_dev and get_tracked_sol_exit_targets is not None:
+                            try:
+                                _tr_m, tr_w = get_tracked_sol_exit_targets()
+                            except Exception:
+                                tr_w = set()
+                            if wallet_pk_l_chk := w_pk.lower():
+                                if wallet_pk_l_chk in tr_w and any(
+                                    isinstance(ln, str)
+                                    and (
+                                        "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA" in ln
+                                        or "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb" in ln
+                                    )
+                                    for ln in logs
+                                ):
+                                    is_tracked_spl_xfer = True
                         if is_win_dev:
                             if not can_hop and not any(
                                 isinstance(ln, str)
@@ -1858,7 +1983,7 @@ async def run_solana_shadow_ws_loop(
                                 for ln in logs
                             ):
                                 continue
-                        elif not can_hop and not any(
+                        elif not can_hop and not is_tracked_spl_xfer and not any(
                             isinstance(ln, str)
                             and any(prog in ln for prog in KNOWN_AMM_AND_PROGRAMS)
                             for ln in logs

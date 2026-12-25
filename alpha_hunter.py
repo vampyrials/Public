@@ -64,6 +64,10 @@ _SOL_IGNORED_DEV_ADDRS = {
     "whirlbmiicvdio4qvufm5kag6ct8vwpyzgff3uctycc",
 }
 
+SOL_WINNER_MIN_PEAK_MCAP = 250_000.0
+SOL_WINNER_MIN_PEAK_MULT = 4.0
+SOL_WINNER_MIN_LIVE_LIQ = 20_000.0
+
 
 def _decode_abi_string(hex_res: str) -> str:
     """Декодирует ABI-строку (dynamic string или bytes32) из ответа eth_call symbol()."""
@@ -111,6 +115,7 @@ class AlphaHunter:
         self.alerted_dev_deploys: dict[str, float] = {}
         self.sol_early_candidates: dict[str, dict[str, Any]] = {}
         self.sol_shadow_wallets: dict[str, dict[str, Any]] = {}
+        self.sol_shadow_stats: dict[str, dict[str, Any]] = {}
         self.sol_analyzed_winners: dict[str, float] = {}
         self._last_dev_poll_mono: float = 0.0
         self._last_gt_trending_mono: float = -1800.0
@@ -230,15 +235,24 @@ class AlphaHunter:
                     str(k).lower(): float(v)
                     for k, v in (raw.get("alerted_dev_deploys") or {}).items()
                 }
+                self.sol_shadow_stats = {
+                    str(k).lower(): dict(v)
+                    for k, v in (raw.get("sol_shadow_stats") or {}).items()
+                    if isinstance(v, dict)
+                }
                 self.sol_early_candidates = {
                     str(k).lower(): dict(v)
                     for k, v in (raw.get("sol_early_candidates") or {}).items()
-                    if isinstance(v, dict) and str(k).lower() not in _SOL_IGNORED_DEV_ADDRS
+                    if isinstance(v, dict)
+                    and str(k).lower() not in _SOL_IGNORED_DEV_ADDRS
+                    and not self.is_shadow_pruned(str(k))
                 }
                 self.sol_shadow_wallets = {
                     str(k).lower(): dict(v)
                     for k, v in (raw.get("sol_shadow_wallets") or {}).items()
-                    if isinstance(v, dict) and str(k).lower() not in _SOL_IGNORED_DEV_ADDRS
+                    if isinstance(v, dict)
+                    and str(k).lower() not in _SOL_IGNORED_DEV_ADDRS
+                    and not self.is_shadow_pruned(str(k))
                 }
                 self.sol_analyzed_winners = {
                     str(k).lower(): float(v)
@@ -344,6 +358,13 @@ class AlphaHunter:
                     reverse=True,
                 )
                 self.sol_shadow_wallets = dict(sorted_ss[:100])
+            if len(self.sol_shadow_stats) > 500:
+                sorted_st = sorted(
+                    self.sol_shadow_stats.items(),
+                    key=lambda kv: (1 if (kv[1] or {}).get("pruned") else 0, float((kv[1] or {}).get("updated_at") or 0.0)),
+                    reverse=True,
+                )
+                self.sol_shadow_stats = dict(sorted_st[:500])
             for k in [k for k, ts in self.sol_analyzed_winners.items() if now_ts - ts > 30 * 86400.0]:
                 self.sol_analyzed_winners.pop(k, None)
             if len(self.sol_analyzed_winners) > 400:
@@ -363,6 +384,7 @@ class AlphaHunter:
                 "alerted_dev_deploys": self.alerted_dev_deploys,
                 "sol_early_candidates": self.sol_early_candidates,
                 "sol_shadow_wallets": self.sol_shadow_wallets,
+                "sol_shadow_stats": self.sol_shadow_stats,
                 "sol_analyzed_winners": self.sol_analyzed_winners,
                 "saved_at": int(now_ts),
             }
@@ -1276,6 +1298,89 @@ class AlphaHunter:
             return rec
         return None
 
+    def is_shadow_pruned(self, wallet: str) -> bool:
+        w_low = str(wallet or "").strip().lower()
+        if not w_low:
+            return False
+        st = self.sol_shadow_stats.get(w_low)
+        return bool(isinstance(st, dict) and st.get("pruned"))
+
+    def record_shadow_signal_outcome(
+        self,
+        wallet: str,
+        *,
+        peak_mult: float = 0.0,
+        cur_mult: float = 0.0,
+        is_rug: bool = False,
+        fast_exit: bool = False,
+    ) -> bool:
+        """Tracks real live outcomes per shadow wallet and auto-prunes toxic wallets."""
+        w_low = str(wallet or "").strip().lower()
+        if not w_low:
+            return False
+        now_ts = int(time.time())
+        st = self.sol_shadow_stats.setdefault(
+            w_low,
+            {
+                "calls": 0,
+                "wins_2x": 0,
+                "alive_wins": 0,
+                "rugs": 0,
+                "fast_exits": 0,
+                "pruned": False,
+                "updated_at": now_ts,
+            },
+        )
+        if is_rug or peak_mult > 0.0 or cur_mult > 0.0:
+            st["calls"] = int(st.get("calls") or 0) + 1
+        if peak_mult >= 2.0:
+            st["wins_2x"] = int(st.get("wins_2x") or 0) + 1
+            if cur_mult >= 0.85 and not is_rug:
+                st["alive_wins"] = int(st.get("alive_wins") or 0) + 1
+        if is_rug:
+            st["rugs"] = int(st.get("rugs") or 0) + 1
+        if fast_exit:
+            st["fast_exits"] = int(st.get("fast_exits") or 0) + 1
+        st["updated_at"] = now_ts
+
+        was_pruned = bool(st.get("pruned"))
+        should_prune = (
+            int(st.get("rugs") or 0) >= 2
+            or int(st.get("fast_exits") or 0) >= 2
+            or (int(st.get("calls") or 0) >= 4 and int(st.get("alive_wins") or 0) == 0)
+        )
+        if should_prune and not was_pruned:
+            st["pruned"] = True
+            self.sol_shadow_wallets.pop(w_low, None)
+            self.sol_early_candidates.pop(w_low, None)
+            self.save()
+            logger.info(
+                "🚫 Auto-pruned toxic shadow wallet: %s (calls=%d, alive=%d, rugs=%d, fast_exits=%d)",
+                w_low[:10],
+                int(st.get("calls") or 0),
+                int(st.get("alive_wins") or 0),
+                int(st.get("rugs") or 0),
+                int(st.get("fast_exits") or 0),
+            )
+            return True
+        self.save()
+        return False
+
+    def format_shadow_track_record(self, wallet: str) -> str:
+        w_low = str(wallet or "").strip().lower()
+        st = self.sol_shadow_stats.get(w_low)
+        if not isinstance(st, dict):
+            return ""
+        calls = int(st.get("calls") or 0)
+        if calls < 1:
+            return ""
+        alive = int(st.get("alive_wins") or 0)
+        rugs = int(st.get("rugs") or 0)
+        out = f"{alive}/{calls} alive"
+        if rugs > 0:
+            out += f", {rugs} rug"
+        return out
+
     async def discover_from_geckoterminal_trending(
         self,
         client: httpx.AsyncClient,
@@ -1382,14 +1487,30 @@ class AlphaHunter:
         fomo_dir: Any = None,
         creator_wallet: str = "",
         on_winner_analyzed: Any = None,
+        *,
+        is_rug: bool = False,
+        cur_mcap: float = 0.0,
+        cur_liq: float = 0.0,
     ) -> int:
         """
-        Analyzes a confirmed Solana runner via Helius, captures creator_wallet for winner_devs,
-        promotes repeat non-FOMO early buyers (2+ wins) to SHADOW SOL, and invokes on_winner_analyzed
-        to build the private Dev <-> Early Buyer insider graph.
+        Analyzes a confirmed surviving Solana runner (>= $250K peak, >= 4x, not rugged/dumped)
+        via Helius, captures creator_wallet for winner_devs, promotes repeat non-FOMO early buyers
+        (2+ wins, never pruned) to SHADOW SOL, and invokes on_winner_analyzed.
         """
         clean_mint = str(mint or "").strip()
         m_key = clean_mint.lower()
+        pk_f = float(peak_mcap or 0.0)
+        pm_f = float(peak_mult or 0.0)
+        cm_f = float(cur_mcap or 0.0)
+        cl_f = float(cur_liq or 0.0)
+        if (
+            is_rug
+            or pk_f < SOL_WINNER_MIN_PEAK_MCAP
+            or pm_f < SOL_WINNER_MIN_PEAK_MULT
+            or (cl_f > 0.0 and cl_f < SOL_WINNER_MIN_LIVE_LIQ)
+            or (cm_f > 0.0 and cm_f < max(100_000.0, pk_f * 0.35))
+        ):
+            return 0
         if (
             not _SOL_B58_RE.match(clean_mint)
             or not helius_api_key
@@ -1417,7 +1538,7 @@ class AlphaHunter:
             self.sol_analyzed_winners[m_key] = now_ts
             for owner_pk in early_owners:
                 w_key = owner_pk.lower()
-                if w_key in _SOL_IGNORED_DEV_ADDRS:
+                if w_key in _SOL_IGNORED_DEV_ADDRS or self.is_shadow_pruned(w_key):
                     continue
                 cand = self.sol_early_candidates.setdefault(
                     w_key,
@@ -1517,7 +1638,7 @@ class AlphaHunter:
                 liq = float(attrs.get("reserve_in_usd") or 0.0)
             except Exception:
                 continue
-            if fdv < 150_000.0 or (liq > 0.0 and liq < 15_000.0):
+            if fdv < 250_000.0 or (liq > 0.0 and liq < 25_000.0):
                 continue
             pc_obj = attrs.get("price_change_percentage") or {}
             try:
@@ -1526,9 +1647,11 @@ class AlphaHunter:
             except (TypeError, ValueError):
                 chg_h24, chg_h6 = 0.0, 0.0
             best_chg = max(chg_h24, chg_h6)
-            if best_chg < 100.0 and fdv < 400_000.0:
+            if best_chg < 200.0 and fdv < 500_000.0:
                 continue
-            est_mult = round(max(3.0 if (best_chg >= 200.0 or fdv >= 400_000.0) else 2.0, 1.0 + best_chg / 100.0), 1)
+            est_mult = round(max(4.0 if (best_chg >= 300.0 or fdv >= 500_000.0) else (1.0 + best_chg / 100.0), 1.0 + best_chg / 100.0), 1)
+            if est_mult < SOL_WINNER_MIN_PEAK_MULT:
+                continue
             created_str = str(attrs.get("pool_created_at") or "").strip()
             if created_str:
                 try:
@@ -1546,6 +1669,8 @@ class AlphaHunter:
                 helius_api_key=helius_api_key,
                 fomo_dir=fomo_dir,
                 on_winner_analyzed=on_winner_analyzed,
+                cur_mcap=fdv,
+                cur_liq=liq,
             )
             if mint.lower() in self.sol_analyzed_winners:
                 scanned += 1

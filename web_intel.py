@@ -218,6 +218,19 @@ async def fetch_dex_token_cached(
     return await asyncio.shield(task)
 
 
+def _is_disallowed_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    """Blocks private, loopback, link-local, multicast, reserved, unspecified, and IPv4-mapped equivalents."""
+    target = ip.ipv4_mapped if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None else ip
+    return bool(
+        target.is_private
+        or target.is_loopback
+        or target.is_link_local
+        or target.is_multicast
+        or target.is_reserved
+        or target.is_unspecified
+    )
+
+
 async def _is_safe_public_url(url: str) -> bool:
     """Проверяет URL на допустимую схему (http/https) и отсутствие приватных/loopback/link-local IP (anti-SSRF)."""
     try:
@@ -232,14 +245,7 @@ async def _is_safe_public_url(url: str) -> bool:
     port = parsed.port or (443 if parsed.scheme.lower() == "https" else 80)
     try:
         ip_literal = ipaddress.ip_address(host)
-        return not (
-            ip_literal.is_private
-            or ip_literal.is_loopback
-            or ip_literal.is_link_local
-            or ip_literal.is_multicast
-            or ip_literal.is_reserved
-            or ip_literal.is_unspecified
-        )
+        return not _is_disallowed_ip(ip_literal)
     except ValueError:
         pass
     try:
@@ -257,14 +263,7 @@ async def _is_safe_public_url(url: str) -> bool:
             ip = ipaddress.ip_address(addr_s)
         except ValueError:
             return False
-        if (
-            ip.is_private
-            or ip.is_loopback
-            or ip.is_link_local
-            or ip.is_multicast
-            or ip.is_reserved
-            or ip.is_unspecified
-        ):
+        if _is_disallowed_ip(ip):
             return False
     return True
 

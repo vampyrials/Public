@@ -3928,7 +3928,9 @@ class TestSmokeAndRegressions(unittest.TestCase):
                 gmgn_url_template="https://gmgn.ai/{chain}/token/{address}",
             )
             stats = SimpleNamespace(paused=False, alerts_sent=0)
-            with patch.object(bot_main, "fetch_dex_token_cached", AsyncMock(return_value=pair_payload)), patch.object(
+            with patch.object(bot_main, "_INSIDER_CONFIRM_WAIT_SEC", 0.0), patch.object(
+                bot_main, "fetch_dex_token_cached", AsyncMock(return_value=pair_payload)
+            ), patch.object(
                 bot_main, "fetch_solana_deep_snapshot", AsyncMock(return_value=clean_snap)
             ), patch.object(
                 bot_main, "check_chain_dex_paid", AsyncMock(return_value={"is_paid": False})
@@ -4234,6 +4236,419 @@ class TestSmokeAndRegressions(unittest.TestCase):
         proc = subprocess.run(["node", "-e", node_script, str(js_path)], capture_output=True, text=True, check=False)
         self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
         self.assertIn("worker-merge-ok", proc.stdout)
+
+    def test_v4_bugfixes_security_and_anti_scam_insiders(self) -> None:
+        import main as bot_main
+        import alpha_hunter as ah_mod
+        import callouts_engine as ce_mod
+        import solana_explorer as se_mod
+        from fomo_tracker import ElysiumFomoRadar
+
+        # 1) _dispatch_callout_ws_event calls 1-arg is_tracked_insider(wallet) (no TypeError)
+        called_args: list[tuple[Any, ...]] = []
+
+        class _FakeIH:
+            def is_tracked_insider(self, wallet: str) -> dict[str, Any]:
+                called_args.append((wallet,))
+                return {"status": "promoted"}
+
+        class _FakeCallouts:
+            pinned_vips: set[str] = set()
+            recent_buys: dict[Any, Any] = {}
+            insider_hunter = _FakeIH()
+            captured_is_ins: bool | None = None
+
+            async def process_event(self, **kw: Any) -> dict[str, Any]:
+                self.captured_is_ins = kw.get("is_confirmed_insider")
+                return {}
+
+        class _FakeGroupUI:
+            def is_trader_muted(self, _h: str) -> bool:
+                return False
+
+        fake_co = _FakeCallouts()
+        fake_cfg = SimpleNamespace(chains=["base", "bsc", "ethereum", "solana"])
+        with tempfile.TemporaryDirectory() as td:
+            radar = ElysiumFomoRadar(Path(td) / "fomo.json")
+            with patch.object(bot_main, "_CALLOUTS", fake_co), patch.object(
+                bot_main, "_GROUP_UI", _FakeGroupUI()
+            ), patch.object(bot_main, "_FOMO_DIR", None), patch.object(
+                bot_main, "_TRADER_STATS", None
+            ):
+                asyncio.run(
+                    bot_main._dispatch_callout_ws_event(
+                        None,
+                        fake_cfg,
+                        radar,
+                        {
+                            "chain": "solana",
+                            "token_address": "So11111111111111111111111111111111111111112",
+                            "token": "TESTV4",
+                            "trader": "alice",
+                            "alert_type": "buy",
+                            "usd_value": 400.0,
+                            "wallet": "9xPrvnx9fZMc2FiM3hZwt9hkePSPUtNACxrMUYQg8Bp8",
+                        },
+                    )
+                )
+        self.assertEqual(called_args, [("9xPrvnx9fZMc2FiM3hZwt9hkePSPUtNACxrMUYQg8Bp8",)])
+        self.assertTrue(fake_co.captured_is_ins)
+
+        # 2) Helius WS payload propagates insider_tier/insider_badge/role (source check)
+        se_src = (ROOT / "solana_explorer.py").read_text(encoding="utf-8")
+        for field_k in ('"role":', '"insider_tier":', '"insider_badge":', '"hop_depth":'):
+            self.assertIn(field_k, se_src)
+
+        # 3) _handle_solana_shadow_ws_buy: fail-closed, full shields, 2x candidate_1win block, copycat block, 90s hold incubator
+        mint_a = "A2EPxaEvVWDjsPbof3xGwtGLfAVRxZ5roYiUhT3gpump"
+        mint_b = "B2EPxaEvVWDjsPbof3xGwtGLfAVRxZ5roYiUhT3gpump"
+        mint_cc = "C2EPxaEvVWDjsPbof3xGwtGLfAVRxZ5roYiUhT3gpump"
+        mint_hold = "D2EPxaEvVWDjsPbof3xGwtGLfAVRxZ5roYiUhT3gpump"
+        prov_pk = "9xPrvnx9fZMc2FiM3hZwt9hkePSPUtNACxrMUYQg8Bp8"
+        cand1 = "7bwGevcZDG2nKueEUkQQCLjmGNQ5W59KC8tFaLYAHayQ"
+        cand2 = "8bwGevcZDG2nKueEUkQQCLjmGNQ5W59KC8tFaLYAHayR"
+
+        def _mk_pair(mint: str, sym: str, mc: float = 35_000.0, buys: int = 20, sells: int = 10) -> dict[str, Any]:
+            return {
+                "pairs": [
+                    {
+                        "chainId": "solana",
+                        "dexId": "pumpswap",
+                        "pairAddress": "FvtmcK9tUtrJbpVNJKE1fA4trTpJVKYpSziSc6Myf2GC",
+                        "pairCreatedAt": int(time.time() * 1000) - 180_000,
+                        "baseToken": {"address": mint, "symbol": sym},
+                        "liquidity": {"usd": 16_000.0},
+                        "marketCap": mc,
+                        "volume": {"m5": 12_000.0, "h1": 20_000.0},
+                        "priceChange": {"m5": 12.0, "h1": 20.0},
+                        "txns": {"m5": {"buys": buys, "sells": sells}, "h1": {"buys": 60, "sells": 25}},
+                    }
+                ]
+            }
+
+        clean_snap = {
+            "ok": True,
+            "rugged": False,
+            "danger_risks": [],
+            "mint_active": False,
+            "freeze_active": False,
+            "has_toxic_ext": False,
+            "lp_locked_pct": 100.0,
+            "people_top10_pct": 18.0,
+            "insider_networks_pct": 0.0,
+            "creator_pct": 0.0,
+            "creator": "AXSgewrxCeoQ2hoQdwHQB4Xw4K8ZSuPGpeNA3zx3t2co",
+        }
+        sent_titles: list[str] = []
+
+        async def _cap_send(*_a: Any, **kw: Any) -> list[tuple[str, int, int | None]]:
+            sent_titles.append(str(kw.get("title_line") or ""))
+            return [("-1001", 801, 1142)]
+
+        async def _noop(*_a: Any, **_kw: Any) -> None:
+            return None
+
+        with tempfile.TemporaryDirectory() as td:
+            ah = ah_mod.AlphaHunter(Path(td) / "ah.json")
+            radar = ElysiumFomoRadar(Path(td) / "fomo.json")
+            sh_cfg = SimpleNamespace(
+                enable_fomo_radar=True,
+                helius_api_key="test",
+                telegram_chat_id="-1001",
+                gmgn_url_template="https://gmgn.ai/{chain}/token/{address}",
+            )
+            sh_stats = SimpleNamespace(paused=False, alerts_sent=0)
+            bot_main._PENDING_INSIDER_INCUBATOR.clear()
+            bot_main._LEARNING_LEDGER.clear()
+
+            with patch.object(bot_main, "_ALPHA_HUNTER", ah), patch.object(
+                bot_main, "_INSIDER_CONFIRM_WAIT_SEC", 0.0
+            ), patch.object(
+                bot_main, "check_chain_dex_paid", AsyncMock(return_value={"is_paid": False})
+            ), patch.object(
+                bot_main, "_render_live_chart_for_pair", AsyncMock(return_value=None)
+            ), patch.object(
+                bot_main, "_send_solana_alert_card", side_effect=_cap_send
+            ), patch.object(
+                bot_main, "_mirror_apex_signal", side_effect=_noop
+            ):
+                # 3a) 2x candidate_1win bypass MUST be blocked
+                with patch.object(bot_main, "fetch_dex_token_cached", AsyncMock(return_value=_mk_pair(mint_a, "DUOCAND"))), patch.object(
+                    bot_main, "fetch_solana_deep_snapshot", AsyncMock(return_value=clean_snap)
+                ), patch.object(
+                    bot_main, "detect_solana_bundles", AsyncMock(return_value={"pct": 2.0, "checked": True})
+                ):
+                    for idx, c_pk in enumerate((cand1, cand2)):
+                        asyncio.run(
+                            bot_main._handle_solana_shadow_ws_buy(
+                                None, sh_cfg, radar, sh_stats,
+                                {
+                                    "mint": mint_a, "signature": f"s_c_{idx}", "is_shadow": True,
+                                    "wallet": c_pk, "label": f"Shadow C{idx}",
+                                    "insider_tier": "candidate_1win", "insider_badge": "Candidate (1 win)",
+                                    "usd_est": 600.0,
+                                },
+                            )
+                        )
+                self.assertEqual(len(sent_titles), 0)
+
+                # 3b) Fail-closed & shield checks
+                bad_snaps = [
+                    dict(clean_snap, ok=False),
+                    dict(clean_snap, rugged=True),
+                    dict(clean_snap, insider_networks_pct=15.0),
+                ]
+                for i, bs in enumerate(bad_snaps):
+                    with patch.object(bot_main, "fetch_dex_token_cached", AsyncMock(return_value=_mk_pair(f"{i}{mint_b[1:]}", f"BAD{i}"))), patch.object(
+                        bot_main, "fetch_solana_deep_snapshot", AsyncMock(return_value=bs)
+                    ), patch.object(
+                        bot_main, "detect_solana_bundles", AsyncMock(return_value={"pct": 2.0, "checked": True})
+                    ):
+                        asyncio.run(
+                            bot_main._handle_solana_shadow_ws_buy(
+                                None, sh_cfg, radar, sh_stats,
+                                {
+                                    "mint": f"{i}{mint_b[1:]}", "signature": f"s_bs_{i}", "is_shadow": True,
+                                    "wallet": prov_pk, "label": "🕵️ Insider P",
+                                    "insider_tier": "promoted", "insider_badge": "2 Runners", "usd_est": 600.0,
+                                },
+                            )
+                        )
+                bad_bundles = [
+                    {"pct": 0.0, "checked": False},
+                    {"pct": 2.0, "fresh_pct": 22.0, "checked": True},
+                    {"pct": 2.0, "early_insiders_pct": 28.0, "checked": True},
+                ]
+                for i, bb in enumerate(bad_bundles):
+                    bm = f"Z{i}{mint_b[2:]}"
+                    with patch.object(bot_main, "fetch_dex_token_cached", AsyncMock(return_value=_mk_pair(bm, f"BBD{i}"))), patch.object(
+                        bot_main, "fetch_solana_deep_snapshot", AsyncMock(return_value=clean_snap)
+                    ), patch.object(
+                        bot_main, "detect_solana_bundles", AsyncMock(return_value=bb)
+                    ):
+                        asyncio.run(
+                            bot_main._handle_solana_shadow_ws_buy(
+                                None, sh_cfg, radar, sh_stats,
+                                {
+                                    "mint": bm, "signature": f"s_bb_{i}", "is_shadow": True,
+                                    "wallet": prov_pk, "label": "🕵️ Insider P",
+                                    "insider_tier": "promoted", "insider_badge": "2 Runners", "usd_est": 600.0,
+                                },
+                            )
+                        )
+                self.assertEqual(len(sent_titles), 0)
+
+                # 3c) Copycat ticker blocked
+                radar.tracked_alerts[mint_b.lower()] = {
+                    "chain": "solana", "raw_address": mint_b, "symbol": "COPYCATX", "alerted_at_ts": time.time() - 600.0,
+                }
+                with patch.object(bot_main, "fetch_dex_token_cached", AsyncMock(return_value=_mk_pair(mint_cc, "copycatx"))), patch.object(
+                    bot_main, "fetch_solana_deep_snapshot", AsyncMock(return_value=clean_snap)
+                ), patch.object(
+                    bot_main, "detect_solana_bundles", AsyncMock(return_value={"pct": 2.0, "checked": True})
+                ):
+                    asyncio.run(
+                        bot_main._handle_solana_shadow_ws_buy(
+                            None, sh_cfg, radar, sh_stats,
+                            {
+                                "mint": mint_cc, "signature": "s_cc_1", "is_shadow": True,
+                                "wallet": prov_pk, "label": "🕵️ Insider P",
+                                "insider_tier": "promoted", "insider_badge": "2 Runners", "usd_est": 600.0,
+                            },
+                        )
+                    )
+                self.assertEqual(len(sent_titles), 0)
+
+                # 3d) 90s Hold Incubator: fast-exit abort + penalty, >20% dump abort, clean hold pass
+                with patch.object(bot_main, "_INSIDER_CONFIRM_WAIT_SEC", 0.01):
+                    # fast-exit during hold -> abort + fast_exits incremented
+                    m_fe = "E2EPxaEvVWDjsPbof3xGwtGLfAVRxZ5roYiUhT3gpump"
+                    radar.token_exited_pre_alert[m_fe.lower()] = {prov_pk.lower(): time.time()}
+                    with patch.object(bot_main, "fetch_dex_token_cached", AsyncMock(return_value=_mk_pair(m_fe, "FASTEX"))), patch.object(
+                        bot_main, "fetch_solana_deep_snapshot", AsyncMock(return_value=clean_snap)
+                    ), patch.object(
+                        bot_main, "detect_solana_bundles", AsyncMock(return_value={"pct": 2.0, "checked": True})
+                    ):
+                        asyncio.run(
+                            bot_main._handle_solana_shadow_ws_buy(
+                                None, sh_cfg, radar, sh_stats,
+                                {
+                                    "mint": m_fe, "signature": "s_fe_1", "is_shadow": True,
+                                    "wallet": prov_pk, "label": "🕵️ Insider FE",
+                                    "insider_tier": "promoted", "insider_badge": "2 Runners", "usd_est": 600.0,
+                                },
+                            )
+                        )
+                    self.assertEqual(len(sent_titles), 0)
+                    self.assertEqual(ah.sol_shadow_stats[prov_pk.lower()]["fast_exits"], 1)
+
+                    # >20% dump after hold -> abort
+                    m_dp = "F2EPxaEvVWDjsPbof3xGwtGLfAVRxZ5roYiUhT3gpump"
+                    with patch.object(
+                        bot_main, "fetch_dex_token_cached",
+                        AsyncMock(side_effect=[_mk_pair(m_dp, "DUMPED", mc=40_000.0), _mk_pair(m_dp, "DUMPED", mc=30_000.0)]),
+                    ), patch.object(
+                        bot_main, "fetch_solana_deep_snapshot", AsyncMock(return_value=clean_snap)
+                    ), patch.object(
+                        bot_main, "detect_solana_bundles", AsyncMock(return_value={"pct": 2.0, "checked": True})
+                    ):
+                        asyncio.run(
+                            bot_main._handle_solana_shadow_ws_buy(
+                                None, sh_cfg, radar, sh_stats,
+                                {
+                                    "mint": m_dp, "signature": "s_dp_1", "is_shadow": True,
+                                    "wallet": prov_pk, "label": "🕵️ Insider DP",
+                                    "insider_tier": "promoted", "insider_badge": "2 Runners", "usd_est": 600.0,
+                                },
+                            )
+                        )
+                    self.assertEqual(len(sent_titles), 0)
+
+                    # Clean hold -> passes with "🛡 90s HOLD" badge
+                    with patch.object(
+                        bot_main, "fetch_dex_token_cached",
+                        AsyncMock(side_effect=[_mk_pair(mint_hold, "HOLDME", mc=40_000.0), _mk_pair(mint_hold, "HOLDME", mc=42_000.0, buys=12, sells=5)]),
+                    ), patch.object(
+                        bot_main, "fetch_solana_deep_snapshot", AsyncMock(return_value=clean_snap)
+                    ), patch.object(
+                        bot_main, "detect_solana_bundles", AsyncMock(return_value={"pct": 2.0, "checked": True})
+                    ):
+                        asyncio.run(
+                            bot_main._handle_solana_shadow_ws_buy(
+                                None, sh_cfg, radar, sh_stats,
+                                {
+                                    "mint": mint_hold, "signature": "s_h_1", "is_shadow": True,
+                                    "wallet": prov_pk, "label": "🕵️ Insider H",
+                                    "insider_tier": "promoted", "insider_badge": "2 Runners", "usd_est": 600.0,
+                                },
+                            )
+                        )
+                    self.assertEqual(len(sent_titles), 1)
+                    self.assertIn("🛡 90s HOLD", sent_titles[0])
+
+            # 4) parse_solana_wallet_token_transfer_out_tx
+            lead_w = "LeadWa11et11111111111111111111111111111111"
+            burner_w = "BurnerWa1111111111111111111111111111111111"
+            tx_xfer = {
+                "meta": {
+                    "err": None,
+                    "logMessages": ["Program TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA invoke [1]"],
+                    "preTokenBalances": [
+                        {"mint": mint_hold, "owner": lead_w, "uiTokenAmount": {"uiAmount": 1000.0}},
+                    ],
+                    "postTokenBalances": [
+                        {"mint": mint_hold, "owner": lead_w, "uiTokenAmount": {"uiAmount": 200.0}},
+                        {"mint": mint_hold, "owner": burner_w, "uiTokenAmount": {"uiAmount": 800.0}},
+                    ],
+                }
+            }
+            parsed_x = se_mod.parse_solana_wallet_token_transfer_out_tx(tx_xfer, lead_w, {mint_hold.lower()})
+            self.assertIsNotNone(parsed_x)
+            self.assertAlmostEqual(float(parsed_x["moved_pct"]), 80.0, places=1)
+            # AMM swap log must NOT be treated as transfer_out
+            tx_amm = {"meta": dict(tx_xfer["meta"], logMessages=["Program 675kPX9MHTjS2zt1qfr1NYHuzeLXfQM9H24wFSUt1Mp8 invoke [1]"])}
+            self.assertIsNone(se_mod.parse_solana_wallet_token_transfer_out_tx(tx_amm, lead_w, {mint_hold.lower()}))
+
+            # 5) analyze_solana_winner_token rejects rug, micro-cap, and crashed tokens
+            with patch.object(se_mod, "extract_solana_early_winner_details", AsyncMock(return_value=("", []))) as mock_ext:
+                self.assertEqual(
+                    asyncio.run(ah.analyze_solana_winner_token(None, mint_a, "RUG", 500_000.0, 10.0, "k", is_rug=True, cur_mcap=20_000.0, cur_liq=1_000.0)),
+                    0,
+                )
+                self.assertEqual(
+                    asyncio.run(ah.analyze_solana_winner_token(None, mint_a, "MICRO", 100_000.0, 5.0, "k", cur_mcap=100_000.0, cur_liq=25_000.0)),
+                    0,
+                )
+                self.assertEqual(
+                    asyncio.run(ah.analyze_solana_winner_token(None, mint_a, "CRASH", 500_000.0, 6.0, "k", cur_mcap=50_000.0, cur_liq=25_000.0)),
+                    0,
+                )
+                mock_ext.assert_not_awaited()
+
+            # 6) record_shadow_signal_outcome auto-prunes + prune_wallet cascades hop revocation
+            tox = "ToxWa11et111111111111111111111111111111111"
+            hop1 = "Hop1Wa11et11111111111111111111111111111111"
+            hop2 = "Hop2Wa11et11111111111111111111111111111111"
+            ah.sol_shadow_wallets[tox.lower()] = {"raw_wallet": tox, "wins": [{"symbol": "A"}, {"symbol": "B"}]}
+            self.assertFalse(ah.record_shadow_signal_outcome(tox, peak_mult=1.2, cur_mult=0.1, is_rug=True))
+            self.assertTrue(ah.record_shadow_signal_outcome(tox, peak_mult=1.1, cur_mult=0.1, is_rug=True))
+            self.assertTrue(ah.is_shadow_pruned(tox))
+            self.assertNotIn(tox.lower(), ah.sol_shadow_wallets)
+
+            ih = ce_mod.PrivateInsiderHunter()
+            ih.insiders[tox] = {"wallet": tox, "chain": "solana", "status": "promoted", "label": "dev_insider"}
+            ih.funding_hops[hop1] = {"parent": tox, "chain": "solana", "hop_depth": 1, "expires_at": int(time.time()) + 3600}
+            ih.funding_hops[hop2] = {"parent": hop1, "chain": "solana", "hop_depth": 2, "expires_at": int(time.time()) + 3600}
+            self.assertTrue(ih.prune_wallet(tox, reason="rug"))
+            self.assertEqual(ih.funding_hops, {})
+
+            # 7) PrivateInsiderHunter never writes into public alpha_hunter.sol_shadow_wallets
+            priv_w = "PrivWa11et11111111111111111111111111111111"
+            ih.record_dev_launch_buyers(
+                chain="solana", creator_wallet="Dev1", ca="Ca1", symbol="T1", early_buyers=[priv_w], alpha_hunter=ah
+            )
+            ih.record_dev_launch_buyers(
+                chain="solana", creator_wallet="Dev1", ca="Ca2", symbol="T2", early_buyers=[priv_w], alpha_hunter=ah
+            )
+            self.assertNotIn(priv_w.lower(), ah.sol_shadow_wallets)
+
+            # 8) _update_learning_outcome: mm=1.67 + -95% dump => rug, and post-peak dump sets dumped_after_peak=True
+            bot_main._LEARNING_LEDGER.clear()
+            bot_main._record_learning_alert(
+                chain="solana", ca=mint_a, symbol="LRUG", source="solana", setup="insider_onchain",
+                entry_mcap=60_000.0, lead="Shadow Tox", lead_wallet=tox,
+            )
+            bot_main._update_learning_outcome("solana", mint_a, cur_mcap=3_000.0, peak_mcap=100_000.0, liq_usd=500.0)
+            self.assertEqual(bot_main._LEARNING_LEDGER[f"solana:{mint_a.lower()}"]["outcome"], "rug")
+
+            bot_main._record_learning_alert(
+                chain="solana", ca=mint_b, symbol="DPK", source="solana", setup="combo", entry_mcap=50_000.0,
+            )
+            bot_main._update_learning_outcome("solana", mint_b, cur_mcap=10_000.0, peak_mcap=200_000.0, liq_usd=5_000.0)
+            self.assertTrue(bot_main._LEARNING_LEDGER[f"solana:{mint_b.lower()}"]["dumped_after_peak"])
+
+            # 9) _mirror_apex_signal cross-source CA dedup (strips co: prefix)
+            bot_main._APEX_MIRROR_SEEN.clear()
+            mirror_calls: list[str] = []
+
+            async def _fake_send_tg(_cl: Any, _cf: Any, txt: str, **_kw: Any) -> int:
+                mirror_calls.append(txt)
+                return 901
+
+            class _FakeGroupCfg:
+                group_chat_id = "-1001"
+                topics = {"combo": 1141}
+
+            with patch.object(bot_main, "_GROUP_UI", _FakeGroupCfg()), patch.object(
+                bot_main, "send_telegram_message", side_effect=_fake_send_tg
+            ):
+                asyncio.run(bot_main._mirror_apex_signal(None, sh_cfg, source="SOL INSIDER", dedup_key=mint_hold, title="T1", body_lines=["b"]))
+                asyncio.run(bot_main._mirror_apex_signal(None, sh_cfg, source="CALLOUT", dedup_key=f"co:{mint_hold}", title="T2", body_lines=["b"]))
+            self.assertEqual(len(mirror_calls), 1)
+
+        # 10) Cloudflare Worker: replaceMainBlockquote preserves literal $&, $', $$ and lt: returns early from KV without enqueueCommand
+        js_path = ROOT / "cloudflare-worker" / "src" / "index.js"
+        node_v4 = (
+            "const fs = require('fs');\n"
+            "const src = fs.readFileSync(process.argv[1], 'utf8');\n"
+            "const s1 = src.indexOf('function replaceMainBlockquote');\n"
+            "const e1 = src.indexOf('function normCa');\n"
+            "eval(src.slice(s1, e1));\n"
+            "const orig = 'Head <blockquote>old</blockquote> Tail';\n"
+            "const tricky = \"<blockquote>Price $& $' $$ ok</blockquote>\";\n"
+            "const out = replaceMainBlockquote(orig, tricky);\n"
+            "if (out !== 'Head ' + tricky + ' Tail') { console.error('BAD:', out); process.exit(2); }\n"
+            "const ltIdx = src.indexOf('if (data.startsWith(\"lt:\"))');\n"
+            "const ltSlice = src.slice(ltIdx, ltIdx + 2600);\n"
+            "const tgIdx = ltSlice.indexOf('await tgCall(env, method, body);');\n"
+            "const retIdx = ltSlice.indexOf('return jsonResp({ ok: true });', tgIdx);\n"
+            "const enqIdx = ltSlice.indexOf('await enqueueCommand(env, \"callback_query\", update);', tgIdx);\n"
+            "if (tgIdx === -1 || retIdx === -1 || enqIdx === -1 || retIdx > enqIdx) process.exit(3);\n"
+            "console.log('worker-v4-ok');\n"
+        )
+        proc4 = subprocess.run(["node", "-e", node_v4, str(js_path)], capture_output=True, text=True, check=False)
+        self.assertEqual(proc4.returncode, 0, proc4.stderr or proc4.stdout)
+        self.assertIn("worker-v4-ok", proc4.stdout)
 
 
 if __name__ == "__main__":

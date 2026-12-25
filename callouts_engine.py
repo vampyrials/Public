@@ -478,9 +478,34 @@ class PrivateInsiderHunter:
             return (False, "Candidate (1 win)")
 
         hop_chains = ("base", "bsc", "ethereum", "evm") if ch_l == "evm" else (ch_l,)
+        if alpha_hunter is not None and hasattr(alpha_hunter, "is_shadow_pruned") and alpha_hunter.is_shadow_pruned(w_key):
+            return (False, "Pruned")
+
         for h_ch in hop_chains:
             hops = self.get_active_funding_hops(h_ch)
-            if w_key in hops or any(str(hk).lower() == w_low for hk in hops):
+            hop_rec = hops.get(w_key)
+            if hop_rec is None:
+                for hk, hv in hops.items():
+                    if str(hk).lower() == w_low:
+                        hop_rec = hv
+                        break
+            if isinstance(hop_rec, dict):
+                p_w = str(hop_rec.get("parent") or "").strip()
+                p_low = p_w.lower()
+                p_rec = self.insiders.get(p_w) or self.insiders.get(p_low)
+                if p_rec is None:
+                    for ik, iv in self.insiders.items():
+                        if str(ik).lower() == p_low and isinstance(iv, dict):
+                            p_rec = iv
+                            break
+                parent_bad = bool(
+                    (isinstance(p_rec, dict) and p_rec.get("status") == "pruned")
+                    or (alpha_hunter is not None and hasattr(alpha_hunter, "is_shadow_pruned") and alpha_hunter.is_shadow_pruned(p_w))
+                    or (alpha_hunter is not None and p_low in (getattr(alpha_hunter, "rugger_devs", None) or {}))
+                )
+                if parent_bad:
+                    self.revoke_hops_for_parent(p_w)
+                    return (False, "Pruned")
                 return (True, "Funding Hop")
 
         rec = self.insiders.get(w_key) or self.insiders.get(w_low)
@@ -797,8 +822,7 @@ class PrivateInsiderHunter:
                 rec["status"] = "promoted"
                 rec["conviction_score"] = round(float(rec.get("conviction_score") or 0.0) + 8.0, 2)
                 rec["updated_at"] = now
-                if alpha_hunter is not None and hasattr(alpha_hunter, "promote_private_shadow_wallet"):
-                    alpha_hunter.promote_private_shadow_wallet(ch, w_key, rec.get("runner_wins") or [], label="dev_insider")
+                # Privacy invariant: NEVER mirror private D1 insiders into public alpha_wallets.json!
                 if int(rec.get("notified_at") or 0) == 0:
                     rec["notified_at"] = now
                     newly_confirmed.append(dict(rec))
@@ -883,8 +907,7 @@ class PrivateInsiderHunter:
                 rec["status"] = "promoted"
                 rec["conviction_score"] = round(float(rec.get("conviction_score") or 0.0) + 5.0, 2)
                 rec["updated_at"] = now
-                if alpha_hunter is not None and hasattr(alpha_hunter, "promote_private_shadow_wallet"):
-                    alpha_hunter.promote_private_shadow_wallet(ch, w_clean, rec.get("runner_wins") or [], label="pre_dexpaid")
+                # Privacy invariant: NEVER mirror private D1 insiders into public alpha_wallets.json!
                 if int(rec.get("notified_at") or 0) == 0:
                     rec["notified_at"] = now
                     newly_confirmed.append(dict(rec))
@@ -1034,11 +1057,42 @@ class PrivateInsiderHunter:
         self.dirty = True
         return rec
 
+    def revoke_hops_for_parent(self, parent_wallet: str) -> int:
+        """Removes all active funding hops rooted at parent_wallet (transitively for depth 2)."""
+        p_low = str(parent_wallet or "").strip().lower()
+        if not p_low:
+            return 0
+        to_drop: set[str] = {p_low}
+        removed = 0
+        while True:
+            newly_found: list[str] = []
+            for k, v in list(self.funding_hops.items()):
+                if not isinstance(v, dict):
+                    continue
+                if str(v.get("parent") or "").strip().lower() in to_drop:
+                    newly_found.append(k)
+            if not newly_found:
+                break
+            for k in newly_found:
+                self.funding_hops.pop(k, None)
+                to_drop.add(str(k).lower())
+                removed += 1
+        if removed:
+            self.dirty = True
+        return removed
+
     def prune_wallet(self, wallet: str, reason: str = "flipper") -> bool:
         w_key = _norm_ca(wallet)
-        rec = self.insiders.get(w_key)
+        w_low = w_key.lower()
+        revoked = self.revoke_hops_for_parent(w_key)
+        rec = self.insiders.get(w_key) or self.insiders.get(w_low)
+        if rec is None:
+            for ik, iv in self.insiders.items():
+                if str(ik).lower() == w_low and isinstance(iv, dict):
+                    rec = iv
+                    break
         if not rec or rec.get("status") == "pruned":
-            return False
+            return revoked > 0
         rec["status"] = "pruned"
         rec["label"] = f"{rec.get('label') or ''} [{reason}]".strip()[:40]
         rec["updated_at"] = int(time.time())
@@ -1131,8 +1185,7 @@ class PrivateInsiderHunter:
             rec["updated_at"] = int(time.time())
             self.dirty = True
             newly_promoted = True
-            if alpha_hunter is not None and hasattr(alpha_hunter, "promote_private_shadow_wallet"):
-                alpha_hunter.promote_private_shadow_wallet(chain, w_key, wins, label="conv_auto")
+            # Privacy invariant: NEVER mirror private D1 insiders into public alpha_wallets.json!
 
         if (newly_confirmed or newly_promoted) and int(rec.get("notified_at") or 0) == 0 and on_owner_notify is not None:
             rec["notified_at"] = int(time.time())

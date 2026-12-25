@@ -1383,6 +1383,8 @@ class ElysiumFomoRadar:
         self.muted_tokens: dict[str, float] = {}
         self.x_milestones_sent: dict[str, set[int]] = {}
         self.pullback_alerted_set: set[str] = set()
+        self.lead_exit_alerted_set: set[str] = set()
+        self._proven_shadow_buyers: dict[str, set[str]] = {}
         # Единый атомарный LRU-кэш карточек: "chat_id:msg_id" -> {"html": str, "markup": dict|None, "is_photo": bool}
         self.alert_cache: dict[str, dict[str, Any]] = {}
         self.last_fomo_refresh_ts: float = 0.0

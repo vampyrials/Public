@@ -193,15 +193,7 @@ class CloudBridge:
             return False
         d1_backoff = time.monotonic() < self._quota_backoff_until
         if d1_backoff:
-            # During D1 daily write backoff, still push EDGE_KV hot keys (board, dossiers, pinned VIPs).
-            if live_traders_board is None and trader_dossiers is None and pinned_vips is None:
-                return False
-            private_insiders = None
-            co_buy_graph = None
-            dev_insider_graph = None
-            pre_dexpaid_graph = None
-            funding_hops = None
-            trader_rep_summary = None
+            # During D1 daily write backoff, all private graphs + board/dossiers/VIPs still sync safely into EDGE_KV.
             trader_rep_events = None
             last_private_csv_ts = None
         payload: dict[str, Any] = {}
@@ -241,7 +233,7 @@ class CloudBridge:
                 if isinstance(data, dict) and data.get("quota_exceeded"):
                     self._quota_backoff_until = time.monotonic() + 600.0
                     logger.info("CloudBridge D1 daily write cap reached (private sync) — backing off 10m")
-                    return False
+                    return bool(data.get("kv_synced"))
                 return bool(isinstance(data, dict) and data.get("ok"))
             logger.debug("CloudBridge push_private_sync HTTP %d", r.status_code)
         except Exception as exc:
@@ -315,6 +307,7 @@ class CloudBridge:
         macro_radars: Any = None,
         watchdog_state: dict[str, Any] | None = None,
         on_learning_ledger: Any = None,
+        on_apex_seen: Any = None,
     ) -> bool:
         """Синхронизирует Edge-муты (из веб-терминала и мгновенных кнопок) с локальным состоянием бота."""
         state = await self.pull_state(client)
@@ -382,6 +375,11 @@ class CloudBridge:
             if callable(on_learning_ledger) and isinstance(cloud_ds.get("learning_ledger"), dict):
                 try:
                     on_learning_ledger(cloud_ds["learning_ledger"])
+                except Exception:
+                    pass
+            if callable(on_apex_seen) and isinstance(cloud_ds.get("apex_seen"), dict):
+                try:
+                    on_apex_seen(cloud_ds["apex_seen"])
                 except Exception:
                     pass
             self._dedup_bootstrapped = True

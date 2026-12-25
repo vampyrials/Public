@@ -83,11 +83,25 @@ jobs:
             for attempt in 1 2 3; do
               if ! git pull --rebase -X theirs origin main; then
                 git rebase --abort 2>/dev/null || true
-                if ! git merge -X ours --no-edit origin/main; then
-                  git merge --abort 2>/dev/null || true
+                # Safe JSON-only overlay fallback: NEVER overwrite code commits on main!
+                mkdir -p /tmp/state_bak
+                for jf in seen_tokens.json fomo_kols.json trader_stats.json group_config.json fomo_radar_state.json alpha_wallets.json macro_radar_state.json; do
+                  [ -f "$jf" ] && cp "$jf" "/tmp/state_bak/$jf"
+                done
+                if ! (git fetch origin main && git reset --hard origin/main); then
                   sleep 3
                   continue
                 fi
+                for jf in seen_tokens.json fomo_kols.json trader_stats.json group_config.json fomo_radar_state.json alpha_wallets.json macro_radar_state.json; do
+                  [ -f "/tmp/state_bak/$jf" ] && cp "/tmp/state_bak/$jf" "$jf"
+                done
+                rm -rf /tmp/state_bak
+                git add seen_tokens.json fomo_kols.json trader_stats.json group_config.json fomo_radar_state.json alpha_wallets.json macro_radar_state.json 2>/dev/null || true
+                if git diff --staged --quiet; then
+                  pushed=1
+                  break
+                fi
+                git commit -m "chore: sync state [skip ci]"
               fi
               if git push origin main; then
                 pushed=1

@@ -16,6 +16,20 @@ const BTN_ICON_CROSS = "5778527486270770928";
 // Zero-D1-write per-card cooldown cache for public `ref:` (live MC refresh) clicks.
 const _REF_COOLDOWN_MS = new Map();
 const REF_PUBLIC_COOLDOWN_MS = 15_000;
+const _ACTION_COOLDOWN_MS = new Map();
+function checkActionCooldown(key, windowMs, nowMs) {
+  const prev = _ACTION_COOLDOWN_MS.get(key) || 0;
+  if (nowMs - prev < windowMs) {
+    return Math.ceil((windowMs - (nowMs - prev)) / 1000);
+  }
+  if (_ACTION_COOLDOWN_MS.size > 800) {
+    for (const [k, ts] of _ACTION_COOLDOWN_MS) {
+      if (nowMs - ts > 60_000) _ACTION_COOLDOWN_MS.delete(k);
+    }
+  }
+  _ACTION_COOLDOWN_MS.set(key, nowMs);
+  return 0;
+}
 function checkAndTouchRefCooldown(cardKey, nowMs) {
   const prev = _REF_COOLDOWN_MS.get(cardKey) || 0;
   if (nowMs - prev < REF_PUBLIC_COOLDOWN_MS) {
@@ -106,7 +120,7 @@ function buildLiveMcBtn(ca, curMc, entryMc) {
 
 function replaceMainBlockquote(htmlText, newBq) {
   if (!htmlText || !newBq) return htmlText;
-  return htmlText.replace(/<blockquote>[\s\S]*?<\/blockquote>/, newBq);
+  return htmlText.replace(/<blockquote>[\s\S]*?<\/blockquote>/, () => newBq);
 }
 
 function normCa(caRaw) {
@@ -163,6 +177,12 @@ const HOT_KV_EXACT = new Set([
   "muted_tokens",
   "muted_traders",
   "dedup_state",
+  "private_insiders_v1",
+  "co_buy_graph_v1",
+  "dev_insider_graph_v1",
+  "pre_dexpaid_graph_v1",
+  "funding_hops_v1",
+  "trader_rep_summary_v1",
 ]);
 function isHotKvKey(key) {
   const k = String(key || "");
@@ -487,6 +507,13 @@ async function handleTelegramWebhook(request, env, ctx) {
       return jsonResp({ ok: true });
     }
     if (data.startsWith("hld:")) {
+      if (!isOwner) {
+        const waitSec = checkActionCooldown(`hld:${cardKey}:${fromId}`, 10_000, Date.now());
+        if (waitSec > 0) {
+          await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: `Holders busy · wait ${waitSec}s` });
+          return jsonResp({ ok: true });
+        }
+      }
       const caRaw = normCa(data.slice(4));
       const caDb = caRaw.toLowerCase();
       const [card, snap] = await Promise.all([
@@ -685,17 +712,29 @@ async function handleTelegramWebhook(request, env, ctx) {
           ? { chat_id: chatId, message_id: msgId, caption: tabHtml, parse_mode: "HTML", reply_markup: kb }
           : { chat_id: chatId, message_id: msgId, text: tabHtml, parse_mode: "HTML", disable_web_page_preview: true, reply_markup: kb };
         await tgCall(env, method, body);
+        await tgCall(env, "answerCallbackQuery", {
+          callback_query_id: cbId,
+          text: labelMap[tab] || tab,
+        });
+        return jsonResp({ ok: true });
       }
       const enqOk = await enqueueCommand(env, "callback_query", update);
       await tgCall(env, "answerCallbackQuery", {
         callback_query_id: cbId,
-        text: enqOk ? `⏳ Loading ${labelMap[tab] || tab}...` : (tabHtml ? (labelMap[tab] || tab) : "⏳ Temporarily busy — retry in a moment"),
+        text: enqOk ? `⏳ Loading ${labelMap[tab] || tab}...` : "⏳ Temporarily busy — retry in a moment",
       });
       return jsonResp({ ok: true });
     }
 
     // 5b-hl. Instant Hyperliquid Whale Live PnL button: hlpnl:<addr>:<coin>
     if (data.startsWith("hlpnl:")) {
+      if (!isOwner) {
+        const waitSec = checkActionCooldown(`hlpnl:${cardKey}:${fromId}`, 10_000, Date.now());
+        if (waitSec > 0) {
+          await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: `Updated recently · wait ${waitSec}s` });
+          return jsonResp({ ok: true });
+        }
+      }
       const rest = data.slice(6);
       const sep = rest.indexOf(":");
       const addr = (sep >= 0 ? rest.slice(0, sep) : "").trim().toLowerCase();
@@ -784,6 +823,13 @@ async function handleTelegramWebhook(request, env, ctx) {
 
     // 5c. Trader Dossier toggle inside CALLOUTS card: dos:<handle>
     if (data.startsWith("dos:")) {
+      if (!isOwner) {
+        const waitSec = checkActionCooldown(`dos:${cardKey}:${fromId}`, 10_000, Date.now());
+        if (waitSec > 0) {
+          await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: `Dossier busy · wait ${waitSec}s` });
+          return jsonResp({ ok: true });
+        }
+      }
       const handleLow = data.slice(4).trim().toLowerCase().replace(/^@/, "");
       if (!/^[a-z0-9_.\-]{1,56}$/i.test(handleLow)) {
         await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: "Invalid handle" });
@@ -1044,10 +1090,16 @@ async function handleApiPrivateSync(request, env) {
   try { body = await request.json(); } catch { return jsonResp({ ok: false, error: "bad_json" }, 400); }
   const nowSec = Math.floor(Date.now() / 1000);
   const stmts = [];
+  let hotKvSynced = false;
   const kvUpsert = (k, v) =>
     env.DB.prepare(
       "INSERT INTO kv_state (key, value_json, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at"
     ).bind(k, JSON.stringify(v), nowSec);
+  const kvHotWrites = [];
+  const trackPrivateKv = (k, v) => {
+    if (HOT_KV_EXACT.has(k)) kvHotWrites.push(putHotKv(env, k, v, 604800));
+    stmts.push(kvUpsert(k, v));
+  };
 
   if (Array.isArray(body.private_insiders)) {
     const existing = await getKvJson(env, "private_insiders_v1", []);
@@ -1082,7 +1134,7 @@ async function handleApiPrivateSync(request, env) {
     const merged = Array.from(map.values())
       .sort((a, b) => Number(b.updated_at || 0) - Number(a.updated_at || 0))
       .slice(0, 300);
-    stmts.push(kvUpsert("private_insiders_v1", merged));
+    trackPrivateKv("private_insiders_v1", merged);
   }
 
   if (Array.isArray(body.co_buy_graph)) {
@@ -1111,7 +1163,7 @@ async function handleApiPrivateSync(request, env) {
     const merged = Array.from(map.values())
       .sort((a, b) => Number(b.hits || 0) - Number(a.hits || 0) || Number(b.last_seen || 0) - Number(a.last_seen || 0))
       .slice(0, 300);
-    stmts.push(kvUpsert("co_buy_graph_v1", merged));
+    trackPrivateKv("co_buy_graph_v1", merged);
   }
 
   if (Array.isArray(body.dev_insider_graph)) {
@@ -1141,7 +1193,7 @@ async function handleApiPrivateSync(request, env) {
     const merged = Array.from(map.values())
       .sort((a, b) => Number(b.hits || 0) - Number(a.hits || 0) || Number(b.last_seen || 0) - Number(a.last_seen || 0))
       .slice(0, 300);
-    stmts.push(kvUpsert("dev_insider_graph_v1", merged));
+    trackPrivateKv("dev_insider_graph_v1", merged);
   }
 
   if (Array.isArray(body.pre_dexpaid_graph)) {
@@ -1171,7 +1223,7 @@ async function handleApiPrivateSync(request, env) {
     const merged = Array.from(map.values())
       .sort((a, b) => Number(b.hits || 0) - Number(a.hits || 0) || Number(b.last_seen || 0) - Number(a.last_seen || 0))
       .slice(0, 300);
-    stmts.push(kvUpsert("pre_dexpaid_graph_v1", merged));
+    trackPrivateKv("pre_dexpaid_graph_v1", merged);
   }
 
   if (Array.isArray(body.funding_hops)) {
@@ -1203,7 +1255,7 @@ async function handleApiPrivateSync(request, env) {
     const merged = Array.from(map.values())
       .sort((a, b) => Number(b.created_at || 0) - Number(a.created_at || 0))
       .slice(0, 80);
-    stmts.push(kvUpsert("funding_hops_v1", merged));
+    trackPrivateKv("funding_hops_v1", merged);
   }
 
   if (body.trader_rep_summary && typeof body.trader_rep_summary === "object") {
@@ -1220,7 +1272,7 @@ async function handleApiPrivateSync(request, env) {
         median_hold_min: Number(v.median_hold_min || 0),
       };
     }
-    stmts.push(kvUpsert("trader_rep_summary_v1", cleaned));
+    trackPrivateKv("trader_rep_summary_v1", cleaned);
   } else if (Array.isArray(body.trader_rep_events) && body.trader_rep_events.length > 0) {
     const existing = (await getKvJson(env, "trader_rep_summary_v1", {})) || {};
     for (const e of body.trader_rep_events.slice(0, 200)) {
@@ -1233,10 +1285,13 @@ async function handleApiPrivateSync(request, env) {
       existing[hk] = cur;
     }
     const trimmed = Object.fromEntries(Object.entries(existing).slice(0, 400));
-    stmts.push(kvUpsert("trader_rep_summary_v1", trimmed));
+    trackPrivateKv("trader_rep_summary_v1", trimmed);
   }
 
-  let hotKvSynced = false;
+  if (kvHotWrites.length) {
+    const kvRes = await Promise.all(kvHotWrites);
+    if (kvRes.some(Boolean)) hotKvSynced = true;
+  }
   if (Array.isArray(body.pinned_vips)) {
     const cleanVips = Array.from(new Set(body.pinned_vips.map((x) => String(x || "").trim().toLowerCase().replace(/^@/, "")).filter(Boolean))).sort();
     if (await putHotKv(env, "pinned_vips", cleanVips)) hotKvSynced = true;
