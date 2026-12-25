@@ -1272,6 +1272,8 @@ def parse_solana_wallet_sell_tx(
 
     sold_mint = ""
     sold_delta = 0.0
+    sold_pre = 0.0
+    sold_post = 0.0
     for mint_s, pre_u in pre_map.items():
         if pre_u <= 0.0:
             continue
@@ -1288,6 +1290,8 @@ def parse_solana_wallet_sell_tx(
         if delta_u > sold_delta:
             sold_delta = delta_u
             sold_mint = mint_s
+            sold_pre = pre_u
+            sold_post = post_u
 
     if not sold_mint:
         return None
@@ -1296,6 +1300,9 @@ def parse_solana_wallet_sell_tx(
     if usd_est < 150.0:
         return None
 
+    sold_pct = round(min(100.0, (sold_delta / sold_pre) * 100.0), 1) if sold_pre > 0 else 100.0
+    remaining_pct = round(max(0.0, (sold_post / sold_pre) * 100.0), 1) if sold_pre > 0 else 0.0
+
     return {
         "side": "sell",
         "mint": sold_mint,
@@ -1303,6 +1310,8 @@ def parse_solana_wallet_sell_tx(
         "sol_received": round(sol_received, 3),
         "stable_received": round(stable_received, 1),
         "usd_est": usd_est,
+        "sold_pct": sold_pct,
+        "remaining_pct": remaining_pct,
     }
 
 
@@ -1802,6 +1811,8 @@ async def run_solana_shadow_ws_loop(
                         "sol_received": parsed_sell["sol_received"],
                         "token_amount": parsed_sell["token_amount"],
                         "usd_est": parsed_sell["usd_est"],
+                        "sold_pct": parsed_sell.get("sold_pct", 100.0),
+                        "remaining_pct": parsed_sell.get("remaining_pct", 0.0),
                         "signature": sig,
                         "source": "helius_ws",
                     }

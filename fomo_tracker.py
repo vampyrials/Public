@@ -1596,6 +1596,16 @@ class ElysiumFomoRadar:
                         "setup": str(rec.get("setup") or "").strip().lower(),
                         "source": str(rec.get("source") or "").strip().lower(),
                         "lead": str(rec.get("lead") or "").strip().lstrip("@")[:32],
+                        "lead_wallet": str(rec.get("lead_wallet") or "").strip(),
+                        "backstage_add_wallets": {str(w).lower() for w in (rec.get("backstage_add_wallets") or []) if w},
+                        "backstage_add_last_ts": float(rec.get("backstage_add_last_ts") or 0.0),
+                        "backstage_add_count": _safe_int(rec.get("backstage_add_count"), 0),
+                        "lead_trim_ts": {
+                            str(tk).lower(): float(tv)
+                            for tk, tv in (rec.get("lead_trim_ts") or {}).items()
+                        },
+                        "last_exit_push_ts": float(rec.get("last_exit_push_ts") or 0.0),
+                        "shadow_win_recorded": bool(rec.get("shadow_win_recorded", False)),
                     }
                 self.tracked_alerts = loaded_tracked
                 if raw.get("last_block"):
@@ -1765,6 +1775,16 @@ class ElysiumFomoRadar:
                     "setup": str(rec.get("setup") or "").strip().lower(),
                     "source": str(rec.get("source") or "").strip().lower(),
                     "lead": str(rec.get("lead") or "").strip().lstrip("@")[:32],
+                    "lead_wallet": str(rec.get("lead_wallet") or "").strip(),
+                    "backstage_add_wallets": sorted(str(w).lower() for w in (rec.get("backstage_add_wallets") or set()) if w)[-20:],
+                    "backstage_add_last_ts": float(rec.get("backstage_add_last_ts") or 0.0),
+                    "backstage_add_count": int(rec.get("backstage_add_count") or 0),
+                    "lead_trim_ts": {
+                        str(tk).lower(): float(tv)
+                        for tk, tv in list((rec.get("lead_trim_ts") or {}).items())[-20:]
+                    },
+                    "last_exit_push_ts": float(rec.get("last_exit_push_ts") or 0.0),
+                    "shadow_win_recorded": bool(rec.get("shadow_win_recorded", False)),
                 }
             payload = {
                 "token_buyers": self.token_buyers,

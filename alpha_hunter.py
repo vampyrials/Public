@@ -117,14 +117,19 @@ class AlphaHunter:
         self.sol_shadow_wallets: dict[str, dict[str, Any]] = {}
         self.sol_shadow_stats: dict[str, dict[str, Any]] = {}
         self.sol_analyzed_winners: dict[str, float] = {}
+        self.evm_early_candidates: dict[str, dict[str, Any]] = {}
+        self.evm_analyzed_winners: dict[str, float] = {}
         self._last_dev_poll_mono: float = 0.0
         self._last_gt_trending_mono: float = -1800.0
         self._last_sol_gt_trending_mono: float = -1800.0
+        self._last_evm_gt_trending_mono: float = -1800.0
         self._dev_poll_cursor: int = 0
         self._analyze_lock: asyncio.Lock | None = None
         self._analyze_lock_loop_id: int | None = None
         self._sol_analyze_lock: asyncio.Lock | None = None
         self._sol_analyze_lock_loop_id: int | None = None
+        self._evm_analyze_lock: asyncio.Lock | None = None
+        self._evm_analyze_lock_loop_id: int | None = None
         self.load()
 
     def _get_analyze_lock(self) -> asyncio.Lock:
@@ -140,6 +145,13 @@ class AlphaHunter:
             self._sol_analyze_lock = asyncio.Lock()
             self._sol_analyze_lock_loop_id = loop_id
         return self._sol_analyze_lock
+
+    def _get_evm_analyze_lock(self) -> asyncio.Lock:
+        loop_id = id(asyncio.get_running_loop())
+        if self._evm_analyze_lock is None or self._evm_analyze_lock_loop_id != loop_id:
+            self._evm_analyze_lock = asyncio.Lock()
+            self._evm_analyze_lock_loop_id = loop_id
+        return self._evm_analyze_lock
 
     def load(self) -> None:
         if not self.state_path.exists():
@@ -258,6 +270,19 @@ class AlphaHunter:
                     str(k).lower(): float(v)
                     for k, v in (raw.get("sol_analyzed_winners") or {}).items()
                 }
+                self.evm_early_candidates = {
+                    str(k).lower(): dict(v)
+                    for k, v in (raw.get("evm_early_candidates") or {}).items()
+                    if isinstance(v, dict)
+                    and str(k).lower().startswith("0x")
+                    and len(str(k).lower()) == 42
+                    and str(k).lower() not in BURN_AND_SYSTEM_ADDRS
+                    and not self.is_shadow_pruned(str(k))
+                }
+                self.evm_analyzed_winners = {
+                    str(k).lower(): float(v)
+                    for k, v in (raw.get("evm_analyzed_winners") or {}).items()
+                }
                 logger.info(
                     "🕵️ Загружен AlphaHunter: %d Shadow EVM / %d Shadow SOL, %d Winner-девов, %d кандидатов",
                     len(self.shadow_wallets),
@@ -370,6 +395,18 @@ class AlphaHunter:
             if len(self.sol_analyzed_winners) > 400:
                 sorted_saw = sorted(self.sol_analyzed_winners.items(), key=lambda kv: kv[1], reverse=True)
                 self.sol_analyzed_winners = dict(sorted_saw[:400])
+            if len(self.evm_early_candidates) > 800:
+                sorted_eec = sorted(
+                    self.evm_early_candidates.items(),
+                    key=lambda kv: (len(kv[1].get("wins") or []), float(kv[1].get("updated_at") or 0.0)),
+                    reverse=True,
+                )
+                self.evm_early_candidates = dict(sorted_eec[:800])
+            for k in [k for k, ts in self.evm_analyzed_winners.items() if now_ts - ts > 30 * 86400.0]:
+                self.evm_analyzed_winners.pop(k, None)
+            if len(self.evm_analyzed_winners) > 500:
+                sorted_eaw = sorted(self.evm_analyzed_winners.items(), key=lambda kv: kv[1], reverse=True)
+                self.evm_analyzed_winners = dict(sorted_eaw[:500])
 
             tmp = self.state_path.with_suffix(".tmp")
             payload = {
@@ -386,6 +423,8 @@ class AlphaHunter:
                 "sol_shadow_wallets": self.sol_shadow_wallets,
                 "sol_shadow_stats": self.sol_shadow_stats,
                 "sol_analyzed_winners": self.sol_analyzed_winners,
+                "evm_early_candidates": self.evm_early_candidates,
+                "evm_analyzed_winners": self.evm_analyzed_winners,
                 "saved_at": int(now_ts),
             }
             tmp.write_text(json.dumps(payload, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
@@ -1337,6 +1376,8 @@ class AlphaHunter:
             st["wins_2x"] = int(st.get("wins_2x") or 0) + 1
             if cur_mult >= 0.85 and not is_rug:
                 st["alive_wins"] = int(st.get("alive_wins") or 0) + 1
+                if peak_mult >= 2.5:
+                    st["strong_wins"] = int(st.get("strong_wins") or 0) + 1
         if is_rug:
             st["rugs"] = int(st.get("rugs") or 0) + 1
         if fast_exit:
@@ -1353,6 +1394,8 @@ class AlphaHunter:
             st["pruned"] = True
             self.sol_shadow_wallets.pop(w_low, None)
             self.sol_early_candidates.pop(w_low, None)
+            self.shadow_wallets.pop(w_low, None)
+            self.evm_early_candidates.pop(w_low, None)
             self.save()
             logger.info(
                 "🚫 Auto-pruned toxic shadow wallet: %s (calls=%d, alive=%d, rugs=%d, fast_exits=%d)",
@@ -1363,6 +1406,34 @@ class AlphaHunter:
                 int(st.get("fast_exits") or 0),
             )
             return True
+        if (
+            not st.get("pruned")
+            and int(st.get("alive_wins") or 0) >= 2
+            and int(st.get("rugs") or 0) == 0
+            and int(st.get("fast_exits") or 0) == 0
+            and peak_mult >= 2.5
+        ):
+            if w_low in self.sol_early_candidates and w_low not in self.sol_shadow_wallets:
+                cand = self.sol_early_candidates[w_low]
+                raw_w = str(cand.get("raw_wallet") or wallet).strip()
+                self.sol_shadow_wallets[w_low] = {
+                    "raw_wallet": raw_w,
+                    "chain": str(cand.get("chain") or "solana"),
+                    "wins": [x for x in (cand.get("wins") or []) if isinstance(x, dict)][-10:],
+                    "promoted_at": now_ts,
+                    "source": "shadow_proof",
+                }
+                logger.info("🕵️ Shadow-proof promoted SOL wallet: %s (alive=%d)", raw_w[:10], int(st.get("alive_wins") or 0))
+            elif w_low in self.evm_early_candidates and w_low not in self.shadow_wallets:
+                cand = self.evm_early_candidates[w_low]
+                self.shadow_wallets[w_low] = {
+                    "raw_wallet": str(cand.get("raw_wallet") or w_low),
+                    "chain": str(cand.get("chain") or "base"),
+                    "wins": [x for x in (cand.get("wins") or []) if isinstance(x, dict)][-10:],
+                    "promoted_at": now_ts,
+                    "source": "shadow_proof",
+                }
+                logger.info("🕵️ Shadow-proof promoted EVM wallet: %s (alive=%d)", w_low[:10], int(st.get("alive_wins") or 0))
         self.save()
         return False
 
@@ -1591,7 +1662,7 @@ class AlphaHunter:
     ) -> int:
         """
         Every 30m ($0) pulls fresh (<7d) Solana runners from GeckoTerminal trending_pools
-        (FDV >= $120K, Liq >= $15K, up to 3 tokens/pass) to feed SHADOW SOL & Dev-Insider graph.
+        (FDV >= $250K, Liq >= $25K, up to 5 tokens/pass) to feed SHADOW SOL & Dev-Insider graph.
         """
         if not helius_api_key:
             return 0
@@ -1599,6 +1670,8 @@ class AlphaHunter:
         if (now_m - self._last_sol_gt_trending_mono) < min_interval_sec:
             return 0
         self._last_sol_gt_trending_mono = now_m
+
+        from solana_explorer import has_helius_budget
 
         try:
             r = await client.get(
@@ -1617,7 +1690,7 @@ class AlphaHunter:
         now_ts = time.time()
         scanned = 0
         for p in pools:
-            if scanned >= 3:
+            if scanned >= 5:
                 break
             if not isinstance(p, dict):
                 continue
@@ -1660,6 +1733,8 @@ class AlphaHunter:
                         continue
                 except Exception:
                     pass
+            if not has_helius_budget(40):
+                break
             promoted = await self.analyze_solana_winner_token(
                 client=client,
                 mint=mint,
@@ -1676,6 +1751,364 @@ class AlphaHunter:
                 scanned += 1
                 logger.info("🔥 GeckoTerminal SOL AlphaHunter: $%s (FDV $%.0fK) → +%d Shadow SOL", sym, fdv / 1000.0, promoted)
         return scanned
+
+    async def _batch_is_eoa_rpc(self, client: httpx.AsyncClient, rpc_url: str, addrs: list[str]) -> dict[str, bool]:
+        """Fail-closed batch eth_getCode against an explicit EVM HTTP RPC; keeps only empty/0x EOAs."""
+        clean = list(dict.fromkeys(a.lower() for a in addrs if a.startswith("0x") and len(a) == 42))
+        if not clean or not rpc_url:
+            return {}
+        out: dict[str, bool] = {}
+        chunk_size = 20
+        for i in range(0, len(clean), chunk_size):
+            pending = clean[i : i + chunk_size]
+            batch = [
+                {"jsonrpc": "2.0", "id": idx + 1, "method": "eth_getCode", "params": [a, "latest"]}
+                for idx, a in enumerate(pending)
+            ]
+            try:
+                r = await client.post(
+                    rpc_url,
+                    json=batch,
+                    headers={"Content-Type": "application/json", "User-Agent": "hex-oracle/12.0"},
+                    timeout=8.0,
+                )
+                if r.status_code != 200:
+                    continue
+                payload = r.json()
+                if not isinstance(payload, list):
+                    continue
+                for item in payload:
+                    if not isinstance(item, dict):
+                        continue
+                    rid = item.get("id")
+                    res_code = item.get("result")
+                    if isinstance(rid, int) and 1 <= rid <= len(pending) and isinstance(res_code, str):
+                        code = res_code.strip().lower()
+                        out[pending[rid - 1]] = code in ("", "0x")
+            except Exception as exc:
+                logger.debug("_batch_is_eoa_rpc error (%s): %s", rpc_url, exc)
+        return out
+
+    async def analyze_evm_winner_token(
+        self,
+        client: httpx.AsyncClient,
+        chain: str,
+        token_address: str,
+        symbol: str,
+        peak_mcap: float,
+        peak_mult: float,
+        pool_address: str = "",
+        fomo_dir: Any = None,
+        creator_wallet: str = "",
+        on_winner_analyzed: Any = None,
+        *,
+        is_rug: bool = False,
+        cur_mcap: float = 0.0,
+        cur_liq: float = 0.0,
+    ) -> int:
+        """
+        Analyzes a confirmed surviving EVM runner on base/bsc (>= $250K peak, >= 4x, not rugged/dumped)
+        via free GeckoTerminal trades + PublicNode eth_getCode EOA filter; promotes repeat non-FOMO
+        early buyers (2+ wins, never pruned) into self.shadow_wallets.
+        """
+        ch = str(chain or "").strip().lower()
+        if ch not in ("base", "bsc"):
+            return 0
+        ca_low = str(token_address or "").strip().lower()
+        ca_key = f"{ch}:{ca_low}"
+        pk_f = float(peak_mcap or 0.0)
+        pm_f = float(peak_mult or 0.0)
+        cm_f = float(cur_mcap or 0.0)
+        cl_f = float(cur_liq or 0.0)
+        if (
+            is_rug
+            or pk_f < 250_000.0
+            or pm_f < 4.0
+            or (cl_f > 0.0 and cl_f < 20_000.0)
+            or (cm_f > 0.0 and cm_f < max(100_000.0, pk_f * 0.35))
+        ):
+            return 0
+        if (
+            not ca_low.startswith("0x")
+            or len(ca_low) != 42
+            or ca_key in self.evm_analyzed_winners
+            or is_ignored_token(ca_low, symbol)
+        ):
+            return 0
+
+        from evm_wss_radar import EVM_WSS_CHAINS
+
+        rpc_url = str((EVM_WSS_CHAINS.get(ch) or {}).get("http_url") or "")
+        if not rpc_url:
+            return 0
+
+        promoted_cnt = 0
+        async with self._get_evm_analyze_lock():
+            if ca_key in self.evm_analyzed_winners:
+                return 0
+            pool_addr = str(pool_address or "").strip().lower()
+            if not (pool_addr.startswith("0x") and len(pool_addr) == 42):
+                try:
+                    ds_r = await client.get(
+                        f"https://api.dexscreener.com/latest/dex/tokens/{ca_low}",
+                        headers={"Accept": "application/json", "User-Agent": "hex-oracle/12.0"},
+                        timeout=8.0,
+                    )
+                    if ds_r.status_code != 200:
+                        return 0
+                    pairs = (ds_r.json() or {}).get("pairs") or []
+                    best_liq = -1.0
+                    for pair in pairs:
+                        if not isinstance(pair, dict):
+                            continue
+                        if str(pair.get("chainId") or "").strip().lower() != ch:
+                            continue
+                        pa = str(pair.get("pairAddress") or "").strip().lower()
+                        if not (pa.startswith("0x") and len(pa) == 42):
+                            continue
+                        p_liq = float(((pair.get("liquidity") or {}).get("usd")) or 0.0)
+                        if p_liq > best_liq:
+                            best_liq = p_liq
+                            pool_addr = pa
+                except Exception as exc:
+                    logger.debug("DexScreener pool lookup error (%s %s): %s", ch, ca_low[:10], exc)
+                    return 0
+            if not (pool_addr.startswith("0x") and len(pool_addr) == 42):
+                return 0
+
+            try:
+                tr_r = await client.get(
+                    f"https://api.geckoterminal.com/api/v2/networks/{ch}/pools/{pool_addr}/trades",
+                    params={"trade_volume_in_usd_greater_than": 250},
+                    headers={"Accept": "application/json", "User-Agent": "hex-oracle/12.0"},
+                    timeout=8.0,
+                )
+                if tr_r.status_code != 200:
+                    return 0
+                raw_trades = (tr_r.json() or {}).get("data") or []
+            except Exception as exc:
+                logger.debug("GeckoTerminal trades error (%s %s): %s", ch, pool_addr[:10], exc)
+                return 0
+
+            buys: list[tuple[str, str]] = []
+            for item in raw_trades:
+                if not isinstance(item, dict):
+                    continue
+                attrs = item.get("attributes") or {}
+                if str(attrs.get("kind") or "").strip().lower() != "buy":
+                    continue
+                w = str(attrs.get("tx_from_address") or "").strip().lower()
+                if (
+                    not (w.startswith("0x") and len(w) == 42)
+                    or w in BURN_AND_SYSTEM_ADDRS
+                    or w in IGNORED_PROTOCOL_DEPLOYERS
+                    or w in IGNORED_FACTORIES
+                    or w in self.known_factories
+                ):
+                    continue
+                buys.append((str(attrs.get("block_timestamp") or ""), w))
+            buys.sort(key=lambda x: x[0])
+
+            fomo_evm_set = (
+                {str(k).lower() for k in (getattr(fomo_dir, "by_evm", None) or {}).keys()}
+                if fomo_dir is not None
+                else set()
+            )
+            candidates: list[str] = []
+            seen_c: set[str] = set()
+            for _, w in buys:
+                if w in seen_c or w in fomo_evm_set or self.is_shadow_pruned(w):
+                    continue
+                seen_c.add(w)
+                candidates.append(w)
+                if len(candidates) >= 25:
+                    break
+
+            early_buyers: list[str] = []
+            if candidates:
+                eoa_map = await self._batch_is_eoa_rpc(client, rpc_url, candidates)
+                if not eoa_map:
+                    return 0
+                early_buyers = [w for w in candidates if eoa_map.get(w) is True]
+
+            now_ts = time.time()
+            self.evm_analyzed_winners[ca_key] = now_ts
+            for w_low in early_buyers:
+                if self.is_shadow_pruned(w_low):
+                    continue
+                cand = self.evm_early_candidates.setdefault(
+                    w_low,
+                    {"raw_wallet": w_low, "chain": ch, "wins": [], "updated_at": now_ts},
+                )
+                if not cand.get("raw_wallet"):
+                    cand["raw_wallet"] = w_low
+                cand["updated_at"] = now_ts
+                wins = [x for x in (cand.get("wins") or []) if isinstance(x, dict)]
+                if not any(
+                    f"{str(x.get('chain') or ch).lower()}:{str(x.get('ca') or '').lower()}" == ca_key
+                    for x in wins
+                ):
+                    wins.append(
+                        {
+                            "ca": ca_low,
+                            "chain": ch,
+                            "symbol": str(symbol or "TOKEN")[:16],
+                            "peak_mcap": round(pk_f, 1),
+                            "mult": round(pm_f, 2),
+                            "ts": int(now_ts),
+                        }
+                    )
+                cand["wins"] = wins[-12:]
+                if len(cand["wins"]) >= 2 and w_low not in self.shadow_wallets:
+                    self.shadow_wallets[w_low] = {
+                        "raw_wallet": w_low,
+                        "chain": ch,
+                        "wins": cand["wins"][-10:],
+                        "promoted_at": int(now_ts),
+                    }
+                    promoted_cnt += 1
+                    logger.info(
+                        "🕵️ NEW SHADOW EVM INSIDER (%s): %s (2+ runners, latest $%s)",
+                        ch.upper(),
+                        w_low[:10],
+                        symbol,
+                    )
+            if creator_wallet:
+                self.record_winner_dev(ch, creator_wallet, ca_low, symbol, pk_f, pm_f)
+            self.save()
+            if on_winner_analyzed is not None and early_buyers:
+                try:
+                    on_winner_analyzed(ch, creator_wallet or "", ca_low, symbol, early_buyers, pk_f, pm_f)
+                except TypeError:
+                    try:
+                        on_winner_analyzed(ch, creator_wallet or "", ca_low, symbol, early_buyers)
+                    except Exception as exc:
+                        logger.debug("on_winner_analyzed evm error: %s", exc)
+                except Exception as exc:
+                    logger.debug("on_winner_analyzed evm error: %s", exc)
+        return promoted_cnt
+
+    async def discover_evm_from_geckoterminal_trending(
+        self,
+        client: httpx.AsyncClient,
+        chains: tuple[str, ...] = ("base", "bsc"),
+        fomo_dir: Any = None,
+        min_interval_sec: float = 1800.0,
+        on_winner_analyzed: Any = None,
+    ) -> int:
+        """
+        Every 30m ($0) pulls fresh (<7d) base/bsc runners from GeckoTerminal trending_pools
+        (FDV >= $250K, Liq >= $25K, up to 2 pools/chain/pass) to feed SHADOW EVM insiders.
+        """
+        now_m = time.monotonic()
+        if (now_m - self._last_evm_gt_trending_mono) < min_interval_sec:
+            return 0
+        self._last_evm_gt_trending_mono = now_m
+
+        now_ts = time.time()
+        total_scanned = 0
+        for raw_ch in chains:
+            ch = str(raw_ch or "").strip().lower()
+            if ch not in ("base", "bsc"):
+                continue
+            try:
+                r = await client.get(
+                    f"https://api.geckoterminal.com/api/v2/networks/{ch}/trending_pools",
+                    params={"page": 1},
+                    headers={"Accept": "application/json", "User-Agent": "hex-oracle/12.0"},
+                    timeout=10.0,
+                )
+                if r.status_code == 429:
+                    logger.debug("GeckoTerminal %s trending_pools 429 rate-limited", ch)
+                    break
+                if r.status_code != 200:
+                    continue
+                pools = (r.json() or {}).get("data") or []
+            except Exception as exc:
+                logger.debug("GeckoTerminal %s trending_pools error: %s", ch, exc)
+                continue
+
+            prefix = f"{ch}_"
+            ch_scanned = 0
+            ch_attempts = 0
+            for p in pools:
+                if ch_scanned >= 2 or ch_attempts >= 3:
+                    break
+                if not isinstance(p, dict):
+                    continue
+                attrs = p.get("attributes") or {}
+                rel = (p.get("relationships") or {}).get("base_token") or {}
+                raw_bt_id = str(((rel.get("data") or {}).get("id")) or "").strip().lower()
+                if not raw_bt_id.startswith(prefix):
+                    continue
+                ca = raw_bt_id[len(prefix) :]
+                ca_key = f"{ch}:{ca}"
+                if not (ca.startswith("0x") and len(ca) == 42) or ca_key in self.evm_analyzed_winners:
+                    continue
+                raw_name = str(attrs.get("name") or "")
+                sym = raw_name.split("/")[0].strip() if "/" in raw_name else raw_name.strip()
+                if not sym or is_ignored_token(ca, sym):
+                    continue
+                try:
+                    fdv = float(attrs.get("market_cap_usd") or attrs.get("fdv_usd") or 0.0)
+                    liq = float(attrs.get("reserve_in_usd") or 0.0)
+                except Exception:
+                    continue
+                if fdv < 250_000.0 or (liq > 0.0 and liq < 25_000.0):
+                    continue
+                pc_obj = attrs.get("price_change_percentage") or {}
+                try:
+                    chg_h24 = float(pc_obj.get("h24") or 0.0)
+                    chg_h6 = float(pc_obj.get("h6") or 0.0)
+                except (TypeError, ValueError):
+                    chg_h24, chg_h6 = 0.0, 0.0
+                best_chg = max(chg_h24, chg_h6)
+                if best_chg < 200.0 and fdv < 500_000.0:
+                    continue
+                est_mult = round(
+                    max(4.0 if (best_chg >= 300.0 or fdv >= 500_000.0) else (1.0 + best_chg / 100.0), 1.0 + best_chg / 100.0),
+                    1,
+                )
+                if est_mult < 4.0:
+                    continue
+                created_str = str(attrs.get("pool_created_at") or "").strip()
+                if created_str:
+                    try:
+                        dt = datetime.fromisoformat(created_str.replace("Z", "+00:00"))
+                        if (now_ts - dt.timestamp()) > 7 * 86400.0:
+                            continue
+                    except Exception:
+                        pass
+                pool_addr = str(attrs.get("address") or "").strip().lower()
+                if not (pool_addr.startswith("0x") and len(pool_addr) == 42):
+                    raw_pid = str(p.get("id") or "").strip().lower()
+                    if raw_pid.startswith(prefix):
+                        pool_addr = raw_pid[len(prefix) :]
+                ch_attempts += 1
+                promoted = await self.analyze_evm_winner_token(
+                    client=client,
+                    chain=ch,
+                    token_address=ca,
+                    symbol=sym,
+                    peak_mcap=fdv,
+                    peak_mult=est_mult,
+                    pool_address=pool_addr,
+                    fomo_dir=fomo_dir,
+                    on_winner_analyzed=on_winner_analyzed,
+                    cur_mcap=fdv,
+                    cur_liq=liq,
+                )
+                if ca_key in self.evm_analyzed_winners:
+                    ch_scanned += 1
+                    total_scanned += 1
+                    logger.info(
+                        "🔥 GeckoTerminal %s AlphaHunter: $%s (FDV $%.0fK) → +%d Shadow EVM",
+                        ch.upper(),
+                        sym,
+                        fdv / 1000.0,
+                        promoted,
+                    )
+        return total_scanned
 
 
 async def clean_json_databases(

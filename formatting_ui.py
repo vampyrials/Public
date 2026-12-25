@@ -688,7 +688,7 @@ def _patch_keyboard_action_row(
     tab: str | None = None,  # "overview" | "holders" | "dossier"
     dossier_handle: str = "",
 ) -> dict[str, Any] | None:
-    """Обновляет кнопку MC и/или переключатель Overview ↔ Holders ↔ Dossier (поддерживает 2 и 3 кнопки в ряду)."""
+    """Обновляет кнопку MC и/или переключатель Overview ↔ Holders ↔ Dossier (поддерживает 1, 2 и 3 кнопки в ряду)."""
     if not isinstance(markup, dict):
         return markup
     ca_low = ca.lower()
@@ -696,7 +696,7 @@ def _patch_keyboard_action_row(
     new_kb: list[list[dict[str, Any]]] = []
     for row in kb:
         is_action_row = (
-            len(row) >= 2
+            len(row) >= 1
             and str((row[0] or {}).get("callback_data") or "").lower() == f"ref:{ca_low}"
         )
         if not is_action_row:
@@ -705,7 +705,7 @@ def _patch_keyboard_action_row(
         new_row = [dict(btn) for btn in row]
         if new_mc_btn is not None:
             new_row[0] = dict(new_mc_btn)
-        if tab is not None:
+        if tab is not None and len(new_row) >= 2:
             existing_dos_h = ""
             for btn in new_row:
                 cb_s = str(btn.get("callback_data") or "")
@@ -724,14 +724,15 @@ def _patch_keyboard_action_row(
                     new_row[2] = {"text": "Dossier", "callback_data": f"dos:{eff_dos_h}"}
             else:
                 cb1_low = str(new_row[1].get("callback_data") or "").lower()
-                if cb1_low in (f"hld:{ca_low}", f"flw:{ca_low}", f"ref:{ca_low}") or cb1_low.startswith("dos:"):
+                if cb1_low.startswith("dos:") or (cb1_low == f"ref:{ca_low}" and eff_dos_h):
                     if tab == "overview":
-                        if eff_dos_h and (cb1_low.startswith("dos:") or (cb1_low == f"ref:{ca_low}" and not existing_dos_h)):
+                        if eff_dos_h:
                             new_row[1] = {"text": "Dossier", "callback_data": f"dos:{eff_dos_h}"}
-                        elif eff_dos_h and dossier_handle:
-                            new_row[1] = {"text": "Dossier", "callback_data": f"dos:{eff_dos_h}"}
-                        else:
-                            new_row[1] = {"text": "Holders", "callback_data": f"hld:{ca}"}
+                    else:
+                        new_row[1] = {"text": "Overview", "callback_data": f"ref:{ca}", "style": "primary"}
+                elif cb1_low in (f"hld:{ca_low}", f"flw:{ca_low}", f"ref:{ca_low}"):
+                    if tab == "overview":
+                        new_row[1] = {"text": "Holders", "callback_data": f"hld:{ca}"}
                     else:
                         new_row[1] = {"text": "Overview", "callback_data": f"ref:{ca}", "style": "primary"}
         new_kb.append(new_row)

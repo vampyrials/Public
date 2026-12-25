@@ -18,6 +18,11 @@ logger = logging.getLogger("dexscreener-bot")
 ERC20_TRANSFER_TOPIC = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"
 WETH_DEPOSIT_TOPIC = "0xe1fffcc4923d04b559f4d29a8bfc6cda04eb5b0d3c460751c2402c5c5cc9109c"
 ERC4337_USEROP_TOPIC = "0x49628fd1471006c1482da88028e9ce4dbb080b815c9b0344d39e5a8e6ec1419f"
+_EVM_BURN_ADDRS = frozenset({
+    "0x0000000000000000000000000000000000000000",
+    "0x000000000000000000000000000000000000dead",
+    "0x0000000000000000000000000000000000000001",
+})
 
 # Native-currency DEX/launchpad swap events that accept ETH/BNB directly without emitting WETH.deposit
 NATIVE_SWAP_TOPICS: set[str] = {
@@ -411,6 +416,90 @@ def classify_evm_receipt_trade(
     return raw_out
 
 
+def classify_evm_stealth_transfer_out(
+    receipt: dict[str, Any],
+    token_addr: str,
+    wallet_addr: str,
+) -> tuple[int, str] | None:
+    """
+    Определяет скрытый вывод ERC-20 на другой кошелёк (без DEX-свопа и без сжигания).
+    Возвращает (raw_out, dest_addr) либо None.
+    """
+    if not isinstance(receipt, dict):
+        return None
+    status = receipt.get("status")
+    if status not in ("0x1", 1, True):
+        return None
+
+    tok = str(token_addr or "").strip().lower()
+    wal = str(wallet_addr or "").strip().lower()
+    if not tok or not wal:
+        return None
+
+    tx_from = str(receipt.get("from") or "").strip().lower()
+    if tx_from != wal:
+        return None
+
+    logs = receipt.get("logs")
+    if not isinstance(logs, list) or not logs:
+        return None
+
+    raw_in = 0
+    raw_out = 0
+    unique_recipients: set[str] = set()
+
+    for rl in logs:
+        if not isinstance(rl, dict):
+            continue
+        topics = rl.get("topics")
+        if not isinstance(topics, list) or not topics:
+            continue
+        t0 = str(topics[0] or "").lower()
+        if t0 in EVM_SWAP_TOPICS:
+            return None
+        if t0 != ERC20_TRANSFER_TOPIC or len(topics) != 3:
+            continue
+        rl_addr = str(rl.get("address") or "").lower()
+        if rl_addr != tok:
+            continue
+        t_from = _topic_to_addr(topics[1])
+        t_to = _topic_to_addr(topics[2])
+        amt = _parse_hex_uint(rl.get("data"))
+        if t_to:
+            unique_recipients.add(t_to)
+        if amt is not None and amt > 0:
+            if t_to == wal:
+                raw_in += amt
+            if t_from == wal:
+                raw_out += amt
+
+    if raw_out <= 0 or raw_in != 0 or len(unique_recipients) != 1:
+        return None
+    dest = next(iter(unique_recipients))
+    if dest == wal or dest in _EVM_BURN_ADDRS:
+        return None
+    return (raw_out, dest)
+
+
+async def _get_erc20_balance(
+    client: httpx.AsyncClient,
+    http_url: str,
+    token_addr: str,
+    wallet_addr: str,
+) -> int | None:
+    wal_hex = str(wallet_addr or "").strip().lower().removeprefix("0x")
+    if len(wal_hex) != 40:
+        return None
+    res = await _evm_rpc_post(
+        client,
+        http_url,
+        "eth_call",
+        [{"to": token_addr, "data": "0x70a08231" + ("0" * 24) + wal_hex}, "latest"],
+        timeout=4.0,
+    )
+    return _parse_hex_uint(res)
+
+
 async def _evm_rpc_post(
     client: httpx.AsyncClient,
     http_url: str,
@@ -511,13 +600,75 @@ async def run_evm_chain_wss_loop(
                 return
             raw_amt = classify_evm_receipt_trade(rcpt, token_addr, wallet_addr, side)
             if raw_amt is None or raw_amt <= 0:
+                if side == "sell":
+                    stealth = classify_evm_stealth_transfer_out(rcpt, token_addr, wallet_addr)
+                    if stealth is not None:
+                        raw_out, dest_addr = stealth
+                        rem_bal, dec, price_sym = await asyncio.gather(
+                            _get_erc20_balance(client, http_url, token_addr, wallet_addr),
+                            _get_erc20_decimals(client, http_url, chain, token_addr, decimals_cache),
+                            fetch_token_price(chain, token_addr),
+                        )
+                        moved_pct = (
+                            round(min(100.0, raw_out / max(1, raw_out + (rem_bal or 0)) * 100.0), 1)
+                            if rem_bal is not None
+                            else 0.0
+                        )
+                        if moved_pct >= 40.0:
+                            price_usd, sym = (
+                                price_sym if isinstance(price_sym, tuple) and len(price_sym) == 2 else (0.0, "")
+                            )
+                            usd_val = (float(raw_out) / float(10 ** dec)) * float(price_usd) if price_usd > 0.0 else 0.0
+                            if not sym:
+                                sym = await _get_erc20_symbol(client, http_url, chain, token_addr, symbol_cache)
+                            sym_clean = str(sym or "").strip().lstrip("$")
+                            if sym_clean and sym_clean.upper() in MULTICHAIN_IGNORED_SYMBOLS:
+                                if on_drop is not None:
+                                    on_drop(chain, "ignored")
+                                return
+                            if is_ignored_token(token_addr, sym_clean):
+                                if on_drop is not None:
+                                    on_drop(chain, "ignored")
+                                return
+                            ev_payload = {
+                                "chain": chain,
+                                "event_id": f"evmwss_xfer:{chain}:{tx_hash}:{wallet_addr}:{token_addr}",
+                                "alert_type": "sell",
+                                "transfer_out": True,
+                                "moved_pct": moved_pct,
+                                "dest_wallet": dest_addr,
+                                "trader": handle,
+                                "user_id": "",
+                                "token": sym_clean or "TOKEN",
+                                "pre_bond": price_usd <= 0.0,
+                                "token_address": token_addr,
+                                "usd_value": round(usd_val, 2),
+                                "wallet": wallet_addr,
+                                "tx_hash": tx_hash,
+                                "thesis_text": "",
+                                "raw_text": "",
+                                "source": "evm_wss",
+                            }
+                            try:
+                                await on_event(ev_payload)
+                            except Exception as exc:
+                                logger.debug("EVM WSS (%s) on_event error: %s", chain, type(exc).__name__)
+                            return
                 if on_drop is not None:
                     on_drop(chain, "receipt_reject")
                 return
-            dec, price_sym = await asyncio.gather(
-                _get_erc20_decimals(client, http_url, chain, token_addr, decimals_cache),
-                fetch_token_price(chain, token_addr),
-            )
+            rem_bal: int | None = None
+            if side == "sell":
+                dec, price_sym, rem_bal = await asyncio.gather(
+                    _get_erc20_decimals(client, http_url, chain, token_addr, decimals_cache),
+                    fetch_token_price(chain, token_addr),
+                    _get_erc20_balance(client, http_url, token_addr, wallet_addr),
+                )
+            else:
+                dec, price_sym = await asyncio.gather(
+                    _get_erc20_decimals(client, http_url, chain, token_addr, decimals_cache),
+                    fetch_token_price(chain, token_addr),
+                )
             price_usd, sym = price_sym if isinstance(price_sym, tuple) and len(price_sym) == 2 else (0.0, "")
             is_pre_bond = False
             usd_val = 0.0
@@ -564,6 +715,11 @@ async def run_evm_chain_wss_loop(
                 "raw_text": "",
                 "source": "evm_wss",
             }
+            if side == "sell" and rem_bal is not None:
+                total_pre = raw_amt + rem_bal
+                ev_payload["sold_pct"] = round(min(100.0, raw_amt / max(1, total_pre) * 100.0), 1)
+                ev_payload["remaining_pct"] = round(max(0.0, rem_bal / max(1, total_pre) * 100.0), 1)
+                ev_payload["has_balance"] = True
             try:
                 await on_event(ev_payload)
             except Exception as exc:

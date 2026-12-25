@@ -166,11 +166,11 @@ function patchActionRow(markup, ca, { newMcBtn = null, tab = null, dossierHandle
   const caRaw = normCa(ca);
   const caLow = caRaw.toLowerCase();
   const nextKb = markup.inline_keyboard.map((row) => {
-    const isActionRow = Array.isArray(row) && row.length >= 2 && String(row[0]?.callback_data || "").toLowerCase() === `ref:${caLow}`;
+    const isActionRow = Array.isArray(row) && row.length >= 1 && String(row[0]?.callback_data || "").toLowerCase() === `ref:${caLow}`;
     if (!isActionRow) return row.map((btn) => ({ ...btn }));
     const copyRow = row.map((btn) => ({ ...btn }));
     if (newMcBtn) copyRow[0] = { ...newMcBtn };
-    if (tab) {
+    if (tab && copyRow.length >= 2) {
       let existingDosH = "";
       for (const b of copyRow) {
         const bcb = String(b?.callback_data || "");
@@ -191,12 +191,19 @@ function patchActionRow(markup, ca, { newMcBtn = null, tab = null, dossierHandle
         }
       } else {
         const cb1Low = String(copyRow[1]?.callback_data || "").toLowerCase();
+        const isDossierSlot = Boolean(effDosH) && (
+          cb1Low.startsWith("dos:")
+          || (cb1Low === `ref:${caLow}` && Boolean(dossierHandle))
+          || (!cb1Low.startsWith("hld:") && cb1Low !== `flw:${caLow}` && Boolean(effDosH))
+        );
         const isTabBtn = cb1Low === `hld:${caLow}` || cb1Low === `flw:${caLow}` || cb1Low.startsWith("dos:") || cb1Low === `ref:${caLow}`;
         if (isTabBtn) {
           if (tab === "overview") {
-            copyRow[1] = effDosH && (cb1Low.startsWith("dos:") || dossierHandle)
-              ? { text: "Dossier", callback_data: `dos:${effDosH}` }
-              : { text: "Holders", callback_data: `hld:${caRaw}` };
+            if (isDossierSlot) {
+              copyRow[1] = { text: "Dossier", callback_data: `dos:${effDosH}` };
+            } else if (!cb1Low.startsWith("dos:")) {
+              copyRow[1] = { text: "Holders", callback_data: `hld:${caRaw}` };
+            }
           } else {
             copyRow[1] = { text: "Overview", callback_data: `ref:${caRaw}`, style: "primary" };
           }

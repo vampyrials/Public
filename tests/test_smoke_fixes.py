@@ -152,11 +152,12 @@ class TestSmokeAndRegressions(unittest.TestCase):
         self.assertEqual(eng.pinned_vips, {"alice", "charlie"})
         self.assertTrue(eng._dirty_rep)
 
-        # UTF-8 callback_data stays <= 64 bytes; Row 1 FOMO uses /tokens/{chain}/{ca}; Row 2 has [MC, Holders, Dossier]
+        # UTF-8 callback_data stays <= 64 bytes; Row 1 strictly [⚡ GMGN, FOMO]; Row 2 clean [MC, Dossier]
         mk = eng._build_callout_markup("solana", "So11111111111111111111111111111111111111112", "тест" * 20, 100000, 50000)
+        self.assertEqual([b["text"] for b in mk["inline_keyboard"][0]], ["⚡ GMGN", "FOMO"])
         self.assertEqual(mk["inline_keyboard"][0][1]["url"], "https://fomo.family/tokens/solana/So11111111111111111111111111111111111111112")
-        self.assertEqual([b["text"] for b in mk["inline_keyboard"][1][1:]], ["Holders", "Dossier"])
-        dos_cb = mk["inline_keyboard"][1][2]["callback_data"]
+        self.assertEqual([b["text"] for b in mk["inline_keyboard"][1][1:]], ["Dossier"])
+        dos_cb = mk["inline_keyboard"][1][1]["callback_data"]
         self.assertLessEqual(len(dos_cb.encode("utf-8")), 64)
 
         # Dedup state preserves ca, buyers_usd, reconciled_outcomes; reconcile is idempotent
@@ -4837,10 +4838,10 @@ class TestSmokeAndRegressions(unittest.TestCase):
             self.assertEqual(gui.fomo_token_url("eth", evm_ca), f"https://fomo.family/tokens/ethereum/{evm_ca}?r=abc")
             co = callouts_engine.CalloutsEngine(Path(td) / "callouts_state.json")
             mk_co = co._build_callout_markup("bsc", evm_ca, "alice", 100_000, 50_000, fomo_ref="abc")
-            self.assertEqual(mk_co["inline_keyboard"][0][0]["text"], "⚡ GMGN")
+            self.assertEqual([b["text"] for b in mk_co["inline_keyboard"][0]], ["⚡ GMGN", "FOMO"])
             self.assertIn("/tokens/bsc/", mk_co["inline_keyboard"][0][1]["url"])
             self.assertNotIn("/token/", mk_co["inline_keyboard"][0][1]["url"])
-            self.assertEqual([b["text"] for b in mk_co["inline_keyboard"][1][1:]], ["Holders", "Dossier"])
+            self.assertEqual([b["text"] for b in mk_co["inline_keyboard"][1][1:]], ["Dossier"])
         old_fn = digest_ui._FOMO_TOKEN_URL_FN
         try:
             digest_ui._FOMO_TOKEN_URL_FN = None
@@ -4854,15 +4855,15 @@ class TestSmokeAndRegressions(unittest.TestCase):
             cfg_stub, sol_ca, "https://dexscreener.com/solana/" + sol_ca, "https://solscan.io/token/" + sol_ca,
             80_000, 40_000, handle="whale_one", tx_label="Solscan", chain="solana",
         )
-        self.assertEqual(mk_pro["inline_keyboard"][0][0]["text"], "⚡ GMGN")
+        self.assertEqual([b["text"] for b in mk_pro["inline_keyboard"][0]], ["⚡ GMGN", "FOMO"])
         self.assertIn("/tokens/solana/", mk_pro["inline_keyboard"][0][1]["url"])
         self.assertNotIn("/token/", mk_pro["inline_keyboard"][0][1]["url"])
-        self.assertEqual([b["text"] for b in mk_pro["inline_keyboard"][1][1:]], ["Holders", "Dossier"])
+        self.assertEqual([b["text"] for b in mk_pro["inline_keyboard"][1][1:]], ["Dossier"])
         mk_sh = main.build_pro_keyboard(
             cfg_stub, sol_ca, "https://dexscreener.com/solana/" + sol_ca, "https://solscan.io/token/" + sol_ca,
             80_000, 40_000, handle="Shadow AbCd", tx_label="Solscan", chain="solana",
         )
-        self.assertEqual(len(mk_sh["inline_keyboard"][1]), 2)
+        self.assertEqual(len(mk_sh["inline_keyboard"][1]), 1)
 
         # 2. Header tag capping & noisy tag stripping
         capped = cap_header_tags(
@@ -4896,8 +4897,31 @@ class TestSmokeAndRegressions(unittest.TestCase):
         self.assertIn("<blockquote>NEW_BQ</blockquote>", replaced)
         self.assertEqual(replaced.count("<blockquote>"), 1)
 
-        # 5. Python 3-button toggle: overview -> holders -> dossier -> overview
-        mk_h = _patch_keyboard_action_row(mk_pro, sol_ca, tab="holders")
+        # 5. Python toggle: clean 1-btn [MC], clean 2-btn [MC, Dossier], legacy 3-btn [MC, Holders, Dossier]
+        mk_1_upd = _patch_keyboard_action_row(
+            mk_sh, sol_ca, new_mc_btn={"text": "$120K ×3.0", "callback_data": f"ref:{sol_ca}", "style": "success"}
+        )
+        self.assertEqual(len(mk_1_upd["inline_keyboard"][1]), 1)
+        self.assertEqual(mk_1_upd["inline_keyboard"][1][0]["text"], "$120K ×3.0")
+
+        mk_2_d = _patch_keyboard_action_row(mk_pro, sol_ca, tab="dossier")
+        self.assertEqual([b["text"] for b in mk_2_d["inline_keyboard"][1]], [mk_pro["inline_keyboard"][1][0]["text"], "Overview"])
+        self.assertEqual(mk_2_d["inline_keyboard"][1][1]["style"], "primary")
+        mk_2_o = _patch_keyboard_action_row(mk_2_d, sol_ca, tab="overview", dossier_handle="whale_one")
+        self.assertEqual([b["text"] for b in mk_2_o["inline_keyboard"][1]], [mk_pro["inline_keyboard"][1][0]["text"], "Dossier"])
+        self.assertEqual(mk_2_o["inline_keyboard"][1][1]["callback_data"], "dos:whale_one")
+
+        mk_legacy3 = {
+            "inline_keyboard": [
+                mk_pro["inline_keyboard"][0],
+                [
+                    mk_pro["inline_keyboard"][1][0],
+                    {"text": "Holders", "callback_data": f"hld:{sol_ca}"},
+                    {"text": "Dossier", "callback_data": "dos:whale_one"},
+                ],
+            ]
+        }
+        mk_h = _patch_keyboard_action_row(mk_legacy3, sol_ca, tab="holders")
         self.assertEqual([b["text"] for b in mk_h["inline_keyboard"][1]], [mk_pro["inline_keyboard"][1][0]["text"], "Overview", "Dossier"])
         self.assertEqual(mk_h["inline_keyboard"][1][1]["style"], "primary")
         mk_d = _patch_keyboard_action_row(mk_h, sol_ca, tab="dossier")
@@ -4907,7 +4931,7 @@ class TestSmokeAndRegressions(unittest.TestCase):
         self.assertEqual([b["text"] for b in mk_o["inline_keyboard"][1]], [mk_pro["inline_keyboard"][1][0]["text"], "Holders", "Dossier"])
         self.assertEqual(mk_o["inline_keyboard"][1][2]["callback_data"], "dos:whale_one")
 
-        # 6. Cloudflare Worker JS 3-button toggle
+        # 6. Cloudflare Worker JS 1-btn, 2-btn [MC, Dossier], and legacy 3-btn toggle
         js_path = Path(__file__).resolve().parent.parent / "cloudflare-worker" / "src" / "index.js"
         node_check = (
             "const fs = require('fs'); const vm = require('vm');\n"
@@ -4916,6 +4940,14 @@ class TestSmokeAndRegressions(unittest.TestCase):
             "vm.createContext(ctx);\n"
             "vm.runInContext(src, ctx);\n"
             f"const ca = '{sol_ca}';\n"
+            "const oneBtn = { inline_keyboard: [[{ text: '⚡ GMGN', url: 'https://gmgn.ai/sol/token/' + ca }], [{ text: '$80K', callback_data: 'ref:' + ca }]] };\n"
+            "const o1 = ctx.patchActionRow(oneBtn, ca, { newMcBtn: { text: '$110K +38%', callback_data: 'ref:' + ca, style: 'success' } });\n"
+            "if (o1.inline_keyboard[1].length !== 1 || o1.inline_keyboard[1][0].text !== '$110K +38%') process.exit(6);\n"
+            "const twoBtn = { inline_keyboard: [[{ text: '⚡ GMGN', url: 'https://gmgn.ai/sol/token/' + ca }], [{ text: '$80K', callback_data: 'ref:' + ca }, { text: 'Dossier', callback_data: 'dos:whale_one' }]] };\n"
+            "const d2 = ctx.patchActionRow(twoBtn, ca, { tab: 'dossier', dossierHandle: 'whale_one' });\n"
+            "if (d2.inline_keyboard[1][1].text !== 'Overview') process.exit(7);\n"
+            "const o2 = ctx.patchActionRow(d2, ca, { tab: 'overview', dossierHandle: 'whale_one' });\n"
+            "if (o2.inline_keyboard[1][1].text !== 'Dossier' || o2.inline_keyboard[1][1].callback_data !== 'dos:whale_one') process.exit(8);\n"
             "const start = { inline_keyboard: [[{ text: '⚡ GMGN', url: 'https://gmgn.ai/sol/token/' + ca }], [{ text: '$80K', callback_data: 'ref:' + ca }, { text: 'Holders', callback_data: 'hld:' + ca }, { text: 'Dossier', callback_data: 'dos:whale_one' }]] };\n"
             "const h = ctx.patchActionRow(start, ca, { tab: 'holders', dossierHandle: 'whale_one' });\n"
             "if (h.inline_keyboard[1][1].text !== 'Overview' || h.inline_keyboard[1][2].text !== 'Dossier') process.exit(2);\n"
@@ -5212,6 +5244,274 @@ class TestSmokeAndRegressions(unittest.TestCase):
         finally:
             bot_main._LEARNING_LEDGER.clear()
             bot_main._LEARNING_LEDGER.update(old_ledger)
+
+    def test_v6_polymarket_zombie_and_open_market_guards(self) -> None:
+        from macro_radars import MacroRadarsEngine
+
+        with tempfile.TemporaryDirectory() as td:
+            sp = Path(td) / "macro_state.json"
+            eng = MacroRadarsEngine(sp)
+            cid_open = "0x" + "a" * 64
+            cid_glitch = "0x" + "b" * 64
+            now_t0 = time.time()
+            eng._record_pm_tracked_bet(
+                [("-1001", 1245, 927)],
+                kind="conviction", cond_id=cid_open, token_id="t1",
+                outcome="No", entry_px=0.13, usd=26_000.0, shares=200_000.0, title="Open LowPx", slug="open-low",
+                wallet="0x" + "1" * 40, trader_name="t1", now=now_t0,
+            )
+            eng._record_pm_tracked_bet(
+                [("-1001", 1246, 927)],
+                kind="conviction", cond_id=cid_glitch, token_id="t2",
+                outcome="Yes", entry_px=0.50, usd=5_000.0, shares=10_000.0, title="Glitch Zero", slug="glitch-z",
+                wallet="0x" + "2" * 40, trader_name="t2", now=now_t0,
+            )
+            replies: list[str] = []
+
+            async def _fake_get(url: str, params=None, **_kw):
+                if "gamma-api" in url:
+                    return types.SimpleNamespace(
+                        status_code=200,
+                        json=lambda: [
+                            {"conditionId": cid_open, "closed": False, "umaResolutionStatus": "", "outcomes": '["Yes","No"]', "outcomePrices": '["0.99","0.01"]'},
+                            {"conditionId": cid_glitch, "closed": False, "umaResolutionStatus": "", "outcomes": '["Yes","No"]', "outcomePrices": '["0","0"]'},
+                        ],
+                    )
+                return types.SimpleNamespace(status_code=404, json=lambda: {})
+
+            async def _fake_send(_client, _cfg, _slot, text, **_kw):
+                replies.append(text)
+                return [("-1001", 999, 927)]
+
+            asyncio.run(eng._poll_pm_outcomes(types.SimpleNamespace(get=_fake_get), types.SimpleNamespace(telegram_bot_token="tok"), None, _fake_send))
+            # Open market at 0.01 and ["0","0"] glitch MUST NOT fire RESOLVED: LOST
+            self.assertFalse(any("RESOLVED:" in r for r in replies))
+            self.assertIn("-1001:1245", eng.pm_tracked_bets)
+            self.assertIn("-1001:1246", eng.pm_tracked_bets)
+
+            # Resolved key prevents resurrection on merge_dedup_state + reload + _record_pm_tracked_bet
+            now_t = time.time()
+            eng.merge_dedup_state({
+                "pm_resolved_keys": {"-1001:1245": now_t},
+                "pm_tracked_bets": {
+                    "-1001:1245": {"cond_id": cid_open, "msg_id": 1245, "entry_px": 0.13, "usd": 26_000.0, "outcome": "No", "entry_ts": now_t},
+                },
+            })
+            self.assertNotIn("-1001:1245", eng.pm_tracked_bets)
+            eng.save(force=True)
+            reloaded = MacroRadarsEngine(sp)
+            self.assertNotIn("-1001:1245", reloaded.pm_tracked_bets)
+            self.assertIn("-1001:1245", reloaded.pm_resolved_keys)
+            reloaded._record_pm_tracked_bet(
+                [("-1001", 1245, 927)],
+                kind="conviction", cond_id=cid_open, token_id="t1",
+                outcome="No", entry_px=0.13, usd=26_000.0, shares=200_000.0, title="Open LowPx", slug="open-low",
+                wallet="0x" + "1" * 40, trader_name="t1", now=now_t,
+            )
+            self.assertNotIn("-1001:1245", reloaded.pm_tracked_bets)
+
+    def test_v6_solana_and_evm_sell_pct_and_stealth_transfer(self) -> None:
+        from solana_explorer import parse_solana_wallet_sell_tx
+        from evm_wss_radar import ERC20_TRANSFER_TOPIC, EVM_SWAP_TOPICS, classify_evm_stealth_transfer_out
+
+        wallet_sol = "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin"
+        mint_sol = "So11111111111111111111111111111111111111112"
+        meme_mint = "7EYnhQoR9YM3N7UoaKRoA44Uy8JeaZV3qyouov87awMs"
+        tx_res = {
+            "meta": {
+                "err": None,
+                "preBalances": [1_000_000_000],
+                "postBalances": [3_000_000_000],
+                "preTokenBalances": [{"owner": wallet_sol, "mint": meme_mint, "uiTokenAmount": {"uiAmount": 1000.0}}],
+                "postTokenBalances": [{"owner": wallet_sol, "mint": meme_mint, "uiTokenAmount": {"uiAmount": 600.0}}],
+            },
+            "transaction": {"message": {"accountKeys": [{"pubkey": wallet_sol}]}},
+        }
+        parsed = parse_solana_wallet_sell_tx(tx_res, wallet_sol, sol_usd_ref=150.0)
+        self.assertIsNotNone(parsed)
+        self.assertAlmostEqual(parsed["sold_pct"], 40.0, places=1)
+        self.assertAlmostEqual(parsed["remaining_pct"], 60.0, places=1)
+        self.assertNotEqual(mint_sol, parsed["mint"])
+
+        wal_evm = "0x1111111111111111111111111111111111111111"
+        dest_evm = "0x2222222222222222222222222222222222222222"
+        tok_evm = "0x3333333333333333333333333333333333333333"
+        pad = lambda a: "0x" + ("0" * 24) + a[2:]
+        pure_xfer = {
+            "status": "0x1",
+            "from": wal_evm,
+            "logs": [{"address": tok_evm, "topics": [ERC20_TRANSFER_TOPIC, pad(wal_evm), pad(dest_evm)], "data": hex(500)}],
+        }
+        self.assertEqual(classify_evm_stealth_transfer_out(pure_xfer, tok_evm, wal_evm), (500, dest_evm))
+        swap_rcpt = {
+            "status": "0x1",
+            "from": wal_evm,
+            "logs": [
+                {"address": tok_evm, "topics": [next(iter(EVM_SWAP_TOPICS))], "data": "0x"},
+                {"address": tok_evm, "topics": [ERC20_TRANSFER_TOPIC, pad(wal_evm), pad(dest_evm)], "data": hex(500)},
+            ],
+        }
+        self.assertIsNone(classify_evm_stealth_transfer_out(swap_rcpt, tok_evm, wal_evm))
+        burn_rcpt = {
+            "status": "0x1",
+            "from": wal_evm,
+            "logs": [{"address": tok_evm, "topics": [ERC20_TRANSFER_TOPIC, pad(wal_evm), pad("0x000000000000000000000000000000000000dead")], "data": hex(500)}],
+        }
+        self.assertIsNone(classify_evm_stealth_transfer_out(burn_rcpt, tok_evm, wal_evm))
+
+    def test_v6_backstage_radar_anatomy_and_clusters(self) -> None:
+        from unittest import mock
+        import backstage_radar as br
+
+        radar = br.BackstageRadar()
+        ca = "0x4444444444444444444444444444444444444444"
+        t0 = 1_800_000_000.0
+        radar.record_mcap_sample(ca, 100_000.0, t0)
+        mv_dump = radar.detect_sharp_move(ca, 70_000.0, 100_000.0, t0 + 180.0)
+        self.assertIsNotNone(mv_dump)
+        self.assertEqual(mv_dump["kind"], "dump")
+        # mark_anatomy_sent enforces 12m cooldown
+        radar.mark_anatomy_sent(ca, t0 + 180.0)
+        self.assertIsNone(radar.detect_sharp_move(ca, 120_000.0, 100_000.0, t0 + 240.0))
+        radar.record_mcap_sample(ca, 95_000.0, t0 + 900.0)
+        mv_imp = radar.detect_sharp_move(ca, 130_000.0, 100_000.0, t0 + 1000.0)
+        self.assertIsNotNone(mv_imp)
+        self.assertEqual(mv_imp["kind"], "impulse")
+
+        trades_dump = [
+            {"kind": "sell", "wallet": "0xsmart1", "usd": 1_800.0, "ts": t0 + 100.0, "tx": "0x1"},
+            {"kind": "sell", "wallet": "0xret1", "usd": 900.0, "ts": t0 + 110.0, "tx": "0x2"},
+        ]
+        v_dump = radar.analyze_candle_trades(trades_dump, "dump", known_smart={"0xsmart1": "Lead"}, now_ts=t0 + 180.0)
+        self.assertEqual(v_dump["verdict"], "insider_dump")
+
+        trades_abs = [
+            {"kind": "sell", "wallet": f"0xs{i}", "usd": 400.0, "ts": t0 + 60.0, "tx": f"0xs{i}"}
+            for i in range(5)
+        ] + [
+            {"kind": "buy", "wallet": "0xsmart2", "usd": 1_200.0, "ts": t0 + 150.0, "tx": "0xb1"},
+        ]
+        v_abs = radar.analyze_candle_trades(trades_abs, "dump", known_smart={"0xsmart2": "@whale"}, now_ts=t0 + 180.0)
+        self.assertEqual(v_abs["verdict"], "dip_absorbed")
+
+        trades_chop = [
+            {"kind": "sell", "wallet": f"0xr{i}", "usd": 200.0, "ts": t0 + 60.0, "tx": f"0xr{i}"}
+            for i in range(6)
+        ]
+        self.assertIsNone(radar.analyze_candle_trades(trades_chop, "dump", known_smart={}, now_ts=t0 + 180.0))
+
+        # Mocked EVM fresh-nonce cluster
+        fresh_trades = [
+            {"kind": "buy", "wallet": f"0x00000000000000000000000000000000000000a{i}", "usd": 650.0, "ts": t0 + 10.0 * i, "tx": f"0xt{i}"}
+            for i in range(3)
+        ]
+
+        async def _fake_post(_url, json=None, **_kw):
+            # Single JSON-RPC batch: odd ids = eth_getTransactionCount, even ids = eth_getCode
+            res_list = []
+            for req in (json or []):
+                rid = req["id"]
+                if req["method"] == "eth_getTransactionCount":
+                    res_list.append({"jsonrpc": "2.0", "id": rid, "result": "0x3"})
+                else:
+                    res_list.append({"jsonrpc": "2.0", "id": rid, "result": "0x"})
+            return types.SimpleNamespace(status_code=200, json=lambda: res_list)
+
+        with mock.patch.object(br, "fetch_pool_trades_cached", new=mock.AsyncMock(return_value=fresh_trades)):
+            cl = asyncio.run(
+                radar.check_midchart_cluster(
+                    types.SimpleNamespace(post=_fake_post),
+                    "base",
+                    ca,
+                    "0xpool",
+                    exclude_wallets=set(),
+                    known_insider_funders=set(),
+                    evm_rpc_url="https://base-rpc.publicnode.com",
+                    now_ts=t0 + 60.0,
+                )
+            )
+        self.assertIsNotNone(cl)
+        self.assertEqual(cl["kind"], "fresh_cluster")
+        html_out = br.format_backstage_reply_html("fresh_cluster", "TST", "base", ca, 120_000.0, 100_000.0, cl)
+        self.assertIn("FRESH CLUSTER", html_out)
+        self.assertNotIn("SNIPE", html_out.upper())
+        for kind_k, expected_lbl, payload_k in (
+            ("insider_dump", "INSIDER DUMP", {"total_sell_usd": 2500.0, "top2_sell_share": 0.6, "smart_sellers": ["Lead"]}),
+            ("dip_absorbed", "DIP ABSORBED", {"recent_3m_buy_usd": 2200.0, "recent_3m_sell_usd": 1100.0, "smart_buyers": ["@whale"]}),
+            ("smart_impulse", "SMART IMPULSE", {"buy_ratio": 0.72, "total_buy_usd": 6500.0, "unique_buyers": 9, "smart_buyers": ["@whale"]}),
+            ("funder_cluster", "CLUSTER IN", {"funder": "Funder1111111111111111111111111111111111111", "wallets": ["w1", "w2", "w3"], "total_usd": 2100.0, "matched_known": True}),
+        ):
+            rendered_k = br.format_backstage_reply_html(kind_k, "TST", "solana", "7EYnhQoR9YM3N7UoaKRoA44Uy8JeaZV3qyouov87awMs", 120_000.0, 100_000.0, payload_k)
+            self.assertIn(expected_lbl, rendered_k)
+            self.assertIn("<blockquote>", rendered_k)
+            self.assertNotIn("SNIPE", rendered_k.upper())
+
+    def test_v6_shared_funder_promotion_evm_miner_and_apex_gate(self) -> None:
+        from unittest import mock
+        import main as bot_main
+        from alpha_hunter import AlphaHunter
+        from callouts_engine import PrivateInsiderHunter
+
+        # 1. Shared non-exchange funder promotes both Solana insiders (idempotent)
+        ih = PrivateInsiderHunter()
+        w1 = "W111111111111111111111111111111111111111111"
+        w2 = "W222222222222222222222222222222222222222222"
+        shared_f = "Funder1111111111111111111111111111111111111"
+        ih.observe_runner_win(chain="solana", ca="M111111111111111111111111111111111111111111", symbol="AAA", wallet=w1, entry_mcap=30_000, peak_mult=4.5)
+        ih.observe_runner_win(chain="solana", ca="M333333333333333333333333333333333333333333", symbol="CCC", wallet=w1, entry_mcap=35_000, peak_mult=4.2)
+        ih.observe_runner_win(chain="solana", ca="M222222222222222222222222222222222222222222", symbol="BBB", wallet=w2, entry_mcap=30_000, peak_mult=5.0)
+        ih.insiders[w2]["funder"] = shared_f
+        notified: list[dict[str, Any]] = []
+
+        async def _on_notify(r: dict[str, Any]) -> None:
+            notified.append(r)
+
+        with mock.patch("solana_explorer.get_solana_first_funder", new=mock.AsyncMock(return_value=shared_f)):
+            asyncio.run(
+                ih.maybe_trace_and_promote(
+                    None,
+                    wallet=w1,
+                    helius_api_key="hk",
+                    alpha_hunter=None,
+                    vip_wallet_to_handle={},
+                    on_owner_notify=_on_notify,
+                )
+            )
+        self.assertEqual(ih.insiders[w1]["status"], "promoted")
+        self.assertEqual(ih.insiders[w2]["status"], "promoted")
+        self.assertGreaterEqual(len(notified), 1)
+        self.assertIn(shared_f.lower(), ih.get_known_insider_funders("solana"))
+
+        # 2. EVM AlphaHunter surviving-runner 2-win promotion & rug/low-liq rejection
+        with tempfile.TemporaryDirectory() as td:
+            ah = AlphaHunter(Path(td) / "alpha_wallets.json")
+            eoa = "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            ca1 = "0x1111111111111111111111111111111111111111"
+            ca2 = "0x2222222222222222222222222222222222222222"
+            ca_bad = "0x9999999999999999999999999999999999999999"
+
+            async def _fake_get(url: str, **_kw):
+                return types.SimpleNamespace(
+                    status_code=200,
+                    json=lambda: {"data": [{"attributes": {"kind": "buy", "tx_from_address": eoa, "block_timestamp": "2026-12-25T10:00:00Z"}}]},
+                )
+
+            with mock.patch.object(ah, "_batch_is_eoa_rpc", new=mock.AsyncMock(return_value={eoa: True})):
+                fc = types.SimpleNamespace(get=_fake_get)
+                # Rug rejected
+                self.assertEqual(asyncio.run(ah.analyze_evm_winner_token(fc, "base", ca_bad, "RUG", 400_000, 6.0, pool_address="0x" + "5" * 40, is_rug=True)), 0)
+                # 1st win -> candidate only
+                self.assertEqual(asyncio.run(ah.analyze_evm_winner_token(fc, "base", ca1, "WIN1", 400_000, 5.0, pool_address="0x" + "6" * 40, cur_mcap=350_000, cur_liq=40_000)), 0)
+                # 2nd win -> promoted into shadow_wallets
+                self.assertEqual(asyncio.run(ah.analyze_evm_winner_token(fc, "bsc", ca2, "WIN2", 600_000, 8.0, pool_address="0x" + "7" * 40, cur_mcap=500_000, cur_liq=60_000)), 1)
+            self.assertIn(eoa, ah.shadow_wallets)
+
+        # 3. Two-speed APEX volume gate
+        thin_pair = {"volume": {"m5": 500, "h1": 2_000}, "txns": {"m5": {"buys": 3, "sells": 1}}}
+        hot_pair = {"volume": {"m5": 12_000, "h1": 80_000}, "txns": {"m5": {"buys": 25, "sells": 10}}}
+        self.assertFalse(bot_main._passes_apex_volume_gate(thin_pair, 20_000, whale_count=3, alpha_score=85))
+        self.assertTrue(bot_main._passes_apex_volume_gate(hot_pair, 20_000, whale_count=2, alpha_score=70))
+        self.assertFalse(bot_main._passes_apex_volume_gate(hot_pair, 8_000, whale_count=3, alpha_score=85))
 
 
 if __name__ == "__main__":

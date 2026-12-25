@@ -1136,6 +1136,10 @@ class PrivateInsiderHunter:
             return ""
 
         chain = str(rec.get("chain") or "solana").lower()
+        if chain == "sol":
+            chain = "solana"
+        elif chain == "eth":
+            chain = "ethereum"
         newly_confirmed = False
         if w_key not in self._traced_wallets and self._can_trace_now():
             self._traced_wallets.add(w_key)
@@ -1171,7 +1175,7 @@ class PrivateInsiderHunter:
                         if other_w.lower() == f_low:
                             matched_vip = f"alt:{other_lbl}"[:28]
                             break
-                        other_f = str(other_r.get("funder") or "").strip().lower()
+                        other_f = str(other_r.get("funder") or other_r.get("first_funder") or "").strip().lower()
                         if other_f and other_f == f_low:
                             matched_vip = f"donor:{other_lbl}"[:28]
                             break
@@ -1186,9 +1190,70 @@ class PrivateInsiderHunter:
                     newly_confirmed = True
                 self.dirty = True
 
+        # Shared-funder cluster promotion across non-pruned wallets on the same chain
+        newly_promoted = False
+        newly_cluster_promoted: list[dict[str, Any]] = []
+        eff_funder = str(rec.get("funder") or rec.get("first_funder") or "").strip()
+        eff_f_low = eff_funder.lower()
+        is_ignored_funder = (
+            not eff_f_low
+            or bool(rec.get("is_cex_or_busy"))
+            or eff_f_low
+            in (
+                "0x0000000000000000000000000000000000000000",
+                "0x000000000000000000000000000000000000dead",
+                "0x0000000000000000000000000000000000000001",
+                "11111111111111111111111111111111",
+            )
+        )
+        if not is_ignored_funder and chain == "solana":
+            try:
+                from solana_explorer import KNOWN_AMM_AND_PROGRAMS, KNOWN_CEX_AND_ROUTERS
+
+                if eff_f_low in {x.lower() for x in KNOWN_CEX_AND_ROUTERS} or eff_f_low in {
+                    x.lower() for x in KNOWN_AMM_AND_PROGRAMS
+                }:
+                    is_ignored_funder = True
+            except Exception:
+                pass
+        if not is_ignored_funder:
+            cluster_members: dict[str, dict[str, Any]] = {}
+            for o_w, o_r in self.insiders.items():
+                if not isinstance(o_r, dict) or o_r.get("status") == "pruned" or o_r.get("is_cex_or_busy"):
+                    continue
+                o_ch = str(o_r.get("chain") or "solana").strip().lower()
+                if o_ch == "sol":
+                    o_ch = "solana"
+                elif o_ch == "eth":
+                    o_ch = "ethereum"
+                if o_ch != chain:
+                    continue
+                o_f = str(o_r.get("funder") or o_r.get("first_funder") or "").strip().lower()
+                if o_f != eff_f_low:
+                    continue
+                has_signal = (
+                    len(o_r.get("runner_wins") or []) >= 1
+                    or int(o_r.get("pre_vip_hits") or 0) >= 1
+                    or bool(o_r.get("is_dev_insider"))
+                )
+                if has_signal:
+                    cluster_members[str(o_w).lower()] = o_r
+            if len(cluster_members) >= 2:
+                now_c = int(time.time())
+                for m_low, m_rec in cluster_members.items():
+                    if not m_rec.get("cluster_promoted"):
+                        m_rec["status"] = "promoted"
+                        m_rec["cluster_funder"] = eff_funder
+                        m_rec["conviction_score"] = round(float(m_rec.get("conviction_score") or 0.0) + 6.0, 2)
+                        m_rec["cluster_promoted"] = True
+                        m_rec["updated_at"] = now_c
+                        self.dirty = True
+                        newly_cluster_promoted.append(m_rec)
+                        if m_low == w_key.lower():
+                            newly_promoted = True
+
         # Auto-promote confirmed alt or conviction monster (>= 2 early 10x+ OR >= 3 wins OR co_hits >= 3)
         should_promote = bool(rec.get("is_confirmed_alt")) or len(early_big) >= 2 or len(wins) >= 3 or co_hits >= 3
-        newly_promoted = False
         if should_promote and rec.get("status") != "promoted":
             rec["status"] = "promoted"
             rec["updated_at"] = int(time.time())
@@ -1196,12 +1261,90 @@ class PrivateInsiderHunter:
             newly_promoted = True
             # Privacy invariant: NEVER mirror private D1 insiders into public alpha_wallets.json!
 
+        rec_notified = False
         if (newly_confirmed or newly_promoted) and int(rec.get("notified_at") or 0) == 0 and on_owner_notify is not None:
             rec["notified_at"] = int(time.time())
             self.dirty = True
             await on_owner_notify(dict(rec))
+            rec_notified = True
+        for m_rec in newly_cluster_promoted:
+            if m_rec is rec and rec_notified:
+                continue
+            if int(m_rec.get("notified_at") or 0) == 0 and on_owner_notify is not None:
+                m_rec["notified_at"] = int(time.time())
+                self.dirty = True
+                await on_owner_notify(dict(m_rec))
+                rec_notified = True
+        if rec_notified:
             return "notified"
         return "promoted" if newly_promoted else ("confirmed" if newly_confirmed else "")
+
+    def get_known_insider_funders(self, chain: str = "solana") -> set[str]:
+        """Returns lowercased funder/cluster_funder addresses of non-pruned promoted insiders on chain."""
+        raw_ch = str(chain or "solana").strip().lower()
+        ch_l = "solana" if raw_ch in ("sol", "solana") else ("ethereum" if raw_ch == "eth" else raw_ch)
+        match_chains = {"base", "bsc", "ethereum", "eth", "evm"} if ch_l == "evm" else {ch_l}
+        out: set[str] = set()
+        for rec in self.insiders.values():
+            if not isinstance(rec, dict) or rec.get("status") != "promoted" or rec.get("is_cex_or_busy"):
+                continue
+            r_ch = str(rec.get("chain") or "solana").strip().lower()
+            if r_ch == "sol":
+                r_ch = "solana"
+            elif r_ch == "eth":
+                r_ch = "ethereum"
+            if r_ch not in match_chains:
+                continue
+            for key in ("funder", "first_funder", "cluster_funder"):
+                addr = str(rec.get(key) or "").strip().lower()
+                if addr:
+                    out.add(addr)
+        return out
+
+    def record_shadow_win(self, chain: str, wallet: str, ca: str, symbol: str, mult: float) -> bool:
+        """Records a live shadow-alert win (>= 2.5x) and promotes at >= 2 distinct winning CAs."""
+        w_key = _norm_ca(wallet)
+        w_low = w_key.lower()
+        ca_norm = _norm_ca(ca)
+        ca_low = ca_norm.lower()
+        if not w_key or not ca_low or float(mult or 0.0) < 2.5:
+            return False
+        rec = self.insiders.get(w_key) or self.insiders.get(w_low)
+        if rec is None:
+            for ik, iv in self.insiders.items():
+                if str(ik).lower() == w_low and isinstance(iv, dict):
+                    rec = iv
+                    break
+        if not isinstance(rec, dict) or rec.get("status") == "pruned":
+            return False
+        raw_ch = str(chain or "").strip().lower()
+        r_ch = str(rec.get("chain") or "solana").strip().lower()
+        if raw_ch and r_ch:
+            ch_norm = "solana" if raw_ch in ("sol", "solana") else ("ethereum" if raw_ch == "eth" else raw_ch)
+            r_ch_norm = "solana" if r_ch in ("sol", "solana") else ("ethereum" if r_ch == "eth" else r_ch)
+            if ch_norm != r_ch_norm:
+                return False
+        wins_raw = rec.get("shadow_alert_wins") or []
+        wins: list[str] = []
+        seen: set[str] = set()
+        for item in wins_raw:
+            c_str = str(item.get("ca") if isinstance(item, dict) else item or "").strip()
+            c_low = _norm_ca(c_str).lower()
+            if c_low and c_low not in seen:
+                seen.add(c_low)
+                wins.append(c_str)
+        if ca_low not in seen:
+            wins.append(ca_norm)
+            rec["shadow_alert_wins"] = wins[-10:]
+            rec["updated_at"] = int(time.time())
+            self.dirty = True
+        if len(rec.get("shadow_alert_wins") or []) >= 2 and rec.get("status") != "promoted":
+            rec["status"] = "promoted"
+            rec["conviction_score"] = round(float(rec.get("conviction_score") or 0.0) + 5.0, 2)
+            rec["updated_at"] = int(time.time())
+            self.dirty = True
+            return True
+        return False
 
     def build_private_csv_bytes(self) -> bytes:
         """Собирает CSV строго в памяти (io.StringIO) — НИКОГДА не пишет файл на диск."""
@@ -1487,7 +1630,7 @@ class CalloutsEngine:
         tx_hash: str = "",
         fomo_ref: str = "",
     ) -> dict[str, Any]:
-        """Strictly 2 clean button rows: ⚡ GMGN always #1, valid /tokens/{chain}/{ca} FOMO link, [MC][Holders][Dossier]."""
+        """Strictly 2 clean button rows: ⚡ GMGN always #1, FOMO link, [MC][Dossier]."""
         ca_norm = _norm_ca(ca)
         h_cb = _norm_handle(handle).encode("utf-8")[:56].decode("utf-8", "ignore")
         mc_lbl = _fmt_usd(cur_mcap or entry_mcap) if (cur_mcap or entry_mcap) > 0 else "MC"
@@ -1506,13 +1649,8 @@ class CalloutsEngine:
         row1 = [
             {"text": "⚡ GMGN", "url": _gmgn_url(chain, ca_norm)},
             {"text": "FOMO", "url": format_fomo_token_url(chain, ca_norm, fomo_ref)},
-            {"text": "Dex", "url": _dex_url(chain, ca_norm)},
-            {"text": "Tx", "url": _chain_short_url_tx(chain, tx_hash, ca_norm)},
         ]
-        row2: list[dict[str, Any]] = [
-            mc_btn,
-            {"text": "Holders", "callback_data": f"hld:{ca_norm}"},
-        ]
+        row2: list[dict[str, Any]] = [mc_btn]
         if h_cb and not h_cb.startswith("shadow "):
             row2.append({"text": "Dossier", "callback_data": f"dos:{h_cb}"})
         return {"inline_keyboard": [row1, row2]}
