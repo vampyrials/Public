@@ -2427,6 +2427,7 @@ class CalloutsEngine:
                 "entry_mcap": mcap_val,
                 "cur_mcap": mcap_val,
                 "peak_mcap": mcap_val,
+                "entry_liq": liq_usd,
                 "liq_usd": liq_usd,
                 "buy_usd": usd_val,
                 "entry_ts": now,
@@ -2857,6 +2858,10 @@ class CalloutsEngine:
             except Exception:
                 pass
 
+        def _txns_cnt(pair_obj: dict[str, Any], tf: str) -> int:
+            t_obj = (pair_obj.get("txns") or {}).get(tf) or {}
+            return int(t_obj.get("buys") or 0) + int(t_obj.get("sells") or 0)
+
         updated = 0
         for pair_k, rec in candidates:
             ca = str(rec.get("ca") or "")
@@ -2879,6 +2884,17 @@ class CalloutsEngine:
                 prev_ref_mc = max(float(rec.get("cur_mcap") or 0.0), em)
                 if ((cur_mc / em) > 50.0 or (cur_mc / prev_ref_mc) > 4.0) and (liq_u < 15_000.0 or vol_h1_u < 5_000.0):
                     continue
+                has_unpriced_active_pair = any(
+                    (_txns_cnt(p, "h1") >= 10 or _txns_cnt(p, "m5") >= 3)
+                    and float((p.get("liquidity") or {}).get("usd") or 0.0) <= 0.0
+                    for p in matching
+                )
+                bp_is_dead_side_pool = bool(
+                    liq_u < 2_000.0 and _txns_cnt(bp, "h6") == 0 and has_unpriced_active_pair
+                )
+                rec["bp_is_dead_side_pool"] = bp_is_dead_side_pool
+                if not bp_is_dead_side_pool and liq_u > 0.0:
+                    rec["liq_usd"] = liq_u
                 mult = cur_mc / em
                 age_min = (now - float(rec.get("entry_ts") or now)) / 60.0
                 rec["cur_mcap"] = cur_mc
@@ -2927,17 +2943,32 @@ class CalloutsEngine:
                     except Exception:
                         pass
 
-                # Silent RUG / -75% reply
+                # Silent RUG / -75% or LP DRAINED reply (never flag flat +0% low-liq / dead side pools)
+                entry_liq = float(rec.get("entry_liq") or 0.0)
+                is_price_rug = mult <= 0.25
+                is_liq_rug = bool(
+                    liq_u < 2_000.0
+                    and not bp_is_dead_side_pool
+                    and (
+                        mult <= 0.50
+                        or (entry_liq >= 5_000.0 and liq_u <= entry_liq * 0.25)
+                    )
+                )
                 if (
                     not rec.get("rug_notified")
                     and age_min >= 5.0
                     and peak_mult < 1.5
-                    and (liq_u < 2_000.0 or mult <= 0.25)
+                    and (is_price_rug or is_liq_rug)
                 ):
                     rec["rug_notified"] = True
                     rug_pct = int(round((mult - 1.0) * 100.0))
+                    rug_hdr = (
+                        f"💀 <b>RUG / -75% · ${sym_disp}</b>"
+                        if is_price_rug
+                        else f"💀 <b>LP DRAINED · ${sym_disp}</b>"
+                    )
                     rug_txt = (
-                        f"💀 <b>RUG / -75% · ${sym_disp}</b>\n"
+                        f"{rug_hdr}\n"
                         f"<blockquote><b>Entry:</b> {_fmt_usd(em)} → <b>Now:</b> {_fmt_usd(cur_mc)} "
                         f"(<b>{rug_pct:+d}%</b>) · LIQ {_fmt_usd(liq_u)}</blockquote>"
                     )
@@ -3237,6 +3268,8 @@ class CalloutsEngine:
                 "ca": str(rec.get("ca") or ca),
                 "entry_mcap": float(rec.get("entry_mcap") or 0.0),
                 "peak_mcap": float(rec.get("peak_mcap") or 0.0),
+                "entry_liq": float(rec.get("entry_liq") or rec.get("liq_usd") or 0.0),
+                "liq_usd": float(rec.get("liq_usd") or 0.0),
                 "entry_ts": round(et, 1),
                 "lead_handle": str(rec.get("lead_handle") or ""),
                 "lead_display": str(rec.get("lead_display") or rec.get("lead_handle") or ""),
@@ -3290,6 +3323,8 @@ class CalloutsEngine:
                         "ca": str(rec.get("ca") or ca),
                         "entry_mcap": float(rec.get("entry_mcap") or 0.0),
                         "peak_mcap": float(rec.get("peak_mcap") or 0.0),
+                        "entry_liq": float(rec.get("entry_liq") or rec.get("liq_usd") or 0.0),
+                        "liq_usd": float(rec.get("liq_usd") or 0.0),
                         "entry_ts": et,
                         "lead_handle": str(rec.get("lead_handle") or ""),
                         "lead_display": str(rec.get("lead_display") or rec.get("lead_handle") or ""),

@@ -4988,6 +4988,231 @@ class TestSmokeAndRegressions(unittest.TestCase):
             self.assertIsNone(re.search(r"\[[SAB]\]", sample))
             self.assertIsNone(re.search(r"\bSNIPER?\b", sample, re.IGNORECASE))
 
+    def test_v51_candidates_never_solo_pruned_d1_and_no_false_rug_on_low_liq_flat_mc(self) -> None:
+        import main as bot_main
+        from callouts_engine import CalloutsEngine
+        from fomo_tracker import ElysiumFomoRadar
+
+        # 1. _get_watched_sol_wallets assigns candidate_1win to 2-win/3-win sol_early_candidates & excludes D1-pruned
+        cand_2w = "CoSBdHyBnZA8uAeu3fJn1mByCK3qeX2q6mqUVTsagDDT"
+        cand_3w = "6DGahjNa4mTuhEzhdDDzTvXYAComSFAhXXoGKSv6wnjN"
+        pruned_d1 = "A7ondTTK3w3vp7yWVdRJgWYSpVp1ytu8AtBxd4mbfEpv"
+        hop_child = "BNGtXYwbtDagipXx789HaPQmAGD7g2S7XqDyYwGRpV91"
+        promo_pruned = "5FcUWnCqTHVHhWq1hEpkFQMGZ68yMgNdTrBTNtaEKkP"
+
+        fake_ah = SimpleNamespace(
+            sol_winner_dev_wallets=lambda: {},
+            sol_shadow_wallets={},
+            rugger_devs={},
+            is_shadow_pruned=lambda _w: False,
+            sol_early_candidates={
+                cand_2w.lower(): {"raw_wallet": cand_2w, "wins": [1, 2]},
+                cand_3w.lower(): {"raw_wallet": cand_3w, "wins": [1, 2, 3]},
+                pruned_d1.lower(): {"raw_wallet": pruned_d1, "wins": [1, 2]},
+            },
+        )
+        fake_ih = SimpleNamespace(
+            insiders={
+                pruned_d1: {"status": "pruned"},
+                promo_pruned: {"status": "pruned"},
+            },
+            get_promoted_wallets=lambda _ch: {promo_pruned: {"status": "promoted", "runner_wins": [1, 2]}},
+            get_active_funding_hops=lambda _ch: {hop_child: {"parent": pruned_d1, "parent_role": "insider", "hop_depth": 1}},
+        )
+        fake_co = SimpleNamespace(pinned_vips=set(), insider_hunter=fake_ih)
+        with (
+            patch.object(bot_main, "_ALPHA_HUNTER", fake_ah),
+            patch.object(bot_main, "_CALLOUTS", fake_co),
+            patch.object(bot_main, "_FOMO_DIR", None),
+            patch.object(bot_main, "_TRADER_STATS", None),
+        ):
+            watched = bot_main._get_watched_sol_wallets(50)
+        self.assertEqual(watched[cand_2w]["insider_tier"], "candidate_1win")
+        self.assertEqual(watched[cand_2w]["insider_badge"], "Candidate (2w)")
+        self.assertEqual(watched[cand_3w]["insider_tier"], "candidate_1win")
+        self.assertEqual(watched[cand_3w]["insider_badge"], "Candidate (3w)")
+        self.assertNotIn(pruned_d1, watched)
+        self.assertNotIn(promo_pruned, watched)
+        self.assertNotIn(hop_child, watched)
+
+        # 2. _handle_solana_shadow_ws_buy blocks solo INSIDER ENTRY for 3-win candidate (even omitting insider_tier) & D1-pruned wallet
+        mint_tok = "HFM7vTd3u9C1VXtJ9NgtPjmmsoJqmbbQhrUx5DKFpvde"
+        pair_payload = {
+            "pairs": [
+                {
+                    "chainId": "solana",
+                    "pairAddress": "EiMGC2vo1jDjupGmj8p7wy8yjEMPkDbTiiAEn8Yj4AZT",
+                    "baseToken": {"address": mint_tok, "symbol": "GENESIS"},
+                    "marketCap": 44_592.0,
+                    "liquidity": {"usd": 16_744.0},
+                    "volume": {"h1": 25_000.0, "m5": 5_000.0},
+                    "txns": {"m5": {"buys": 12, "sells": 5}, "h1": {"buys": 40, "sells": 20}},
+                    "pairCreatedAt": int((time.time() - 600.0) * 1000.0),
+                }
+            ]
+        }
+        clean_snap = {
+            "ok": True,
+            "rugged": False,
+            "danger_risks": [],
+            "mint_active": False,
+            "freeze_active": False,
+            "has_toxic_ext": False,
+            "lp_locked_pct": 100.0,
+            "people_top10_pct": 15.0,
+            "insider_networks_pct": 0.0,
+            "creator_pct": 0.0,
+            "creator": "",
+        }
+        sent_cards: list[Any] = []
+
+        async def _fake_send_sol(*_a: Any, **kw: Any) -> list[tuple[str, int, int | None]]:
+            sent_cards.append(kw)
+            return [("-1001", 900, 1142)]
+
+        with tempfile.TemporaryDirectory() as td:
+            radar = ElysiumFomoRadar(Path(td) / "fomo.json")
+            cfg = SimpleNamespace(enable_fomo_radar=True, helius_api_key="test", telegram_chat_id="-1001")
+            stats = SimpleNamespace(paused=False, alerts_sent=0)
+            with (
+                patch.object(bot_main, "_ALPHA_HUNTER", fake_ah),
+                patch.object(bot_main, "_CALLOUTS", fake_co),
+                patch.object(bot_main, "_INSIDER_CONFIRM_WAIT_SEC", 0.0),
+                patch.object(bot_main, "fetch_dex_token_cached", AsyncMock(return_value=pair_payload)),
+                patch.object(bot_main, "fetch_solana_deep_snapshot", AsyncMock(return_value=clean_snap)),
+                patch.object(bot_main, "check_chain_dex_paid", AsyncMock(return_value={"is_paid": False})),
+                patch.object(bot_main, "_render_live_chart_for_pair", AsyncMock(return_value=None)),
+                patch.object(bot_main, "detect_solana_bundles", AsyncMock(return_value={"pct": 2.0, "checked": True})),
+                patch.object(bot_main, "_send_solana_alert_card", side_effect=_fake_send_sol),
+                patch.object(bot_main, "_mirror_apex_signal", AsyncMock(return_value=None)),
+            ):
+                asyncio.run(
+                    bot_main._handle_solana_shadow_ws_buy(
+                        None,
+                        cfg,
+                        radar,
+                        stats,
+                        {"mint": mint_tok, "signature": "sig_c3w", "is_shadow": True, "wallet": cand_3w, "label": "Shadow 6DGah..wnjN", "usd_est": 600.0},
+                    )
+                )
+                asyncio.run(
+                    bot_main._handle_solana_shadow_ws_buy(
+                        None,
+                        cfg,
+                        radar,
+                        stats,
+                        {"mint": mint_tok, "signature": "sig_pruned", "is_shadow": True, "wallet": pruned_d1, "label": "Shadow A7ond..fEpv", "insider_tier": "shadow_2plus", "usd_est": 800.0},
+                    )
+                )
+        self.assertEqual(len(sent_cards), 0)
+
+        # 3. CalloutsEngine.reprice_active_callouts: no false RUG on $Town-like dead side pool or flat low-liq; real LP drain & price rug fire
+        eng = CalloutsEngine()
+        now_t = time.time()
+        ca_town = "73Ku6hbDFRFh7vymND9sXGSNXqtDpCnCqikqbDVRpump"
+        ca_flat = "83Ku6hbDFRFh7vymND9sXGSNXqtDpCnCqikqbDVRpump"
+        ca_drain = "93Ku6hbDFRFh7vymND9sXGSNXqtDpCnCqikqbDVRpump"
+        ca_price_rug = "A3Ku6hbDFRFh7vymND9sXGSNXqtDpCnCqikqbDVRpump"
+
+        def _make_co(msg_id: int, sym: str, ca: str, em: float, eliq: float) -> dict[str, Any]:
+            return {
+                "msg_id": msg_id, "chat_id": "-1001", "symbol": sym, "chain": "solana", "ca": ca,
+                "entry_mcap": em, "cur_mcap": em, "peak_mcap": em, "entry_liq": eliq, "liq_usd": eliq,
+                "entry_ts": now_t - 600.0, "lead_handle": "bystevenr", "lead_display": "bystevenr",
+                "last_reprice_mult": 1.0, "reprice_marks": set(), "milestone_replies": set(),
+                "rug_notified": False, "used_quote_card": False,
+            }
+
+        eng.active_callouts = {
+            ("solana", ca_town.lower()): _make_co(101, "Town", ca_town, 34_440.0, 446.86),
+            ("solana", ca_flat.lower()): _make_co(102, "FLAT", ca_flat, 30_000.0, 450.0),
+            ("solana", ca_drain.lower()): _make_co(103, "DRAIN", ca_drain, 50_000.0, 15_000.0),
+            ("solana", ca_price_rug.lower()): _make_co(104, "RUGP", ca_price_rug, 50_000.0, 12_000.0),
+        }
+        posted_msgs: list[dict[str, Any]] = []
+
+        async def _fake_get(url: str, timeout: float = 6.0):
+            return types.SimpleNamespace(
+                status_code=200,
+                json=lambda: {
+                    "pairs": [
+                        {
+                            "chainId": "solana",
+                            "baseToken": {"address": ca_town},
+                            "marketCap": 34_440.0,
+                            "liquidity": {"usd": 446.86},
+                            "txns": {"m5": {"buys": 0, "sells": 0}, "h1": {"buys": 0, "sells": 0}, "h6": {"buys": 0, "sells": 0}},
+                        },
+                        {
+                            "chainId": "solana",
+                            "baseToken": {"address": ca_town},
+                            "marketCap": None,
+                            "liquidity": None,
+                            "txns": {"m5": {"buys": 33, "sells": 36}, "h1": {"buys": 291, "sells": 220}, "h6": {"buys": 459, "sells": 360}},
+                        },
+                        {
+                            "chainId": "solana",
+                            "baseToken": {"address": ca_flat},
+                            "marketCap": 30_000.0,
+                            "liquidity": {"usd": 450.0},
+                            "txns": {"m5": {"buys": 1, "sells": 0}, "h1": {"buys": 3, "sells": 1}, "h6": {"buys": 5, "sells": 2}},
+                        },
+                        {
+                            "chainId": "solana",
+                            "baseToken": {"address": ca_drain},
+                            "marketCap": 32_500.0,
+                            "liquidity": {"usd": 800.0},
+                            "txns": {"m5": {"buys": 1, "sells": 5}, "h1": {"buys": 2, "sells": 12}, "h6": {"buys": 4, "sells": 20}},
+                        },
+                        {
+                            "chainId": "solana",
+                            "baseToken": {"address": ca_price_rug},
+                            "marketCap": 10_000.0,
+                            "liquidity": {"usd": 3_500.0},
+                            "txns": {"m5": {"buys": 0, "sells": 4}, "h1": {"buys": 2, "sells": 15}, "h6": {"buys": 5, "sells": 25}},
+                        },
+                    ]
+                },
+            )
+
+        async def _fake_post(url: str, json: dict[str, Any] | None = None, **_kw: Any):
+            if "/sendMessage" in url and json:
+                posted_msgs.append(json)
+            return types.SimpleNamespace(status_code=200, json=lambda: {"ok": True})
+
+        asyncio.run(
+            eng.reprice_active_callouts(
+                client=types.SimpleNamespace(get=_fake_get, post=_fake_post),
+                cfg=SimpleNamespace(telegram_bot_token="tok"),
+                group_ui=SimpleNamespace(group_chat_id="-1001", topics={"callouts": 1144}),
+            )
+        )
+        texts = [m["text"] for m in posted_msgs]
+        self.assertFalse(any("$Town" in t for t in texts))
+        self.assertFalse(any("$FLAT" in t for t in texts))
+        self.assertTrue(eng.active_callouts[("solana", ca_town.lower())]["bp_is_dead_side_pool"])
+        self.assertTrue(any("LP DRAINED · $DRAIN" in t for t in texts))
+        self.assertTrue(any("RUG / -75% · $RUGP" in t for t in texts))
+
+        # 4. _update_learning_outcome: flat low-liq stays open; real price rug and LP drain become rug
+        old_ledger = dict(bot_main._LEARNING_LEDGER)
+        try:
+            bot_main._LEARNING_LEDGER.clear()
+            bot_main._record_learning_alert(chain="solana", ca=ca_town, symbol="Town", source="callouts", setup="pinned_vip_solo", entry_mcap=34_440.0, liq_usd=446.86)
+            bot_main._record_learning_alert(chain="solana", ca=ca_drain, symbol="DRAIN", source="callouts", setup="pinned_vip_solo", entry_mcap=50_000.0, liq_usd=15_000.0)
+            bot_main._record_learning_alert(chain="solana", ca=ca_price_rug, symbol="RUGP", source="callouts", setup="pinned_vip_solo", entry_mcap=50_000.0, liq_usd=12_000.0)
+
+            bot_main._update_learning_outcome("solana", ca_town, cur_mcap=34_440.0, peak_mcap=34_440.0, liq_usd=446.86)
+            bot_main._update_learning_outcome("solana", ca_drain, cur_mcap=32_500.0, peak_mcap=50_000.0, liq_usd=800.0)
+            bot_main._update_learning_outcome("solana", ca_price_rug, cur_mcap=10_000.0, peak_mcap=50_000.0, liq_usd=3_500.0)
+
+            self.assertEqual(bot_main._LEARNING_LEDGER[f"solana:{ca_town.lower()}"]["outcome"], "open")
+            self.assertEqual(bot_main._LEARNING_LEDGER[f"solana:{ca_drain.lower()}"]["outcome"], "rug")
+            self.assertEqual(bot_main._LEARNING_LEDGER[f"solana:{ca_price_rug.lower()}"]["outcome"], "rug")
+        finally:
+            bot_main._LEARNING_LEDGER.clear()
+            bot_main._LEARNING_LEDGER.update(old_ledger)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -4885,6 +4885,7 @@ def _record_learning_alert(
         "cur_mcap": round(em, 2),
         "peak_mcap": round(em, 2),
         "max_mult": 1.0,
+        "entry_liq": round(float(liq_usd or 0.0), 2),
         "liq_usd": round(float(liq_usd or 0.0), 2),
         "alpha": int(alpha_score or 0),
         "whales": max(1, int(whales or 1)),
@@ -4993,11 +4994,20 @@ def _update_learning_outcome(
         rec["liq_usd"] = round(float(liq_usd), 2)
     rec["updated_ts"] = now
     rec["dumped_after_peak"] = bool(mm >= 2.0 and pm > 0.0 and cm <= pm * 0.35 and (cm / em) <= 0.50)
+    entry_liq_l = float(rec.get("entry_liq") or 0.0)
+    cur_mult = cm / em
+    is_liq_rug = bool(
+        0.0 < float(liq_usd or 0.0) < 2_000.0
+        and (
+            cur_mult <= 0.50
+            or (entry_liq_l >= 5_000.0 and float(liq_usd) <= entry_liq_l * 0.25)
+        )
+    )
     if mm >= 5.0:
         rec["outcome"] = "win_5x"
     elif mm >= 2.0:
         rec["outcome"] = "win_2x"
-    elif mm < 2.0 and ((cm / em) <= 0.25 or (0.0 < float(liq_usd or 0.0) < 2_000.0)):
+    elif mm < 2.0 and (cur_mult <= 0.25 or is_liq_rug):
         rec["outcome"] = "rug"
         if (
             str(rec.get("source") or "") == "solana"
@@ -5011,7 +5021,7 @@ def _update_learning_outcome(
             if _ALPHA_HUNTER is not None and hasattr(_ALPHA_HUNTER, "record_shadow_signal_outcome"):
                 pruned_now = bool(
                     _ALPHA_HUNTER.record_shadow_signal_outcome(
-                        lw, peak_mult=mm, cur_mult=(cm / em), is_rug=True
+                        lw, peak_mult=mm, cur_mult=cur_mult, is_rug=True
                     )
                 )
             if pruned_now and _CALLOUTS is not None and hasattr(_CALLOUTS, "insider_hunter"):
@@ -5050,6 +5060,8 @@ def _merge_learning_ledger(cloud_data: dict[str, Any]) -> None:
             for ck in ("mc_5m", "mc_15m"):
                 if float(cur.get(ck) or 0.0) <= 0.0 and float(v.get(ck) or 0.0) > 0.0:
                     cur[ck] = round(float(v[ck]), 2)
+            if float(cur.get("entry_liq") or 0.0) <= 0.0 and float(v.get("entry_liq") or 0.0) > 0.0:
+                cur["entry_liq"] = round(float(v["entry_liq"]), 2)
             if v.get("lead_exited"):
                 cur["lead_exited"] = True
             if float(v.get("updated_ts") or 0.0) > float(cur.get("updated_ts") or 0.0):
@@ -7843,6 +7855,33 @@ def _is_valid_sol_ws_pubkey(pk: str) -> bool:
     return True
 
 
+def _is_d1_insider_pruned(wallet: str) -> bool:
+    w_s = str(wallet or "").strip()
+    if not w_s:
+        return False
+    sol_ws_ih = getattr(_CALLOUTS, "insider_hunter", None) if _CALLOUTS is not None else None
+    ins_map = getattr(sol_ws_ih, "insiders", None) if sol_ws_ih is not None else None
+    if not isinstance(ins_map, dict):
+        return False
+    w_low = w_s.lower()
+    rec = ins_map.get(w_s) or ins_map.get(w_low)
+    if rec is None:
+        for ik, iv in ins_map.items():
+            if str(ik).lower() == w_low and isinstance(iv, dict):
+                rec = iv
+                break
+    return bool(isinstance(rec, dict) and rec.get("status") == "pruned")
+
+
+def _is_sol_insider_pruned(wallet: str) -> bool:
+    w_s = str(wallet or "").strip()
+    if not w_s:
+        return False
+    if _ALPHA_HUNTER is not None and hasattr(_ALPHA_HUNTER, "is_shadow_pruned") and _ALPHA_HUNTER.is_shadow_pruned(w_s):
+        return True
+    return _is_d1_insider_pruned(w_s)
+
+
 def _get_watched_sol_wallets(limit: int = 250) -> dict[str, dict[str, Any]]:
     """
     Собирает до 250 лучших Solana-кошельков для живого 0-кредитного Helius WS-радара:
@@ -7896,7 +7935,7 @@ def _get_watched_sol_wallets(limit: int = 250) -> dict[str, dict[str, Any]]:
     sol_ws_ih = getattr(_CALLOUTS, "insider_hunter", None) if _CALLOUTS is not None else None
     if sol_ws_ih is not None and hasattr(sol_ws_ih, "get_promoted_wallets"):
         for w_pk, meta in (sol_ws_ih.get_promoted_wallets("solana") or {}).items():
-            if _ALPHA_HUNTER is not None and hasattr(_ALPHA_HUNTER, "is_shadow_pruned") and _ALPHA_HUNTER.is_shadow_pruned(w_pk):
+            if _is_sol_insider_pruned(w_pk):
                 continue
             if _is_valid_sol_ws_pubkey(w_pk) and w_pk not in watched:
                 vip_ref = str((meta or {}).get("matched_vip") or "").strip()
@@ -7919,7 +7958,7 @@ def _get_watched_sol_wallets(limit: int = 250) -> dict[str, dict[str, Any]]:
     if _ALPHA_HUNTER is not None:
         for pk_low, meta in (_ALPHA_HUNTER.sol_shadow_wallets or {}).items():
             raw_pk = str((meta or {}).get("raw_wallet") or (meta or {}).get("raw_address") or (meta or {}).get("address") or pk_low).strip()
-            if hasattr(_ALPHA_HUNTER, "is_shadow_pruned") and _ALPHA_HUNTER.is_shadow_pruned(raw_pk):
+            if _is_sol_insider_pruned(raw_pk):
                 continue
             if _is_valid_sol_ws_pubkey(raw_pk) and raw_pk not in watched:
                 sw_wins = len((meta or {}).get("wins") or [])
@@ -7941,17 +7980,13 @@ def _get_watched_sol_wallets(limit: int = 250) -> dict[str, dict[str, Any]]:
         for c_pk, h_meta in (sol_ws_ih.get_active_funding_hops("solana") or {}).items():
             if not _is_valid_sol_ws_pubkey(c_pk) or c_pk in watched:
                 continue
-            if _ALPHA_HUNTER is not None and hasattr(_ALPHA_HUNTER, "is_shadow_pruned") and _ALPHA_HUNTER.is_shadow_pruned(c_pk):
+            if _is_sol_insider_pruned(c_pk):
                 continue
             p_raw = str((h_meta or {}).get("parent") or "").strip()
             p_low = p_raw.lower()
             if p_low:
-                p_rec = (getattr(sol_ws_ih, "insiders", None) or {}).get(p_raw) or (getattr(sol_ws_ih, "insiders", None) or {}).get(p_low)
-                if isinstance(p_rec, dict) and p_rec.get("status") == "pruned":
-                    continue
-                if _ALPHA_HUNTER is not None and (
-                    (hasattr(_ALPHA_HUNTER, "is_shadow_pruned") and _ALPHA_HUNTER.is_shadow_pruned(p_raw))
-                    or p_low in (_ALPHA_HUNTER.rugger_devs or {})
+                if _is_sol_insider_pruned(p_raw) or (
+                    _ALPHA_HUNTER is not None and p_low in (_ALPHA_HUNTER.rugger_devs or {})
                 ):
                     continue
             p_role = str((h_meta or {}).get("parent_role") or "insider")
@@ -8054,7 +8089,7 @@ def _get_watched_sol_wallets(limit: int = 250) -> dict[str, dict[str, Any]]:
         )
         for pk_low, meta in cands:
             raw_pk = str((meta or {}).get("raw_wallet") or (meta or {}).get("raw_address") or (meta or {}).get("address") or pk_low).strip()
-            if hasattr(_ALPHA_HUNTER, "is_shadow_pruned") and _ALPHA_HUNTER.is_shadow_pruned(raw_pk):
+            if _is_sol_insider_pruned(raw_pk):
                 continue
             if _is_valid_sol_ws_pubkey(raw_pk) and raw_pk not in watched:
                 c_wins = len((meta or {}).get("wins") or [])
@@ -8062,8 +8097,8 @@ def _get_watched_sol_wallets(limit: int = 250) -> dict[str, dict[str, Any]]:
                     "label": f"Shadow {raw_pk[:5]}..{raw_pk[-4:]}",
                     "handle": "",
                     "is_shadow": True,
-                    "insider_tier": "shadow_2plus" if c_wins >= 2 else "candidate_1win",
-                    "insider_badge": f"{c_wins} Runners" if c_wins >= 2 else "Candidate (1 win)",
+                    "insider_tier": "candidate_1win",
+                    "insider_badge": f"Candidate ({c_wins}w)" if c_wins >= 2 else "Candidate (1 win)",
                 }
             if len(watched) >= cap:
                 break
@@ -8122,7 +8157,7 @@ async def _handle_solana_shadow_ws_buy(
         return
 
     wallet_pk = str(ev.get("wallet") or "").strip()
-    if _ALPHA_HUNTER is not None and wallet_pk and hasattr(_ALPHA_HUNTER, "is_shadow_pruned") and _ALPHA_HUNTER.is_shadow_pruned(wallet_pk):
+    if wallet_pk and _is_sol_insider_pruned(wallet_pk):
         return
     sh_label = str(ev.get("label") or f"Shadow {wallet_pk[:5]}..{wallet_pk[-4:]}")
     raw_tier = str(ev.get("insider_tier") or "").strip()
@@ -8152,11 +8187,12 @@ async def _handle_solana_shadow_ws_buy(
             elif tr_ins is not None:
                 raw_tier = "candidate_1win"
         else:
-            # Backward-compatible default when external caller omits insider_tier and wallet is not a 1-win candidate
+            # Backward-compatible default when external caller omits insider_tier and wallet is not a watchlist candidate
+            w_low_fb = wallet_pk.lower()
             is_known_cand = bool(
                 _ALPHA_HUNTER is not None
-                and wallet_pk.lower() in (_ALPHA_HUNTER.sol_early_candidates or {})
-                and len(((_ALPHA_HUNTER.sol_early_candidates or {}).get(wallet_pk.lower()) or {}).get("wins") or []) < 2
+                and w_low_fb in (_ALPHA_HUNTER.sol_early_candidates or {})
+                and w_low_fb not in (_ALPHA_HUNTER.sol_shadow_wallets or {})
             )
             raw_tier = "candidate_1win" if is_known_cand else "shadow_2plus"
     is_proven_sh = raw_tier != "candidate_1win"
@@ -9799,12 +9835,13 @@ async def _maintenance_loop(
                         for (_, _ca_k), _crec in list(_CALLOUTS.active_callouts.items()):
                             _cm_c = float(_crec.get("cur_mcap") or 0.0)
                             if _cm_c > 0.0:
+                                _liq_c = 0.0 if _crec.get("bp_is_dead_side_pool") else float(_crec.get("liq_usd") or 0.0)
                                 _update_learning_outcome(
                                     str(_crec.get("chain") or ""),
                                     str(_crec.get("ca") or _ca_k),
                                     _cm_c,
                                     peak_mcap=float(_crec.get("peak_mcap") or _cm_c),
-                                    liq_usd=float(_crec.get("liq_usd") or 0.0),
+                                    liq_usd=_liq_c,
                                 )
                     except Exception as exc:
                         logger.debug("Ошибка CALLOUTS maintenance: %s", _redact_secrets(exc))
