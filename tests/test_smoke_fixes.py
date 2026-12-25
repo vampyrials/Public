@@ -152,9 +152,11 @@ class TestSmokeAndRegressions(unittest.TestCase):
         self.assertEqual(eng.pinned_vips, {"alice", "charlie"})
         self.assertTrue(eng._dirty_rep)
 
-        # UTF-8 callback_data stays <= 64 bytes
+        # UTF-8 callback_data stays <= 64 bytes; Row 1 FOMO uses /tokens/{chain}/{ca}; Row 2 has [MC, Holders, Dossier]
         mk = eng._build_callout_markup("solana", "So11111111111111111111111111111111111111112", "тест" * 20, 100000, 50000)
-        dos_cb = mk["inline_keyboard"][1][1]["callback_data"]
+        self.assertEqual(mk["inline_keyboard"][0][1]["url"], "https://fomo.family/tokens/solana/So11111111111111111111111111111111111111112")
+        self.assertEqual([b["text"] for b in mk["inline_keyboard"][1][1:]], ["Holders", "Dossier"])
+        dos_cb = mk["inline_keyboard"][1][2]["callback_data"]
         self.assertLessEqual(len(dos_cb.encode("utf-8")), 64)
 
         # Dedup state preserves ca, buyers_usd, reconciled_outcomes; reconcile is idempotent
@@ -1203,7 +1205,7 @@ class TestSmokeAndRegressions(unittest.TestCase):
             self.assertIn("65% of wallet", joined)
             self.assertIn("BIG POSITION", joined)
             self.assertIn("$114.0K", joined)
-            self.assertEqual([b["text"] for b in sent_alerts[0][3]["inline_keyboard"][0]], ["Open Market", "Trader Profile"])
+            self.assertEqual([b["text"] for b in sent_alerts[0][3]["inline_keyboard"][0]], ["Market", "Trader"])
 
             # Run market scanner: seed 30m-old 34% snapshot -> jump to 52% triggers silent BIG ODDS SHIFT
             eng.pm_snapshots["m_shift"] = {"p": 0.34, "ts": float(now_i - 1800), "hist": [[float(now_i - 1800), 0.34]]}
@@ -1213,7 +1215,7 @@ class TestSmokeAndRegressions(unittest.TestCase):
             self.assertIn("BIG ODDS SHIFT", sent_alerts[3][2])
             self.assertIn("34%", sent_alerts[3][2])
             self.assertIn("52%", sent_alerts[3][2])
-            self.assertEqual([b["text"] for b in sent_alerts[3][3]["inline_keyboard"][0]], ["Open Market"])
+            self.assertEqual([b["text"] for b in sent_alerts[3][3]["inline_keyboard"][0]], ["Market"])
 
     def test_polymarket_outcome_tracker_and_digest_routing(self) -> None:
         from macro_radars import MacroRadarsEngine
@@ -1331,11 +1333,13 @@ class TestSmokeAndRegressions(unittest.TestCase):
             self.assertEqual(summary["open"], 0)
             self.assertAlmostEqual(summary["avg_roi"], 25.0, places=1)
 
-            # Digest caption renders compact Polymarket 7d W/L line
-            cap = format_digest_tab_caption("coins", {"date_str": "21.12.2026", "pm_summary": summary})
-            self.assertIn("Polymarket 7d:", cap)
-            self.assertIn("1W / 1L", cap)
-            self.assertIn("50% WR", cap)
+            # Digest renders Polymarket 7d W/L strictly on macro tab (never duplicated on coins tab)
+            coins_cap = format_digest_tab_caption("coins", {"date_str": "21.12.2026", "pm_summary": summary})
+            self.assertNotIn("Polymarket 7d:", coins_cap)
+            macro_cap = format_digest_tab_caption("macro", {"date_str": "21.12.2026", "pm_summary": summary})
+            self.assertIn("Polymarket", macro_cap)
+            self.assertIn("1W / 1L", macro_cap)
+            self.assertIn("50% WR", macro_cap)
 
             # Market Pulse prefers "digest" topic over "combo"
             sent_threads: list[int] = []
@@ -2254,7 +2258,7 @@ class TestSmokeAndRegressions(unittest.TestCase):
             mr.hl_whale_positions[addr]["BTC"]["ts"] = now - 60.0
             asyncio.run(mr._poll_hl_whales(_FakeHlClient(), types.SimpleNamespace(), fake_gui, _fake_send))
             self.assertEqual(len(sent_hl), 1)
-            self.assertIn("Entry → Mark:", sent_hl[0])
+            self.assertIn("Entry → Mark", sent_hl[0])
             self.assertIn("$70,691", sent_hl[0])
             self.assertIn("$44,868", sent_hl[0])
             self.assertIn("Perp:", sent_hl[0])
@@ -2355,8 +2359,10 @@ class TestSmokeAndRegressions(unittest.TestCase):
         self.assertNotIn("pump.fun", evm_lnk)
 
         cat = detect_onchain_catalyst({"volume": {"m5": 90_000.0}}, 30_000.0, 70, is_dex_paid=True, whale_cnt=3)
-        self.assertIn("5m Vol 3.0× LP", cat)
-        self.assertIn("70% buys", cat)
+        self.assertNotIn("5m Vol", cat)
+        self.assertNotIn("buys", cat)
+        self.assertIn("3-whale cluster", cat)
+        self.assertIn("DEX Paid", cat)
 
         eng = CalloutsEngine()
         self.assertEqual(eng.REPRICE_INTERVAL_SEC, 60.0)
@@ -4794,6 +4800,193 @@ class TestSmokeAndRegressions(unittest.TestCase):
         proc41 = subprocess.run(["node", "-e", node_v41, str(js_path)], capture_output=True, text=True, check=False)
         self.assertEqual(proc41.returncode, 0, proc41.stderr or proc41.stdout)
         self.assertIn("worker-v41-ok", proc41.stdout)
+
+    def test_v5_unified_pro_terminal_ui_fomo_url_thesis_and_3btn_toggle(self) -> None:
+        import asyncio
+        from pathlib import Path
+        import re
+        import subprocess
+        import tempfile
+        import types
+        from unittest.mock import patch
+
+        import callouts_engine
+        import digest_ui
+        from formatting_ui import (
+            _patch_keyboard_action_row,
+            _replace_metrics_blockquote,
+            build_metrics_blockquote,
+            cap_header_tags,
+            detect_onchain_catalyst,
+            format_fomo_token_url,
+            format_thesis_quote_block,
+        )
+        from group_ui import GroupUIConfig
+        import main
+
+        # 1. Canonical fomo.family token URLs (NO /token/ 404 anywhere)
+        sol_ca = "So11111111111111111111111111111111111111112"
+        evm_ca = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
+        self.assertEqual(format_fomo_token_url("sol", sol_ca), f"https://fomo.family/tokens/solana/{sol_ca}")
+        self.assertEqual(format_fomo_token_url("base", evm_ca, "myref"), f"https://fomo.family/tokens/base/{evm_ca}?r=myref")
+        self.assertEqual(format_fomo_token_url("eth", evm_ca), f"https://fomo.family/tokens/ethereum/{evm_ca}")
+        self.assertEqual(format_fomo_token_url("bnb", evm_ca), f"https://fomo.family/tokens/bsc/{evm_ca}")
+        with tempfile.TemporaryDirectory() as td:
+            gui = GroupUIConfig(Path(td) / "group_config.json")
+            gui.fomo_ref = "abc"
+            self.assertEqual(gui.fomo_token_url("eth", evm_ca), f"https://fomo.family/tokens/ethereum/{evm_ca}?r=abc")
+            co = callouts_engine.CalloutsEngine(Path(td) / "callouts_state.json")
+            mk_co = co._build_callout_markup("bsc", evm_ca, "alice", 100_000, 50_000, fomo_ref="abc")
+            self.assertEqual(mk_co["inline_keyboard"][0][0]["text"], "⚡ GMGN")
+            self.assertIn("/tokens/bsc/", mk_co["inline_keyboard"][0][1]["url"])
+            self.assertNotIn("/token/", mk_co["inline_keyboard"][0][1]["url"])
+            self.assertEqual([b["text"] for b in mk_co["inline_keyboard"][1][1:]], ["Holders", "Dossier"])
+        old_fn = digest_ui._FOMO_TOKEN_URL_FN
+        try:
+            digest_ui._FOMO_TOKEN_URL_FN = None
+            du = digest_ui._fomo_token_url("bsc", evm_ca)
+            self.assertEqual(du, f"https://fomo.family/tokens/bsc/{evm_ca}")
+            self.assertNotIn("/token/", du)
+        finally:
+            digest_ui._FOMO_TOKEN_URL_FN = old_fn
+        cfg_stub = types.SimpleNamespace(gmgn_url_template="https://gmgn.ai/{chain}/token/{address}")
+        mk_pro = main.build_pro_keyboard(
+            cfg_stub, sol_ca, "https://dexscreener.com/solana/" + sol_ca, "https://solscan.io/token/" + sol_ca,
+            80_000, 40_000, handle="whale_one", tx_label="Solscan", chain="solana",
+        )
+        self.assertEqual(mk_pro["inline_keyboard"][0][0]["text"], "⚡ GMGN")
+        self.assertIn("/tokens/solana/", mk_pro["inline_keyboard"][0][1]["url"])
+        self.assertNotIn("/token/", mk_pro["inline_keyboard"][0][1]["url"])
+        self.assertEqual([b["text"] for b in mk_pro["inline_keyboard"][1][1:]], ["Holders", "Dossier"])
+        mk_sh = main.build_pro_keyboard(
+            cfg_stub, sol_ca, "https://dexscreener.com/solana/" + sol_ca, "https://solscan.io/token/" + sol_ca,
+            80_000, 40_000, handle="Shadow AbCd", tx_label="Solscan", chain="solana",
+        )
+        self.assertEqual(len(mk_sh["inline_keyboard"][1]), 2)
+
+        # 2. Header tag capping & noisy tag stripping
+        capped = cap_header_tags(
+            "SOL",
+            ["🔴 ULTRA DEGEN", "🔥 STRONG", "⚡ EARLY", "🔥 VOL 3.2×", "💎 DEX PAID", "🏆 PROVEN DEV", "👑 CTO", "3 whales"],
+            max_extra=2,
+        )
+        self.assertEqual(capped, ["SOL", "🏆 PROVEN DEV", "💎 DEX PAID"])
+
+        # 3. Catalyst deduplication (never repeats 5m Vol or % buys)
+        cat = detect_onchain_catalyst(
+            {"volume": {"m5": 90_000}}, 20_000, 75,
+            is_dex_paid=True, is_migration=True, pre_chart="12:01 Mig → 12:03 Whale",
+        )
+        self.assertNotIn("Vol", cat)
+        self.assertNotIn("buys", cat)
+        self.assertIn("Fresh graduation", cat)
+        self.assertIn("DEX Paid", cat)
+        self.assertIn("12:01 Mig", cat)
+
+        # 4. Thesis quote formatting preserves single plain <blockquote> invariant
+        short_q = format_thesis_quote_block("Dev shipped live product https://example.com yesterday.")
+        self.assertTrue(short_q.startswith("💬 <i>"))
+        self.assertNotIn("<blockquote>", short_q)
+        self.assertNotIn("https://", short_q)
+        long_q = format_thesis_quote_block("word " * 100)
+        self.assertTrue(long_q.startswith("<blockquote expandable>💬 "))
+        card_html = f"<b>THESIS · $TST</b>\n{short_q}\n" + build_metrics_blockquote(50_000, 20_000, 80_000, 10, 25, 12)
+        replaced = _replace_metrics_blockquote(card_html, "<blockquote>NEW_BQ</blockquote>")
+        self.assertIn(short_q, replaced)
+        self.assertIn("<blockquote>NEW_BQ</blockquote>", replaced)
+        self.assertEqual(replaced.count("<blockquote>"), 1)
+
+        # 5. Python 3-button toggle: overview -> holders -> dossier -> overview
+        mk_h = _patch_keyboard_action_row(mk_pro, sol_ca, tab="holders")
+        self.assertEqual([b["text"] for b in mk_h["inline_keyboard"][1]], [mk_pro["inline_keyboard"][1][0]["text"], "Overview", "Dossier"])
+        self.assertEqual(mk_h["inline_keyboard"][1][1]["style"], "primary")
+        mk_d = _patch_keyboard_action_row(mk_h, sol_ca, tab="dossier")
+        self.assertEqual([b["text"] for b in mk_d["inline_keyboard"][1]], [mk_pro["inline_keyboard"][1][0]["text"], "Holders", "Overview"])
+        self.assertEqual(mk_d["inline_keyboard"][1][2]["style"], "primary")
+        mk_o = _patch_keyboard_action_row(mk_d, sol_ca, tab="overview", dossier_handle="whale_one")
+        self.assertEqual([b["text"] for b in mk_o["inline_keyboard"][1]], [mk_pro["inline_keyboard"][1][0]["text"], "Holders", "Dossier"])
+        self.assertEqual(mk_o["inline_keyboard"][1][2]["callback_data"], "dos:whale_one")
+
+        # 6. Cloudflare Worker JS 3-button toggle
+        js_path = Path(__file__).resolve().parent.parent / "cloudflare-worker" / "src" / "index.js"
+        node_check = (
+            "const fs = require('fs'); const vm = require('vm');\n"
+            "const src = fs.readFileSync(process.argv[1], 'utf8').replace(/export default[\\s\\S]*$/, '');\n"
+            "const ctx = { TextEncoder, JSON, String, Number, Array, Object, Math, Date, console };\n"
+            "vm.createContext(ctx);\n"
+            "vm.runInContext(src, ctx);\n"
+            f"const ca = '{sol_ca}';\n"
+            "const start = { inline_keyboard: [[{ text: '⚡ GMGN', url: 'https://gmgn.ai/sol/token/' + ca }], [{ text: '$80K', callback_data: 'ref:' + ca }, { text: 'Holders', callback_data: 'hld:' + ca }, { text: 'Dossier', callback_data: 'dos:whale_one' }]] };\n"
+            "const h = ctx.patchActionRow(start, ca, { tab: 'holders', dossierHandle: 'whale_one' });\n"
+            "if (h.inline_keyboard[1][1].text !== 'Overview' || h.inline_keyboard[1][2].text !== 'Dossier') process.exit(2);\n"
+            "const d = ctx.patchActionRow(h, ca, { tab: 'dossier' });\n"
+            "if (d.inline_keyboard[1][1].text !== 'Holders' || d.inline_keyboard[1][2].text !== 'Overview') process.exit(3);\n"
+            "const o = ctx.patchActionRow(d, ca, { tab: 'overview', dossierHandle: 'whale_one', newMcBtn: { text: '$95K +19%', callback_data: 'ref:' + ca, style: 'success' } });\n"
+            "if (o.inline_keyboard[1][0].text !== '$95K +19%' || o.inline_keyboard[1][1].text !== 'Holders' || o.inline_keyboard[1][2].callback_data !== 'dos:whale_one') process.exit(4);\n"
+            "const ex = ctx.extractDossierHandle({ markup_json: JSON.stringify(start) }, {});\n"
+            "if (ex !== 'whale_one') process.exit(5);\n"
+            "console.log('worker-v5-3btn-ok');\n"
+        )
+        proc = subprocess.run(["node", "-e", node_check, str(js_path)], capture_output=True, text=True, check=False)
+        self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
+        self.assertIn("worker-v5-3btn-ok", proc.stdout)
+
+        # 7. APEX mirrors omit boilerplate Edge when not provided, include CA, and register D1 card
+        sent_apex: list[str] = []
+        pushed_cards: list[dict] = []
+
+        async def _fake_send(_c, _cfg, text, **_kw):
+            sent_apex.append(text)
+            return 1234
+
+        async def _fake_push(_c, **kw):
+            pushed_cards.extend(kw.get("cards") or [])
+            return True
+
+        fake_bridge = types.SimpleNamespace(is_enabled=True, push_sync=_fake_push)
+        fake_gui = types.SimpleNamespace(group_chat_id="-1001", topics={"combo": 1141})
+        main._APEX_MIRROR_SEEN.clear()
+        with (
+            patch.object(main, "_GROUP_UI", fake_gui),
+            patch.object(main, "_CLOUD_BRIDGE", fake_bridge),
+            patch.object(main, "send_telegram_message", new=_fake_send),
+        ):
+            async def _run_apex():
+                ok = await main._mirror_apex_signal(
+                    None, types.SimpleNamespace(telegram_chat_id="1"),
+                    source="SOLANA", dedup_key=sol_ca, title="$TST · 3 WHALES",
+                    body_lines=["<b>MC</b> <code>$80K</code>"], markup=mk_pro,
+                    ca=sol_ca, chain="solana", entry_mcap=80_000.0, dossier_handle="whale_one",
+                )
+                await asyncio.sleep(0.05)
+                return ok
+            ok_ax = asyncio.run(_run_apex())
+        self.assertTrue(ok_ax)
+        self.assertNotIn("Edge:", sent_apex[0])
+        self.assertIn(f"<code>{sol_ca}</code>", sent_apex[0])
+        self.assertEqual(len(pushed_cards), 1)
+        self.assertEqual(pushed_cards[0]["card_key"], "-1001:1234")
+        self.assertEqual(pushed_cards[0]["ca"], sol_ca.lower())
+        self.assertEqual(pushed_cards[0]["markup"], mk_pro)
+
+        # 8. Digest coins tab omits HL/PM summaries; macro tab renders both
+        d_payload = {
+            "date_str": "25.12.2026",
+            "pm_summary": {"wins": 2, "losses": 1, "open": 3, "avg_roi": 40.0},
+            "hl_summary": {"wins": 3, "losses": 1, "open": 2, "net_pnl_usd": 12000.0},
+            "macro_snap": {"hl_coin_bias": {"BTC": {"long_usd": 5e6, "short_usd": 2e6}}},
+        }
+        c_cap = digest_ui.format_digest_tab_caption("coins", d_payload)
+        m_cap = digest_ui.format_digest_tab_caption("macro", d_payload)
+        self.assertNotIn("Polymarket 7d:", c_cap)
+        self.assertNotIn("HL Whales 7d:", c_cap)
+        self.assertIn("2W / 1L", m_cap)
+        self.assertIn("3W / 1L", m_cap)
+
+        # 9. Global UI invariants check across rendered samples
+        for sample in (card_html, sent_apex[0], c_cap, m_cap):
+            self.assertIsNone(re.search(r"\[[SAB]\]", sample))
+            self.assertIsNone(re.search(r"\bSNIPER?\b", sample, re.IGNORECASE))
 
 
 if __name__ == "__main__":

@@ -128,29 +128,83 @@ function normCa(caRaw) {
   return s.startsWith("0x") || s.startsWith("0X") ? s.toLowerCase() : s;
 }
 
+function truncUtf8Bytes(str, maxBytes = 56) {
+  const enc = new TextEncoder();
+  let out = "";
+  let used = 0;
+  for (const ch of String(str || "").trim().toLowerCase().replace(/^@/, "")) {
+    const len = enc.encode(ch).length;
+    if (used + len > maxBytes) break;
+    out += ch;
+    used += len;
+  }
+  return out;
+}
+
+function extractDossierHandle(card, msg) {
+  const sources = [];
+  if (msg?.reply_markup) sources.push(msg.reply_markup);
+  try {
+    if (card?.markup_json) sources.push(JSON.parse(card.markup_json));
+  } catch {}
+  for (const mk of sources) {
+    for (const row of (mk?.inline_keyboard || [])) {
+      for (const b of row) {
+        const bcb = String(b?.callback_data || "");
+        if (bcb.toLowerCase().startsWith("dos:")) {
+          const h = truncUtf8Bytes(bcb.slice(4), 56);
+          if (h) return h;
+        }
+      }
+    }
+  }
+  return "";
+}
+
 function patchActionRow(markup, ca, { newMcBtn = null, tab = null, dossierHandle = null } = {}) {
   if (!markup || !Array.isArray(markup.inline_keyboard)) return null;
   const caRaw = normCa(ca);
   const caLow = caRaw.toLowerCase();
-  const nextKb = markup.inline_keyboard.map((row) =>
-    row.map((btn) => {
-      const copy = { ...btn };
-      const cb = String(copy.callback_data || "");
-      const cbLow = cb.toLowerCase();
-      const isTabBtn = cbLow === `hld:${caLow}` || cbLow === `flw:${caLow}` || cbLow.startsWith("dos:") || (cbLow === `ref:${caLow}` && (copy.text === "Обзор" || copy.text === "Overview"));
-      if (isTabBtn && tab) {
-        if (tab === "overview") {
-          return dossierHandle
-            ? { text: "Dossier", callback_data: `dos:${String(dossierHandle).toLowerCase().replace(/^@/, "").slice(0, 56)}` }
-            : { text: "Holders", callback_data: `hld:${caRaw}` };
+  const nextKb = markup.inline_keyboard.map((row) => {
+    const isActionRow = Array.isArray(row) && row.length >= 2 && String(row[0]?.callback_data || "").toLowerCase() === `ref:${caLow}`;
+    if (!isActionRow) return row.map((btn) => ({ ...btn }));
+    const copyRow = row.map((btn) => ({ ...btn }));
+    if (newMcBtn) copyRow[0] = { ...newMcBtn };
+    if (tab) {
+      let existingDosH = "";
+      for (const b of copyRow) {
+        const bcb = String(b?.callback_data || "");
+        if (bcb.toLowerCase().startsWith("dos:")) {
+          existingDosH = truncUtf8Bytes(bcb.slice(4), 56);
+          break;
         }
-        return { text: "Overview", callback_data: `ref:${caRaw}` };
-      } else if (newMcBtn && cbLow === `ref:${caLow}` && copy.text !== "Обзор" && copy.text !== "Overview") {
-        return { ...newMcBtn };
       }
-      return copy;
-    })
-  );
+      const effDosH = truncUtf8Bytes(existingDosH || dossierHandle || "", 56);
+      if (copyRow.length >= 3) {
+        copyRow[1] = tab === "holders"
+          ? { text: "Overview", callback_data: `ref:${caRaw}`, style: "primary" }
+          : { text: "Holders", callback_data: `hld:${caRaw}` };
+        if (tab === "dossier") {
+          copyRow[2] = { text: "Overview", callback_data: `ref:${caRaw}`, style: "primary" };
+        } else if (effDosH) {
+          copyRow[2] = { text: "Dossier", callback_data: `dos:${effDosH}` };
+        }
+      } else {
+        const cb1Low = String(copyRow[1]?.callback_data || "").toLowerCase();
+        const isTabBtn = cb1Low === `hld:${caLow}` || cb1Low === `flw:${caLow}` || cb1Low.startsWith("dos:") || cb1Low === `ref:${caLow}`;
+        if (isTabBtn) {
+          if (tab === "overview") {
+            copyRow[1] = effDosH && (cb1Low.startsWith("dos:") || dossierHandle)
+              ? { text: "Dossier", callback_data: `dos:${effDosH}` }
+              : { text: "Holders", callback_data: `hld:${caRaw}` };
+          } else {
+            copyRow[1] = { text: "Overview", callback_data: `ref:${caRaw}`, style: "primary" };
+          }
+        }
+      }
+    }
+    return copyRow;
+  });
   return { inline_keyboard: nextKb };
 }
 
@@ -589,7 +643,7 @@ async function handleTelegramWebhook(request, env, ctx) {
       if (card?.overview_html && targetBq && msgId) {
         const updatedHtml = replaceMainBlockquote(card.overview_html, targetBq);
         const curMk = msg.reply_markup || (card.markup_json ? JSON.parse(card.markup_json) : null);
-        const newMk = patchActionRow(curMk, caRaw, { tab: "holders" }) || curMk;
+        const newMk = patchActionRow(curMk, caRaw, { tab: "holders", dossierHandle: extractDossierHandle(card, msg) }) || curMk;
         const method = isPhoto ? "editMessageCaption" : "editMessageText";
         const body = isPhoto
           ? { chat_id: chatId, message_id: msgId, caption: updatedHtml, parse_mode: "HTML", reply_markup: newMk }
@@ -692,18 +746,7 @@ async function handleTelegramWebhook(request, env, ctx) {
         const entryMc = Number(card?.entry_mcap || sig?.entry_mcap || 0);
         const newMcBtn = pairFound ? buildLiveMcBtn(caRaw, curMc, entryMc) : null;
         const curMk = msg.reply_markup || (card?.markup_json ? JSON.parse(card.markup_json) : null);
-        let storedDossierHandle = null;
-        try {
-          const origMk = card?.markup_json ? JSON.parse(card.markup_json) : null;
-          for (const row of (origMk?.inline_keyboard || [])) {
-            for (const b of row) {
-              const bcb = String(b?.callback_data || "");
-              if (bcb.toLowerCase().startsWith("dos:")) {
-                storedDossierHandle = bcb.slice(4).trim().toLowerCase().replace(/^@/, "").slice(0, 56);
-              }
-            }
-          }
-        } catch {}
+        const storedDossierHandle = extractDossierHandle(card, msg) || null;
         const newMk = patchActionRow(curMk, caRaw, {
           newMcBtn,
           tab: card?.overview_html ? "overview" : null,
@@ -835,8 +878,8 @@ async function handleTelegramWebhook(request, env, ctx) {
         );
         const curMk = msg?.reply_markup;
         const row1 = curMk?.inline_keyboard?.[0] || [
-          { text: `Open ${coin} on HL`, url: `https://app.hyperliquid.xyz/trade/${encodeURIComponent(coin)}` },
-          { text: "Whale Wallet", url: `https://hypurrscan.io/address/${encodeURIComponent(addr)}` },
+          { text: `HL · ${coin}`, url: `https://app.hyperliquid.xyz/trade/${encodeURIComponent(coin)}` },
+          { text: "Wallet", url: `https://hypurrscan.io/address/${encodeURIComponent(addr)}` },
         ];
         const fmtPxS = (p) => (p >= 1000 ? `$${Math.round(p).toLocaleString("en-US")}` : p >= 1 ? `$${p.toFixed(2)}` : `$${p.toFixed(4)}`);
         if (!posWrap) {
@@ -915,7 +958,7 @@ async function handleTelegramWebhook(request, env, ctx) {
       if (card?.overview_html && dosHtml && msgId) {
         const updatedHtml = replaceMainBlockquote(card.overview_html, dosHtml);
         const curMk = msg.reply_markup || (card.markup_json ? JSON.parse(card.markup_json) : null);
-        const newMk = patchActionRow(curMk, card.ca, { tab: "dossier", dossierHandle: handleLow }) || curMk;
+        const newMk = patchActionRow(curMk, card.ca, { tab: "dossier", dossierHandle: extractDossierHandle(card, msg) || handleLow }) || curMk;
         const method = isPhoto ? "editMessageCaption" : "editMessageText";
         const body = isPhoto
           ? { chat_id: chatId, message_id: msgId, caption: updatedHtml, parse_mode: "HTML", reply_markup: newMk }

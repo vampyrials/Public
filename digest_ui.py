@@ -5,7 +5,7 @@ import html
 from typing import Any, Callable
 
 from alpha_hunter import AlphaHunter
-from formatting_ui import _trim_caption_html, format_usd
+from formatting_ui import _trim_caption_html, format_fomo_token_url, format_usd
 
 _EMOJI_FN: Callable[[str], str] | None = None
 _FOMO_TOKEN_URL_FN: Callable[[str, str], str] | None = None
@@ -32,7 +32,7 @@ def _ui_emoji(slot: str) -> str:
 def _fomo_token_url(chain_id: str, address: str) -> str:
     if _FOMO_TOKEN_URL_FN is not None:
         return _FOMO_TOKEN_URL_FN(chain_id, address)
-    return f"https://fomo.family/token/{address}"
+    return format_fomo_token_url(chain_id, address)
 
 
 def _fomo_profile_url(handle: str) -> str:
@@ -264,34 +264,7 @@ def format_digest_tab_caption(
         lines.append("")
         lines.extend(breakdown_lines)
 
-    # Compact Polymarket 7d W/L outcome summary
-    pm_sum = digest.get("pm_summary") if isinstance(digest.get("pm_summary"), dict) else None
-    if pm_sum:
-        pm_w = int(pm_sum.get("wins") or 0)
-        pm_l = int(pm_sum.get("losses") or 0)
-        pm_o = int(pm_sum.get("open") or 0)
-        pm_avg = float(pm_sum.get("avg_roi") or 0.0)
-        if (pm_w + pm_l) > 0:
-            pm_wr = int(round(100.0 * pm_w / (pm_w + pm_l)))
-            lines.append(
-                f"🎯 <b>Polymarket 7d:</b> <code>{pm_w}W / {pm_l}L</code> ({pm_wr}% WR · avg <code>{pm_avg:+.0f}%</code>) · <code>{pm_o}</code> open"
-            )
-    hl_sum_c = digest.get("hl_summary") if isinstance(digest.get("hl_summary"), dict) else None
-    if hl_sum_c:
-        hw_c = int(hl_sum_c.get("wins") or 0)
-        hl_c = int(hl_sum_c.get("losses") or 0)
-        ho_c = int(hl_sum_c.get("open") or 0)
-        hnet_c = float(hl_sum_c.get("net_pnl_usd") or 0.0)
-        if (hw_c + hl_c) > 0:
-            hwr_c = int(round(100.0 * hw_c / (hw_c + hl_c)))
-            ns_c = "+" if hnet_c >= 0 else "-"
-            lines.append(
-                f"📈 <b>HL Whales 7d:</b> <code>{hw_c}W / {hl_c}L</code> ({hwr_c}% WR · {ns_c}{format_usd(abs(hnet_c))}) · <code>{ho_c}</code> live"
-            )
-        elif pm_o > 0:
-            lines.append(f"🎯 <b>Polymarket:</b> <code>{pm_o}</code> active tracked bets")
-
-    # Daily Brutal Edge Advisor (7d D1 learning summary)
+    # Daily Brutal Edge Advisor (7d D1 learning summary) — HL & Polymarket live strictly in Macro & PM tab
     learn = digest.get("learning_7d") if isinstance(digest.get("learning_7d"), dict) else None
     if learn and int(learn.get("alerted_total") or 0) >= 3:
         al_tot = int(learn.get("alerted_total") or 0)

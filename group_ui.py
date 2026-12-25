@@ -13,6 +13,8 @@ from urllib.parse import quote
 
 import httpx
 
+from formatting_ui import format_fomo_token_url
+
 logger = logging.getLogger("dexscreener-bot")
 
 _BOT_TOKEN_RE = re.compile(r"bot\d+:[A-Za-z0-9_-]+")
@@ -256,10 +258,7 @@ class GroupUIConfig:
         self.save()
 
     def fomo_token_url(self, chain_id: str, address: str) -> str:
-        url = f"https://fomo.family/tokens/{quote(chain_id.strip(), safe='')}/{quote(address.strip(), safe='')}"
-        if self.fomo_ref:
-            url += f"?r={quote(self.fomo_ref, safe='')}"
-        return url
+        return format_fomo_token_url(chain_id, address, self.fomo_ref)
 
     def fomo_profile_url(self, handle: str) -> str:
         clean_h = handle.strip().lstrip("@")

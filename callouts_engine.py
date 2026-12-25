@@ -21,8 +21,17 @@ from chart_renderer import (
     render_live_traders_table,
 )
 from formatting_ui import (
+    _extract_pair_age_min,
+    _trim_caption_html,
+    build_metrics_blockquote,
+    cap_header_tags,
     detect_onchain_catalyst,
+    extract_buys_sells,
+    extract_links,
     format_buyer_links_html,
+    format_fomo_token_url,
+    format_socials_inline,
+    format_thesis_quote_block,
 )
 
 logger = logging.getLogger("dexscreener-bot")
@@ -1468,8 +1477,17 @@ class CalloutsEngine:
             return tid
         return self._target_thread_id(group_ui)
 
-    def _build_callout_markup(self, chain: str, ca: str, handle: str, cur_mcap: float, entry_mcap: float, tx_hash: str = "") -> dict[str, Any]:
-        """Strictly 2 clean button rows: ⚡ GMGN always #1, Dossier truncated safely <= 64 bytes."""
+    def _build_callout_markup(
+        self,
+        chain: str,
+        ca: str,
+        handle: str,
+        cur_mcap: float,
+        entry_mcap: float,
+        tx_hash: str = "",
+        fomo_ref: str = "",
+    ) -> dict[str, Any]:
+        """Strictly 2 clean button rows: ⚡ GMGN always #1, valid /tokens/{chain}/{ca} FOMO link, [MC][Holders][Dossier]."""
         ca_norm = _norm_ca(ca)
         h_cb = _norm_handle(handle).encode("utf-8")[:56].decode("utf-8", "ignore")
         mc_lbl = _fmt_usd(cur_mcap or entry_mcap) if (cur_mcap or entry_mcap) > 0 else "MC"
@@ -1487,14 +1505,16 @@ class CalloutsEngine:
                 mc_btn["style"] = "danger"
         row1 = [
             {"text": "⚡ GMGN", "url": _gmgn_url(chain, ca_norm)},
-            {"text": "FOMO", "url": f"https://fomo.family/token/{ca_norm}"},
+            {"text": "FOMO", "url": format_fomo_token_url(chain, ca_norm, fomo_ref)},
             {"text": "Dex", "url": _dex_url(chain, ca_norm)},
             {"text": "Tx", "url": _chain_short_url_tx(chain, tx_hash, ca_norm)},
         ]
-        row2 = [
+        row2: list[dict[str, Any]] = [
             mc_btn,
-            {"text": "Dossier", "callback_data": f"dos:{h_cb}"},
+            {"text": "Holders", "callback_data": f"hld:{ca_norm}"},
         ]
+        if h_cb and not h_cb.startswith("shadow "):
+            row2.append({"text": "Dossier", "callback_data": f"dos:{h_cb}"})
         return {"inline_keyboard": [row1, row2]}
 
     def build_dossier_html(self, handle: str, trader_stats: Any = None, chain: str = "elysium") -> str:
@@ -1858,6 +1878,8 @@ class CalloutsEngine:
         creator_wallet: str = "",
         already_alerted_in_main_feed: bool = False,
         is_confirmed_insider: bool = False,
+        sec_text: str = "",
+        author_exited: bool = False,
     ) -> dict[str, Any] | None:
         ch = str(chain or "elysium").lower()
         ca_norm = _norm_ca(ca)
@@ -2147,16 +2169,14 @@ class CalloutsEngine:
             if stealth_insider_hit:
                 upd_lines.append("🕵️ <b>STEALTH INSIDER CO-BUY</b>")
             if thesis_text.strip():
-                qt = re.sub(r"https?://\S+", "", thesis_text.strip()).strip()
-                if len(qt) > 280:
-                    qt = qt[:280].rsplit(" ", 1)[0] + "…"
-                if qt:
-                    upd_lines.append(f"<blockquote>{html.escape(qt)}</blockquote>")
+                q_upd = format_thesis_quote_block(thesis_text)
+                if q_upd:
+                    upd_lines.append(q_upd)
             peak_mc_upd = max(float(active.get("peak_mcap") or 0.0), now_mc, em)
             ath_part = ""
             if em > 0.0 and peak_mc_upd > max(now_mc * 1.05, em * 1.15):
-                ath_part = f" · ATH: <b>{_fmt_usd(peak_mc_upd)}</b> (×{peak_mc_upd / em:.1f})"
-            upd_lines.append(f"MCAP: <b>{_fmt_usd(now_mc)}</b> ({pnl_s}){ath_part}")
+                ath_part = f" · ATH <code>{_fmt_usd(peak_mc_upd)}</code> (×{peak_mc_upd / em:.1f})"
+            upd_lines.append(f"<blockquote><b>MC</b> <code>{_fmt_usd(now_mc)}</code> ({pnl_s}){ath_part}</blockquote>")
             silent_upd = (not is_dip_add) and (not (reason == "consensus" and is_new_buyer))
             await send_text_fn(
                 client,
@@ -2208,10 +2228,12 @@ class CalloutsEngine:
             h_clean, ch, usd_val, mcap_val, float(ctx_info.get("chg_h1") or 0.0), trader_stats=trader_stats
         )
 
-        # Buy-only callouts prefer live candlestick chart; fallback to clean non-quoted ON-CHAIN SIGNAL card
+        # Prefer live candlestick chart for BOTH buys & theses; fall back to Obsidian quote PNG when no candles exist
         photo_bytes: bytes | None
         used_quote_card = False
-        if is_real_quote:
+        if candlestick_png is not None:
+            photo_bytes = candlestick_png
+        elif is_real_quote:
             photo_bytes = await asyncio.to_thread(
                 render_callout_quote_card,
                 symbol=symbol,
@@ -2234,8 +2256,6 @@ class CalloutsEngine:
                 conv_tag=conv_tag,
             )
             used_quote_card = True
-        elif candlestick_png is not None:
-            photo_bytes = candlestick_png
         else:
             photo_bytes = await asyncio.to_thread(
                 render_callout_quote_card,
@@ -2283,44 +2303,34 @@ class CalloutsEngine:
             "consensus": f"{max(2, len(all_buyer_keys))} WHALES",
         }
         r_badge = reason_meta.get(reason, "SIGNAL")
-        zone_hdr = f" · {'⚡ EARLY' if zone_badge == 'EARLY' else '⚠️ LATE'}" if zone_badge else ""
+        extra_co_tags: list[str] = []
+        if is_migration:
+            extra_co_tags.append("💎 DEX PAID" if (pair and is_pump) else "FLOW")
+        if is_confirmed_insider or stealth_insider_hit:
+            extra_co_tags.append("🕵️ INSIDER")
+        if zone_badge == "LATE":
+            extra_co_tags.append("⚠️ LATE")
+        co_tags = cap_header_tags(ch_badge, extra_co_tags, max_extra=2)
+        header_line = f"<b>{r_badge} · ${html.escape(symbol)}</b>  <i>{' · '.join(co_tags)}</i>"
+
         rep_part = " · ⚠️ FLIPPER" if is_flip else (f" · Rep {rep_v:+d}" if rep_v != 0 else "")
         conv_part = f" · 🔥 <b>{html.escape(conv_tag)}</b>" if conv_tag else ""
-        header_line = f"<b>{r_badge} · ${html.escape(symbol)}</b> · <i>{ch_badge}</i>{zone_hdr}"
-        lead_links = _buyer_links_html(h_clean, fomo_dir=fomo_dir, wallet=wallet, chain=ch, bold_handle=True)
-        trader_line = f"{lead_links}{rep_part}{conv_part}"
-
-        bq_rows: list[str] = []
-        if is_real_quote and len(real_quote) > 260:
-            excerpt = real_quote[:420] + "…"
-            bq_rows.append(f"<i>{html.escape(excerpt)}</i>")
-        elif not is_real_quote and candlestick_png is not None:
-            bq_rows.append(html.escape(auto_summary))
-
-        stat_bits: list[str] = []
-        if usd_val >= 100.0:
-            stat_bits.append(f"<b>Buy</b> <code>{_fmt_usd(usd_val)}</code>")
+        if author_exited:
+            sitg_part = " · 🚪 <b>Exited</b>"
+        elif usd_val >= 100.0:
+            sitg_part = f" · 💰 <b>Bought {_fmt_usd(usd_val)}</b>"
+        elif is_real_quote:
+            sitg_part = " · ⚠️ <b>No buy tracked</b>"
         else:
-            stat_bits.append("<i>Thesis only (no buy tracked)</i>")
-        if mcap_val > 0.0:
-            stat_bits.append(f"<b>MC</b> <code>{_fmt_usd(mcap_val)}</code>")
-        if liq_usd > 0.0:
-            stat_bits.append(f"<b>LIQ</b> <code>{_fmt_usd(liq_usd)}</code>")
-        bq_rows.append(" · ".join(stat_bits))
-        if ctx_info["line"]:
-            bq_rows.append(f"📊 {html.escape(ctx_info['line'])}")
-        cat_line = detect_onchain_catalyst(
-            pair,
-            liq_usd,
-            ctx_info.get("buys_h1_pct"),
-            insider_cnt=(1 if (is_confirmed_insider or stealth_insider_hit) else 0),
-            whale_cnt=max(len(all_buyer_keys), 1),
-            is_migration=is_migration,
-        )
-        if cat_line:
-            bq_rows.append(f"⚡ <b>Catalyst:</b> <i>{html.escape(cat_line)}</i>")
+            sitg_part = ""
+        lead_links = _buyer_links_html(h_clean, fomo_dir=fomo_dir, wallet=wallet, chain=ch, bold_handle=True)
+        trader_line = f"{lead_links}{sitg_part}{rep_part}{conv_part}"
 
         cap_lines: list[str] = [header_line, trader_line]
+        if is_real_quote:
+            q_blk = format_thesis_quote_block(real_quote)
+            if q_blk:
+                cap_lines.append(q_blk)
         if len(all_buyer_keys) >= 2:
             ranked_fb = sorted(
                 fresh_buyers_map.items(),
@@ -2343,11 +2353,60 @@ class CalloutsEngine:
             cap_lines.append(f"🚨 <b>Serial rugger</b> <i>({int(rugger_meta.get('count') or 2)} rugs)</i>")
         if stealth_insider_hit:
             cap_lines.append("🕵️ <b>Stealth insider co-buy</b>")
-        cap_lines.append("<blockquote>" + "\n".join(bq_rows) + "</blockquote>")
-        cap_lines.append(f"<code>{html.escape(ca_norm)}</code>")
-        caption = "\n".join(cap_lines)
 
-        markup = self._build_callout_markup(ch, ca_norm, h_clean, mcap_val, mcap_val, tx_hash=tx_hash)
+        cat_line = detect_onchain_catalyst(
+            pair,
+            liq_usd,
+            ctx_info.get("buys_h1_pct"),
+            insider_cnt=(1 if (is_confirmed_insider or stealth_insider_hit) else 0),
+            whale_cnt=max(len(all_buyer_keys), 1),
+            is_migration=is_migration,
+        )
+        if isinstance(pair, dict):
+            age_m_co = _extract_pair_age_min(pair)
+            buys_co, sells_co, bpct_co = extract_buys_sells(pair, age_m_co)
+            vol_h1_co = (pair.get("volume") or {}).get("h1")
+            vol_m5_co = (pair.get("volume") or {}).get("m5")
+            pc_m5_co = (pair.get("priceChange") or {}).get("m5")
+            pc_h1_co = (pair.get("priceChange") or {}).get("h1")
+            cap_lines.append(
+                build_metrics_blockquote(
+                    mcap_val or None,
+                    liq_usd or None,
+                    vol_h1_co,
+                    pc_m5_co,
+                    pc_h1_co,
+                    age_m_co,
+                    sec_text=sec_text,
+                    buys=buys_co,
+                    sells=sells_co,
+                    buys_pct=bpct_co,
+                    vol_m5=vol_m5_co,
+                    catalyst=cat_line,
+                )
+            )
+            soc_co = format_socials_inline(extract_links({}, pair))
+            if soc_co:
+                cap_lines.append(soc_co)
+        else:
+            fallback_bq: list[str] = [
+                f"<b>MC</b> <code>{_fmt_usd(mcap_val)}</code> · <b>LIQ</b> <code>{_fmt_usd(liq_usd)}</code>"
+            ]
+            if cat_line:
+                fallback_bq.append(f"⚡ <b>Catalyst:</b> <i>{html.escape(cat_line)}</i>")
+            cap_lines.append("<blockquote>" + "\n".join(fallback_bq) + "</blockquote>")
+        cap_lines.append(f"<code>{html.escape(ca_norm)}</code>")
+        caption = _trim_caption_html("\n".join(cap_lines), limit=1000)
+
+        markup = self._build_callout_markup(
+            ch,
+            ca_norm,
+            h_clean,
+            mcap_val,
+            mcap_val,
+            tx_hash=tx_hash,
+            fomo_ref=str(getattr(group_ui, "fomo_ref", "") or ""),
+        )
         msg_id = await send_photo_fn(
             client,
             cfg,
@@ -2918,7 +2977,15 @@ class CalloutsEngine:
                 if age_min >= 60.0:
                     marks.add(60)
                 rec["last_reprice_mult"] = mult
-                mk = self._build_callout_markup(ch, ca, str(rec.get("lead_handle") or ""), cur_mc, em, tx_hash=str(rec.get("tx_hash") or ""))
+                mk = self._build_callout_markup(
+                    ch,
+                    ca,
+                    str(rec.get("lead_handle") or ""),
+                    cur_mc,
+                    em,
+                    tx_hash=str(rec.get("tx_hash") or ""),
+                    fomo_ref=str(getattr(group_ui, "fomo_ref", "") or ""),
+                )
                 if rec.get("used_quote_card"):
                     png = await asyncio.to_thread(
                         render_callout_quote_card,

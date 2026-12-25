@@ -125,12 +125,23 @@ def _cache_alert_html(
         _ALERT_IS_PHOTO_CACHE.pop(key, None)
         _ALERT_IS_PHOTO_CACHE[key] = bool(is_photo)
         _prune_lru(_ALERT_IS_PHOTO_CACHE)
-    if isinstance(meta, dict):
+    if isinstance(meta, dict) or isinstance(reply_markup, dict):
         cur_meta = dict(_ALERT_META_CACHE.get(key) or {})
-        cur_meta.update(meta)
-        _ALERT_META_CACHE.pop(key, None)
-        _ALERT_META_CACHE[key] = cur_meta
-        _prune_lru(_ALERT_META_CACHE)
+        if isinstance(meta, dict):
+            cur_meta.update(meta)
+        if isinstance(reply_markup, dict) and not cur_meta.get("dossier_handle"):
+            for _row in (reply_markup.get("inline_keyboard") or []):
+                for _btn in _row:
+                    _cb = str((_btn or {}).get("callback_data") or "")
+                    if _cb.lower().startswith("dos:") and _cb[4:].strip():
+                        cur_meta["dossier_handle"] = _cb[4:].strip().lower().lstrip("@")
+                        break
+                if cur_meta.get("dossier_handle"):
+                    break
+        if cur_meta:
+            _ALERT_META_CACHE.pop(key, None)
+            _ALERT_META_CACHE[key] = cur_meta
+            _prune_lru(_ALERT_META_CACHE)
     if _FOMO_RADAR is not None:
         persist_html = html_text if html_text is not None else _ALERT_HTML_CACHE.get(key)
         if persist_html is not None:

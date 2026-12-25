@@ -7,7 +7,7 @@ import math
 import re
 import time
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
 from bs4 import BeautifulSoup
 
@@ -573,6 +573,114 @@ def _risk_gauge_label(top10_pct: float = 0.0, bundle_pct: float = 0.0, dev_pct: 
     return "🟢 CLEAN"
 
 
+def _truncate_dos_handle(handle: str, max_bytes: int = 56) -> str:
+    return str(handle or "").strip().lower().lstrip("@").encode("utf-8")[:max_bytes].decode("utf-8", "ignore")
+
+
+def format_fomo_token_url(chain_id: str, address: str, fomo_ref: str = "") -> str:
+    """Canonical fomo.family token URL (/tokens/{chain}/{address}) with chain normalization."""
+    ch_map = {
+        "sol": "solana",
+        "solana": "solana",
+        "base": "base",
+        "eth": "ethereum",
+        "ethereum": "ethereum",
+        "bnb": "bsc",
+        "bsc": "bsc",
+    }
+    raw_ch = str(chain_id or "solana").strip().lower()
+    norm_ch = ch_map.get(raw_ch, raw_ch or "solana")
+    url = f"https://fomo.family/tokens/{quote(norm_ch, safe='')}/{quote(str(address or '').strip(), safe='')}"
+    ref = str(fomo_ref or "").strip()
+    if ref:
+        url += f"?r={quote(ref, safe='')}"
+    return url
+
+
+_NOISY_HEADER_TAG_PREFIXES = (
+    "🔴 ULTRA DEGEN",
+    "🟡 SPECULATIVE",
+    "🟢 CLEAN",
+    "🔥 STRONG",
+    "⚡ EARLY",
+    "🔥 VOL ",
+)
+
+
+def _header_tag_priority(tag: str) -> int:
+    t = tag.upper()
+    if t.startswith("⚠️ COPYCAT"):
+        return 0
+    if "PRE-BOND" in t:
+        return 1
+    if "PROVEN DEV" in t:
+        return 2
+    if "DEX PAID" in t:
+        return 3
+    if "CTO" in t:
+        return 4
+    if "INSIDER" in t:
+        return 5
+    if "SIDEWAYS + WHALE" in t:
+        return 6
+    if "× SIZE" in t or "X SIZE" in t:
+        return 7
+    if "BOOST " in t:
+        return 8
+    if "90S HOLD" in t:
+        return 9
+    return 10
+
+
+def cap_header_tags(chain_tag: str, extra_tags: list[str], *, max_extra: int = 2) -> list[str]:
+    """Deduplicates, drops noisy tags, and caps header to [chain_tag] + top max_extra tags."""
+    out: list[str] = []
+    ch_clean = str(chain_tag or "").strip()
+    if ch_clean:
+        out.append(ch_clean)
+    ch_low = ch_clean.lower()
+    seen: set[str] = {ch_low} if ch_low else set()
+    kept: list[tuple[int, int, str]] = []
+    for idx, raw in enumerate(extra_tags or []):
+        tag = str(raw or "").strip()
+        if not tag:
+            continue
+        tag_up = tag.upper()
+        if any(tag_up.startswith(pfx) for pfx in _NOISY_HEADER_TAG_PREFIXES):
+            continue
+        tag_low = tag.lower()
+        if tag_low in seen:
+            continue
+        seen.add(tag_low)
+        kept.append((_header_tag_priority(tag), idx, tag))
+    kept.sort(key=lambda item: (item[0], item[1]))
+    out.extend(tag for _, _, tag in kept[: max(0, int(max_extra))])
+    return out
+
+
+def format_thesis_quote_block(thesis_text: str, *, translated_text: str = "") -> str:
+    """Formats a thesis quote: open inline for <=300 chars, expandable blockquote when longer."""
+    tr_clean = str(translated_text or "").strip()
+    if tr_clean:
+        src = tr_clean
+        is_tr = True
+    else:
+        src = _strip_raw_urls(thesis_text)
+        is_tr = False
+    if not src:
+        return ""
+    if len(src) <= 300:
+        if is_tr:
+            return f"💬 🌐 {html.escape(src)}"
+        return f'💬 <i>"{html.escape(src)}"</i>'
+    window = src[:620]
+    cut = window.rfind(" ")
+    trimmed = window[: cut if cut >= 420 else 620].rstrip(" ,;:-") + "…"
+    if is_tr:
+        return f"<blockquote expandable>💬 🌐 {html.escape(trimmed)}</blockquote>"
+    return f'<blockquote expandable>💬 <i>"{html.escape(trimmed)}"</i></blockquote>'
+
+
 def _patch_keyboard_action_row(
     markup: dict[str, Any] | None,
     ca: str,
@@ -580,29 +688,52 @@ def _patch_keyboard_action_row(
     tab: str | None = None,  # "overview" | "holders" | "dossier"
     dossier_handle: str = "",
 ) -> dict[str, Any] | None:
-    """Обновляет кнопку MC и/или прямой переключатель Обзор ↔ Холдеры/Досье (с сохранением регистра Solana)."""
+    """Обновляет кнопку MC и/или переключатель Overview ↔ Holders ↔ Dossier (поддерживает 2 и 3 кнопки в ряду)."""
     if not isinstance(markup, dict):
         return markup
     ca_low = ca.lower()
     kb = markup.get("inline_keyboard") or []
     new_kb: list[list[dict[str, Any]]] = []
     for row in kb:
-        new_row: list[dict[str, Any]] = []
-        for idx, btn in enumerate(row):
-            b_copy = dict(btn)
-            cb = str(b_copy.get("callback_data") or "")
-            cb_low = cb.lower()
-            if new_mc_btn is not None and cb_low == f"ref:{ca_low}" and idx == 0:
-                b_copy = dict(new_mc_btn)
-            elif tab is not None and idx == 1 and (cb_low in (f"hld:{ca_low}", f"flw:{ca_low}", f"ref:{ca_low}") or cb_low.startswith("dos:")):
-                if tab == "overview":
-                    if dossier_handle:
-                        b_copy = {"text": "Dossier", "callback_data": f"dos:{dossier_handle.lower().lstrip('@')[:56]}"}
-                    else:
-                        b_copy = {"text": "Holders", "callback_data": f"hld:{ca}"}
+        is_action_row = (
+            len(row) >= 2
+            and str((row[0] or {}).get("callback_data") or "").lower() == f"ref:{ca_low}"
+        )
+        if not is_action_row:
+            new_kb.append([dict(btn) for btn in row])
+            continue
+        new_row = [dict(btn) for btn in row]
+        if new_mc_btn is not None:
+            new_row[0] = dict(new_mc_btn)
+        if tab is not None:
+            existing_dos_h = ""
+            for btn in new_row:
+                cb_s = str(btn.get("callback_data") or "")
+                if cb_s.lower().startswith("dos:"):
+                    existing_dos_h = cb_s[4:].strip()
+                    break
+            eff_dos_h = _truncate_dos_handle(existing_dos_h or dossier_handle)
+            if len(new_row) >= 3:
+                if tab == "holders":
+                    new_row[1] = {"text": "Overview", "callback_data": f"ref:{ca}", "style": "primary"}
                 else:
-                    b_copy = {"text": "Overview", "callback_data": f"ref:{ca}"}
-            new_row.append(b_copy)
+                    new_row[1] = {"text": "Holders", "callback_data": f"hld:{ca}"}
+                if tab == "dossier":
+                    new_row[2] = {"text": "Overview", "callback_data": f"ref:{ca}", "style": "primary"}
+                elif eff_dos_h:
+                    new_row[2] = {"text": "Dossier", "callback_data": f"dos:{eff_dos_h}"}
+            else:
+                cb1_low = str(new_row[1].get("callback_data") or "").lower()
+                if cb1_low in (f"hld:{ca_low}", f"flw:{ca_low}", f"ref:{ca_low}") or cb1_low.startswith("dos:"):
+                    if tab == "overview":
+                        if eff_dos_h and (cb1_low.startswith("dos:") or (cb1_low == f"ref:{ca_low}" and not existing_dos_h)):
+                            new_row[1] = {"text": "Dossier", "callback_data": f"dos:{eff_dos_h}"}
+                        elif eff_dos_h and dossier_handle:
+                            new_row[1] = {"text": "Dossier", "callback_data": f"dos:{eff_dos_h}"}
+                        else:
+                            new_row[1] = {"text": "Holders", "callback_data": f"hld:{ca}"}
+                    else:
+                        new_row[1] = {"text": "Overview", "callback_data": f"ref:{ca}", "style": "primary"}
         new_kb.append(new_row)
     return {"inline_keyboard": new_kb}
 
@@ -941,27 +1072,24 @@ def detect_onchain_catalyst(
     insider_cnt: int = 0,
     whale_cnt: int = 1,
     is_migration: bool = False,
+    pre_chart: str = "",
 ) -> str:
-    """Returns a concise 1-line on-chain catalyst explaining why price/flow is moving."""
+    """Returns a concise non-duplicate 1-line catalyst (V/L & buy% already live in metrics rows)."""
+    _ = (pair, liq_usd, buys_pct)
     bits: list[str] = []
-    liq_f = float(liq_usd or 0.0)
-    vol_m5 = float(((pair or {}).get("volume") or {}).get("m5") or 0.0) if isinstance(pair, dict) else 0.0
-    if liq_f > 0.0 and vol_m5 > 0.0:
-        vl = vol_m5 / liq_f
-        if vl >= 1.5:
-            bits.append(f"5m Vol {vl:.1f}× LP")
-    if buys_pct is not None and buys_pct >= 62:
-        bits.append(f"{int(buys_pct)}% buys")
+    if is_migration:
+        bits.append("Fresh graduation")
     if insider_cnt >= 1:
         bits.append(f"Insider ×{int(insider_cnt)}" if insider_cnt > 1 else "Insider flow")
     elif whale_cnt >= 2:
         bits.append(f"{int(whale_cnt)}-whale cluster")
-    if is_migration:
-        bits.append("Fresh graduation")
     if is_dex_paid:
         bits.append("DEX Paid")
     if boost_amt and int(boost_amt) > 0:
         bits.append(f"Boost {int(boost_amt)}")
+    pc_clean = str(pre_chart or "").strip()
+    if pc_clean:
+        bits.append(pc_clean)
     return " · ".join(bits[:3])
 
 
