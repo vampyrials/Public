@@ -4650,6 +4650,151 @@ class TestSmokeAndRegressions(unittest.TestCase):
         self.assertEqual(proc4.returncode, 0, proc4.stderr or proc4.stdout)
         self.assertIn("worker-v4-ok", proc4.stdout)
 
+    def test_v41_kv_budget_d1_fallback_heartbeat_and_tracked_restore(self) -> None:
+        import main as bot_main
+        from cloud_bridge import CloudBridge
+        from fomo_tracker import ElysiumFomoRadar
+
+        # 1) CloudBridge: KV-only push must NOT reset last_sync_mono; heartbeat push MUST reset it;
+        #    and failed KV write (kv_synced=False, applied=0) must NOT cache _kv_key_hashes.
+        cb = CloudBridge("https://edge.invalid", "secret")
+        cb.last_sync_mono = 123.0
+
+        class _FakeResp:
+            def __init__(self, body: dict[str, Any]) -> None:
+                self.status_code = 200
+                self._body = body
+                self.content = b"{}"
+
+            def json(self) -> dict[str, Any]:
+                return self._body
+
+        class _FakeHttp:
+            def __init__(self, bodies: list[dict[str, Any]]) -> None:
+                self.bodies = list(bodies)
+
+            async def post(self, *_a: Any, **_kw: Any) -> _FakeResp:
+                return _FakeResp(self.bodies.pop(0))
+
+        fake_http = _FakeHttp([
+            {"ok": True, "applied": 0, "kv_synced": False},
+            {"ok": True, "applied": 1, "kv_synced": False},
+            {"ok": True, "applied": 2, "kv_synced": True},
+        ])
+        self.assertTrue(asyncio.run(cb.push_sync(fake_http, kv={"dedup_state": {"a": 1}})))
+        self.assertEqual(cb.last_sync_mono, 123.0)
+        self.assertNotIn("dedup_state", cb._kv_key_hashes)
+        self.assertTrue(asyncio.run(cb.push_sync(fake_http, kv={"dedup_state": {"a": 1}})))
+        self.assertEqual(cb.last_sync_mono, 123.0)
+        self.assertIn("dedup_state", cb._kv_key_hashes)
+        self.assertTrue(asyncio.run(cb.push_sync(fake_http, heartbeat={"cycles": 1})))
+        self.assertGreater(cb.last_sync_mono, 123.0)
+
+        # 2) ElysiumFomoRadar tracked_alerts_light round-trip
+        goat_ca = "tWptfEUbftiQCSF54P1XErzXadDVYFvwZ43iQDgpump"
+        with tempfile.TemporaryDirectory() as td:
+            r1 = ElysiumFomoRadar(Path(td) / "r1.json")
+            r1.register_alert_for_exit_tracking(
+                token_address=goat_ca,
+                symbol="GOAT",
+                entry_mcap=39_489.0,
+                targets=[("-1001", 1618, 1142)],
+                buyer_wallet="LeadW11111111111111111111111111111111111111",
+                handle="bystevenr",
+                chain="solana",
+                alpha_score=92,
+                setup="god",
+                source="solana",
+                lead="bystevenr",
+                is_solo_entry=True,
+            )
+            r1.x_milestones_sent[goat_ca.lower()] = {2}
+            exported = r1.export_dedup_state()
+            self.assertIn(goat_ca.lower(), exported["tracked_alerts_light"])
+
+            r2 = ElysiumFomoRadar(Path(td) / "r2.json")
+            r2.merge_dedup_state(exported)
+            self.assertIn(goat_ca.lower(), r2.tracked_alerts)
+            self.assertEqual(r2.tracked_alerts[goat_ca.lower()]["targets"], [("-1001", 1618, 1142)])
+            self.assertEqual(r2.x_milestones_sent[goat_ca.lower()], {2})
+
+            # 3) _restore_missing_tracked_alerts_from_edge recovers $GOAT without clobbering x_milestones_sent
+            r3 = ElysiumFomoRadar(Path(td) / "r3.json")
+            r3.x_milestones_sent[goat_ca.lower()] = {2}
+            bot_main._LEARNING_LEDGER.clear()
+            bot_main._LEARNING_LEDGER[f"solana:{goat_ca.lower()}"] = {
+                "ts": time.time() - 600.0,
+                "chain": "solana",
+                "ca": goat_ca,
+                "symbol": "GOAT",
+                "source": "solana",
+                "setup": "god",
+                "entry_mcap": 39_489.0,
+                "peak_mcap": 94_971.0,
+                "alpha": 92,
+                "whales": 1,
+                "lead": "bystevenr",
+            }
+            cnt = bot_main._restore_missing_tracked_alerts_from_edge(
+                r3,
+                [{"ca": goat_ca.lower(), "chat_id": "-1001", "msg_id": 1618, "thread_id": 1142, "entry_mcap": 39_489.0}],
+            )
+            self.assertEqual(cnt, 1)
+            self.assertIn(goat_ca.lower(), r3.tracked_alerts)
+            self.assertAlmostEqual(r3.tracked_alerts[goat_ca.lower()]["peak_mcap"], 94_971.0)
+            self.assertEqual(r3.x_milestones_sent[goat_ca.lower()], {2})
+
+        # 4) Worker JS: mergeDedupStateForKv stamps saved_ts, handleApiSync falls back to D1 when KV fails,
+        #    and getFresherDedupState picks newer store while unioning learning_ledger.
+        js_path = ROOT / "cloudflare-worker" / "src" / "index.js"
+        node_v41 = (
+            "const fs = require('fs');\n"
+            "const src = fs.readFileSync(process.argv[1], 'utf8');\n"
+            "const s0 = src.indexOf('const HOT_KV_EXACT');\n"
+            "const e0 = src.indexOf('async function getKvJson');\n"
+            "const s1 = src.indexOf('async function handleApiSync');\n"
+            "const e1 = src.indexOf('async function handleLearningSummary');\n"
+            "const jsonResp = (o, st = 200) => ({ status: st, body: o });\n"
+            "const isD1QuotaErr = () => false;\n"
+            "eval(src.slice(s0, e0) + '\\n' + src.slice(s1, e1));\n"
+            "(async () => {\n"
+            "  const d1Store = new Map();\n"
+            "  const kvStore = new Map();\n"
+            "  const env = {\n"
+            "    EDGE_KV: {\n"
+            "      get: async (k) => kvStore.get(k) || null,\n"
+            "      put: async () => { throw new Error('KV daily write limit exceeded'); },\n"
+            "    },\n"
+            "    DB: {\n"
+            "      prepare: (sql) => ({\n"
+            "        bind: (...args) => ({\n"
+            "          sql, args,\n"
+            "          first: async () => d1Store.get(args[0]) || null,\n"
+            "        }),\n"
+            "      }),\n"
+            "      batch: async (stmts) => {\n"
+            "        for (const st of stmts) {\n"
+            "          if (st.sql.includes(\"'dedup_state'\")) {\n"
+            "            d1Store.set('dedup_state', { value_json: st.args[0], updated_at: st.args[1] });\n"
+            "          }\n"
+            "        }\n"
+            "      },\n"
+            "    },\n"
+            "  };\n"
+            "  kvStore.set('kv:dedup_state', { saved_ts: 100, learning_ledger: { 'sol:old': { ts: 10, entry_mcap: 10, peak_mcap: 20 } } });\n"
+            "  const req = { json: async () => ({ kv: { dedup_state: { telemetry: { bucket_ts: 200 }, learning_ledger: { 'sol:new': { ts: 20, entry_mcap: 40, peak_mcap: 95 } } } } }) };\n"
+            "  const res = await handleApiSync(req, env);\n"
+            "  if (!res.body.ok || res.body.applied !== 1 || res.body.kv_synced !== false) process.exit(2);\n"
+            "  const fresher = await getFresherDedupState(env);\n"
+            "  if (!fresher || !fresher.learning_ledger['sol:old'] || !fresher.learning_ledger['sol:new']) process.exit(3);\n"
+            "  if (fresher.telemetry.bucket_ts !== 200 || !(fresher.saved_ts > 100)) process.exit(4);\n"
+            "  console.log('worker-v41-ok');\n"
+            "})().catch((e) => { console.error(e); process.exit(9); });\n"
+        )
+        proc41 = subprocess.run(["node", "-e", node_v41, str(js_path)], capture_output=True, text=True, check=False)
+        self.assertEqual(proc41.returncode, 0, proc41.stderr or proc41.stdout)
+        self.assertIn("worker-v41-ok", proc41.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1863,6 +1863,41 @@ class ElysiumFomoRadar:
                     if isinstance(rec, dict) and rec.get("lead_exit_alerted")
                 }
             )[-300:],
+            "tracked_alerts_light": {
+                str(ca_k).lower(): {
+                    "chain": str(rec.get("chain") or "elysium"),
+                    "raw_address": str(rec.get("raw_address") or ca_k),
+                    "symbol": str(rec.get("symbol") or "TOKEN"),
+                    "entry_mcap": float(rec.get("entry_mcap") or 0.0),
+                    "peak_mcap": float(rec.get("peak_mcap") or rec.get("entry_mcap") or 0.0),
+                    "targets": [
+                        [str(t[0]), int(t[1]), (int(t[2]) if len(t) > 2 and t[2] is not None else None)]
+                        for t in (rec.get("targets") or [])
+                        if isinstance(t, (list, tuple)) and len(t) >= 2
+                    ],
+                    "buyers_wallets": dict(rec.get("buyers_wallets") or {}),
+                    "alerted_at_ts": float(rec.get("alerted_at_ts") or now),
+                    "pool_address": str(rec.get("pool_address") or ""),
+                    "creator_wallet": str(rec.get("creator_wallet") or ""),
+                    "raw_creator_wallet": str(rec.get("raw_creator_wallet") or ""),
+                    "initial_creator_pct": float(rec.get("initial_creator_pct") or 0.0),
+                    "total_supply_raw": int(rec.get("total_supply_raw") or 0),
+                    "alpha_score": int(rec.get("alpha_score") or 0),
+                    "is_solo_entry": bool(rec.get("is_solo_entry")),
+                    "setup": str(rec.get("setup") or ""),
+                    "source": str(rec.get("source") or ""),
+                    "lead": str(rec.get("lead") or ""),
+                }
+                for ca_k, rec in sorted(
+                    self.tracked_alerts.items(),
+                    key=lambda kv: float((kv[1] or {}).get("alerted_at_ts") or 0.0) if isinstance(kv[1], dict) else 0.0,
+                    reverse=True,
+                )
+                if isinstance(rec, dict)
+                and rec.get("targets")
+                and float(rec.get("entry_mcap") or 0.0) > 0.0
+                and (now - float(rec.get("alerted_at_ts") or 0.0)) <= 72 * 3600.0
+            } if self.tracked_alerts else {},
         }
 
     def merge_dedup_state(self, data: dict[str, Any]) -> None:
@@ -1955,6 +1990,84 @@ class ElysiumFomoRadar:
                     changed = True
         if changed:
             self._dirty = True
+        tal = data.get("tracked_alerts_light")
+        if isinstance(tal, dict):
+            tal_changed = False
+            for k, item in tal.items():
+                if not isinstance(item, dict):
+                    continue
+                ca_l = str(k or item.get("raw_address") or "").strip().lower()
+                if not ca_l:
+                    continue
+                al_ts = float(item.get("alerted_at_ts") or 0.0)
+                if al_ts <= 0.0 or (now - al_ts) > 72 * 3600.0:
+                    continue
+                entry_mc = float(item.get("entry_mcap") or 0.0)
+                if entry_mc <= 0.0:
+                    continue
+                raw_targets = item.get("targets") or []
+                norm_targets: list[tuple[str, int, int | None]] = []
+                for t in raw_targets:
+                    if isinstance(t, (list, tuple)) and len(t) >= 2:
+                        try:
+                            mid = int(t[1])
+                        except (TypeError, ValueError):
+                            continue
+                        tid = int(t[2]) if len(t) > 2 and t[2] is not None else None
+                        norm_targets.append((str(t[0]), mid, tid))
+                if not norm_targets:
+                    continue
+                peak_mc = max(entry_mc, float(item.get("peak_mcap") or entry_mc))
+                bw_in = item.get("buyers_wallets") if isinstance(item.get("buyers_wallets"), dict) else {}
+                existing = self.tracked_alerts.get(ca_l)
+                if existing is None:
+                    self.tracked_alerts[ca_l] = {
+                        "chain": str(item.get("chain") or "elysium"),
+                        "raw_address": str(item.get("raw_address") or ca_l),
+                        "symbol": str(item.get("symbol") or "TOKEN"),
+                        "entry_mcap": entry_mc,
+                        "peak_mcap": peak_mc,
+                        "targets": norm_targets,
+                        "buyers_wallets": dict(bw_in),
+                        "initial_buyers": set(),
+                        "exited_handles": set(),
+                        "exited_usd": {},
+                        "alerted_at_ts": al_ts,
+                        "sec_text": "",
+                        "pool_address": str(item.get("pool_address") or ""),
+                        "creator_wallet": str(item.get("creator_wallet") or ""),
+                        "raw_creator_wallet": str(item.get("raw_creator_wallet") or ""),
+                        "initial_creator_pct": float(item.get("initial_creator_pct") or 0.0),
+                        "sol_dev_dumped": False,
+                        "total_supply_raw": int(item.get("total_supply_raw") or 0),
+                        "exit_events_ts": [],
+                        "mass_exit_alerted_at": 0.0,
+                        "second_wave_buyers": [],
+                        "second_wave_alerted_at": 0.0,
+                        "dev_dump_alerted_txs": [],
+                        "lp_alerted_txs": [],
+                        "lp_last_alert_ts": 0.0,
+                        "auto_refreshed_marks": set(),
+                        "alpha_score": int(item.get("alpha_score") or 0),
+                        "pullback_alerted": ca_l in self.pullback_alerted_set,
+                        "lead_exit_alerted": ca_l in getattr(self, "lead_exit_alerted_set", set()),
+                        "is_solo_entry": bool(item.get("is_solo_entry")),
+                        "setup": str(item.get("setup") or ""),
+                        "source": str(item.get("source") or ""),
+                        "lead": str(item.get("lead") or ""),
+                    }
+                    tal_changed = True
+                else:
+                    if peak_mc > float(existing.get("peak_mcap") or 0.0):
+                        existing["peak_mcap"] = peak_mc
+                        tal_changed = True
+                    cur_bw = existing.setdefault("buyers_wallets", {})
+                    for wk, wv in bw_in.items():
+                        if wk and wk not in cur_bw:
+                            cur_bw[wk] = wv
+                            tal_changed = True
+            if tal_changed:
+                self._dirty = True
 
     def _roll_credit_windows(self) -> None:
         now_utc = datetime.now(timezone.utc)

@@ -237,12 +237,77 @@ function mergeLearningLedger(existingLedger, incomingLedger) {
   return capped;
 }
 
-function mergeDedupStateForKv(existingState, incomingState) {
+function mergeDedupStateForKv(existingState, incomingState, nowSec = Math.floor(Date.now() / 1000)) {
   if (!incomingState || typeof incomingState !== "object") return incomingState;
   const merged = Object.assign({}, incomingState);
   const existingLedger = existingState && typeof existingState === "object" ? existingState.learning_ledger : null;
   merged.learning_ledger = mergeLearningLedger(existingLedger, incomingState.learning_ledger);
+  const exTs = existingState && typeof existingState === "object" ? Number(existingState.saved_ts || 0) : 0;
+  const inTs = Number(incomingState.saved_ts || 0);
+  merged.saved_ts = Math.max(exTs, inTs, Number(nowSec || 0));
   return merged;
+}
+
+async function getD1KvRow(env, key) {
+  try {
+    const row = await env.DB.prepare("SELECT value_json, updated_at FROM kv_state WHERE key = ?").bind(String(key)).first();
+    if (!row || !row.value_json) return null;
+    try {
+      return { val: JSON.parse(row.value_json), updated_at: Number(row.updated_at || 0) };
+    } catch {
+      return null;
+    }
+  } catch (err) {
+    console.error(JSON.stringify({ event: "kv_d1_row_read_error", key, err: String(err) }));
+    return null;
+  }
+}
+
+async function getD1FirstKvJson(env, key, fallback = null) {
+  const row = await getD1KvRow(env, key);
+  if (row && row.val !== null && row.val !== undefined) return row.val;
+  if (env.EDGE_KV && isHotKvKey(key)) {
+    try {
+      const kvVal = await env.EDGE_KV.get("kv:" + String(key), "json");
+      if (kvVal !== null && kvVal !== undefined) return kvVal;
+    } catch (err) {
+      console.error(JSON.stringify({ event: "edge_kv_read_error", key, err: String(err) }));
+    }
+  }
+  return fallback;
+}
+
+function dedupStateTimestamp(obj, updatedAt = 0) {
+  if (!obj || typeof obj !== "object") return Number(updatedAt || 0);
+  const s = Number(obj.saved_ts || 0);
+  if (s > 0) return s;
+  const b = obj.telemetry && typeof obj.telemetry === "object" ? Number(obj.telemetry.bucket_ts || 0) : 0;
+  if (b > 0) return b;
+  return Number(updatedAt || 0);
+}
+
+async function getFresherDedupState(env) {
+  let kvVal = null;
+  const kvProm = env.EDGE_KV
+    ? env.EDGE_KV.get("kv:dedup_state", "json").catch((err) => {
+        console.error(JSON.stringify({ event: "edge_kv_read_error", key: "dedup_state", err: String(err) }));
+        return null;
+      })
+    : Promise.resolve(null);
+  const [kvRes, d1Row] = await Promise.all([kvProm, getD1KvRow(env, "dedup_state")]);
+  kvVal = kvRes && typeof kvRes === "object" ? kvRes : null;
+  const d1Val = d1Row && d1Row.val && typeof d1Row.val === "object" ? d1Row.val : null;
+  if (!kvVal && !d1Val) return null;
+  if (kvVal && !d1Val) return kvVal;
+  if (d1Val && !kvVal) return d1Val;
+  const kvTs = dedupStateTimestamp(kvVal, 0);
+  const d1Ts = dedupStateTimestamp(d1Val, d1Row ? d1Row.updated_at : 0);
+  const newer = d1Ts >= kvTs ? d1Val : kvVal;
+  const older = d1Ts >= kvTs ? kvVal : d1Val;
+  const out = Object.assign({}, newer);
+  out.learning_ledger = mergeLearningLedger(older.learning_ledger, newer.learning_ledger);
+  out.saved_ts = Math.max(kvTs, d1Ts);
+  return out;
 }
 
 async function putHotKv(env, key, val, ttlSec = 259200) {
@@ -946,13 +1011,27 @@ async function handleApiSync(request, env) {
     const kvWrites = [];
     for (const [k, v] of Object.entries(body.kv)) {
       if (k === "muted_tokens" || k === "muted_traders") continue;
+      if (k === "dedup_state") {
+        const dedupKvOk = await putHotKv(env, "dedup_state", v);
+        if (dedupKvOk) {
+          hotKvSynced = true;
+        } else {
+          const d1Existing = await getD1KvRow(env, "dedup_state");
+          const mergedD1 = mergeDedupStateForKv(d1Existing ? d1Existing.val : null, v, nowSec);
+          stmts.push(
+            env.DB.prepare(
+              "INSERT INTO kv_state (key, value_json, updated_at) VALUES ('dedup_state', ?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at"
+            ).bind(JSON.stringify(mergedD1), nowSec)
+          );
+        }
+        continue;
+      }
       if (isHotKvKey(k)) kvWrites.push(putHotKv(env, k, v));
-      if (k === "dedup_state") continue;
       stmts.push(env.DB.prepare("INSERT INTO kv_state (key, value_json, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at").bind(String(k), JSON.stringify(v), nowSec));
     }
     if (kvWrites.length) {
       const results = await Promise.all(kvWrites);
-      hotKvSynced = results.some(Boolean);
+      if (results.some(Boolean)) hotKvSynced = true;
     }
   }
   if (Array.isArray(body.signals)) {
@@ -1022,7 +1101,7 @@ async function handleApiSync(request, env) {
   }
   try {
     for (let i = 0; i < stmts.length; i += 50) await env.DB.batch(stmts.slice(i, i + 50));
-    return jsonResp({ ok: true, applied: stmts.length, ts: nowSec });
+    return jsonResp({ ok: true, applied: stmts.length, kv_synced: hotKvSynced, ts: nowSec });
   } catch (err) {
     if (isD1QuotaErr(err)) {
       if (hotKvSynced) {
@@ -1315,7 +1394,7 @@ async function handleApiPrivateSync(request, env) {
   if (!stmts.length) return jsonResp({ ok: true, applied: 0, ts: nowSec });
   try {
     for (let i = 0; i < stmts.length; i += 50) await env.DB.batch(stmts.slice(i, i + 50));
-    return jsonResp({ ok: true, applied: stmts.length, ts: nowSec });
+    return jsonResp({ ok: true, applied: stmts.length, kv_synced: hotKvSynced, ts: nowSec });
   } catch (err) {
     if (isD1QuotaErr(err)) {
       if (hotKvSynced) {
@@ -1330,12 +1409,12 @@ async function handleApiPrivateSync(request, env) {
 
 async function handleApiPrivateState(env) {
   const [privateInsiders, coBuyGraph, devInsiderGraph, preDexPaidGraph, fundingHops, repSummary, pinnedVips, lastCsvTs] = await Promise.all([
-    getKvJson(env, "private_insiders_v1", []),
-    getKvJson(env, "co_buy_graph_v1", []),
-    getKvJson(env, "dev_insider_graph_v1", []),
-    getKvJson(env, "pre_dexpaid_graph_v1", []),
-    getKvJson(env, "funding_hops_v1", []),
-    getKvJson(env, "trader_rep_summary_v1", {}),
+    getD1FirstKvJson(env, "private_insiders_v1", []),
+    getD1FirstKvJson(env, "co_buy_graph_v1", []),
+    getD1FirstKvJson(env, "dev_insider_graph_v1", []),
+    getD1FirstKvJson(env, "pre_dexpaid_graph_v1", []),
+    getD1FirstKvJson(env, "funding_hops_v1", []),
+    getD1FirstKvJson(env, "trader_rep_summary_v1", {}),
     getKvJson(env, "pinned_vips", null),
     getKvJson(env, "last_private_csv_ts", 0),
   ]);
@@ -1444,13 +1523,19 @@ export default {
     }
     if (path === "/api/state" && request.method === "GET") {
       if (!(await isApiAuthed(request, env))) return jsonResp({ ok: false, error: "unauthorized" }, 401);
-      const [mt, mtr, pv, ds] = await Promise.all([
+      const nowSec = Math.floor(Date.now() / 1000);
+      const cardsCutoff = nowSec - 72 * 3600;
+      const cardsProm = env.DB.prepare(
+        "SELECT ca, chat_id, msg_id, thread_id, entry_mcap, updated_at FROM alert_cards WHERE updated_at >= ? ORDER BY updated_at DESC LIMIT 40"
+      ).bind(cardsCutoff).all().then((r) => (r && Array.isArray(r.results) ? r.results : [])).catch(() => []);
+      const [mt, mtr, pv, ds, rc] = await Promise.all([
         getKvJson(env, "muted_tokens", {}),
         getKvJson(env, "muted_traders", {}),
         getKvJson(env, "pinned_vips", null),
-        getKvJson(env, "dedup_state", null),
+        getFresherDedupState(env),
+        cardsProm,
       ]);
-      return jsonResp({ ok: true, muted_tokens: mt || {}, muted_traders: mtr || {}, pinned_vips: Array.isArray(pv) ? pv : null, dedup_state: ds && typeof ds === "object" ? ds : null });
+      return jsonResp({ ok: true, muted_tokens: mt || {}, muted_traders: mtr || {}, pinned_vips: Array.isArray(pv) ? pv : null, dedup_state: ds && typeof ds === "object" ? ds : null, recent_cards: rc });
     }
     if (path === "/api/private/sync" && request.method === "POST") {
       if (!(await isApiAuthed(request, env))) return jsonResp({ ok: false, error: "unauthorized" }, 401);

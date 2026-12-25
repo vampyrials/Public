@@ -4784,6 +4784,9 @@ _LEARNING_LEDGER: dict[str, dict[str, Any]] = {}
 _PRE_CHART = PreChartEventEngine()
 
 
+_DEDUP_PUSH_URGENT: bool = False
+
+
 def _record_learning_alert(
     *,
     chain: str,
@@ -4840,6 +4843,8 @@ def _record_learning_alert(
         oldest = sorted(_LEARNING_LEDGER.items(), key=lambda kv: float(kv[1].get("ts") or 0.0))[:60]
         for ok, _ in oldest:
             _LEARNING_LEDGER.pop(ok, None)
+    global _DEDUP_PUSH_URGENT
+    _DEDUP_PUSH_URGENT = True
 
 
 def _mark_learning_lead_exit(chain: str, ca: str) -> None:
@@ -5010,6 +5015,86 @@ _TRACKED_LEDGER_SETUP_HINTS: dict[str, tuple[str, str, str]] = {
 }
 
 
+def _restore_missing_tracked_alerts_from_edge(
+    fomo_radar: Any,
+    recent_cards: list[dict[str, Any]],
+) -> int:
+    """Restores active <72h tracked_alerts dropped by a mid-shift cancel using Edge ledger + D1 alert_cards."""
+    if fomo_radar is None or not isinstance(recent_cards, list) or not recent_cards:
+        return 0
+    cards_by_ca: dict[str, list[tuple[str, int, int | None]]] = {}
+    for row in recent_cards:
+        if not isinstance(row, dict):
+            continue
+        ca_l = str(row.get("ca") or "").strip().lower()
+        chat_id = str(row.get("chat_id") or "").strip()
+        try:
+            msg_id = int(row.get("msg_id") or 0)
+        except (TypeError, ValueError):
+            msg_id = 0
+        if not ca_l or not chat_id or msg_id <= 0:
+            continue
+        tid_raw = row.get("thread_id")
+        tid: int | None = int(tid_raw) if tid_raw is not None and str(tid_raw).strip() != "" else None
+        tlist = cards_by_ca.setdefault(ca_l, [])
+        tk = (chat_id, msg_id)
+        if not any((t[0], t[1]) == tk for t in tlist):
+            tlist.append((chat_id, msg_id, tid))
+
+    if not cards_by_ca:
+        return 0
+
+    now_ts = time.time()
+    restored = 0
+    tracked = getattr(fomo_radar, "tracked_alerts", None) or {}
+    for l_rec in _LEARNING_LEDGER.values():
+        if not isinstance(l_rec, dict):
+            continue
+        src = str(l_rec.get("source") or "").strip().lower()
+        if src not in ("solana", "multichain", "elysium"):
+            continue
+        al_ts = float(l_rec.get("ts") or 0.0)
+        if al_ts <= 0.0 or (now_ts - al_ts) > 72 * 3600.0:
+            continue
+        raw_ca = str(l_rec.get("ca") or "").strip()
+        ca_l = raw_ca.lower()
+        if not ca_l or ca_l in tracked:
+            continue
+        if hasattr(fomo_radar, "is_token_muted") and fomo_radar.is_token_muted(raw_ca):
+            continue
+        targets = cards_by_ca.get(ca_l)
+        if not targets:
+            continue
+        entry_mc = float(l_rec.get("entry_mcap") or 0.0)
+        if entry_mc <= 0.0:
+            continue
+        peak_mc = max(entry_mc, float(l_rec.get("peak_mcap") or entry_mc))
+        chain = str(l_rec.get("chain") or ("solana" if src == "solana" else "elysium")).strip().lower()
+        whales = int(l_rec.get("whales") or 1)
+        fomo_radar.register_alert_for_exit_tracking(
+            token_address=raw_ca,
+            symbol=str(l_rec.get("symbol") or "TOKEN").strip().lstrip("$"),
+            entry_mcap=entry_mc,
+            targets=targets,
+            buyer_wallet=str(l_rec.get("lead_wallet") or "").strip(),
+            handle=str(l_rec.get("lead") or "").strip(),
+            chain=chain,
+            alpha_score=int(l_rec.get("alpha") or 0),
+            setup=str(l_rec.get("setup") or "").strip().lower(),
+            source=src,
+            lead=str(l_rec.get("lead") or "").strip(),
+            is_solo_entry=(whales <= 1),
+        )
+        rec_new = fomo_radar.tracked_alerts.get(ca_l)
+        if isinstance(rec_new, dict):
+            rec_new["peak_mcap"] = max(float(rec_new.get("peak_mcap") or 0.0), peak_mc)
+            rec_new["alerted_at_ts"] = al_ts
+        restored += 1
+    if restored:
+        fomo_radar._dirty = True
+    return restored
+
+
 def _backfill_learning_ledger_from_tracked(fomo_radar: Any) -> int:
     """Restore ledger rows for still-tracked cards that never survived handover."""
     if fomo_radar is None:
@@ -5109,7 +5194,7 @@ def _export_stream_telemetry() -> dict[str, Any]:
                 "ok": bool(rec.get("connected")) and not (
                     str(name) == "fomo_ws" and float(rec.get("quiet_sec") or 0.0) >= 7200.0
                 ),
-                "quiet_s": int(rec.get("quiet_sec") or 0),
+                "quiet_s": (int(rec.get("quiet_sec") or 0) // 60) * 60,
                 "err": (
                     str(rec.get("last_err") or "")[:60]
                     or (
@@ -9621,11 +9706,16 @@ async def _maintenance_loop(
                         logger.debug("Ошибка авто-оценки статистики / дайджеста: %s", _redact_secrets(exc))
 
                 if _CLOUD_BRIDGE is not None and _CLOUD_BRIDGE.is_enabled:
+                    global _DEDUP_PUSH_URGENT
                     now_m = time.monotonic()
                     if (now_m - _CLOUD_BRIDGE.last_state_pull_mono) >= 60.0:
                         _CLOUD_BRIDGE.last_state_pull_mono = now_m
                         _maybe_log_telemetry()
                         _spawn_bg(_CLOUD_BRIDGE.sync_edge_mutes_into_local(client, fomo_radar, _GROUP_UI, callouts_engine=_CALLOUTS, macro_radars=_MACRO_RADARS, watchdog_state=_WATCHDOG_PERSIST, on_learning_ledger=_merge_learning_ledger, on_apex_seen=_merge_apex_seen))
+                    dedup_elapsed = now_m - _CLOUD_BRIDGE.last_dedup_push_mono
+                    if dedup_elapsed >= 300.0 or (_DEDUP_PUSH_URGENT and dedup_elapsed >= 15.0):
+                        _CLOUD_BRIDGE.last_dedup_push_mono = now_m
+                        _DEDUP_PUSH_URGENT = False
                         dedup_kv = _build_dedup_kv_payload(fomo_radar)
                         if dedup_kv:
                             _spawn_bg(_CLOUD_BRIDGE.push_sync(client, kv={"dedup_state": dedup_kv}))
@@ -10043,6 +10133,9 @@ async def main() -> None:
         if _CLOUD_BRIDGE is not None and _CLOUD_BRIDGE.is_enabled:
             logger.info("☁️ Cloudflare Edge + D1 Bridge активен (%s) — Webhook-очередь включена", _CLOUD_BRIDGE.base_url)
             await _CLOUD_BRIDGE.sync_edge_mutes_into_local(client, fomo_radar, _GROUP_UI, callouts_engine=_CALLOUTS, macro_radars=_MACRO_RADARS, watchdog_state=_WATCHDOG_PERSIST, on_learning_ledger=_merge_learning_ledger, on_apex_seen=_merge_apex_seen)
+            restored_tr = _restore_missing_tracked_alerts_from_edge(fomo_radar, _CLOUD_BRIDGE.last_recent_cards)
+            if restored_tr:
+                logger.info("♻️ Restored %d active tracked_alerts from Edge ledger + alert_cards", restored_tr)
             restored_n = _backfill_learning_ledger_from_tracked(fomo_radar)
             if restored_n:
                 logger.info("📚 Learning ledger backfill from tracked_alerts: %d", restored_n)

@@ -23,6 +23,8 @@ class CloudBridge:
         self.secret = (secret or "").strip()
         self.last_sync_mono: float = 0.0
         self.last_state_pull_mono: float = 0.0
+        self.last_dedup_push_mono: float = 0.0
+        self.last_recent_cards: list[dict[str, Any]] = []
         self._known_cloud_muted_tokens: set[str] = set()
         self._known_cloud_muted_traders: set[str] = set()
         self._state_bootstrapped: bool = False
@@ -163,10 +165,12 @@ class CloudBridge:
                     if len(dst) > 1500:
                         for old_k in list(dst.keys())[:400]:
                             dst.pop(old_k, None)
-                for kk, dg_k in pending_kv_hashes.items():
-                    if kk in (payload.get("kv") or {}):
-                        self._kv_key_hashes[kk] = dg_k
-                self.last_sync_mono = time.monotonic()
+                if isinstance(data, dict) and (bool(data.get("kv_synced")) or int(data.get("applied") or 0) > 0):
+                    for kk, dg_k in pending_kv_hashes.items():
+                        if kk in (payload.get("kv") or {}):
+                            self._kv_key_hashes[kk] = dg_k
+                if heartbeat is not None:
+                    self.last_sync_mono = time.monotonic()
                 return True
             logger.debug("CloudBridge push_sync HTTP %d", r.status_code)
         except Exception as exc:
@@ -313,6 +317,9 @@ class CloudBridge:
         state = await self.pull_state(client)
         if not state:
             return False
+        rc = state.get("recent_cards")
+        if isinstance(rc, list):
+            self.last_recent_cards = rc
         now_ts = time.time()
         changed = False
 
