@@ -183,6 +183,13 @@ function mergeLearningLedger(existingLedger, incomingLedger) {
       const merged = Object.assign({}, cur, v);
       const peak = Math.max(Number(cur.peak_mcap || 0), Number(v.peak_mcap || 0), Number(merged.peak_mcap || 0));
       merged.peak_mcap = peak;
+      const cMin = Number(cur.min_mcap || 0);
+      const vMin = Number(v.min_mcap || 0);
+      if (cMin > 0 && vMin > 0) merged.min_mcap = Math.min(cMin, vMin);
+      else if (cMin > 0 || vMin > 0) merged.min_mcap = Math.max(cMin, vMin);
+      if (Number(cur.mc_5m || 0) > 0 && Number(v.mc_5m || 0) <= 0) merged.mc_5m = Number(cur.mc_5m);
+      if (Number(cur.mc_15m || 0) > 0 && Number(v.mc_15m || 0) <= 0) merged.mc_15m = Number(cur.mc_15m);
+      if (cur.lead_exited || v.lead_exited) merged.lead_exited = true;
       const em = Number(merged.entry_mcap || cur.entry_mcap || v.entry_mcap || 0);
       const multFromPeak = em > 0 ? Math.round((peak / em) * 100) / 100 : 0;
       merged.max_mult = Math.max(
@@ -218,7 +225,7 @@ function mergeDedupStateForKv(existingState, incomingState) {
   return merged;
 }
 
-async function putHotKv(env, key, val, ttlSec = 172800) {
+async function putHotKv(env, key, val, ttlSec = 259200) {
   if (!env.EDGE_KV || !isHotKvKey(key)) return false;
   try {
     let toStore = val;

@@ -709,8 +709,14 @@ class AlphaHunter:
             self.analyzed_winners[ca] = time.time()
             self.save()
             if on_winner_analyzed is not None and creator and not dev_only_upgrade and got_txs:
+                early_list = [a for a in early_order[:25] if is_eoa_map.get(a) is True]
                 try:
-                    on_winner_analyzed("elysium", creator, ca, symbol, [a for a in early_order[:25] if is_eoa_map.get(a) is True])
+                    on_winner_analyzed("elysium", creator, ca, symbol, early_list, peak_mcap, peak_mult)
+                except TypeError:
+                    try:
+                        on_winner_analyzed("elysium", creator, ca, symbol, early_list)
+                    except Exception as exc:
+                        logger.debug("on_winner_analyzed elysium error: %s", exc)
                 except Exception as exc:
                     logger.debug("on_winner_analyzed elysium error: %s", exc)
             if added_dev or promoted_shadows:
@@ -1444,7 +1450,12 @@ class AlphaHunter:
             self.save()
             if on_winner_analyzed is not None and eff_creator and early_owners:
                 try:
-                    on_winner_analyzed("solana", eff_creator, clean_mint, symbol, early_owners)
+                    on_winner_analyzed("solana", eff_creator, clean_mint, symbol, early_owners, peak_mcap, peak_mult)
+                except TypeError:
+                    try:
+                        on_winner_analyzed("solana", eff_creator, clean_mint, symbol, early_owners)
+                    except Exception as exc:
+                        logger.debug("on_winner_analyzed solana error: %s", exc)
                 except Exception as exc:
                     logger.debug("on_winner_analyzed solana error: %s", exc)
         return promoted_cnt

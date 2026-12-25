@@ -1456,12 +1456,12 @@ class ElysiumFomoRadar:
         for ca in [
             k
             for k, rec in self.tracked_alerts.items()
-            if now_ts - float(rec.get("alerted_at_ts") or 0.0) > 48 * 3600.0
+            if now_ts - float(rec.get("alerted_at_ts") or 0.0) > 72 * 3600.0
         ]:
             self.tracked_alerts.pop(ca, None)
             self.x_milestones_sent.pop(ca, None)
         for ca in [k for k in list(self.x_milestones_sent.keys()) if k not in self.tracked_alerts]:
-            if now_ts - float(self.token_updated_at.get(ca) or 0.0) > 24 * 3600.0:
+            if now_ts - float(self.token_updated_at.get(ca) or 0.0) > 72 * 3600.0:
                 self.x_milestones_sent.pop(ca, None)
         for ev_id in [k for k, ts in self.seen_ws_events.items() if now_ts - ts > 24 * 3600.0]:
             self.seen_ws_events.pop(ev_id, None)
@@ -1587,8 +1587,13 @@ class ElysiumFomoRadar:
                         "auto_refreshed_marks": {int(m) for m in (rec.get("auto_refreshed_marks") or [])},
                         "alpha_score": _safe_int(rec.get("alpha_score"), 0),
                         "pullback_alerted": bool(rec.get("pullback_alerted", False)),
+                        "lead_exit_alerted": bool(rec.get("lead_exit_alerted", False)),
+                        "is_solo_entry": bool(rec.get("is_solo_entry", False)),
                         "chain": str(rec.get("chain") or "elysium"),
                         "raw_address": str(rec.get("raw_address") or k),
+                        "setup": str(rec.get("setup") or "").strip().lower(),
+                        "source": str(rec.get("source") or "").strip().lower(),
+                        "lead": str(rec.get("lead") or "").strip().lstrip("@")[:32],
                     }
                 self.tracked_alerts = loaded_tracked
                 if raw.get("last_block"):
@@ -1751,8 +1756,13 @@ class ElysiumFomoRadar:
                     "auto_refreshed_marks": sorted(rec.get("auto_refreshed_marks") or set()),
                     "alpha_score": int(rec.get("alpha_score") or 0),
                     "pullback_alerted": bool(rec.get("pullback_alerted", False)),
+                    "lead_exit_alerted": bool(rec.get("lead_exit_alerted", False)),
+                    "is_solo_entry": bool(rec.get("is_solo_entry", False)),
                     "chain": str(rec.get("chain") or "elysium"),
                     "raw_address": str(rec.get("raw_address") or k),
+                    "setup": str(rec.get("setup") or "").strip().lower(),
+                    "source": str(rec.get("source") or "").strip().lower(),
+                    "lead": str(rec.get("lead") or "").strip().lstrip("@")[:32],
                 }
             payload = {
                 "token_buyers": self.token_buyers,
@@ -1828,7 +1838,7 @@ class ElysiumFomoRadar:
             "dex_paid_seen": {
                 str(k): round(float(v), 1)
                 for k, v in self.dex_paid_seen.items()
-                if (now - float(v or 0.0)) <= 48 * 3600.0
+                if (now - float(v or 0.0)) <= 72 * 3600.0
             },
             "x_milestones_sent": {
                 str(k).lower(): sorted(v)
@@ -1841,6 +1851,14 @@ class ElysiumFomoRadar:
                     str(k).lower()
                     for k, rec in self.tracked_alerts.items()
                     if isinstance(rec, dict) and rec.get("pullback_alerted")
+                }
+            )[-300:],
+            "lead_exit_alerted": sorted(
+                getattr(self, "lead_exit_alerted_set", set())
+                | {
+                    str(k).lower()
+                    for k, rec in self.tracked_alerts.items()
+                    if isinstance(rec, dict) and rec.get("lead_exit_alerted")
                 }
             )[-300:],
         }
@@ -1893,11 +1911,28 @@ class ElysiumFomoRadar:
                 if isinstance(tr_pb, dict) and not tr_pb.get("pullback_alerted"):
                     tr_pb["pullback_alerted"] = True
                     changed = True
+        le_list = data.get("lead_exit_alerted")
+        if isinstance(le_list, list):
+            le_set = getattr(self, "lead_exit_alerted_set", None)
+            if le_set is None:
+                le_set = set()
+                self.lead_exit_alerted_set = le_set
+            for k in le_list:
+                ks = str(k or "").strip().lower()
+                if not ks:
+                    continue
+                if ks not in le_set:
+                    le_set.add(ks)
+                    changed = True
+                tr_le = self.tracked_alerts.get(ks)
+                if isinstance(tr_le, dict) and not tr_le.get("lead_exit_alerted"):
+                    tr_le["lead_exit_alerted"] = True
+                    changed = True
         for attr, ttl in (
             ("last_combo_ts", 24 * 3600.0),
             ("last_ws_buy_alert_ts", 24 * 3600.0),
             ("thesis_seen", 24 * 3600.0),
-            ("dex_paid_seen", 48 * 3600.0),
+            ("dex_paid_seen", 72 * 3600.0),
         ):
             src = data.get(attr)
             if not isinstance(src, dict):
@@ -2369,13 +2404,22 @@ class ElysiumFomoRadar:
         initial_creator_pct: float = 0.0,
         total_supply_raw: int = 0,
         alpha_score: int = 0,
+        setup: str = "",
+        source: str = "",
+        lead: str = "",
+        buyers_wallets_map: dict[str, str] | None = None,
+        is_solo_entry: bool = False,
     ) -> None:
-        """Запоминает алертованный токен и кошельки вошедших китов для Smart Exit, DCA, Потока и 2x/3x/5x/10x."""
+        """Запоминает алертованный токен и кошельки вошедших китов для Smart Exit, DCA, Потока и 2x..50x."""
         t_key = token_address.lower()
-        w_key = buyer_wallet.lower()
+        w_raw = str(buyer_wallet or "").strip()
+        w_key = w_raw.lower()
         cw_raw = str(creator_wallet or "").strip()
         cw_low = cw_raw.lower()
         rec = self.tracked_alerts.get(t_key)
+        setup_s = str(setup or "").strip().lower()
+        source_s = str(source or "").strip().lower()
+        lead_s = str(lead or handle or "").strip().lstrip("@")
         if rec is None:
             existing_b = {h.lower() for h in (self.token_buyers.get(t_key) or {}).keys() if h}
             if handle:
@@ -2409,6 +2453,11 @@ class ElysiumFomoRadar:
                 "auto_refreshed_marks": set(),
                 "alpha_score": int(alpha_score or 0),
                 "pullback_alerted": False,
+                "lead_exit_alerted": False,
+                "is_solo_entry": bool(is_solo_entry or len(existing_b) <= 1),
+                "setup": setup_s,
+                "source": source_s,
+                "lead": lead_s[:32],
             }
             self.tracked_alerts[t_key] = rec
         else:
@@ -2438,14 +2487,29 @@ class ElysiumFomoRadar:
                 rec["total_supply_raw"] = int(total_supply_raw)
             if alpha_score > 0 and int(rec.get("alpha_score") or 0) < int(alpha_score):
                 rec["alpha_score"] = int(alpha_score)
-        if w_key.startswith("0x") and len(w_key) == 42:
+            if setup_s and not rec.get("setup"):
+                rec["setup"] = setup_s
+            if source_s and not rec.get("source"):
+                rec["source"] = source_s
+            if lead_s and not rec.get("lead"):
+                rec["lead"] = lead_s[:32]
+            if len(rec.get("initial_buyers") or set()) >= 2:
+                rec["is_solo_entry"] = False
+        if (w_key.startswith("0x") and len(w_key) == 42) or (32 <= len(w_raw) <= 46 and w_raw.isalnum()):
             rec["buyers_wallets"][w_key] = handle
+        if isinstance(buyers_wallets_map, dict):
+            for bw_raw, bh in buyers_wallets_map.items():
+                bw_s = str(bw_raw or "").strip()
+                bw_k = bw_s.lower()
+                if bh and ((bw_k.startswith("0x") and len(bw_k) == 42) or (32 <= len(bw_s) <= 46 and bw_s.isalnum())):
+                    rec["buyers_wallets"][bw_k] = str(bh).strip()
         self.save_state()
 
     def add_buyer_to_tracked(self, token_address: str, buyer_wallet: str, handle: str) -> None:
         rec = self.tracked_alerts.get(token_address.lower())
-        w_key = buyer_wallet.lower()
-        if rec is not None and w_key.startswith("0x") and len(w_key) == 42:
+        w_raw = str(buyer_wallet or "").strip()
+        w_key = w_raw.lower()
+        if rec is not None and ((w_key.startswith("0x") and len(w_key) == 42) or (32 <= len(w_raw) <= 46 and w_raw.isalnum())):
             rec["buyers_wallets"][w_key] = handle
             self._dirty = True
 

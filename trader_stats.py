@@ -63,8 +63,9 @@ def _is_ignored_token(token_address: str, symbol: str = "") -> bool:
 
 
 DEX_TOKENS_BATCH_URL = "https://api.dexscreener.com/latest/dex/tokens/{addresses}"
-FINALIZE_AFTER_SECONDS = 6 * 3600.0  # 6 часов отслеживаем пик, затем фиксируем результат в рейтинг
-EVAL_INTERVAL_SECONDS = 300.0        # Раз в 5 минут обновляем пики активных сделок
+FINALIZE_AFTER_SECONDS = 24 * 3600.0          # 24ч окно для фоновых (неалертованных) покупок китов
+ALERTED_FINALIZE_AFTER_SECONDS = 72 * 3600.0  # 72ч окно для реальных алертов бота (alerted=True)
+EVAL_INTERVAL_SECONDS = 300.0                 # Раз в 5 минут обновляем пики активных сделок
 
 MAX_VALID_MCAP_USD = 5_000_000_000.0  # $5B потолок отсекает стейблкоины и инфраструктурные обёртки
 RUG_LIQ_THRESHOLD_USD = 1500.0        # Единый порог мёртвого пула для ранней финализации и раг-детектора
@@ -177,6 +178,14 @@ class TraderStatsEngine:
                     for ch in ("base", "ethereum", "bsc")
                 }
                 self.active_trades = raw.get("active_trades") or {}
+                for _tr in self.active_trades.values():
+                    if isinstance(_tr, dict) and _tr.get("alerted"):
+                        _rmc = self._resolve_trade_entry_mcap(_tr)
+                        if _rmc > 0.0:
+                            if _safe_positive_float(_tr.get("alert_mcap")) <= 0.0:
+                                _tr["alert_mcap"] = _rmc
+                            if _safe_positive_float(_tr.get("entry_mcap")) <= 0.0:
+                                _tr["entry_mcap"] = _safe_positive_float(_tr.get("alert_mcap")) or _rmc
                 self.recent_closed = raw.get("recent_closed") or []
                 self.pair_stats = raw.get("pair_stats") or {}
                 self.sol_pair_stats = raw.get("sol_pair_stats") or {}
@@ -298,6 +307,7 @@ class TraderStatsEngine:
                 "token_address": token_address.lower(),
                 "raw_address": raw_addr,
                 "symbol": symbol,
+                "entry_mcap": safe_mc,
                 "peak_mcap": safe_mc,
                 "last_mcap": safe_mc,
                 "last_liq": safe_liq,
@@ -314,6 +324,8 @@ class TraderStatsEngine:
         )
         if raw_addr and not trade.get("raw_address"):
             trade["raw_address"] = raw_addr
+        if _safe_positive_float(trade.get("entry_mcap")) <= 0.0:
+            trade["entry_mcap"] = safe_mc
         trade["peak_mcap"] = max(float(trade.get("peak_mcap") or 0.0), safe_mc)
         if trade.get("alerted") and not trade.get("alert_finalized"):
             cur_ap = float(trade.get("alert_peak_mcap") or trade.get("alert_mcap") or 0.0)
@@ -335,6 +347,21 @@ class TraderStatsEngine:
             }
             self.save()
 
+    @staticmethod
+    def _resolve_trade_entry_mcap(trade: dict[str, Any], default_ts: float | None = None) -> float:
+        mc = _safe_positive_float(trade.get("alert_mcap"))
+        if mc <= 0.0:
+            mc = _safe_positive_float(trade.get("entry_mcap"))
+        if mc <= 0.0:
+            entries_list = [e for e in (trade.get("entries") or {}).values() if isinstance(e, dict)]
+            if entries_list:
+                ref_ts = default_ts if default_ts is not None else float("inf")
+                first_e = min(entries_list, key=lambda e: float(e.get("entry_ts") or ref_ts))
+                mc = _safe_positive_float(first_e.get("entry_mcap"))
+        if mc <= 0.0:
+            mc = _safe_positive_float(trade.get("last_mcap"))
+        return mc
+
     def mark_alerted(
         self,
         chain_id: str,
@@ -345,23 +372,26 @@ class TraderStatsEngine:
         alpha_score: int = 0,
     ) -> None:
         """Помечает токен как реально вышедший алертом в группу (только такие идут в дайджест)."""
-        if not _is_valid_token_and_mcap(token_address, symbol, alert_mcap):
-            return
+        t_key = f"{chain_id.lower()}:{token_address.lower()}"
+        trade = self.active_trades.get(t_key)
         safe_mc = _safe_positive_float(alert_mcap)
+        if safe_mc <= 0.0 and isinstance(trade, dict):
+            safe_mc = self._resolve_trade_entry_mcap(trade)
+        if not _is_valid_token_and_mcap(token_address, symbol, safe_mc):
+            return
         safe_liq = _safe_positive_float(alert_liq)
         if safe_mc <= 0.0:
             return
 
-        t_key = f"{chain_id.lower()}:{token_address.lower()}"
         raw_addr = str(token_address).strip()
         now_ts = time.time()
-        trade = self.active_trades.get(t_key)
         if trade is None:
             trade = {
                 "chain_id": chain_id.lower(),
                 "token_address": token_address.lower(),
                 "raw_address": raw_addr,
                 "symbol": symbol,
+                "entry_mcap": safe_mc,
                 "peak_mcap": safe_mc,
                 "last_mcap": safe_mc,
                 "last_liq": safe_liq,
@@ -381,14 +411,17 @@ class TraderStatsEngine:
             if raw_addr and not trade.get("raw_address"):
                 trade["raw_address"] = raw_addr
             # Начинаем чистое окно алерта (и не наследуем до-алертовый пик!),
-            # если ранее алерта ещё не было ИЛИ предыдущее 6ч окно алерта уже закрылось.
-            if (not trade.get("alerted")) or trade.get("alert_finalized") or not float(trade.get("alert_mcap") or 0.0):
+            # если ранее алерта ещё не было ИЛИ предыдущее 72ч окно алерта уже закрылось.
+            if (not trade.get("alerted")) or trade.get("alert_finalized") or _safe_positive_float(trade.get("alert_mcap")) <= 0.0:
                 trade["alerted"] = True
                 trade["alert_finalized"] = False
                 trade["alert_mcap"] = safe_mc
+                trade["entry_mcap"] = safe_mc
                 trade["alert_peak_mcap"] = safe_mc
                 trade["alert_ts"] = now_ts
             else:
+                if _safe_positive_float(trade.get("entry_mcap")) <= 0.0:
+                    trade["entry_mcap"] = _safe_positive_float(trade.get("alert_mcap")) or safe_mc
                 cur_ap = float(trade.get("alert_peak_mcap") or trade.get("alert_mcap") or safe_mc)
                 trade["alert_peak_mcap"] = max(cur_ap, safe_mc)
             trade["peak_mcap"] = max(float(trade.get("peak_mcap") or 0.0), safe_mc)
@@ -595,7 +628,26 @@ class TraderStatsEngine:
 
         live_best: dict[tuple[str, str], tuple[float, float]] = {}  # (chain_lower, addr_lower) -> (best_liq, mcap)
         fetched_addrs: set[str] = set()
+        single_checked_addrs: set[str] = set()
+        single_fallbacks = 0
+        max_single_fallbacks = 12
         unique_addrs = list(addr_to_keys.keys())
+
+        def _ingest_pairs(pairs_list: Any) -> None:
+            for p in pairs_list or []:
+                if not isinstance(p, dict):
+                    continue
+                base_addr = str((p.get("baseToken") or {}).get("address") or "").lower()
+                if base_addr not in addr_to_keys:
+                    continue
+                chain_l = str(p.get("chainId") or "").lower()
+                liq = _safe_positive_float((p.get("liquidity") or {}).get("usd"))
+                mc = _safe_positive_float(p.get("marketCap") or p.get("fdv"))
+                if mc > MAX_VALID_MCAP_USD or (mc > 0.0 and liq > 0.0 and (mc / liq) > 2000.0):
+                    continue
+                ck = (chain_l, base_addr)
+                if liq > live_best.get(ck, (-1.0, 0.0))[0]:
+                    live_best[ck] = (liq, mc)
 
         for i in range(0, len(unique_addrs), 5):
             chunk_low = unique_addrs[i : i + 5]
@@ -608,18 +660,29 @@ class TraderStatsEngine:
                 if resp.status_code != 200:
                     continue
                 fetched_addrs.update(chunk_low)
-                for p in (resp.json() or {}).get("pairs") or []:
-                    base_addr = str((p.get("baseToken") or {}).get("address") or "").lower()
-                    if base_addr not in addr_to_keys:
-                        continue
-                    chain_l = str(p.get("chainId") or "").lower()
-                    liq = _safe_positive_float((p.get("liquidity") or {}).get("usd"))
-                    mc = _safe_positive_float(p.get("marketCap") or p.get("fdv"))
-                    if mc > MAX_VALID_MCAP_USD or (mc > 0.0 and liq > 0.0 and (mc / liq) > 2000.0):
-                        continue
-                    ck = (chain_l, base_addr)
-                    if liq > live_best.get(ck, (-1.0, 0.0))[0]:
-                        live_best[ck] = (liq, mc)
+                _ingest_pairs((resp.json() or {}).get("pairs"))
+                if len(chunk_low) == 1:
+                    single_checked_addrs.add(chunk_low[0])
+                elif len(chunk_low) > 1:
+                    for a in chunk_low:
+                        exp_chains = {
+                            str(self.active_trades[tk].get("chain_id") or "elysium").lower()
+                            for tk in addr_to_keys.get(a, [])
+                        }
+                        if any((ch_e, a) not in live_best for ch_e in exp_chains):
+                            if single_fallbacks >= max_single_fallbacks:
+                                break
+                            single_fallbacks += 1
+                            try:
+                                r1 = await client.get(
+                                    DEX_TOKENS_BATCH_URL.format(addresses=addr_to_raw.get(a, a)),
+                                    timeout=6.0,
+                                )
+                                if r1.status_code == 200:
+                                    single_checked_addrs.add(a)
+                                    _ingest_pairs((r1.json() or {}).get("pairs"))
+                            except Exception as exc1:
+                                logger.debug("Single-CA fallback error for %s: %s", a, exc1)
             except Exception as exc:
                 logger.debug("Ошибка обновления пиков в TraderStatsEngine: %s", exc)
 
@@ -645,6 +708,10 @@ class TraderStatsEngine:
                 if now_mc > 0.0:
                     # Всегда обновляем last_mcap (даже при liq < $2K, чтобы честно фиксировать раги!)
                     trade["last_mcap"] = now_mc
+                    if trade.get("alerted") and _safe_positive_float(trade.get("alert_mcap")) <= 0.0:
+                        trade["alert_mcap"] = self._resolve_trade_entry_mcap(trade, now_ts) or now_mc
+                    if _safe_positive_float(trade.get("entry_mcap")) <= 0.0:
+                        trade["entry_mcap"] = _safe_positive_float(trade.get("alert_mcap")) or now_mc
                     # Новый пик капы засчитываем строго при ликвидности >= $2K
                     if now_liq >= PEAK_MIN_LIQ_USD:
                         trade["peak_mcap"] = max(float(trade.get("peak_mcap") or 0.0), now_mc)
@@ -655,7 +722,7 @@ class TraderStatsEngine:
                             if not entry.get("finalized"):
                                 cur_ep = float(entry.get("peak_mcap") or entry.get("entry_mcap") or 0.0)
                                 entry["peak_mcap"] = max(cur_ep, now_mc)
-            elif addr in fetched_addrs and trade.get("checked_once"):
+            elif addr in single_checked_addrs and trade.get("checked_once"):
                 trade["miss_count"] = int(trade.get("miss_count") or 0) + 1
                 if int(trade["miss_count"]) >= 3:
                     now_liq = 0.0
@@ -666,13 +733,18 @@ class TraderStatsEngine:
             last_mcap = float(trade.get("last_mcap") or 0.0)
             entries_map = trade.get("entries") or {}
             all_entries_done = True
+            entry_finalize_after = (
+                ALERTED_FINALIZE_AFTER_SECONDS
+                if bool(trade.get("alerted"))
+                else FINALIZE_AFTER_SECONDS
+            )
 
             for entry in entries_map.values():
                 if entry.get("finalized"):
                     continue
                 age_s = now_ts - float(entry.get("entry_ts") or now_ts)
                 is_rugged = checked_once and now_liq < RUG_LIQ_THRESHOLD_USD and age_s >= 900.0
-                if age_s >= FINALIZE_AFTER_SECONDS or is_rugged:
+                if age_s >= entry_finalize_after or is_rugged:
                     # Используем личный peak_mcap этого входа (для старых записей без поля — max(entry, last))
                     entry_mc = _safe_positive_float(entry.get("entry_mcap"))
                     if "peak_mcap" in entry:
@@ -684,7 +756,7 @@ class TraderStatsEngine:
                 else:
                     all_entries_done = False
 
-            # Отдельная финализация 6ч окна алерта (в т.ч. alert-only без entries, например FOMO THESIS)
+            # Отдельная финализация 72ч окна алерта (в т.ч. alert-only без entries, например FOMO THESIS)
             alert_still_open = bool(trade.get("alerted")) and not bool(trade.get("alert_finalized"))
             if alert_still_open:
                 entries_list = list(entries_map.values())
@@ -698,13 +770,10 @@ class TraderStatsEngine:
                     trade["alert_ts"] = alert_ts
                 alert_age_s = now_ts - alert_ts
                 alert_rugged = checked_once and now_liq < RUG_LIQ_THRESHOLD_USD and alert_age_s >= 900.0
-                if alert_age_s >= FINALIZE_AFTER_SECONDS or alert_rugged:
+                if alert_age_s >= ALERTED_FINALIZE_AFTER_SECONDS or alert_rugged:
                     trade["alert_finalized"] = True
                     alert_still_open = False
-                    alert_mc = _safe_positive_float(trade.get("alert_mcap"))
-                    if alert_mc <= 0.0 and entries_list:
-                        first_e = min(entries_list, key=lambda e: float(e.get("entry_ts") or now_ts))
-                        alert_mc = _safe_positive_float(first_e.get("entry_mcap"))
+                    alert_mc = self._resolve_trade_entry_mcap(trade, now_ts)
                     alert_peak = max(
                         alert_mc,
                         _safe_positive_float(trade.get("alert_peak_mcap") or trade.get("peak_mcap")),
@@ -783,11 +852,11 @@ class TraderStatsEngine:
         for k in keys_to_prune:
             self.active_trades.pop(k, None)
 
-        # Чистим журнал recent_closed старше 48 часов
-        cutoff_48h = now_ts - 48 * 3600.0
+        # Чистим журнал recent_closed старше 72 часов
+        cutoff_72h = now_ts - 72 * 3600.0
         if self.recent_closed:
             self.recent_closed = [
-                x for x in self.recent_closed if float(x.get("closed_at") or 0.0) >= cutoff_48h
+                x for x in self.recent_closed if float(x.get("closed_at") or 0.0) >= cutoff_72h
             ]
 
         if finalized_count > 0 or alert_closed_count > 0 or keys_to_prune or live_best or stale_pruned:
@@ -1265,14 +1334,12 @@ class TraderStatsEngine:
                     if entries_list
                     else now_ts
                 )
-            alert_mc = _safe_positive_float(trade.get("alert_mcap"))
-            if alert_mc > 0.0:
-                base_mc = alert_mc
-            elif entries_list:
-                first_entry = min(entries_list, key=lambda e: float(e.get("entry_ts") or now_ts))
-                base_mc = _safe_positive_float(first_entry.get("entry_mcap"))
-            else:
-                base_mc = 0.0
+            base_mc = self._resolve_trade_entry_mcap(trade, now_ts)
+            if base_mc > 0.0:
+                if _safe_positive_float(trade.get("alert_mcap")) <= 0.0:
+                    trade["alert_mcap"] = base_mc
+                if _safe_positive_float(trade.get("entry_mcap")) <= 0.0:
+                    trade["entry_mcap"] = base_mc
             if not addr or not _is_valid_token_and_mcap(addr, sym, base_mc):
                 continue
             active_tracking_cnt += 1

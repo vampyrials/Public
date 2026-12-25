@@ -10,9 +10,12 @@ import subprocess
 import tempfile
 import time
 import types
+from types import SimpleNamespace
 import unittest
 from typing import Any
 from unittest.mock import AsyncMock, patch
+
+import httpx
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
@@ -3004,9 +3007,13 @@ class TestSmokeAndRegressions(unittest.TestCase):
             cnt = sync_connections_graph(vault=vpath, now_iso="2026-12-22 01:00 UTC", private_state=pstate)
             self.assertGreaterEqual(cnt, 4)
             self.assertTrue((vpath / "🕸 Связи" / "🕸 Карта связей.md").exists())
-            self.assertTrue((vpath / "🕸 Связи" / "Hop_7EYnhQ.md").exists())
-            self.assertTrue((vpath / "🕸 Связи" / "Донор_3uTzTX.md").exists())
+            hop_files = list((vpath / "🕸 Связи").glob("Hop_*.md"))
+            self.assertEqual(len(hop_files), 1)
+            hop_txt = hop_files[0].read_text(encoding="utf-8")
+            self.assertIn("[[Дев_agarnq|", hop_txt)
+            self.assertTrue((vpath / "🕸 Связи" / "Донор_3utztx.md").exists() or (vpath / "🕸 Связи" / "Донор_3uTzTX.md").exists())
             self.assertTrue((vpath / "🕸 Связи" / "Дев_agarnq.md").exists())
+            self.assertIn("[[🐋 Киты/topvip|@topvip]]", (vpath / "🕸 Связи" / "Инсайдер_9xqewv.md").read_text(encoding="utf-8") if (vpath / "🕸 Связи" / "Инсайдер_9xqewv.md").exists() else (vpath / "🕸 Связи" / "Инсайдер_9xQeWv.md").read_text(encoding="utf-8"))
 
     def test_pre_chart_event_engine_vol_ignition_and_entry_plan(self) -> None:
         from formatting_ui import (
@@ -3443,11 +3450,11 @@ class TestSmokeAndRegressions(unittest.TestCase):
             radar = ElysiumFomoRadar(Path(tmp) / "state.json")
             radar.tracked_alerts[young_ca] = {
                 "symbol": "YOUNG",
-                "alerted_at_ts": now_ts - (47 * 3600.0),
+                "alerted_at_ts": now_ts - (71 * 3600.0),
             }
             radar.tracked_alerts[old_ca] = {
                 "symbol": "OLD",
-                "alerted_at_ts": now_ts - (49 * 3600.0),
+                "alerted_at_ts": now_ts - (73 * 3600.0),
             }
             radar.x_milestones_sent[young_ca] = {2}
             radar.x_milestones_sent[old_ca] = {2}
@@ -3456,6 +3463,777 @@ class TestSmokeAndRegressions(unittest.TestCase):
             self.assertNotIn(old_ca, radar.tracked_alerts)
             self.assertIn(young_ca, radar.x_milestones_sent)
             self.assertNotIn(old_ca, radar.x_milestones_sent)
+
+    def test_learning_ledger_backfills_tracked_alerts_and_fomo_telemetry_down(self) -> None:
+        import main as bot_main
+        from fomo_tracker import ElysiumFomoRadar
+
+        bot_main._LEARNING_LEDGER.clear()
+        ca = "4mxbhe2wsq96yb8awftalkbnj61sru69dkjqfnm5pump"
+        with tempfile.TemporaryDirectory() as tmp:
+            radar = ElysiumFomoRadar(Path(tmp) / "state.json")
+            radar.tracked_alerts[ca] = {
+                "chain": "solana",
+                "raw_address": "4MXBHE2wsq96Yb8AWfTALkBnj61SrU69dKJQFNm5pump",
+                "symbol": "Ladder",
+                "entry_mcap": 57418.0,
+                "peak_mcap": 174185.0,
+                "alerted_at_ts": time.time() - 3600.0,
+                "alpha_score": 47,
+            }
+            restored = bot_main._backfill_learning_ledger_from_tracked(radar)
+            self.assertEqual(restored, 1)
+            rec = bot_main._LEARNING_LEDGER[f"solana:{ca}"]
+            self.assertEqual(rec["setup"], "pre_pump")
+            self.assertGreaterEqual(float(rec["max_mult"]), 3.0)
+            self.assertEqual(rec["outcome"], "win_2x")
+            self.assertEqual(bot_main._backfill_learning_ledger_from_tracked(radar), 0)
+
+        with patch.dict(
+            bot_main._STREAM_HEALTH,
+            {"fomo_ws": {"connected": True, "quiet_sec": 8000.0, "last_err": ""}},
+            clear=True,
+        ):
+            snap = bot_main._export_stream_telemetry()
+            self.assertFalse(snap["streams"]["fomo_ws"]["ok"])
+            self.assertGreaterEqual(snap["streams"]["fomo_ws"]["quiet_s"], 7200)
+
+    def test_obsidian_snapshot_fomo_down_preserve_conclusions_and_whale_links(self) -> None:
+        import tempfile
+        from pathlib import Path
+        from tools.pull_learning_snapshot import (
+            build_daily_audit_md,
+            build_verdicts_lines,
+            cleanup_vault_junk,
+            preserved_daily_conclusions,
+            sync_connections_graph,
+            sync_whales_folder,
+        )
+
+        telemetry = {
+            "streams": {
+                "fomo_ws": {"ok": True, "quiet_s": 7200, "err": ""},
+                "helius_ws": {"ok": True, "quiet_s": 0, "err": ""},
+            },
+            "counts": {},
+        }
+        setup_rows = [
+            {"source": "solana", "setup": "early2", "chain": "solana", "count": 1, "wins_2x": 0, "wins_5x": 0, "rugs": 1, "wr_pct": 0.0, "rug_pct": 100.0, "avg_mult": 1.24, "med_mult": 1.24},
+            {"source": "solana", "setup": "god", "chain": "solana", "count": 6, "wins_2x": 3, "wins_5x": 0, "rugs": 2, "wr_pct": 50.0, "rug_pct": 33.0, "avg_mult": 2.04, "med_mult": 1.94},
+        ]
+        kept = "Снимок тестовый.\n\n- вывод сохранён"
+        md = build_daily_audit_md(
+            day_str="2026-12-24",
+            now_iso="2026-12-24 09:00 UTC",
+            telemetry=telemetry,
+            ledger={},
+            setup_rows=setup_rows,
+            conclusions_md=kept,
+        )
+        self.assertIn("`fomo_ws` | ❌ DOWN", md)
+        self.assertIn("`helius_ws` | ✅ OK", md)
+        self.assertIn("solana/early2", md)
+        self.assertIn("вывод сохранён", md)
+        self.assertEqual(preserved_daily_conclusions(md), kept)
+        self.assertEqual(
+            preserved_daily_conclusions(build_daily_audit_md(
+                day_str="2026-12-24",
+                now_iso="2026-12-24 09:00 UTC",
+                telemetry=telemetry,
+                ledger={},
+                setup_rows=setup_rows,
+            )),
+            "",
+        )
+
+        pstate = {
+            "pinned_vips": [],
+            "trader_rep_summary": {
+                "badflip": {"rep_sum": -4, "events_cnt": 3, "flipper_cnt": 2},
+            },
+            "funding_hops": [{
+                "chain": "solana",
+                "parent": "8mr6goXL111111111111111111111111111111111",
+                "child": "CZ4P9t1X2SqBzn97z61LGGYQQfmBBQCstg1R2ZPDpAXk",
+                "parent_role": "winner_dev",
+                "parent_label": "Dev $humanso",
+                "sol_amount": 1.5,
+                "prev_symbol": "humanso",
+                "hop_depth": 1,
+            }],
+            "private_insiders": [],
+            "dev_insider_graph": [],
+            "pre_dexpaid_graph": [],
+        }
+        v_txt = "\n".join(build_verdicts_lines(setup_rows=setup_rows, ledger={}, private_state=pstate))
+        self.assertIn("[[🐋 Киты/badflip|@badflip]]", v_txt)
+
+        with tempfile.TemporaryDirectory() as td:
+            vpath = Path(td)
+            (vpath / "bigbabba.md").write_text("", encoding="utf-8")
+            (vpath / "Untitled.canvas").write_text("{}", encoding="utf-8")
+            stale = vpath / "🐋 Киты"
+            stale.mkdir(parents=True, exist_ok=True)
+            (stale / "oldwhale.md").write_text("---\ntags: [hex-oracle, whale, auto-generated]\n---\n# old\n", encoding="utf-8")
+            sync_whales_folder(vault=vpath, now_iso="2026-12-24 09:00 UTC", ledger={}, private_state=pstate)
+            self.assertTrue((vpath / "🐋 Киты" / "badflip.md").exists())
+            self.assertFalse((vpath / "🐋 Киты" / "oldwhale.md").exists())
+            sync_connections_graph(vault=vpath, now_iso="2026-12-24 09:00 UTC", private_state=pstate)
+            hop_files = list((vpath / "🕸 Связи").glob("Hop_*.md"))
+            self.assertEqual(len(hop_files), 1)
+            self.assertIn("[[Дев_8mr6go|", hop_files[0].read_text(encoding="utf-8"))
+            self.assertTrue((vpath / "🕸 Связи" / "Дев_8mr6go.md").exists())
+            removed = cleanup_vault_junk(vpath)
+            self.assertGreaterEqual(removed, 2)
+            self.assertFalse((vpath / "bigbabba.md").exists())
+            self.assertFalse((vpath / "Untitled.canvas").exists())
+
+    def test_obsidian_snapshot_shows_rockets_cur_mcap_and_full_dev_buyers(self) -> None:
+        import tempfile
+        from pathlib import Path
+        from tools.pull_learning_snapshot import (
+            build_daily_audit_md,
+            build_scoreboard_md,
+            sync_connections_graph,
+            sync_whales_folder,
+        )
+
+        ledger = {
+            "solana:tori": {
+                "ts": 1798039620.0,
+                "chain": "solana",
+                "symbol": "Tori",
+                "setup": "insider_onchain",
+                "lead": "Shadow AcoNe..z5UK",
+                "whales": 1,
+                "entry_mcap": 47232.0,
+                "peak_mcap": 96415.0,
+                "cur_mcap": 6808.0,
+                "max_mult": 2.04,
+                "outcome": "win_2x",
+            },
+            "solana:hold": {
+                "ts": 1798030000.0,
+                "chain": "solana",
+                "symbol": "HOLD",
+                "setup": "god",
+                "lead": "holder",
+                "whales": 2,
+                "entry_mcap": 40000.0,
+                "peak_mcap": 90000.0,
+                "cur_mcap": 82000.0,
+                "max_mult": 2.25,
+                "outcome": "win_2x",
+            },
+        }
+        scoreboard = build_scoreboard_md(
+            now_iso="2026-12-24 10:20 UTC",
+            ledger=ledger,
+            setup_rows=[],
+            learning_7d={},
+            private_state={},
+        )
+        self.assertIn("Сейчас", scoreboard)
+        self.assertIn("$6.8K", scoreboard)
+        self.assertIn("слив после пика", scoreboard)
+        self.assertIn("держится", scoreboard)
+        self.assertIn("## Пик был, сейчас слив", scoreboard)
+        self.assertIn("`$Tori`", scoreboard)
+
+        daily = build_daily_audit_md(
+            day_str="2026-12-24",
+            now_iso="2026-12-24 10:20 UTC",
+            telemetry={"streams": {}, "counts": {}},
+            ledger=ledger,
+            setup_rows=[],
+            conclusions_md="- вывод сохранён",
+        )
+        self.assertIn("### Пик был, сейчас слив", daily)
+        self.assertIn("`$Tori`", daily)
+        self.assertIn("вывод сохранён", daily)
+
+        pstate = {
+            "pinned_vips": [],
+            "trader_rep_summary": {},
+            "funding_hops": [],
+            "private_insiders": [
+                {
+                    "wallet": "4tJeqsx9fZMc2FiM3hZwt9hkePSPUtNACxrMUYQg4Aq4",
+                    "chain": "solana",
+                    "label": "4tJeqs..4Aq4",
+                    "status": "candidate",
+                    "source": "reverse_miner",
+                    "runner_wins": [{
+                        "ca": "2uVrGFAKNZZrytXra3X5dN22CM15tBFpCucZnr2f1krv",
+                        "symbol": "ZSHIB",
+                        "entry_mcap": 50000,
+                        "mult": 4,
+                        "ts": 1798040291,
+                    }],
+                    "co_buy_hits": 0,
+                },
+                {
+                    "wallet": "9xPrvnx9fZMc2FiM3hZwt9hkePSPUtNACxrMUYQg8Bp8",
+                    "chain": "solana",
+                    "label": "9xPrvn..8Bp8",
+                    "status": "promoted",
+                    "source": "reverse_miner",
+                    "runner_wins": [
+                        {
+                            "ca": "2uVrGFAKNZZrytXra3X5dN22CM15tBFpCucZnr2f1krv",
+                            "symbol": "ZSHIB",
+                            "entry_mcap": 50000,
+                            "mult": 4,
+                            "ts": 1798040291,
+                        },
+                        {
+                            "ca": "56GLyLm9Aix4b55PxoYM6uhY51WPjUYLmjXkNPLepump",
+                            "symbol": "Monkey",
+                            "entry_mcap": 28000,
+                            "mult": 18,
+                            "ts": 1798050000,
+                        },
+                    ],
+                    "co_buy_hits": 2,
+                },
+            ],
+            "dev_insider_graph": [
+                {
+                    "chain": "solana",
+                    "creator_wallet": "cznpgjz4azxm64d3sexvhuhymkfzzk4hkdhnivfbumrv",
+                    "wallet": f"Buyer{i:02d}xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                    "hits": 2 if i < 2 else 1,
+                    "last_symbol": "SPILLY" if i % 2 == 0 else "SPEPE",
+                }
+                for i in range(16)
+            ],
+            "pre_dexpaid_graph": [],
+        }
+        with tempfile.TemporaryDirectory() as td:
+            vpath = Path(td)
+            sync_whales_folder(vault=vpath, now_iso="2026-12-24 10:20 UTC", ledger=ledger, private_state=pstate)
+            whale_txt = (vpath / "🐋 Киты" / "Shadow_AcoNe__z5UK.md").read_text(encoding="utf-8")
+            self.assertIn("$6.8K", whale_txt)
+            self.assertIn("слив после пика", whale_txt)
+            sync_connections_graph(vault=vpath, now_iso="2026-12-24 10:20 UTC", private_state=pstate)
+            # 1-win candidate must NOT create orphan node spam, while proven insider MUST create a node
+            self.assertFalse((vpath / "🕸 Связи" / "Инсайдер_4tjeqs.md").exists())
+            insider_txt = (vpath / "🕸 Связи" / "Инсайдер_9xprvn.md").read_text(encoding="utf-8")
+            self.assertIn("`$ZSHIB` ×4.00", insider_txt)
+            self.assertIn("`$Monkey` ×18.00", insider_txt)
+            self.assertIn("## Ранние ракеты", insider_txt)
+            self.assertIn("2uVrGFAKNZZrytXra3X5dN22CM15tBFpCucZnr2f1krv", insider_txt)
+            map_txt = (vpath / "🕸 Связи" / "🕸 Карта связей.md").read_text(encoding="utf-8")
+            self.assertIn("`$ZSHIB` ×4.00", map_txt)
+            self.assertIn("4tJeqs", map_txt)
+            dev_txt = (vpath / "🕸 Связи" / "Дев_cznpgj.md").read_text(encoding="utf-8")
+            self.assertEqual(dev_txt.count("токен(ов)"), 16)
+            self.assertIn("Buyer15", dev_txt)
+
+    def test_v3_hybrid_72h_24h_and_dexscreener_30pair_fallback_and_x15(self) -> None:
+        import main as bot_main
+        from fomo_tracker import ElysiumFomoRadar
+        from trader_stats import TraderStatsEngine
+
+        now_ts = time.time()
+        ca_runner = "0xc160d0af50a5b2a73131c798fb555a30dbbd7777"
+        ca_noisy = "0x1111111111111111111111111111111111111111"
+        ca_unalerted = "0x2222222222222222222222222222222222222222"
+
+        class _FakeResp:
+            def __init__(self, payload: dict[str, Any], status_code: int = 200) -> None:
+                self._payload = payload
+                self.status_code = status_code
+
+            def json(self) -> dict[str, Any]:
+                return self._payload
+
+        class _BatchTruncClient:
+            async def get(self, url: str, **_kw: Any) -> _FakeResp:
+                # Batch call (>1 CA) omits ca_runner because ca_noisy fills 30 pairs
+                if "," in url:
+                    return _FakeResp(
+                        {
+                            "pairs": [
+                                {
+                                    "chainId": "bsc",
+                                    "baseToken": {"address": ca_noisy, "symbol": "DONOR"},
+                                    "liquidity": {"usd": 45_000.0},
+                                    "marketCap": 300_000.0,
+                                }
+                                for _ in range(30)
+                            ]
+                        }
+                    )
+                if ca_runner in url.lower():
+                    return _FakeResp(
+                        {
+                            "pairs": [
+                                {
+                                    "chainId": "bsc",
+                                    "pairAddress": "0x56c72b5a50ee78f486e39811005c8d372fce7a4c",
+                                    "baseToken": {"address": ca_runner, "symbol": "HUXIN"},
+                                    "liquidity": {"usd": 11_500.0},
+                                    "marketCap": 330_000.0,
+                                    "volume": {"h1": 65_000.0, "m5": 18_000.0},
+                                    "priceChange": {"h1": 240.0, "m5": 55.0},
+                                }
+                            ]
+                        }
+                    )
+                return _FakeResp(
+                    {
+                        "pairs": [
+                            {
+                                "chainId": "bsc",
+                                "baseToken": {"address": ca_unalerted, "symbol": "BG"},
+                                "liquidity": {"usd": 12_000.0},
+                                "marketCap": 50_000.0,
+                            }
+                        ]
+                    }
+                )
+
+        # 1. TraderStatsEngine: 72h for alerted=True + single-CA fallback prevents false miss/rug; 24h for unalerted
+        with tempfile.TemporaryDirectory() as td:
+            ts_eng = TraderStatsEngine(Path(td) / "ts.json")
+            ts_eng.mark_alerted("bsc", ca_runner, "HUXIN", 22_000.0, alert_liq=9_000.0)
+            ts_eng.active_trades[f"bsc:{ca_runner}"]["alert_ts"] = now_ts - 30 * 3600.0
+            ts_eng.active_trades[f"bsc:{ca_runner}"]["checked_once"] = True
+            ts_eng.mark_alerted("bsc", ca_noisy, "DONOR", 100_000.0, alert_liq=30_000.0)
+            ts_eng.record_entry("bsc", ca_unalerted, "BG", "bgwhale", 40_000.0, buy_usd=500.0)
+            ts_eng.active_trades[f"bsc:{ca_unalerted}"]["entries"]["bgwhale"]["entry_ts"] = now_ts - 25 * 3600.0
+
+            asyncio.run(ts_eng.evaluate_active_trades(_BatchTruncClient(), force=True))
+            # Alerted runner at 30h MUST stay open (72h window) and capture $330K (x15) via single-CA fallback!
+            self.assertIn(f"bsc:{ca_runner}", ts_eng.active_trades)
+            tr_r = ts_eng.active_trades[f"bsc:{ca_runner}"]
+            self.assertFalse(tr_r.get("alert_finalized"))
+            self.assertEqual(int(tr_r.get("miss_count") or 0), 0)
+            self.assertAlmostEqual(float(tr_r["alert_peak_mcap"]), 330_000.0)
+            self.assertGreater(float(tr_r["last_liq"]), 10_000.0)
+            # Unalerted background buy at 25h MUST finalize at 24h!
+            self.assertNotIn(f"bsc:{ca_unalerted}", ts_eng.active_trades)
+
+        # 2. main.process_fomo_radar_milestones: single-CA fallback + micro-cap LP $11.5K / Vol $65K records x15 reply!
+        sent_msgs: list[str] = []
+
+        async def _fake_send(_cl: Any, _cf: Any, txt: str, **_kw: Any) -> int:
+            sent_msgs.append(txt)
+            return 901
+
+        async def _fake_req_json(_cl: Any, _m: str, url: str, **_kw: Any) -> Any:
+            return (await _BatchTruncClient().get(url)).json()
+
+        bot_main._LEARNING_LEDGER.clear()
+        bot_main._LAST_MILESTONE_CHECK_MONO = 0.0
+        bot_main._record_learning_alert(
+            chain="bsc",
+            ca=ca_runner,
+            symbol="HUXIN",
+            source="multichain",
+            setup="micro_cap",
+            entry_mcap=22_000.0,
+            liq_usd=9_000.0,
+        )
+        bot_main._LEARNING_LEDGER[f"bsc:{ca_runner}"]["ts"] = now_ts - 3600.0
+        with tempfile.TemporaryDirectory() as td:
+            radar = ElysiumFomoRadar(Path(td) / "fomo.json")
+            radar.register_alert_for_exit_tracking(
+                token_address=ca_runner,
+                symbol="HUXIN",
+                entry_mcap=22_000.0,
+                targets=[("-1001", 101, 1143)],
+                buyer_wallet="0x3333333333333333333333333333333333333333",
+                handle="wabs",
+                chain="bsc",
+                setup="micro_cap",
+                source="multichain",
+            )
+            radar.register_alert_for_exit_tracking(
+                token_address=ca_noisy,
+                symbol="DONOR",
+                entry_mcap=100_000.0,
+                targets=[("-1001", 102, 1143)],
+                buyer_wallet="0x4444444444444444444444444444444444444444",
+                handle="donorw",
+                chain="bsc",
+                setup="combo",
+                source="multichain",
+            )
+            radar.x_milestones_sent[ca_runner] = {1, 2, 3, 5, 10}
+            fake_cfg = SimpleNamespace(enable_fomo_radar=True, helius_api_key="", telegram_chat_id="-1001")
+            fake_stats = SimpleNamespace(paused=False)
+            with patch.object(bot_main, "request_json_safe", side_effect=_fake_req_json), patch.object(
+                bot_main, "send_telegram_message", side_effect=_fake_send
+            ), patch("web_intel.request_json_safe", side_effect=_fake_req_json):
+                import web_intel
+                web_intel._DEX_TOKEN_CACHE.clear()
+                asyncio.run(bot_main.process_fomo_radar_milestones(None, fake_cfg, radar, fake_stats))
+            self.assertIn(15, radar.x_milestones_sent[ca_runner])
+            self.assertTrue(any("×15.0" in m for m in sent_msgs), f"Expected x15 reply, got {sent_msgs}")
+            led = bot_main._LEARNING_LEDGER[f"bsc:{ca_runner}"]
+            self.assertAlmostEqual(float(led["peak_mcap"]), 330_000.0)
+            self.assertEqual(led["outcome"], "win_5x")
+            self.assertGreater(float(led["mc_15m"]), 0.0)
+
+    def test_v3_strict_insider_filter_blocks_1win_candidate_and_records_real_mult(self) -> None:
+        import main as bot_main
+        from fomo_tracker import ElysiumFomoRadar
+
+        mint_kek = "B2EPxaEvVWDjsPbof3xGwtGLfAVRxZ5roYiUhT3gpump"
+        cand_pk = "7bwGevcZDG2nKueEUkQQCLjmGNQ5W59KC8tFaLYAHayQ"
+        prov_pk = "9xPrvnx9fZMc2FiM3hZwt9hkePSPUtNACxrMUYQg8Bp8"
+        pair_payload = {
+            "pairs": [
+                {
+                    "chainId": "solana",
+                    "dexId": "pumpswap",
+                    "pairAddress": "FvtmcK9tUtrJbpVNJKE1fA4trTpJVKYpSziSc6Myf2GC",
+                    "pairCreatedAt": int(time.time() * 1000) - 180_000,
+                    "baseToken": {"address": mint_kek, "symbol": "KEK"},
+                    "liquidity": {"usd": 16_000.0},
+                    "marketCap": 35_000.0,
+                    "volume": {"m5": 12_000.0, "h1": 20_000.0},
+                    "priceChange": {"m5": 15.0, "h1": 25.0},
+                    "txns": {"m5": {"buys": 30, "sells": 12}, "h1": {"buys": 60, "sells": 25}},
+                }
+            ]
+        }
+        clean_snap = {
+            "ok": True,
+            "mint_active": False,
+            "freeze_active": False,
+            "has_toxic_ext": False,
+            "lp_locked_pct": 100.0,
+            "people_top10_pct": 18.0,
+            "creator_pct": 0.0,
+            "creator": "AXSgewrxCeoQ2hoQdwHQB4Xw4K8ZSuPGpeNA3zx3t2co",
+        }
+        sent_cards: list[tuple[str, str]] = []
+
+        async def _fake_send_sol_card(*_a: Any, **kw: Any) -> list[tuple[str, int, int | None]]:
+            sent_cards.append((str(kw.get("title_line") or ""), str(kw.get("subtitle_line") or "")))
+            return [("-1001", 501, 1142)]
+
+        async def _noop_mirror(*_a: Any, **_kw: Any) -> None:
+            return None
+
+        with tempfile.TemporaryDirectory() as td:
+            radar = ElysiumFomoRadar(Path(td) / "fomo.json")
+            cfg = SimpleNamespace(
+                enable_fomo_radar=True,
+                helius_api_key="test",
+                telegram_chat_id="-1001",
+                gmgn_url_template="https://gmgn.ai/{chain}/token/{address}",
+            )
+            stats = SimpleNamespace(paused=False, alerts_sent=0)
+            with patch.object(bot_main, "fetch_dex_token_cached", AsyncMock(return_value=pair_payload)), patch.object(
+                bot_main, "fetch_solana_deep_snapshot", AsyncMock(return_value=clean_snap)
+            ), patch.object(
+                bot_main, "check_chain_dex_paid", AsyncMock(return_value={"is_paid": False})
+            ), patch.object(
+                bot_main, "_render_live_chart_for_pair", AsyncMock(return_value=None)
+            ), patch.object(
+                bot_main, "detect_solana_bundles", AsyncMock(return_value={"pct": 4.0, "checked": True})
+            ), patch.object(
+                bot_main, "_send_solana_alert_card", side_effect=_fake_send_sol_card
+            ), patch.object(
+                bot_main, "_mirror_apex_signal", side_effect=_noop_mirror
+            ):
+                # 1-win candidate solo buy MUST BE BLOCKED!
+                asyncio.run(
+                    bot_main._handle_solana_shadow_ws_buy(
+                        None,
+                        cfg,
+                        radar,
+                        stats,
+                        {
+                            "mint": mint_kek,
+                            "signature": "sig_cand_1",
+                            "is_shadow": True,
+                            "wallet": cand_pk,
+                            "label": "Shadow 7bwGe..HayQ",
+                            "insider_tier": "candidate_1win",
+                            "insider_badge": "Candidate (1 win)",
+                            "usd_est": 550.0,
+                        },
+                    )
+                )
+                self.assertEqual(len(sent_cards), 0)
+
+                # Proven insider solo buy on another mint MUST PASS and show proof badge!
+                mint_ok = "56GLyLm9Aix4b55PxoYM6uhY51WPjUYLmjXkNPLepump"
+                pair_ok = {"pairs": [dict(pair_payload["pairs"][0], baseToken={"address": mint_ok, "symbol": "MONK"})]}
+                with patch.object(bot_main, "fetch_dex_token_cached", AsyncMock(return_value=pair_ok)):
+                    asyncio.run(
+                        bot_main._handle_solana_shadow_ws_buy(
+                            None,
+                            cfg,
+                            radar,
+                            stats,
+                            {
+                                "mint": mint_ok,
+                                "signature": "sig_prov_1",
+                                "is_shadow": True,
+                                "wallet": prov_pk,
+                                "label": "🕵️ Hop 9xPrv..8Bp8",
+                                "insider_tier": "hop_alt",
+                                "insider_badge": "Funding Hop",
+                                "usd_est": 550.0,
+                            },
+                        )
+                    )
+                self.assertEqual(len(sent_cards), 1)
+                self.assertIn("Funding Hop", sent_cards[0][1])
+
+    def test_v3_multichain_and_sol_buyers_wallets_and_solo_lead_exit(self) -> None:
+        import main as bot_main
+        from fomo_tracker import ElysiumFomoRadar
+
+        sol_mint = "56GLyLm9Aix4b55PxoYM6uhY51WPjUYLmjXkNPLepump"
+        sol_wallet = "7bwGevcZDG2nKueEUkQQCLjmGNQ5W59KC8tFaLYAHayQ"
+        evm_ca = "0xc160d0af50a5b2a73131c798fb555a30dbbd7777"
+        evm_wallet = "0x9999999999999999999999999999999999999999"
+
+        sent_replies: list[str] = []
+
+        async def _fake_send(_cl: Any, _cf: Any, txt: str, **_kw: Any) -> int:
+            sent_replies.append(txt)
+            return 777
+
+        bot_main._LEARNING_LEDGER.clear()
+        bot_main._record_learning_alert(
+            chain="solana",
+            ca=sol_mint,
+            symbol="SOLSOLO",
+            source="solana",
+            setup="insider_onchain",
+            entry_mcap=40_000.0,
+        )
+        bot_main._record_learning_alert(
+            chain="bsc",
+            ca=evm_ca,
+            symbol="COMB",
+            source="multichain",
+            setup="combo",
+            entry_mcap=50_000.0,
+            whales=2,
+        )
+        with tempfile.TemporaryDirectory() as td:
+            radar = ElysiumFomoRadar(Path(td) / "fomo.json")
+            # 1. Solo Solana card stores base58 wallet and fires LEAD EXIT on solo sell >= $300
+            radar.register_alert_for_exit_tracking(
+                token_address=sol_mint,
+                symbol="SOLSOLO",
+                entry_mcap=40_000.0,
+                targets=[("-1001", 201, 1142)],
+                buyer_wallet=sol_wallet,
+                handle="Shadow 7bwGe..HayQ",
+                chain="solana",
+                setup="insider_onchain",
+                source="solana",
+                lead="Shadow 7bwGe..HayQ",
+                is_solo_entry=True,
+            )
+            self.assertIn(sol_wallet.lower(), radar.tracked_alerts[sol_mint.lower()]["buyers_wallets"])
+
+            # 2. Combo EVM card (2 buyers) stores both EVM wallets and suppresses 1st single exit
+            radar.token_buyers[evm_ca] = {"wabs": 400.0, "tontheneko": 900.0}
+            radar.register_alert_for_exit_tracking(
+                token_address=evm_ca,
+                symbol="COMB",
+                entry_mcap=50_000.0,
+                targets=[("-1001", 202, 1143)],
+                buyer_wallet=evm_wallet,
+                handle="tontheneko",
+                chain="bsc",
+                setup="combo",
+                source="multichain",
+                lead="tontheneko",
+                buyers_wallets_map={
+                    evm_wallet: "tontheneko",
+                    "0x8888888888888888888888888888888888888888": "wabs",
+                },
+                is_solo_entry=False,
+            )
+            self.assertEqual(len(radar.tracked_alerts[evm_ca]["buyers_wallets"]), 2)
+
+            cfg = SimpleNamespace(enable_fomo_radar=True, telegram_chat_id="-1001")
+            stats = SimpleNamespace(paused=False)
+            with patch.object(bot_main, "request_json_safe", AsyncMock(return_value={"pairs": []})), patch.object(
+                bot_main, "send_telegram_message", side_effect=_fake_send
+            ):
+                asyncio.run(
+                    bot_main._handle_solana_ws_event(
+                        None,
+                        cfg,
+                        radar,
+                        stats,
+                        {
+                            "chain": "solana",
+                            "alert_type": "sell",
+                            "trader": "Shadow 7bwGe..HayQ",
+                            "token_address": sol_mint,
+                            "usd_value": 420.0,
+                            "wallet": sol_wallet,
+                            "source": "helius_ws",
+                        },
+                    )
+                )
+                self.assertEqual(len(sent_replies), 1)
+                self.assertIn("LEAD EXIT", sent_replies[0])
+                self.assertTrue(bot_main._LEARNING_LEDGER[f"solana:{sol_mint.lower()}"]["lead_exited"])
+                # Dedup persists across restart
+                dedup = radar.export_dedup_state()
+                self.assertIn(sol_mint.lower(), dedup["lead_exit_alerted"])
+
+                # Combo card single exit MUST stay suppressed (no LEAD EXIT on 2-whale combo)
+                asyncio.run(
+                    bot_main._handle_multichain_evm_ws_event(
+                        None,
+                        cfg,
+                        radar,
+                        stats,
+                        {
+                            "chain": "bsc",
+                            "alert_type": "sell",
+                            "trader": "tontheneko",
+                            "token_address": evm_ca,
+                            "usd_value": 700.0,
+                            "wallet": evm_wallet,
+                            "source": "evm_wss",
+                        },
+                    )
+                )
+                self.assertEqual(len(sent_replies), 1)
+
+    def test_v3_market_pulse_ledger_merge_pm_dedup_and_ai_fallback_timeout(self) -> None:
+        from macro_radars import MacroRadarsEngine
+        from market_pulse import select_bot_top_signals
+        import web_intel
+
+        now_ts = time.time()
+        ca_huxin = "0xc160d0af50a5b2a73131c798fb555a30dbbd7777"
+        fake_ts = SimpleNamespace(
+            active_trades={},
+            recent_closed=[
+                {
+                    "chain_id": "bsc",
+                    "token_address": ca_huxin,
+                    "raw_address": ca_huxin,
+                    "symbol": "湖心",
+                    "entry_mcap": 21_936.0,
+                    "peak_mcap": 69_402.0,
+                    "peak_mult": 3.16,
+                    "last_liq": 0.0,
+                    "alerted": True,
+                    "is_rug": False,
+                    "closed_at": now_ts - 3600.0,
+                }
+            ],
+        )
+        ledger = {
+            f"bsc:{ca_huxin}": {
+                "ts": now_ts - 7200.0,
+                "chain": "bsc",
+                "ca": ca_huxin,
+                "symbol": "湖心",
+                "entry_mcap": 21_936.0,
+                "cur_mcap": 198_247.0,
+                "peak_mcap": 253_500.0,
+                "max_mult": 11.56,
+                "liq_usd": 18_000.0,
+                "whales": 2,
+                "outcome": "win_5x",
+            }
+        }
+        with tempfile.TemporaryDirectory() as td:
+            mr = MacroRadarsEngine(Path(td) / "mr.json")
+            mr._record_pm_tracked_bet(
+                targets=[("-1001", 11, 927)],
+                kind="whale",
+                cond_id="0xcond_var",
+                token_id="t1",
+                wallet="0xabc",
+                trader_name="WhaleA",
+                outcome="Yes",
+                entry_px=0.40,
+                usd=15_000.0,
+                shares=37_500.0,
+                title="Will Variational launch a token?",
+                slug="var-launch",
+                now=now_ts - 1800.0,
+            )
+            mr._record_pm_tracked_bet(
+                targets=[("-1001", 12, 927)],
+                kind="whale",
+                cond_id="0xcond_var",
+                token_id="t2",
+                wallet="0xdef",
+                trader_name="WhaleB",
+                outcome="No",
+                entry_px=0.58,
+                usd=22_000.0,
+                shares=37_931.0,
+                title="Will Variational launch a token?",
+                slug="var-launch",
+                now=now_ts - 600.0,
+            )
+            dedup_open = mr.get_open_pm_bets_deduped(limit=4)
+            self.assertEqual(len(dedup_open), 1)
+            self.assertEqual(dedup_open[0]["outcome"], "No")
+
+            toks, pms = select_bot_top_signals(fake_ts, mr, learning_ledger=ledger, now_ts=now_ts)
+            self.assertEqual(len(toks), 1)
+            self.assertEqual(toks[0]["symbol"], "湖心")
+            self.assertAlmostEqual(float(toks[0]["peak_mult"]), 11.56)
+            self.assertEqual(len(pms), 1)
+
+        # AI fallback timeout check: primary times out quickly, fallback succeeds inside 10s
+        called_timeouts: list[tuple[str, float]] = []
+
+        class _FallbackClient:
+            async def post(self, _url: str, *, json: dict[str, Any], timeout: float, **_kw: Any) -> Any:
+                m = str(json.get("model") or "")
+                called_timeouts.append((m, float(timeout)))
+                if m == "primary-slow":
+                    raise httpx.ReadTimeout("slow primary")
+                return SimpleNamespace(
+                    status_code=200,
+                    raise_for_status=lambda: None,
+                    json=lambda: {"choices": [{"message": {"content": "Clean summary."}}]},
+                )
+
+        ai_cfg = SimpleNamespace(
+            openai_base_url="https://example.com/v1",
+            openai_api_key="k",
+            openai_model="primary-slow",
+            openai_fallback_model="fallback-fast",
+        )
+        ai_stats = SimpleNamespace(last_model_used="")
+        res_ai = asyncio.run(web_intel.call_llm_with_fallback(_FallbackClient(), ai_cfg, "sys", "usr", ai_stats))
+        self.assertEqual(res_ai, "Clean summary.")
+        self.assertEqual(called_timeouts[0], ("primary-slow", 7.5))
+        self.assertEqual(called_timeouts[1][0], "fallback-fast")
+
+        # Cloudflare Worker mergeLearningLedger preserves min_mcap, mc_5m, mc_15m, lead_exited
+        js_path = ROOT / "cloudflare-worker" / "src" / "index.js"
+        node_script = (
+            "const fs = require('fs');\n"
+            "const src = fs.readFileSync(process.argv[1], 'utf8');\n"
+            "const start = src.indexOf('function mergeLearningLedger');\n"
+            "const end = src.indexOf('async function putHotKv');\n"
+            "eval(src.slice(start, end));\n"
+            "const ex = { 'sol:1': { entry_mcap: 40, min_mcap: 12, mc_5m: 25, mc_15m: 60, peak_mcap: 90, lead_exited: true, ts: 1 } };\n"
+            "const inc = { 'sol:1': { entry_mcap: 40, min_mcap: 35, mc_5m: 0, mc_15m: 0, peak_mcap: 140, lead_exited: false, ts: 1 } };\n"
+            "const m = mergeLearningLedger(ex, inc)['sol:1'];\n"
+            "if (m.min_mcap !== 12 || m.mc_5m !== 25 || m.mc_15m !== 60 || !m.lead_exited || m.peak_mcap !== 140) process.exit(3);\n"
+            "console.log('worker-merge-ok');\n"
+        )
+        proc = subprocess.run(["node", "-e", node_script, str(js_path)], capture_output=True, text=True, check=False)
+        self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
+        self.assertIn("worker-merge-ok", proc.stdout)
 
 
 if __name__ == "__main__":

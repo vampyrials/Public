@@ -46,6 +46,136 @@ def _fmt_usd(v: float | int | None) -> str:
     return f"${x:.0f}"
 
 
+def _fmt_ts_utc(ts: Any) -> str:
+    try:
+        value = float(ts or 0.0)
+    except (TypeError, ValueError):
+        return "—"
+    if value <= 0.0:
+        return "—"
+    return datetime.fromtimestamp(value, tz=timezone.utc).strftime("%Y-%m-%d %H:%M")
+
+
+def _runner_win_parts(win: Any) -> tuple[str, str, str, str]:
+    if not isinstance(win, dict):
+        return ("TOKEN", "—", "×?", "")
+    symbol = str(win.get("symbol") or win.get("sym") or "TOKEN").strip() or "TOKEN"
+    entry = _fmt_usd(win.get("entry_mcap")) if win.get("entry_mcap") else "—"
+    try:
+        raw_mult = win.get("mult")
+        if raw_mult is None:
+            raw_mult = win.get("peak_mult")
+        mult_v = float(raw_mult or 0.0)
+        mult = f"×{mult_v:.2f}" if mult_v > 0.0 else "×?"
+    except (TypeError, ValueError):
+        mult = "×?"
+    ca = str(win.get("ca") or win.get("token") or "").strip()
+    return (symbol, entry, mult, ca)
+
+
+def _runner_wins_short(wins: Any) -> str:
+    items = wins if isinstance(wins, list) else []
+    labels: list[str] = []
+    for win in items:
+        symbol, _entry, mult, _ca = _runner_win_parts(win)
+        labels.append(f"`${symbol}` {mult}")
+    return ", ".join(labels) if labels else "—"
+
+
+def _runner_wins_lines(wins: Any) -> list[str]:
+    items = wins if isinstance(wins, list) else []
+    if not items:
+        return ["_Ракеты в D1 не записаны._"]
+    lines = [
+        "| Тикер | Entry MC | Пик | Когда UTC | CA |",
+        "|---|---:|---:|---|---|",
+    ]
+    for win in items:
+        symbol, entry, mult, ca = _runner_win_parts(win)
+        ts = _fmt_ts_utc(win.get("ts") if isinstance(win, dict) else 0)
+        ca_s = f"`{ca}`" if ca else "—"
+        lines.append(f"| `${symbol}` | {entry} | {mult} | `{ts}` | {ca_s} |")
+    return lines
+
+
+def _short_addr(addr: str) -> str:
+    s = str(addr or "").strip()
+    if len(s) > 12:
+        return f"{s[:6]}..{s[-4:]}"
+    return s or "—"
+
+
+def _is_hold_alive(rec: dict[str, Any]) -> bool:
+    """True when signal is not rugged, not dumped <50% of peak (unless still >=1.2x entry), and holds entry."""
+    if str(rec.get("outcome") or "") == "rug":
+        return False
+    entry = float(rec.get("entry_mcap") or 0.0)
+    cur = float(rec.get("cur_mcap") or 0.0)
+    peak = float(rec.get("peak_mcap") or entry)
+    if entry <= 0.0 or cur <= 0.0:
+        return False
+    if cur >= entry * 1.2:
+        return True
+    return cur >= entry and (peak <= 0.0 or cur >= peak * 0.50)
+
+
+def _ledger_path_label(rec: dict[str, Any]) -> str:
+    outcome = str(rec.get("outcome") or "")
+    entry = float(rec.get("entry_mcap") or 0.0)
+    peak = float(rec.get("peak_mcap") or 0.0)
+    cur = float(rec.get("cur_mcap") or 0.0)
+    max_mult = float(rec.get("max_mult") or 1.0)
+    if outcome == "rug":
+        return "раг"
+    if cur <= 0.0:
+        return "—"
+    if max_mult >= 2.0 and peak > 0.0 and cur < peak * 0.50:
+        return "слив после пика"
+    if entry > 0.0 and cur < entry:
+        return "ниже входа"
+    return "держится"
+
+
+def _ledger_path_rich(rec: dict[str, Any]) -> str:
+    """Path label enriched with drawdown (min_mcap), 5m checkpoint (mc_5m), and lead exit when present."""
+    parts: list[str] = [_ledger_path_label(rec)]
+    entry = float(rec.get("entry_mcap") or 0.0)
+    min_mc = float(rec.get("min_mcap") or 0.0)
+    if min_mc > 0.0:
+        if entry > 0.0 and min_mc < entry * 0.98:
+            dd_pct = ((min_mc / entry) - 1.0) * 100.0
+            parts.append(f"Low {_fmt_usd(min_mc)} ({dd_pct:.0f}%)")
+        else:
+            parts.append(f"Low {_fmt_usd(min_mc)}")
+    mc_5m = float(rec.get("mc_5m") or rec.get("mcap_5m") or 0.0)
+    if mc_5m > 0.0:
+        parts.append(f"5m {_fmt_usd(mc_5m)}")
+    if bool(rec.get("lead_exited")):
+        parts.append("вышел лид")
+    return " · ".join(parts)
+
+
+def _ledger_dump_after_peak_lines(ledger: dict[str, Any]) -> list[str]:
+    rows: list[dict[str, Any]] = []
+    for rec in (ledger or {}).values():
+        if isinstance(rec, dict) and rec.get("entry_mcap") and _ledger_path_label(rec) == "слив после пика":
+            rows.append(rec)
+    rows.sort(key=lambda x: float(x.get("ts") or 0.0), reverse=True)
+    if not rows:
+        return ["- Сейчас нет карточек, где пик был ≥2x, а текущая капа уже ниже половины ATH."]
+    lines = [
+        "| Тикер | Сетап | Entry MC | ATH MC | Сейчас | Max × | Исход |",
+        "|---|---|---:|---:|---:|---:|---|",
+    ]
+    for rec in rows:
+        lines.append(
+            f"| `${rec.get('symbol')}` | `{rec.get('setup')}` | {_fmt_usd(rec.get('entry_mcap'))} | "
+            f"{_fmt_usd(rec.get('peak_mcap'))} | {_fmt_usd(rec.get('cur_mcap'))} | "
+            f"×{float(rec.get('max_mult') or 1.0):.2f} | `{rec.get('outcome')}` |"
+        )
+    return lines
+
+
 def fetch_edge_data(base_url: str, secret: str) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
     hdr = {"Authorization": f"Bearer {secret}", "Accept": "application/json"}
     state: dict[str, Any] = {}
@@ -87,11 +217,13 @@ def aggregate_setup_ev(ledger: dict[str, Any]) -> list[dict[str, Any]]:
         n = len(items)
         wins_2x = sum(1 for x in items if float(x.get("max_mult") or 1.0) >= 2.0)
         wins_5x = sum(1 for x in items if float(x.get("max_mult") or 1.0) >= 5.0)
+        alive = sum(1 for x in items if _is_hold_alive(x))
         rugs = sum(1 for x in items if str(x.get("outcome") or "") == "rug")
         mults = [float(x.get("max_mult") or 1.0) for x in items]
         avg_m = sum(mults) / max(n, 1)
         med_m = statistics.median(mults) if mults else 1.0
         wr_pct = (wins_2x / max(n, 1)) * 100.0
+        hold_wr_pct = (alive / max(n, 1)) * 100.0
         rug_pct = (rugs / max(n, 1)) * 100.0
         rows.append(
             {
@@ -101,8 +233,10 @@ def aggregate_setup_ev(ledger: dict[str, Any]) -> list[dict[str, Any]]:
                 "count": n,
                 "wins_2x": wins_2x,
                 "wins_5x": wins_5x,
+                "alive": alive,
                 "rugs": rugs,
                 "wr_pct": wr_pct,
+                "hold_wr_pct": hold_wr_pct,
                 "rug_pct": rug_pct,
                 "avg_mult": avg_m,
                 "med_mult": med_m,
@@ -153,13 +287,20 @@ def build_verdicts_lines(
         l_rugs = sum(1 for x in l_items if str(x.get("outcome") or "") == "rug")
         fn = _safe_filename(h)
         star = " ★" if h in pinned_set else ""
+        whale_link = f"[[🐋 Киты/{fn}|@{h}]]"
         if (l_wins >= 2 and l_rugs == 0) or (rep_sum >= 3 and flips == 0 and ev_cnt >= 2):
-            top_traders.append(f"[[{fn}|@{h}]]{star} (rep `{rep_sum:+d}`, 2x+: `{l_wins}/{l_n}`)")
+            top_traders.append(f"{whale_link}{star} (rep `{rep_sum:+d}`, 2x+: `{l_wins}/{l_n}`)")
         elif flips >= 2 or rep_sum <= -3 or (l_n >= 4 and l_wins == 0) or l_rugs >= 2:
-            mute_traders.append(f"[[{fn}|@{h}]]{star} (rep `{rep_sum:+d}`, flips: `{flips}`, rugs: `{l_rugs}`)")
+            mute_traders.append(f"{whale_link}{star} (rep `{rep_sum:+d}`, flips: `{flips}`, rugs: `{l_rugs}`)")
 
-    hops = private_state.get("funding_hops") or []
-    insiders = private_state.get("private_insiders") or []
+    hops = [h for h in (private_state.get("funding_hops") or []) if isinstance(h, dict)]
+    hop_wallets_low = _collect_hop_wallets_low(hops)
+    insiders_all = [
+        r for r in (private_state.get("private_insiders") or [])
+        if isinstance(r, dict) and r.get("wallet") and str(r.get("status") or "").strip().lower() != "pruned"
+    ]
+    proven_ins_cnt = sum(1 for r in insiders_all if _is_proven_insider(r, hop_wallets_low))
+    cand_ins_cnt = len(insiders_all) - proven_ins_cnt
     dev_g = private_state.get("dev_insider_graph") or []
     dev_multi = sum(1 for g in dev_g if isinstance(g, dict) and int(g.get("hits") or 0) >= 2)
     pre_dp = private_state.get("pre_dexpaid_graph") or []
@@ -195,7 +336,7 @@ def build_verdicts_lines(
     out.extend([
         "",
         "### 🕵️ Радар инсайдеров и связей ([[🕸 Связи/🕸 Карта связей]])",
-        f"- Активных **Funding Hops (`A → B`)**: **{len(hops)}** · Подтверждённых инсайдеров: **{len(insiders)}**",
+        f"- Активных **Funding Hops (`A → B`)**: **{len(hops)}** · Доказанных инсайдеров: **{proven_ins_cnt}** (watchlist кандидатов: **{cand_ins_cnt}**)",
         f"- Граф **Dev ↔ Покупатель**: **{len(dev_g)}** связей (2+ токена: **{dev_multi}**) · **Pre-DexPaid**: **{len(pre_dp)}**",
         "",
     ])
@@ -221,7 +362,7 @@ def build_scoreboard_md(
         f"> Автоматически рассчитано скриптом `tools/pull_learning_snapshot.py` из приватного Cloudflare Edge KV/D1 (**0 LLM-выдумок**).  ",
         f"> Обновлено: `{now_iso}` · Отслеживаемых сигналов в ledger: **{len(ledger)}**",
         "",
-        "Навигация: [[00 🏠 Главная]] · [[🕸 Связи/🕸 Карта связей]] · [[02 🧪 Обновления]] · [[04 ❌ Баги]]",
+        "Навигация: [[00 🏠 Главная]] · [[🕸 Связи/🕸 Карта связей]] · [[🧭 Стратегия/00 🧭 Навигатор стратегии]] · [[02 🧪 Обновления]] · [[04 ❌ Баги]]",
         "",
     ]
     lines.extend(
@@ -236,34 +377,45 @@ def build_scoreboard_md(
         "",
     ])
     if setup_rows:
-        lines.append("| Ветка | Сетап | Сеть | Сигналов | 2x+ | 5x+ | Раги | WR 2x+ | Avg ATH | Med ATH |")
-        lines.append("|---|---|---|---:|---:|---:|---:|---:|---:|---:|")
+        lines.append("| Ветка | Сетап | Сеть | Сигналов | 2x+ | 5x+ | Живые | Раги | WR 2x+ (Hit) | Hold WR | Avg ATH | Med ATH |")
+        lines.append("|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
         for r in setup_rows:
+            alive_v = int(r.get("alive", r.get("wins_2x", 0)))
+            hold_wr_v = float(r.get("hold_wr_pct", r.get("wr_pct", 0.0)))
             lines.append(
                 f"| `{r['source']}` | `{r['setup']}` | `{r['chain']}` | {r['count']} | {r['wins_2x']} | "
-                f"{r['wins_5x']} | {r['rugs']} | {r['wr_pct']:.0f}% | ×{r['avg_mult']:.2f} | ×{r['med_mult']:.2f} |"
+                f"{r['wins_5x']} | {alive_v} | {r['rugs']} | {r['wr_pct']:.0f}% | {hold_wr_v:.0f}% | "
+                f"×{r['avg_mult']:.2f} | ×{r['med_mult']:.2f} |"
             )
     else:
         lines.append("_Пока 0 сигналов в `learning_ledger` — данные начнут копиться автоматически с первого нового алерта после деплоя._")
 
     lines.append("")
-    lines.append("## Последние 20 сигналов в Ledger (Entry → ATH)")
+    lines.append("## Последние 20 сигналов в Ledger (Entry → ATH → Сейчас)")
     lines.append("")
     recent = sorted(ledger.values(), key=lambda x: float(x.get("ts") or 0.0), reverse=True)[:20]
     if recent:
-        lines.append("| Время UTC | Сеть | Тикер | Сетап | Киты | Entry MC | ATH MC | Max × | Исход |")
-        lines.append("|---|---|---|---|---:|---:|---:|---:|---|")
+        lines.append("| Время UTC | Сеть | Тикер | Сетап | Киты | Entry MC | ATH MC | Сейчас | Max × | Исход | Путь |")
+        lines.append("|---|---|---|---|---:|---:|---:|---:|---:|---|---|")
         for it in recent:
             t_str = datetime.fromtimestamp(float(it.get("ts") or 0.0), tz=timezone.utc).strftime("%m-%d %H:%M")
             lines.append(
                 f"| `{t_str}` | `{it.get('chain')}` | `${it.get('symbol')}` | `{it.get('setup')}` | "
                 f"{int(it.get('whales') or 1)} | {_fmt_usd(it.get('entry_mcap'))} | {_fmt_usd(it.get('peak_mcap'))} | "
-                f"×{float(it.get('max_mult') or 1.0):.2f} | `{it.get('outcome')}` |"
+                f"{_fmt_usd(it.get('cur_mcap'))} | ×{float(it.get('max_mult') or 1.0):.2f} | `{it.get('outcome')}` | "
+                f"{_ledger_path_rich(it)} |"
             )
     else:
         lines.append("_Пусто._")
 
-    if learning_7d and learning_7d.get("ok"):
+    lines.append("")
+    lines.append("## Пик был, сейчас слив")
+    lines.append("")
+    lines.append("> Исход в ledger смотрит на пик. Эта таблица показывает карточки, где ATH уже был ≥2x, а текущая капа из журнала ниже половины пика.")
+    lines.append("")
+    lines.extend(_ledger_dump_after_peak_lines(ledger))
+
+    if learning_7d and learning_7d.get("ok") and int(learning_7d.get("total") or 0) > 0:
         lines.append("")
         lines.append("## D1 Trade Outcomes (7 дней)")
         lines.append("")
@@ -276,6 +428,34 @@ def build_scoreboard_md(
     return "\n".join(lines)
 
 
+_DAILY_CONCLUSIONS_HEADING = "## 4. Выводы агента и кандидаты на правки"
+_DAILY_CONCLUSIONS_PLACEHOLDER = (
+    "- _Заполняется агентом Antigravity после разбора цифр выше. "
+    "Любая правка кода — только после автотестов и подтверждения пользователя._"
+)
+_FOMO_STALE_QUIET_SEC = 3600
+
+
+def _stream_status_label(stream_name: str, stream_rec: dict[str, Any]) -> str:
+    quiet_s = int(stream_rec.get("quiet_s") or 0)
+    marked_ok = bool(stream_rec.get("ok"))
+    if str(stream_name) == "fomo_ws" and quiet_s >= _FOMO_STALE_QUIET_SEC:
+        return "❌ DOWN"
+    return "✅ OK" if marked_ok else "❌ DOWN"
+
+
+def preserved_daily_conclusions(existing_md: str) -> str:
+    text = str(existing_md or "")
+    if _DAILY_CONCLUSIONS_HEADING not in text:
+        return ""
+    body = text.split(_DAILY_CONCLUSIONS_HEADING, 1)[1].strip()
+    if not body or body == _DAILY_CONCLUSIONS_PLACEHOLDER:
+        return ""
+    if body.startswith("- _Заполняется агентом Antigravity") and "\n" not in body:
+        return ""
+    return body
+
+
 def build_daily_audit_md(
     *,
     day_str: str,
@@ -283,6 +463,7 @@ def build_daily_audit_md(
     telemetry: dict[str, Any],
     ledger: dict[str, Any],
     setup_rows: list[dict[str, Any]],
+    conclusions_md: str = "",
 ) -> str:
     counts = telemetry.get("counts") if isinstance(telemetry.get("counts"), dict) else {}
     streams = telemetry.get("streams") if isinstance(telemetry.get("streams"), dict) else {}
@@ -305,9 +486,12 @@ def build_daily_audit_md(
     ]
     if streams:
         for sname, srec in sorted(streams.items()):
-            ok_s = "✅ OK" if srec.get("ok") else "❌ DOWN"
-            err_s = str(srec.get("err") or "—").replace("|", "/")
-            lines.append(f"| `{sname}` | {ok_s} | {int(srec.get('quiet_s') or 0)} | `{err_s}` |")
+            rec = srec if isinstance(srec, dict) else {}
+            ok_s = _stream_status_label(str(sname), rec)
+            err_s = str(rec.get("err") or "—").replace("|", "/")
+            if str(sname) == "fomo_ws" and int(rec.get("quiet_s") or 0) >= _FOMO_STALE_QUIET_SEC and err_s == "—":
+                err_s = "тишина дольше 1ч"
+            lines.append(f"| `{sname}` | {ok_s} | {int(rec.get('quiet_s') or 0)} | `{err_s}` |")
     else:
         lines.append("| — | _нет данных_ | 0 | — |")
 
@@ -326,18 +510,27 @@ def build_daily_audit_md(
     lines.append("## 3. Сводка Setup EV на момент снимка")
     lines.append("")
     if setup_rows:
-        for r in setup_rows[:10]:
+        for r in setup_rows:
+            alive_v = int(r.get("alive", r.get("wins_2x", 0)))
+            hold_wr_v = float(r.get("hold_wr_pct", r.get("wr_pct", 0.0)))
             lines.append(
                 f"- `{r['source']}/{r['setup']}` ({r['chain']}): **{r['count']}** сигн. · "
-                f"WR 2x+ **{r['wr_pct']:.0f}%** · Avg ATH **×{r['avg_mult']:.2f}** · Раги: **{r['rugs']}**"
+                f"WR 2x+ (Hit) **{r['wr_pct']:.0f}%** · Hold WR **{hold_wr_v:.0f}%** (живых: **{alive_v}**) · "
+                f"Avg ATH **×{r['avg_mult']:.2f}** · Раги: **{r['rugs']}**"
             )
     else:
         lines.append(f"- В `learning_ledger` сейчас **{len(ledger)}** записей (свежий запуск — ждём накопления 24–48ч).")
 
     lines.append("")
-    lines.append("## 4. Выводы агента и кандидаты на правки")
+    lines.append("### Пик был, сейчас слив")
     lines.append("")
-    lines.append("- _Заполняется агентом Antigravity после разбора цифр выше. Любая правка кода — только после автотестов и подтверждения пользователя._")
+    lines.extend(_ledger_dump_after_peak_lines(ledger))
+
+    lines.append("")
+    lines.append(_DAILY_CONCLUSIONS_HEADING)
+    lines.append("")
+    kept = str(conclusions_md or "").strip()
+    lines.append(kept if kept else _DAILY_CONCLUSIONS_PLACEHOLDER)
     lines.append("")
     return "\n".join(lines)
 
@@ -345,6 +538,47 @@ def build_daily_audit_md(
 def _safe_filename(name: str) -> str:
     cleaned = "".join(ch if (ch.isalnum() or ch in "-_") else "_" for ch in str(name or "").strip().lstrip("@"))
     return cleaned[:48] or "unknown"
+
+
+def _node_key(addr: str) -> str:
+    return (str(addr or "").strip()[:6] or "unknown").lower()
+
+
+def _looks_like_wallet_label(name: str) -> bool:
+    s = str(name or "").strip()
+    if not s:
+        return False
+    if " " in s or ".." in s:
+        return True
+    low = s.lower()
+    return low.startswith(("shadow", "dev ", "devhop"))
+
+
+def _whale_profile_line(disp: str) -> str:
+    if _looks_like_wallet_label(disp):
+        return "- **Профиль:** ончейн-метка, публичного FOMO/X handle нет"
+    return f"- **Профиль:** [FOMO](https://fomo.family/profile/{disp}) · [X](https://x.com/{disp})"
+
+
+def cleanup_vault_junk(vault: Path) -> int:
+    removed = 0
+    for p in vault.glob("*.md"):
+        if p.name[:2] in {"00", "01", "02", "03", "04"}:
+            continue
+        try:
+            if p.stat().st_size == 0:
+                p.unlink()
+                removed += 1
+        except Exception:
+            pass
+    canvas = vault / "Untitled.canvas"
+    try:
+        if canvas.exists() and canvas.read_text(encoding="utf-8", errors="ignore").strip() in {"", "{}"}:
+            canvas.unlink()
+            removed += 1
+    except Exception:
+        pass
+    return removed
 
 
 def sync_whales_folder(
@@ -369,7 +603,7 @@ def sync_whales_folder(
         if lead:
             by_whale[lead.lower()].append(rec)
 
-    all_keys = sorted(
+    ranked_keys = sorted(
         set(by_whale.keys()) | set(rep_map.keys()) | pinned_set,
         key=lambda k: (
             1 if k in pinned_set else 0,
@@ -378,9 +612,30 @@ def sync_whales_folder(
             int((rep_map.get(k) or {}).get("events_cnt") or 0) if isinstance(rep_map.get(k), dict) else 0,
         ),
         reverse=True,
-    )[:80]
+    )
+    verdict_keys: set[str] = set()
+    for r_ins in (pstate.get("private_insiders") or []):
+        if isinstance(r_ins, dict):
+            mv = str(r_ins.get("matched_vip") or "").strip().lstrip("@").lower()
+            if mv and not mv.startswith(("alt:", "donor:", "shadow:")):
+                verdict_keys.add(mv)
+    for h in set(by_whale.keys()) | set(rep_map.keys()) | pinned_set:
+        rep = rep_map.get(h) if isinstance(rep_map.get(h), dict) else {}
+        rep_sum = int(rep.get("rep_sum") or 0)
+        flips = int(rep.get("flipper_cnt") or 0)
+        ev_cnt = int(rep.get("events_cnt") or 0)
+        items = by_whale.get(h) or []
+        n = len(items)
+        wins_2x = sum(1 for x in items if float(x.get("max_mult") or 1.0) >= 2.0)
+        rugs = sum(1 for x in items if str(x.get("outcome") or "") == "rug")
+        if (wins_2x >= 2 and rugs == 0) or (rep_sum >= 3 and flips == 0 and ev_cnt >= 2):
+            verdict_keys.add(h)
+        elif flips >= 2 or rep_sum <= -3 or (n >= 4 and wins_2x == 0) or rugs >= 2:
+            verdict_keys.add(h)
+    all_keys = list(dict.fromkeys(ranked_keys[:80] + sorted(verdict_keys)))
 
     written = 0
+    kept_files = {"🐋 Обзор китов.md"}
     for h_low in all_keys:
         items = by_whale.get(h_low) or []
         rep = rep_map.get(h_low) if isinstance(rep_map.get(h_low), dict) else {}
@@ -423,7 +678,7 @@ def sync_whales_folder(
             "",
             f"- **Статус:** `{status}` · **Rep:** `{rep_sum:+d}` (событий: `{rep_ev}`, флипов: `{flips}`)",
             f"- **Ledger EV:** сигналов **{n}** · **WR 2x+:** **{wr:.0f}%** · **Avg ATH:** **×{avg_m:.2f}** · **Раги:** **{rugs}**",
-            f"- **Профиль:** [FOMO](https://fomo.family/profile/{disp}) · [X](https://x.com/{disp})",
+            _whale_profile_line(disp),
             "- Навигация: [[🐋 Обзор китов]] · [[🕸 Связи/🕸 Карта связей]] · [[01 📊 Статистика]] · [[00 🏠 Главная]]",
             "",
         ]
@@ -431,18 +686,21 @@ def sync_whales_folder(
             md_lines.extend([
                 "## История сигналов",
                 "",
-                "| Дата UTC | Сеть | Тикер | Сетап | Entry MC | ATH MC | Max × | Исход |",
-                "|---|---|---|---|---:|---:|---:|---|",
+                "| Дата UTC | Сеть | Тикер | Сетап | Entry MC | ATH MC | Сейчас | Max × | Исход | Путь |",
+                "|---|---|---|---|---:|---:|---:|---:|---|---|",
             ])
             for it in sorted(items, key=lambda x: float(x.get("ts") or 0.0), reverse=True)[:25]:
                 t_str = datetime.fromtimestamp(float(it.get("ts") or 0.0), tz=timezone.utc).strftime("%Y-%m-%d %H:%M")
                 md_lines.append(
                     f"| `{t_str}` | `{it.get('chain')}` | `${it.get('symbol')}` | `{it.get('setup')}` | "
                     f"{_fmt_usd(it.get('entry_mcap'))} | {_fmt_usd(it.get('peak_mcap'))} | "
-                    f"×{float(it.get('max_mult') or 1.0):.2f} | `{it.get('outcome')}` |"
+                    f"{_fmt_usd(it.get('cur_mcap'))} | ×{float(it.get('max_mult') or 1.0):.2f} | `{it.get('outcome')}` | "
+                    f"{_ledger_path_rich(it)} |"
                 )
             md_lines.append("")
-        (whales_dir / f"{_safe_filename(disp)}.md").write_text("\n".join(md_lines), encoding="utf-8")
+        whale_name = f"{_safe_filename(disp)}.md"
+        (whales_dir / whale_name).write_text("\n".join(md_lines), encoding="utf-8")
+        kept_files.add(whale_name)
         written += 1
 
     overview = [
@@ -477,6 +735,16 @@ def sync_whales_folder(
         "",
     ]
     (whales_dir / "🐋 Обзор китов.md").write_text("\n".join(overview), encoding="utf-8")
+    kept_lower = {n.lower() for n in kept_files}
+    for old_md in whales_dir.glob("*.md"):
+        if old_md.name.lower() in kept_lower:
+            continue
+        try:
+            head = old_md.read_text(encoding="utf-8", errors="ignore")[:300]
+            if "auto-generated" in head:
+                old_md.unlink()
+        except Exception:
+            pass
     return written
 
 
@@ -491,20 +759,80 @@ def _explorer_wallet_url(chain: str, addr: str) -> str:
     return f"https://etherscan.io/address/{addr}"
 
 
+def _collect_hop_wallets_low(hops: list[dict[str, Any]]) -> set[str]:
+    out: set[str] = set()
+    for h in hops:
+        if not isinstance(h, dict):
+            continue
+        p = str(h.get("parent") or "").strip().lower()
+        c = str(h.get("child") or "").strip().lower()
+        if p:
+            out.add(p)
+        if c:
+            out.add(c)
+    return out
+
+
+def _is_proven_insider(r: dict[str, Any], hop_wallets_low: set[str]) -> bool:
+    status = str(r.get("status") or "").strip().lower()
+    if status == "pruned":
+        return False
+    w_low = str(r.get("wallet") or "").strip().lower()
+    wins = r.get("runner_wins")
+    wins_cnt = len(wins) if isinstance(wins, list) else 0
+    return (
+        status == "promoted"
+        or bool(r.get("is_confirmed_alt"))
+        or bool(str(r.get("matched_vip") or "").strip())
+        or int(r.get("co_buy_hits") or 0) >= 2
+        or wins_cnt >= 2
+        or (bool(w_low) and w_low in hop_wallets_low)
+    )
+
+
+def _is_proven_dev(
+    dev_addr: str,
+    entries: list[dict[str, Any]],
+    hop_wallets_low: set[str],
+    hop_dev_keys: set[str],
+) -> bool:
+    distinct_syms = {str(x.get("last_symbol") or "").strip() for x in entries if str(x.get("last_symbol") or "").strip()}
+    max_hits = max((int(x.get("hits") or 1) for x in entries), default=0)
+    tokens_cnt = max(len(distinct_syms), max_hits)
+    repeat_buyers = sum(1 for x in entries if int(x.get("hits") or 0) >= 2)
+    d_low = str(dev_addr or "").strip().lower()
+    return (
+        tokens_cnt >= 2
+        or repeat_buyers >= 2
+        or (bool(d_low) and d_low in hop_wallets_low)
+        or (_node_key(dev_addr) in hop_dev_keys)
+    )
+
+
 def sync_connections_graph(
     *,
     vault: Path,
     now_iso: str,
     private_state: dict[str, Any],
 ) -> int:
-    """Builds Obsidian Graph View notes in 🕸 Связи/ for Funding Hops, Shared Funders, Insiders & Dev Circles."""
+    """Builds Obsidian Graph View notes in 🕸 Связи/ for Funding Hops, Shared Funders, Proven Insiders & Dev Circles."""
     conn_dir = vault / "🕸 Связи"
     conn_dir.mkdir(parents=True, exist_ok=True)
 
     hops = [h for h in (private_state.get("funding_hops") or []) if isinstance(h, dict) and h.get("child")]
-    insiders = [r for r in (private_state.get("private_insiders") or []) if isinstance(r, dict) and r.get("wallet")]
+    insiders = [
+        r for r in (private_state.get("private_insiders") or [])
+        if isinstance(r, dict) and r.get("wallet") and str(r.get("status") or "").strip().lower() != "pruned"
+    ]
     dev_graph = [g for g in (private_state.get("dev_insider_graph") or []) if isinstance(g, dict) and g.get("creator_wallet")]
     pre_dp = [p for p in (private_state.get("pre_dexpaid_graph") or []) if isinstance(p, dict) and p.get("wallet")]
+
+    hop_wallets_low = _collect_hop_wallets_low(hops)
+    hop_dev_keys = {
+        _node_key(str(h.get("parent") or ""))
+        for h in hops
+        if str(h.get("parent_role") or "") == "winner_dev" and h.get("parent")
+    }
 
     active_files: set[str] = {"🕸 Карта связей.md"}
     written_nodes = 0
@@ -519,10 +847,34 @@ def sync_connections_graph(
         sol_amt = float(h.get("sol_amount") or 0.0)
         depth = int(h.get("hop_depth") or 1)
         prev_sym = str(h.get("prev_symbol") or "")
-        parent_node = f"Дев_{parent[:6]}" if p_role == "winner_dev" else f"Родитель_{parent[:6]}"
-        child_node = f"Hop_{child[:6]}"
+        parent_node = f"Дев_{_node_key(parent)}" if p_role == "winner_dev" else f"Родитель_{_node_key(parent)}"
+        child_node = f"Hop_{_node_key(child)}"
         fname = f"{child_node}.md"
         active_files.add(fname)
+        parent_fname = f"{parent_node}.md"
+        if parent_fname not in active_files:
+            active_files.add(parent_fname)
+            parent_title = "🏆 Dev hop parent" if p_role == "winner_dev" else "Родитель hop"
+            (conn_dir / parent_fname).write_text(
+                "\n".join([
+                    "---",
+                    "tags: [hex-oracle, hop-parent, graph, auto-generated]",
+                    f"chain: {ch}",
+                    f"role: {p_role}",
+                    f"updated: {now_iso}",
+                    "---",
+                    "",
+                    f"# {parent_title}: {parent_node}",
+                    "",
+                    f"- **Кошелёк:** [`{parent}`]({_explorer_wallet_url(ch, parent)})",
+                    f"- **Метка:** {p_lbl}",
+                    f"- **Роль:** `{p_role}`",
+                    "- Навигация: [[🕸 Карта связей]] · [[00 🏠 Главная]]",
+                    "",
+                ]),
+                encoding="utf-8",
+            )
+            written_nodes += 1
         (conn_dir / fname).write_text(
             "\n".join([
                 "---",
@@ -546,31 +898,40 @@ def sync_connections_graph(
         )
         written_nodes += 1
 
-    # 2. Private Insiders & Shared Funders hub nodes
+    # 2. Proven Insiders & Shared Funders hub nodes (1-win candidates stay in table only, no orphan .md spam)
+    proven_insiders: list[dict[str, Any]] = []
+    candidate_insiders: list[dict[str, Any]] = []
+    for r in insiders:
+        if _is_proven_insider(r, hop_wallets_low):
+            proven_insiders.append(r)
+        else:
+            candidate_insiders.append(r)
+
     donor_to_insiders: dict[str, list[str]] = defaultdict(list)
-    for r in insiders[:50]:
+    for r in proven_insiders:
         w = str(r.get("wallet") or "")
         ch = str(r.get("chain") or "solana")
         funder = str(r.get("funder") or "").strip()
         mvip = str(r.get("matched_vip") or "").strip()
         lbl = str(r.get("label") or w[:8])
-        wins_cnt = len(r.get("runner_wins") or [])
-        node_name = f"Инсайдер_{w[:6]}"
+        wins = r.get("runner_wins") or []
+        wins_cnt = len(wins) if isinstance(wins, list) else 0
+        node_name = f"Инсайдер_{_node_key(w)}"
         fname = f"{node_name}.md"
         active_files.add(fname)
         links = ["[[🕸 Карта связей]]"]
         if funder:
-            d_node = f"Донор_{funder[:6]}"
+            d_node = f"Донор_{_node_key(funder)}"
             donor_to_insiders[funder].append(node_name)
             links.append(f"[[{d_node}]]")
         if mvip and not mvip.startswith(("alt:", "donor:", "shadow:")):
-            links.append(f"[[{_safe_filename(mvip)}|@{mvip}]]")
+            links.append(f"[[🐋 Киты/{_safe_filename(mvip)}|@{mvip}]]")
         (conn_dir / fname).write_text(
             "\n".join([
                 "---",
                 "tags: [hex-oracle, insider, graph, auto-generated]",
                 f"chain: {ch}",
-                f"status: {r.get('status') or 'candidate'}",
+                f"status: {r.get('status') or 'promoted'}",
                 f"wins: {wins_cnt}",
                 f"updated: {now_iso}",
                 "---",
@@ -579,7 +940,12 @@ def sync_connections_graph(
                 "",
                 f"- **Кошелёк:** [`{w}`]({_explorer_wallet_url(ch, w)})",
                 f"- **Источник:** `{r.get('source') or 'unknown'}` · **Ранних ракет:** **{wins_cnt}** · **Co-buy:** **{int(r.get('co_buy_hits') or 0)}**",
+                f"- **Ракеты:** {_runner_wins_short(wins)}",
                 f"- **Связи:** {' · '.join(links)}",
+                "",
+                "## Ранние ракеты",
+                "",
+                *_runner_wins_lines(wins),
                 "",
             ]),
             encoding="utf-8",
@@ -587,22 +953,23 @@ def sync_connections_graph(
         written_nodes += 1
 
     for donor_addr, ins_nodes in donor_to_insiders.items():
-        d_node = f"Донор_{donor_addr[:6]}"
+        d_node = f"Донор_{_node_key(donor_addr)}"
         fname = f"{d_node}.md"
         active_files.add(fname)
-        links_s = " · ".join(f"[[{n}]]" for n in ins_nodes)
+        unique_ins = list(dict.fromkeys(ins_nodes))
+        links_s = " · ".join(f"[[{n}]]" for n in unique_ins)
         (conn_dir / fname).write_text(
             "\n".join([
                 "---",
                 "tags: [hex-oracle, donor, graph, auto-generated]",
-                f"funded_count: {len(ins_nodes)}",
+                f"funded_count: {len(unique_ins)}",
                 f"updated: {now_iso}",
                 "---",
                 "",
                 f"# 🏦 {d_node} (Shared Funder)",
                 "",
                 f"- **Кошелёк-донор:** [`{donor_addr}`]({_explorer_wallet_url('solana', donor_addr)})",
-                f"- **Зафондил инсайдеров ({len(ins_nodes)}):** {links_s}",
+                f"- **Зафондил инсайдеров ({len(unique_ins)}):** {links_s}",
                 "- Навигация: [[🕸 Карта связей]]",
                 "",
             ]),
@@ -610,7 +977,7 @@ def sync_connections_graph(
         )
         written_nodes += 1
 
-    # 3. Dev Circles (grouped by creator_wallet -> top 12 devs)
+    # 3. Dev Circles (grouped by creator_wallet; standalone Дев_*.md only for proven devs)
     by_dev: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for g in dev_graph:
         by_dev[str(g["creator_wallet"])].append(g)
@@ -618,19 +985,22 @@ def sync_connections_graph(
         by_dev.items(),
         key=lambda kv: (sum(1 for x in kv[1] if int(x.get("hits") or 0) >= 2), len(kv[1])),
         reverse=True,
-    )[:12]
+    )
     for dev_addr, entries in ranked_devs:
+        if not _is_proven_dev(dev_addr, entries, hop_wallets_low, hop_dev_keys):
+            continue
         ch = str(entries[0].get("chain") or "solana")
         syms = sorted({str(x.get("last_symbol") or "") for x in entries if x.get("last_symbol")})
-        d_node = f"Дев_{dev_addr[:6]}"
+        d_node = f"Дев_{_node_key(dev_addr)}"
         fname = f"{d_node}.md"
+        already_counted = fname in active_files
         active_files.add(fname)
         b_lines = []
-        for e in sorted(entries, key=lambda x: int(x.get("hits") or 0), reverse=True)[:15]:
+        for e in sorted(entries, key=lambda x: int(x.get("hits") or 0), reverse=True):
             bw = str(e.get("wallet") or "")
             bhits = int(e.get("hits") or 1)
             badge = " 🔥 **REPEAT**" if bhits >= 2 else ""
-            b_lines.append(f"- [`{bw[:6]}..{bw[-4:]}`]({_explorer_wallet_url(ch, bw)}) — **{bhits}** токен(ов), последний `${e.get('last_symbol')}`{badge}")
+            b_lines.append(f"- [`{_short_addr(bw)}`]({_explorer_wallet_url(ch, bw)}) — **{bhits}** токен(ов), последний `${e.get('last_symbol')}`{badge}")
         (conn_dir / fname).write_text(
             "\n".join([
                 "---",
@@ -653,12 +1023,20 @@ def sync_connections_graph(
             ]),
             encoding="utf-8",
         )
-        written_nodes += 1
+        if not already_counted:
+            written_nodes += 1
 
     # Prune stale auto-generated notes in 🕸 Связи/
+    active_lower = {n.lower() for n in active_files}
     for old_md in conn_dir.glob("*.md"):
-        if old_md.name in active_files:
+        if old_md.name.lower() in active_lower:
             continue
+        if old_md.name.startswith(("Инсайдер_", "Родитель_", "Дев_", "Hop_", "Донор_")):
+            try:
+                old_md.unlink()
+                continue
+            except Exception:
+                pass
         try:
             head = old_md.read_text(encoding="utf-8", errors="ignore")[:300]
             if "auto-generated" in head:
@@ -676,9 +1054,9 @@ def sync_connections_graph(
         "# 🕸 Карта связей (Инсайдеры · Funding Hops · Dev-круги)",
         "",
         f"> Автоматически синхронизируется из приватного Cloudflare D1 (**0% ИИ**). Обновлено: `{now_iso}`  ",
-        "> Открой **Graph View** (`Ctrl+G`) в Obsidian, чтобы увидеть кластеры доноров, девов и их новых кошельков.",
+        "> В **Graph View** (`Ctrl+G`) попадают только **доказанные** инсайдеры, активные Funding Hops и повторные девы (кандидаты с 1 ракетой остаются в таблице наблюдения без спама нодами).",
         "",
-        "Навигация: [[00 🏠 Главная]] · [[01 📊 Статистика]] · [[🐋 Киты/🐋 Обзор китов]]",
+        "Навигация: [[00 🏠 Главная]] · [[01 📊 Статистика]] · [[🐋 Киты/🐋 Обзор китов]] · [[🧭 Стратегия/02 🔭 Архитектура зрения и ончейн-контроля]]",
         "",
         f"## 🔀 Активные Funding Hops (`A → B`, TTL 72ч) — {len(hops)}",
         "",
@@ -686,31 +1064,47 @@ def sync_connections_graph(
     if hops:
         idx.append("| Родитель | Роль | Новый кош (Hop) | SOL | Глубина | Нода |")
         idx.append("|---|---|---|---:|---:|---|")
-        for h in hops[:30]:
+        for h in hops:
             p = str(h.get("parent") or "")
             c = str(h.get("child") or "")
             ch = str(h.get("chain") or "solana")
             idx.append(
-                f"| `{p[:6]}..{p[-4:]}` ({h.get('parent_label') or ''}) | `{h.get('parent_role')}` | "
-                f"[`{c[:6]}..{c[-4:]}`]({_explorer_wallet_url(ch, c)}) | {float(h.get('sol_amount') or 0):.2f} | "
-                f"{int(h.get('hop_depth') or 1)} | [[Hop_{c[:6]}]] |"
+                f"| `{_short_addr(p)}` ({h.get('parent_label') or ''}) | `{h.get('parent_role')}` | "
+                f"[`{_short_addr(c)}`]({_explorer_wallet_url(ch, c)}) | {float(h.get('sol_amount') or 0):.2f} | "
+                f"{int(h.get('hop_depth') or 1)} | [[Hop_{_node_key(c)}]] |"
             )
     else:
         idx.append("_Пока 0 активных переездов в D1 — как только `winner_dev` / VIP / инсайдер перекинет SOL на свежий кош, связь появится здесь автоматически._")
 
-    idx.extend(["", f"## 🕵️ Подтверждённые инсайдеры и Shared Funders — {len(insiders)}", ""])
-    if insiders:
-        idx.append("| Нода | Сеть | Статус | Связь (VIP / Донор) | Ракет | Co-buy |")
-        idx.append("|---|---|---|---|---:|---:|")
-        for r in insiders[:30]:
+    idx.extend(["", f"## 🕵️ Доказанные инсайдеры и альты — {len(proven_insiders)}", ""])
+    if proven_insiders:
+        idx.append("| Нода | Сеть | Статус | Связь (VIP / Донор) | Ракеты | Co-buy |")
+        idx.append("|---|---|---|---|---|---:|")
+        for r in proven_insiders:
             w = str(r.get("wallet") or "")
             idx.append(
-                f"| [[Инсайдер_{w[:6]}]] | `{r.get('chain')}` | `{r.get('status')}` | "
-                f"`{r.get('matched_vip') or r.get('funder') or '—'}` | {len(r.get('runner_wins') or [])} | "
+                f"| [[Инсайдер_{_node_key(w)}]] | `{r.get('chain')}` | `{r.get('status')}` | "
+                f"`{r.get('matched_vip') or r.get('funder') or '—'}` | {_runner_wins_short(r.get('runner_wins'))} | "
                 f"{int(r.get('co_buy_hits') or 0)} |"
             )
     else:
-        idx.append("_Пока 0 подтверждённых инсайдеров — `Reverse-Miner` и `Pre-VIP` копят совпадения._")
+        idx.append("_Пока 0 доказанных инсайдеров (`promoted`, альт/VIP, `>= 2` ракет, `co-buy >= 2` или активный hop)._")
+
+    idx.extend(["", f"## 🔭 Watchlist кандидатов (1 ракета — наблюдение) — {len(candidate_insiders)}", ""])
+    if candidate_insiders:
+        idx.append("| Кошелёк | Сеть | Источник | Донор | Ракеты | Co-buy |")
+        idx.append("|---|---|---|---|---|---:|")
+        for r in candidate_insiders:
+            w = str(r.get("wallet") or "")
+            ch = str(r.get("chain") or "solana")
+            funder = str(r.get("funder") or "").strip()
+            funder_s = f"`{_short_addr(funder)}`" if funder else "—"
+            idx.append(
+                f"| [`{_short_addr(w)}`]({_explorer_wallet_url(ch, w)}) | `{ch}` | `{r.get('source') or '—'}` | "
+                f"{funder_s} | {_runner_wins_short(r.get('runner_wins'))} | {int(r.get('co_buy_hits') or 0)} |"
+            )
+    else:
+        idx.append("_Пусто._")
 
     idx.extend(["", f"## 🏆 Dev-круги (`Dev ↔ Ранние покупатели`) — {len(by_dev)} девов / {len(dev_graph)} связей", ""])
     if ranked_devs:
@@ -720,7 +1114,12 @@ def sync_connections_graph(
             ch = str(entries[0].get("chain") or "solana")
             syms = ", ".join("$" + s for s in sorted({str(x.get("last_symbol") or "") for x in entries if x.get("last_symbol")})[:3])
             rep_c = sum(1 for x in entries if int(x.get("hits") or 0) >= 2)
-            idx.append(f"| [[Дев_{dev_addr[:6]}]] | `{ch}` | {syms or '—'} | {len(entries)} | **{rep_c}** |")
+            d_node = f"Дев_{_node_key(dev_addr)}"
+            if f"{d_node}.md" in active_files:
+                dev_cell = f"[[{d_node}]]"
+            else:
+                dev_cell = f"[`{_short_addr(dev_addr)}`]({_explorer_wallet_url(ch, dev_addr)})"
+            idx.append(f"| {dev_cell} | `{ch}` | {syms or '—'} | {len(entries)} | **{rep_c}** |")
     else:
         idx.append("_Пусто._")
 
@@ -729,7 +1128,7 @@ def sync_connections_graph(
         for p in pre_dp[:15]:
             pw = str(p.get("wallet") or "")
             pch = str(p.get("chain") or "solana")
-            idx.append(f"- `{pch}` [`{pw[:6]}..{pw[-4:]}`]({_explorer_wallet_url(pch, pw)}) (`{p.get('label') or ''}`) — хитов: **{int(p.get('hits') or 1)}**")
+            idx.append(f"- `{pch}` [`{_short_addr(pw)}`]({_explorer_wallet_url(pch, pw)}) (`{p.get('label') or ''}`) — хитов: **{int(p.get('hits') or 1)}**")
 
     idx.append("")
     (conn_dir / "🕸 Карта связей.md").write_text("\n".join(idx), encoding="utf-8")
@@ -777,14 +1176,23 @@ def main() -> int:
     )
 
     audit_path = audits_dir / f"{day_str}.md"
+    preserved = ""
+    if audit_path.exists():
+        preserved = preserved_daily_conclusions(audit_path.read_text(encoding="utf-8", errors="ignore"))
     audit_path.write_text(
         build_daily_audit_md(
-            day_str=day_str, now_iso=now_iso, telemetry=telemetry, ledger=ledger, setup_rows=setup_rows
+            day_str=day_str,
+            now_iso=now_iso,
+            telemetry=telemetry,
+            ledger=ledger,
+            setup_rows=setup_rows,
+            conclusions_md=preserved,
         ),
         encoding="utf-8",
     )
     whales_cnt = sync_whales_folder(vault=vault, now_iso=now_iso, ledger=ledger, private_state=private_state)
     graph_cnt = sync_connections_graph(vault=vault, now_iso=now_iso, private_state=private_state)
+    cleanup_vault_junk(vault)
 
     if args.print_summary:
         counts = telemetry.get("counts") if isinstance(telemetry.get("counts"), dict) else {}

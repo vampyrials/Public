@@ -463,6 +463,70 @@ class PrivateInsiderHunter:
                 out[w_key] = rec
         return out
 
+    def classify_insider_tier(
+        self,
+        chain: str,
+        wallet: str,
+        alpha_hunter: Any = None,
+    ) -> tuple[bool, str]:
+        """Classifies an insider/shadow wallet into (is_proven, badge)."""
+        w_key = _norm_ca(wallet)
+        w_low = w_key.lower()
+        raw_ch = str(chain or "").strip().lower()
+        ch_l = "solana" if raw_ch in ("sol", "solana") else ("ethereum" if raw_ch == "eth" else raw_ch)
+        if not w_key:
+            return (False, "Candidate (1 win)")
+
+        hop_chains = ("base", "bsc", "ethereum", "evm") if ch_l == "evm" else (ch_l,)
+        for h_ch in hop_chains:
+            hops = self.get_active_funding_hops(h_ch)
+            if w_key in hops or any(str(hk).lower() == w_low for hk in hops):
+                return (True, "Funding Hop")
+
+        rec = self.insiders.get(w_key) or self.insiders.get(w_low)
+        if rec is None:
+            for ik, iv in self.insiders.items():
+                if str(ik).lower() == w_low and isinstance(iv, dict):
+                    rec = iv
+                    break
+        if isinstance(rec, dict):
+            if rec.get("status") == "pruned":
+                return (False, "Pruned")
+            if rec.get("is_confirmed_alt"):
+                mv = str(rec.get("matched_vip") or "").strip().lstrip("@")
+                return (True, f"Alt @{mv}" if mv else "Confirmed Alt")
+            if rec.get("is_dev_insider"):
+                return (True, "Dev Circle")
+            if rec.get("is_dexpaid_insider"):
+                return (True, "Pre-DexPaid")
+            rw = rec.get("runner_wins") or []
+            if (
+                rec.get("status") == "promoted"
+                or int(rec.get("co_buy_hits") or 0) >= 2
+                or len(rw) >= 2
+            ):
+                return (True, f"{max(2, len(rw))}x Runner Insider")
+
+        if alpha_hunter is not None:
+            s_map = (
+                getattr(alpha_hunter, "sol_shadow_wallets", None)
+                if ch_l == "solana"
+                else getattr(alpha_hunter, "shadow_wallets", None)
+            )
+            if isinstance(s_map, dict):
+                meta = s_map.get(w_low) or s_map.get(w_key)
+                if meta is None:
+                    for sk, sv in s_map.items():
+                        if str(sk).lower() == w_low and isinstance(sv, dict):
+                            meta = sv
+                            break
+                if isinstance(meta, dict):
+                    wins = meta.get("wins") or []
+                    if len(wins) >= 2:
+                        return (True, f"{len(wins)} Runners")
+
+        return (False, "Candidate (1 win)")
+
     def record_funding_hop(
         self,
         *,
@@ -2623,8 +2687,8 @@ class CalloutsEngine:
         if not token:
             return 0
         now = time.time()
-        # Keep only callouts < 24h old
-        stale_keys = [k for k, v in self.active_callouts.items() if (now - float(v.get("entry_ts") or now)) > 86400.0]
+        # Keep active callouts across full 72h window to track delayed 10x-50x pumps
+        stale_keys = [k for k, v in self.active_callouts.items() if (now - float(v.get("entry_ts") or now)) > 72 * 3600.0]
         for sk in stale_keys:
             self.active_callouts.pop(sk, None)
         candidates = sorted(
@@ -3038,7 +3102,7 @@ class CalloutsEngine:
             if not isinstance(rec, dict):
                 continue
             et = float(rec.get("entry_ts") or 0.0)
-            if et > 0.0 and (now - et) > 24 * 3600.0:
+            if et > 0.0 and (now - et) > 72 * 3600.0:
                 continue
             buyers = rec.get("buyers") or set()
             buyers_usd = rec.get("buyers_usd") if isinstance(rec.get("buyers_usd"), dict) else {}
@@ -3089,7 +3153,7 @@ class CalloutsEngine:
                 ch, ca = str(k).split(":", 1)
                 pair_k = (ch.lower(), ca.lower())
                 et = float(rec.get("entry_ts") or 0.0)
-                if et > 0.0 and (now - et) > 24 * 3600.0:
+                if et > 0.0 and (now - et) > 72 * 3600.0:
                     continue
                 cur = self.active_callouts.get(pair_k)
                 if cur is None or et > float(cur.get("entry_ts") or 0.0):

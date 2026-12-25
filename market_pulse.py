@@ -462,6 +462,7 @@ def select_bot_top_signals(
     trader_stats: Any = None,
     macro_radars: Any = None,
     *,
+    learning_ledger: dict[str, Any] | None = None,
     now_ts: float | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Selects verified 24h bot token runners (no rugs) & top active Polymarket whale/insider bets."""
@@ -471,8 +472,10 @@ def select_bot_top_signals(
 
     best_tokens: dict[tuple[str, str], dict[str, Any]] = {}
 
-    def _consider_trade(rec: dict[str, Any]) -> None:
+    def _consider_trade(rec: dict[str, Any], *, from_ledger: bool = False) -> None:
         if not isinstance(rec, dict) or bool(rec.get("is_rug")):
+            return
+        if str(rec.get("outcome") or "").strip().lower() == "rug":
             return
         # Strictly show real bot signals (alerted=True) and exclude retired Elysium chain
         if rec.get("alerted") is False:
@@ -481,33 +484,64 @@ def select_bot_top_signals(
         ch = _norm_chain_short(raw_ch)
         if not ch or ch == "ELY" or raw_ch in ("ely", "elysium", ""):
             return
-        raw_ts = float(rec.get("closed_at") or rec.get("alert_ts") or rec.get("opened_at") or rec.get("ts") or 0.0)
-        if raw_ts > 0.0 and raw_ts < cutoff_tok:
-            return
-        entry_mc = float(rec.get("entry_mcap") or 0.0)
-        peak_mc = float(rec.get("peak_mcap") or 0.0)
-        pm = float(rec.get("peak_mult") or 0.0)
+        if from_ledger:
+            raw_ts = float(rec.get("ts") or rec.get("alert_ts") or rec.get("opened_at") or 0.0)
+            if raw_ts < cutoff_tok:
+                return
+        else:
+            raw_ts = float(rec.get("closed_at") or rec.get("alert_ts") or rec.get("opened_at") or rec.get("ts") or 0.0)
+            if raw_ts > 0.0 and raw_ts < cutoff_tok:
+                return
+        entry_mc = float(rec.get("entry_mcap") or rec.get("alert_mcap") or 0.0)
+        peak_mc = float(rec.get("alert_peak_mcap") or rec.get("peak_mcap") or 0.0)
+        pm = max(float(rec.get("peak_mult") or 0.0), float(rec.get("max_mult") or 0.0))
         if pm <= 0.0 and entry_mc > 0.0 and peak_mc > 0.0:
             pm = peak_mc / entry_mc
         last_liq = float(rec.get("last_liq") or rec.get("liq_usd") or 0.0)
-        if pm < 1.5 or (last_liq < 10_000.0 and entry_mc < 25_000.0):
+        if "cur_mcap" in rec or "last_mcap" in rec:
+            cur_mcap = float(rec.get("cur_mcap") or rec.get("last_mcap") or 0.0)
+        else:
+            cur_mcap = peak_mc if peak_mc > 0.0 else entry_mc
+        if pm < 1.5:
             return
-        ca = str(rec.get("raw_address") or rec.get("token_address") or "").strip()
+        if last_liq < 10_000.0 and entry_mc < 25_000.0:
+            if not (pm >= 2.0 and (last_liq >= 4_000.0 or (entry_mc > 0.0 and cur_mcap >= entry_mc))):
+                return
+        ca = str(rec.get("raw_address") or rec.get("ca") or rec.get("token_address") or "").strip()
         sym = str(rec.get("symbol") or "").strip().lstrip("$")
         if not sym or sym.upper() in _PULSE_IGNORED_SYMS:
             return
         key = (ch, ca.lower() or sym.upper())
-        buyers = rec.get("buyers") or []
+        buyers = rec.get("buyers")
+        if isinstance(buyers, (list, set, tuple)):
+            buyers_cnt = len(buyers)
+        elif isinstance(rec.get("entries"), dict) and rec["entries"]:
+            buyers_cnt = len(rec["entries"])
+        else:
+            buyers_cnt = int(rec.get("whales") or 0)
+        pm_val = round(pm, 2)
         prev = best_tokens.get(key)
-        if prev is None or pm > prev["peak_mult"]:
+        if prev is None:
             best_tokens[key] = {
                 "symbol": sym[:14],
                 "chain": ch,
                 "ca": ca,
-                "peak_mult": round(pm, 2),
+                "peak_mult": pm_val,
                 "entry_mcap": entry_mc,
-                "buyers_cnt": len(buyers) if isinstance(buyers, (list, set, tuple)) else 0,
+                "buyers_cnt": buyers_cnt,
             }
+        else:
+            if ca and (not prev["ca"] or prev["ca"] == prev["ca"].lower()):
+                prev["ca"] = ca
+            if pm_val > prev["peak_mult"]:
+                prev["peak_mult"] = pm_val
+                if entry_mc > 0.0:
+                    prev["entry_mcap"] = entry_mc
+                prev["symbol"] = sym[:14]
+            elif prev["entry_mcap"] <= 0.0 and entry_mc > 0.0:
+                prev["entry_mcap"] = entry_mc
+            if buyers_cnt > prev["buyers_cnt"]:
+                prev["buyers_cnt"] = buyers_cnt
 
     if trader_stats is not None:
         act = getattr(trader_stats, "active_trades", None)
@@ -518,10 +552,13 @@ def select_bot_top_signals(
         if isinstance(closed, list):
             for rec in closed[-120:]:
                 _consider_trade(rec)
+    if isinstance(learning_ledger, dict):
+        for rec in learning_ledger.values():
+            _consider_trade(rec, from_ledger=True)
 
     top_toks = sorted(best_tokens.values(), key=lambda x: (x["peak_mult"], x["buyers_cnt"]), reverse=True)[:2]
 
-    pm_candidates: list[dict[str, Any]] = []
+    pm_by_market: dict[str, tuple[tuple[float, float], dict[str, Any]]] = {}
     if macro_radars is not None:
         bets = getattr(macro_radars, "pm_tracked_bets", None)
         if isinstance(bets, dict):
@@ -530,7 +567,7 @@ def select_bot_top_signals(
                     continue
                 if rec.get("resolved") is True and rec.get("won") is False:
                     continue
-                b_ts = float(rec.get("ts") or rec.get("created_at") or 0.0)
+                b_ts = float(rec.get("entry_ts") or rec.get("ts") or rec.get("created_at") or 0.0)
                 if b_ts > 0.0 and b_ts < cutoff_pm:
                     continue
                 usd = float(rec.get("usd") or 0.0)
@@ -539,15 +576,25 @@ def select_bot_top_signals(
                 title = str(rec.get("title") or "").strip()
                 if not title:
                     continue
-                pm_candidates.append({
+                cond_id = str(rec.get("cond_id") or "").strip()
+                dedup_key = cond_id.lower() or title.lower()
+                rank_key = (usd, b_ts)
+                cand = {
+                    "cond_id": cond_id,
                     "title": title[:80],
                     "outcome": str(rec.get("outcome") or "Yes").strip()[:16],
                     "entry_px": max(0.01, min(0.99, float(rec.get("entry_px") or 0.5))),
                     "usd": usd,
                     "trader_name": str(rec.get("trader_name") or "").strip()[:24],
                     "kind": str(rec.get("kind") or "").strip(),
-                })
-    pm_candidates.sort(key=lambda x: x["usd"], reverse=True)
+                }
+                prev_pm = pm_by_market.get(dedup_key)
+                if prev_pm is None or rank_key > prev_pm[0]:
+                    pm_by_market[dedup_key] = (rank_key, cand)
+    pm_candidates = [
+        pair[1]
+        for pair in sorted(pm_by_market.values(), key=lambda x: x[0], reverse=True)
+    ]
     return top_toks, pm_candidates[:2]
 
 
@@ -626,6 +673,7 @@ async def maybe_send_market_pulse(
     send_photo_fn: Callable[..., Awaitable[int | None]] | None = None,
     delete_msg_fn: Callable[..., Awaitable[bool]] | None = None,
     trader_stats: Any = None,
+    learning_ledger: dict[str, Any] | None = None,
     scanner_stats: dict[str, int] | None = None,
     force_slot_label: str | None = None,
 ) -> bool:
@@ -695,7 +743,12 @@ async def maybe_send_market_pulse(
                     parsed_all.append(item)
                     v_sum += item["vol_h24"]
             chain_vols[lbl] = v_sum
-        bot_token_signals, bot_pm_signals = select_bot_top_signals(trader_stats, macro_radars, now_ts=now_ts)
+        bot_token_signals, bot_pm_signals = select_bot_top_signals(
+            trader_stats,
+            macro_radars,
+            learning_ledger=learning_ledger,
+            now_ts=now_ts,
+        )
         regime = compute_market_regime(hl_bias, len(bot_token_signals), 0)
         narratives = [(nm, cnt) for nm, cnt, _ in _extract_narratives(parsed_all)]
         pm_cnt = len(getattr(macro_radars, "pm_snapshots", None) or {})

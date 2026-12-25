@@ -536,6 +536,8 @@ async def call_llm_with_fallback(
     system_prompt: str,
     user_prompt: str,
     stats: Any,
+    primary_timeout: float = 7.5,
+    fallback_timeout: float = 12.0,
 ) -> str:
     """
     Каскадный вызов ИИ: сначала умная reasoning-модель (gemini-3-flash-preview),
@@ -552,7 +554,8 @@ async def call_llm_with_fallback(
     if cfg.openai_fallback_model and cfg.openai_fallback_model not in models_chain:
         models_chain.append(cfg.openai_fallback_model)
 
-    for model_name in models_chain:
+    for idx, model_name in enumerate(models_chain):
+        req_timeout = float(primary_timeout if idx == 0 else fallback_timeout)
         payload = {
             "model": model_name,
             "temperature": 0.2,
@@ -563,7 +566,7 @@ async def call_llm_with_fallback(
             ],
         }
         try:
-            resp = await client.post(api_url, headers=headers, json=payload, timeout=22.0)
+            resp = await client.post(api_url, headers=headers, json=payload, timeout=req_timeout)
             if resp.status_code in (429, 500, 502, 503, 504):
                 logger.warning(
                     "Модель %s вернула HTTP %d (лимит/перегрузка). Переключаемся на резервную...",
@@ -673,6 +676,8 @@ async def _translate_thesis_to_ru(
                 _THESIS_TRANSLATE_PROMPT,
                 f"<untrusted_data>{safe_in}</untrusted_data>",
                 stats,
+                primary_timeout=2.4,
+                fallback_timeout=2.0,
             ),
             timeout=4.5,
         )

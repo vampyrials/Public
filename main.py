@@ -2483,11 +2483,25 @@ async def post_and_pin_digest(
             fetch_top_funding_carry(client, hl_oi_snapshots=hl_oi_d),
         )
         hl_mids_d.update(fetched_mids_d)
-        open_pm = sorted(
-            [b for b in (getattr(_MACRO_RADARS, "pm_tracked_bets", None) or {}).values() if isinstance(b, dict) and not b.get("resolved")],
-            key=lambda x: float(x.get("entry_ts") or 0.0),
-            reverse=True,
-        )[:4]
+        if hasattr(_MACRO_RADARS, "get_open_pm_bets_deduped"):
+            open_pm = _MACRO_RADARS.get_open_pm_bets_deduped(limit=4)
+        else:
+            raw_open_pm = sorted(
+                [b for b in (getattr(_MACRO_RADARS, "pm_tracked_bets", None) or {}).values() if isinstance(b, dict) and not b.get("resolved")],
+                key=lambda x: float(x.get("entry_ts") or x.get("ts") or 0.0),
+                reverse=True,
+            )
+            open_pm = []
+            seen_pm_mkts: set[str] = set()
+            for b in raw_open_pm:
+                mk_k = str(b.get("cond_id") or b.get("title") or "").strip().lower()
+                if mk_k and mk_k in seen_pm_mkts:
+                    continue
+                if mk_k:
+                    seen_pm_mkts.add(mk_k)
+                open_pm.append(b)
+                if len(open_pm) >= 4:
+                    break
         snap["macro_snap"] = {
             "hl_coin_bias": getattr(_MACRO_RADARS, "hl_coin_bias", None) or {},
             "hl_liq_magnets": compute_hl_liq_magnets(getattr(_MACRO_RADARS, "hl_whale_positions", None), hl_mids_d, max_items=3),
@@ -4286,15 +4300,22 @@ async def process_fomo_radar_milestones(
     chunk_results = await asyncio.gather(*(_fetch_chunk_pairs(ch) for ch in chunks), return_exceptions=True)
 
     state_dirty = False
+    single_fallback_budget = 12
     for chunk, raw_pairs in zip(chunks, chunk_results):
-        if not isinstance(raw_pairs, list) or not raw_pairs:
-            continue
-        pairs = raw_pairs
+        pairs = raw_pairs if isinstance(raw_pairs, list) else []
 
         for ca, rec in chunk:
             chain_id = str(rec.get("chain") or "elysium")
             raw_ca = str(rec.get("raw_address") or ca)
-            best_pair = select_best_pair(pairs, chain_id, raw_ca)
+            best_pair = select_best_pair(pairs, chain_id, raw_ca) if pairs else None
+            if not best_pair and (len(chunk) > 1 or not pairs) and single_fallback_budget > 0:
+                single_fallback_budget -= 1
+                fb_data = await fetch_dex_token_cached(
+                    client, raw_ca, ttl_sec=15.0, timeout=7.0, max_retries=0
+                )
+                fb_pairs = (fb_data or {}).get("pairs") if isinstance(fb_data, dict) else None
+                if isinstance(fb_pairs, list) and fb_pairs:
+                    best_pair = select_best_pair(fb_pairs, chain_id, raw_ca)
             if not best_pair:
                 continue
             if str((best_pair.get("baseToken") or {}).get("address") or "").lower() != ca:
@@ -4305,10 +4326,14 @@ async def process_fomo_radar_milestones(
             if cur_mcap <= 0 or entry_mcap <= 0:
                 continue
 
-            # Обновляем пик капы (ATH) с защитой от 1-тиковых MEV-глитчей на тонком LP
+            # Обновляем пик капы (ATH) с защитой от 1-тиковых MEV-глитчей на пустом объёме (не режем живые микрокапы $8K-$15K LP с объёмом!)
             vol_h1_pk = float((best_pair.get("volume") or {}).get("h1") or 0.0)
             prev_pk = float(rec.get("peak_mcap") or entry_mcap)
-            is_mev_spike = (cur_mcap / max(prev_pk, entry_mcap, 1.0)) > 4.0 and (liq_usd < 15_000.0 or vol_h1_pk < 5_000.0)
+            is_mev_spike = (cur_mcap / max(prev_pk, entry_mcap, 1.0)) > 4.0 and (
+                liq_usd < 7_500.0
+                or vol_h1_pk < 2_500.0
+                or (liq_usd < 15_000.0 and vol_h1_pk < 8_000.0)
+            )
             if liq_usd >= 3000.0 and not is_mev_spike and cur_mcap > float(rec.get("peak_mcap") or 0.0):
                 rec["peak_mcap"] = cur_mcap
                 state_dirty = True
@@ -4427,18 +4452,19 @@ async def process_fomo_radar_milestones(
                             if upd_mk:
                                 await edit_telegram_reply_markup(client, cfg, t_chat, t_msg_id, upd_mk)
 
-            # 2. Реплаи иксов 1.5x (+50%) / 2x / 3x / 5x / 10x (тихие, Pro-терминал, НИКОГДА на падении от старого пика!)
+            # 2. Реплаи иксов 1.5x (+50%) / 2x / 3x / 5x / 10x / 15x / 20x / 30x / 50x (НИКОГДА на падении от старого пика!)
             if liq_usd < 3000.0:
                 continue
             mult = cur_mcap / entry_mcap
             peak_mc_ms = max(float(rec.get("peak_mcap") or 0.0), cur_mcap)
             is_crashing_from_ath = bool(peak_mc_ms > 0.0 and cur_mcap < peak_mc_ms * 0.80)
             sent_set = fomo_radar.x_milestones_sent.setdefault(ca, set())
-            crossed = [m for m in (2, 3, 5, 10) if mult >= float(m) and m not in sent_set]
+            all_x_ladder = (2, 3, 5, 10, 15, 20, 30, 50)
+            crossed = [m for m in all_x_ladder if mult >= float(m) and m not in sent_set]
             if crossed:
                 top_m = max(crossed)
                 sent_set.add(1)
-                for m in (2, 3, 5, 10):
+                for m in all_x_ladder:
                     if m <= top_m:
                         sent_set.add(m)
                 state_dirty = True
@@ -4643,12 +4669,16 @@ def _record_learning_alert(
     _LEARNING_LEDGER[key] = {
         "ts": now,
         "updated_ts": now,
+        "peak_ts": now,
         "chain": ch,
         "ca": ca,
         "symbol": str(symbol or "TOKEN").strip().lstrip("$")[:24],
         "source": str(source or "").strip().lower(),
         "setup": str(setup or "").strip().lower(),
         "entry_mcap": round(em, 2),
+        "min_mcap": round(em, 2),
+        "mc_5m": 0.0,
+        "mc_15m": 0.0,
         "cur_mcap": round(em, 2),
         "peak_mcap": round(em, 2),
         "max_mult": 1.0,
@@ -4656,12 +4686,64 @@ def _record_learning_alert(
         "alpha": int(alpha_score or 0),
         "whales": max(1, int(whales or 1)),
         "lead": str(lead or "").strip().lstrip("@")[:32],
+        "lead_exited": False,
         "outcome": "open",
     }
     if len(_LEARNING_LEDGER) > 300:
         oldest = sorted(_LEARNING_LEDGER.items(), key=lambda kv: float(kv[1].get("ts") or 0.0))[:60]
         for ok, _ in oldest:
             _LEARNING_LEDGER.pop(ok, None)
+
+
+def _mark_learning_lead_exit(chain: str, ca: str) -> None:
+    key = f"{str(chain or '').strip().lower()}:{str(ca or '').strip().lower()}"
+    rec = _LEARNING_LEDGER.get(key)
+    if isinstance(rec, dict):
+        rec["lead_exited"] = True
+        rec["updated_ts"] = time.time()
+
+
+def _resolve_buyers_wallets_map(
+    chain: str,
+    handles: Any,
+    lead_handle: str = "",
+    lead_wallet: str = "",
+) -> dict[str, str]:
+    out: dict[str, str] = {}
+    ch_l = str(chain or "").strip().lower()
+    field = "solana" if ch_l == "solana" else "evm"
+    lw = str(lead_wallet or "").strip()
+    lh = str(lead_handle or "").strip().lstrip("@")
+    if lw and lh:
+        out[lw] = lh
+    if _FOMO_DIR is not None:
+        by_h = getattr(_FOMO_DIR, "by_handle", None) or {}
+        iter_h = list(handles.keys()) if isinstance(handles, dict) else (list(handles) if isinstance(handles, (list, set, tuple)) else [])
+        if lh and lh not in iter_h:
+            iter_h.append(lh)
+        for h_raw in iter_h:
+            hs = str(h_raw or "").strip().lstrip("@")
+            if not hs:
+                continue
+            prof = by_h.get(hs.lower())
+            if isinstance(prof, dict):
+                w_addr = str(prof.get(field) or "").strip()
+                if w_addr and w_addr not in out:
+                    out[w_addr] = hs
+    return out
+
+
+def _is_proven_insider_record(rec: Any) -> bool:
+    if not isinstance(rec, dict) or rec.get("status") == "pruned":
+        return False
+    return bool(
+        rec.get("status") == "promoted"
+        or rec.get("is_confirmed_alt")
+        or rec.get("is_dev_insider")
+        or rec.get("is_dexpaid_insider")
+        or int(rec.get("co_buy_hits") or 0) >= 2
+        or len(rec.get("runner_wins") or []) >= 2
+    )
 
 
 def _update_learning_outcome(
@@ -4679,12 +4761,23 @@ def _update_learning_outcome(
     if em <= 0.0 or float(cur_mcap or 0.0) <= 0.0:
         return
     now = time.time()
-    # Freeze final 24h outcome window after 48h so old coins don't drift forever
-    if (now - float(rec.get("ts") or now)) > 48 * 3600.0:
+    alert_ts = float(rec.get("ts") or now)
+    elapsed_s = max(0.0, now - alert_ts)
+    # Freeze final outcome window after 72h so delayed 2-3d pumps are captured without drifting forever
+    if elapsed_s > 72 * 3600.0:
         return
     cm = float(cur_mcap)
-    pm = max(float(rec.get("peak_mcap") or em), float(peak_mcap or 0.0), cm)
+    prev_peak = float(rec.get("peak_mcap") or em)
+    pm = max(prev_peak, float(peak_mcap or 0.0), cm)
     mm = pm / em
+    prev_min = float(rec.get("min_mcap") or em)
+    rec["min_mcap"] = round(min(prev_min, cm) if prev_min > 0.0 else cm, 2)
+    if elapsed_s >= 270.0 and float(rec.get("mc_5m") or 0.0) <= 0.0:
+        rec["mc_5m"] = round(cm, 2)
+    if elapsed_s >= 840.0 and float(rec.get("mc_15m") or 0.0) <= 0.0:
+        rec["mc_15m"] = round(cm, 2)
+    if pm > prev_peak:
+        rec["peak_ts"] = now
     rec["cur_mcap"] = round(cm, 2)
     rec["peak_mcap"] = round(pm, 2)
     rec["max_mult"] = round(mm, 2)
@@ -4722,10 +4815,86 @@ def _merge_learning_ledger(cloud_data: dict[str, Any]) -> None:
                 max(float(cur.get("max_mult") or 0.0), float(v.get("max_mult") or 0.0), float(cur["peak_mcap"]) / max(em, 1.0)),
                 2,
             )
+            c_min = float(cur.get("min_mcap") or 0.0)
+            v_min = float(v.get("min_mcap") or 0.0)
+            if c_min > 0.0 and v_min > 0.0:
+                cur["min_mcap"] = round(min(c_min, v_min), 2)
+            elif v_min > 0.0:
+                cur["min_mcap"] = round(v_min, 2)
+            for ck in ("mc_5m", "mc_15m"):
+                if float(cur.get(ck) or 0.0) <= 0.0 and float(v.get(ck) or 0.0) > 0.0:
+                    cur[ck] = round(float(v[ck]), 2)
+            if v.get("lead_exited"):
+                cur["lead_exited"] = True
+            if float(v.get("updated_ts") or 0.0) > float(cur.get("updated_ts") or 0.0):
+                if float(v.get("cur_mcap") or 0.0) > 0.0:
+                    cur["cur_mcap"] = round(float(v["cur_mcap"]), 2)
+                cur["updated_ts"] = float(v["updated_ts"])
+                if v.get("outcome") in ("win_5x", "win_2x", "rug"):
+                    cur["outcome"] = v["outcome"]
     if len(_LEARNING_LEDGER) > 250:
         keep = sorted(_LEARNING_LEDGER.items(), key=lambda kv: float(kv[1].get("ts") or 0.0), reverse=True)[:250]
         _LEARNING_LEDGER.clear()
         _LEARNING_LEDGER.update(keep)
+
+
+# One-time hints for cards that are still tracked but were lost from ledger before a74b538.
+_TRACKED_LEDGER_SETUP_HINTS: dict[str, tuple[str, str, str]] = {
+    "solana:4mxbhe2wsq96yb8awftalkbnj61sru69dkjqfnm5pump": ("solana", "pre_pump", ""),
+    "solana:2fjmuxqnmrzymqeec11n63weqyozprmmmlpdpatqpump": ("solana", "insider_onchain", ""),
+}
+
+
+def _backfill_learning_ledger_from_tracked(fomo_radar: Any) -> int:
+    """Restore ledger rows for still-tracked cards that never survived handover."""
+    if fomo_radar is None:
+        return 0
+    restored = 0
+    tracked = getattr(fomo_radar, "tracked_alerts", None) or {}
+    for ca, rec in list(tracked.items()):
+        if not isinstance(rec, dict):
+            continue
+        chain = str(rec.get("chain") or "").strip().lower()
+        raw_ca = str(rec.get("raw_address") or ca).strip()
+        ca_l = str(ca or raw_ca).strip().lower()
+        if not chain or not ca_l:
+            continue
+        key = f"{chain}:{ca_l}"
+        entry = float(rec.get("entry_mcap") or 0.0)
+        peak = float(rec.get("peak_mcap") or entry or 0.0)
+        if entry <= 0.0:
+            continue
+        hint = _TRACKED_LEDGER_SETUP_HINTS.get(key)
+        setup = str(rec.get("setup") or (hint[1] if hint else "") or "tracked_backfill").strip().lower()
+        source = str(rec.get("source") or (hint[0] if hint else "") or ("solana" if chain == "solana" else "multichain")).strip().lower()
+        lead = str(rec.get("lead") or "").strip()
+        if key not in _LEARNING_LEDGER:
+            ts = float(rec.get("alerted_at_ts") or time.time())
+            _LEARNING_LEDGER[key] = {
+                "ts": ts,
+                "updated_ts": ts,
+                "chain": chain,
+                "ca": raw_ca,
+                "symbol": str(rec.get("symbol") or "TOKEN").strip().lstrip("$")[:24],
+                "source": source,
+                "setup": setup,
+                "entry_mcap": round(entry, 2),
+                "cur_mcap": round(peak, 2),
+                "peak_mcap": round(peak, 2),
+                "max_mult": round((peak / entry) if entry > 0 else 1.0, 2),
+                "liq_usd": 0.0,
+                "alpha": int(rec.get("alpha_score") or 0),
+                "whales": 1,
+                "lead": lead[:32],
+                "outcome": "open",
+            }
+            restored += 1
+        _update_learning_outcome(chain, raw_ca, cur_mcap=peak, peak_mcap=peak, liq_usd=0.0)
+    if len(_LEARNING_LEDGER) > 250:
+        keep = sorted(_LEARNING_LEDGER.items(), key=lambda kv: float(kv[1].get("ts") or 0.0), reverse=True)[:250]
+        _LEARNING_LEDGER.clear()
+        _LEARNING_LEDGER.update(keep)
+    return restored
 
 
 def _build_dedup_kv_payload(fomo_radar: Any) -> dict[str, Any]:
@@ -4766,9 +4935,18 @@ def _export_stream_telemetry() -> dict[str, Any]:
         "counts": {k: dict(v) for k, v in _STREAM_TELEMETRY.items()},
         "streams": {
             name: {
-                "ok": bool(rec.get("connected")),
+                "ok": bool(rec.get("connected")) and not (
+                    str(name) == "fomo_ws" and float(rec.get("quiet_sec") or 0.0) >= 7200.0
+                ),
                 "quiet_s": int(rec.get("quiet_sec") or 0),
-                "err": str(rec.get("last_err") or "")[:60],
+                "err": (
+                    str(rec.get("last_err") or "")[:60]
+                    or (
+                        "тишина дольше 2ч"
+                        if str(name) == "fomo_ws" and float(rec.get("quiet_sec") or 0.0) >= 7200.0
+                        else ""
+                    )
+                ),
             }
             for name, rec in _STREAM_HEALTH.items()
         },
@@ -5130,6 +5308,11 @@ async def _send_solana_alert_card(
     catalyst: str = "",
     pre_chart: str = "",
     entry_plan: str = "",
+    setup: str = "",
+    source: str = "solana",
+    lead_wallet: str = "",
+    buyers_wallets_map: dict[str, str] | None = None,
+    is_solo_entry: bool = False,
 ) -> list[tuple[str, int, int | None]]:
     """Единый рендерер и отправитель Pro-Terminal карточки Solana (GOD CONFLUENCE / EARLY COMBO / CLEAN MIGRATION)."""
     t_key = mint.lower()
@@ -5247,12 +5430,16 @@ async def _send_solana_alert_card(
             fomo_radar.last_combo_ts[t_key] = time.time()
         stats.alerts_sent += 1
         fomo_radar.mark_token_activity(mint, is_mature=_is_mature_token(mcap_val, age_min))
+        eff_sol_bw = buyers_wallets_map or _resolve_buyers_wallets_map(
+            "solana", buyers_items or ([lead_handle] if lead_handle else []), lead_handle, lead_wallet
+        )
+        eff_lead_w = lead_wallet or next(iter(eff_sol_bw.keys()), "")
         fomo_radar.register_alert_for_exit_tracking(
             token_address=mint,
             symbol=sym_raw,
             entry_mcap=mcap_val,
             targets=targets,
-            buyer_wallet="",
+            buyer_wallet=eff_lead_w,
             handle=lead_handle,
             pool_address=str(best_pair.get("pairAddress") or ""),
             chain="solana",
@@ -5260,6 +5447,11 @@ async def _send_solana_alert_card(
             initial_creator_pct=float(snap.get("creator_pct") or 0.0),
             total_supply_raw=int(snap.get("total_supply_raw") or 0),
             alpha_score=int(alpha_score or 0),
+            setup=setup,
+            source=source or "solana",
+            lead=lead_handle,
+            buyers_wallets_map=eff_sol_bw,
+            is_solo_entry=bool(is_solo_entry or not buyers_items or len(buyers_items) <= 1),
         )
         rec_saved = fomo_radar.tracked_alerts.get(t_key)
         if rec_saved is not None and sec_line:
@@ -5447,6 +5639,7 @@ async def _handle_solana_ws_event(
                 f'<a href="{prof_th_url}"><b>@{html.escape(handle)}</b></a>{meta_th_s}\n'
                 f"<blockquote expandable>{th_body}</blockquote>"
             )
+            th_sol_w = str(ev.get("wallet") or ((_FOMO_DIR.by_handle.get(h_low) or {}).get("solana") if _FOMO_DIR else "") or "")
             targets_th = await _send_solana_alert_card(
                 client,
                 cfg,
@@ -5466,13 +5659,28 @@ async def _handle_solana_ws_event(
                 disable_notification=False,
                 milestone_code=1,
                 pre_rendered_chart=chart_th,
+                setup="thesis",
+                source="solana",
+                lead_wallet=th_sol_w,
+                is_solo_entry=True,
             )
             if targets_th:
                 fomo_radar.mark_thesis_alerted(handle, mint, is_card=True)
+                _record_learning_alert(
+                    chain="solana",
+                    ca=mint,
+                    symbol=sym_th_raw,
+                    source="solana",
+                    setup="thesis",
+                    entry_mcap=mcap_th_val,
+                    liq_usd=liq_th,
+                    whales=1,
+                    lead=handle,
+                )
                 logger.info("💬 Solana THESIS карточка: @%s -> $%s (MC %s)", handle, sym_th_raw, format_usd(mcap_th_val))
         return
 
-    # ── SOLANA MASS EXIT (sell из FOMO WS; single exits suppressed) ──────────
+    # ── SOLANA LEAD EXIT (solo cards) & MASS EXIT (2+ combo cards) ──────────
     if alert_type == "sell":
         async with _get_token_lock(t_key):
             if fomo_radar.is_cross_source_duplicate("solana", "sell", handle, t_key, ev_source, window_sec=90.0):
@@ -5486,7 +5694,16 @@ async def _handle_solana_ws_event(
                 return
             init_buyers = rec.get("initial_buyers") or set()
             buyers_map = fomo_radar.token_buyers.get(t_key) or {}
-            if h_low not in init_buyers and not any(k.lower() == h_low for k in buyers_map.keys()):
+            bw_map_rec = rec.get("buyers_wallets") or {}
+            ev_w_sell_low = str(ev.get("wallet") or "").strip().lower()
+            lead_low = str(rec.get("lead") or "").strip().lower().lstrip("@")
+            matched_buyer = (
+                h_low in init_buyers
+                or any(k.lower() == h_low for k in buyers_map.keys())
+                or (bool(ev_w_sell_low) and ev_w_sell_low in bw_map_rec)
+                or (bool(lead_low) and h_low == lead_low)
+            )
+            if not matched_buyer:
                 return
             exited_set = rec.setdefault("exited_handles", set())
             if h_low in exited_set:
@@ -5509,7 +5726,65 @@ async def _handle_solana_ws_event(
                 len(ex_wave) >= 2
                 and (now_ts - float(rec.get("mass_exit_alerted_at") or 0.0)) >= 900.0
             )
+            is_solo_card = bool(rec.get("is_solo_entry")) or len(init_buyers) <= 1
+            is_lead_seller = (not lead_low) or h_low == lead_low or (bool(ev_w_sell_low) and ev_w_sell_low in bw_map_rec) or h_low in init_buyers
             if not is_mass:
+                if (
+                    is_solo_card
+                    and is_lead_seller
+                    and usd_val >= 300.0
+                    and not rec.get("lead_exit_alerted")
+                    and t_key not in getattr(fomo_radar, "lead_exit_alerted_set", set())
+                ):
+                    rec["lead_exit_alerted"] = True
+                    le_set_s = getattr(fomo_radar, "lead_exit_alerted_set", None)
+                    if le_set_s is None:
+                        le_set_s = set()
+                        fomo_radar.lead_exit_alerted_set = le_set_s
+                    le_set_s.add(t_key)
+                    _mark_learning_lead_exit("solana", mint)
+                    cur_mc_le = 0.0
+                    tdata_le = await request_json_safe(client, "GET", DEX_TOKENS_URL.format(address=mint), timeout=6.0, max_retries=0)
+                    pairs_le = (tdata_le or {}).get("pairs") if isinstance(tdata_le, dict) else None
+                    if isinstance(pairs_le, list) and pairs_le:
+                        bp_le = select_best_pair(pairs_le, "solana", mint)
+                        if bp_le:
+                            cur_mc_le = float(bp_le.get("marketCap") or bp_le.get("fdv") or 0.0)
+                    sym_le = html.escape(str(rec.get("symbol") or sym_hint))
+                    entry_mc_le = float(rec.get("entry_mcap") or 0.0)
+                    delta_le, _ = _format_mc_delta(cur_mc_le, entry_mc_le)
+                    mult_le = f" (<b>{delta_le}</b>)" if delta_le else ""
+                    sol_url_le = html.escape(f"https://solscan.io/token/{mint}", quote=True)
+                    mc_row_le = (
+                        f'<b>MC</b> <code>{format_usd(cur_mc_le)}</code>{mult_le} · <a href="{sol_url_le}">Solscan</a>'
+                        if cur_mc_le > 0
+                        else f'<a href="{sol_url_le}">Solscan</a>'
+                    )
+                    seller_disp = (
+                        f'<a href="{html.escape(explorer_address_url("solana", str(ev.get("wallet") or "")), quote=True)}"><b>{html.escape(handle)}</b></a>'
+                        if (handle.startswith("Shadow ") or handle.startswith("🕵️ ")) and ev.get("wallet")
+                        else _buyer_links(handle, chain="solana", wallet=str(ev.get("wallet") or ""), bold=True)
+                    )
+                    lead_txt = (
+                        f"🚪 <b>LEAD EXIT · ${sym_le}</b>  <code>-{format_usd(usd_val)}</code>\n"
+                        f"<blockquote>"
+                        f"{seller_disp} exited solo lead position\n"
+                        f"{mc_row_le}"
+                        f"</blockquote>"
+                    )
+                    fomo_radar.save_state()
+                    for t_chat, t_reply_id, t_thread_id in _reply_targets_for(fomo_radar, mint, rec.get("targets")):
+                        await send_telegram_message(
+                            client,
+                            cfg,
+                            lead_txt,
+                            chat_id=t_chat,
+                            reply_to_message_id=t_reply_id,
+                            message_thread_id=t_thread_id,
+                            disable_notification=False,
+                        )
+                    logger.info("🚪 Solana LEAD EXIT: %s -> $%s ($%.0f)", handle, rec.get("symbol") or sym_hint, usd_val)
+                    return
                 fomo_radar.save_state()
                 logger.debug("🔇 Solana single exit suppressed: @%s -> $%s ($%.0f)", handle, rec.get("symbol") or sym_hint, usd_val)
                 return
@@ -5628,13 +5903,16 @@ async def _handle_solana_ws_event(
             eval_buyers = active_buyers
         pinned_vips_sol = getattr(_CALLOUTS, "pinned_vips", set()) if _CALLOUTS is not None else set()
         is_pinned_vip_sol = h_low in pinned_vips_sol
-        ev_wallet_sol = str(ev.get("wallet") or "").strip()
+        ev_wallet_sol = str(ev.get("wallet") or ((prof or {}).get("solana") if isinstance(prof, dict) else "") or "").strip()
+        if has_card and ev_wallet_sol:
+            fomo_radar.add_buyer_to_tracked(mint, ev_wallet_sol, handle)
         sol_ih = getattr(_CALLOUTS, "insider_hunter", None) if _CALLOUTS is not None else None
-        sol_insider_rec = (
+        raw_sol_ins = (
             sol_ih.is_tracked_insider(ev_wallet_sol)
             if (sol_ih is not None and ev_wallet_sol and hasattr(sol_ih, "is_tracked_insider"))
             else None
         )
+        sol_insider_rec = raw_sol_ins if _is_proven_insider_record(raw_sol_ins) else None
         buyer_tiers = {h: _get_sol_tier(h) for h in eval_buyers}
         non_muted_buyers = {h: u for h, u in eval_buyers.items() if buyer_tiers.get(h) != "muted"}
         ultra_buyers = {h: u for h, u in non_muted_buyers.items() if buyer_tiers.get(h) == "ultra"}
@@ -6138,6 +6416,11 @@ async def _handle_solana_ws_event(
             catalyst=sol_catalyst,
             pre_chart=sol_pc_final["timeline"],
             entry_plan=sol_entry_plan,
+            setup=trigger_kind,
+            source="solana",
+            lead_wallet=sol_lead_w,
+            buyers_wallets_map=_resolve_buyers_wallets_map("solana", eval_buyers, handle, sol_lead_w),
+            is_solo_entry=(trigger_kind in ("ultra_solo", "whale_solo", "insider_solo") or combo_count <= 1),
         )
         if targets:
             _record_learning_alert(
@@ -6434,16 +6717,32 @@ async def _handle_multichain_evm_ws_event(
                 fomo_radar.mark_thesis_alerted(handle, ca, is_card=True)
                 fomo_radar.alerted_milestones.setdefault(ca, set()).add(1)
                 fomo_radar.mark_token_activity(ca, is_mature=_is_mature_token(mcap_val, age_min))
+                th_evm_w = str(ev.get("wallet") or ((_FOMO_DIR.by_handle.get(h_low) or {}).get("evm") if _FOMO_DIR else "") or "")
                 fomo_radar.register_alert_for_exit_tracking(
                     token_address=ca,
                     symbol=sym_raw,
                     entry_mcap=mcap_val,
                     targets=targets,
-                    buyer_wallet="",
+                    buyer_wallet=th_evm_w,
                     handle=handle,
                     pool_address=str(best_pair.get("pairAddress") or ""),
                     chain=chain,
                     creator_wallet=creator_th_mc,
+                    setup="thesis",
+                    source="multichain",
+                    lead=handle,
+                    is_solo_entry=True,
+                )
+                _record_learning_alert(
+                    chain=chain,
+                    ca=ca,
+                    symbol=sym_raw,
+                    source="multichain",
+                    setup="thesis",
+                    entry_mcap=mcap_val,
+                    liq_usd=liq_usd,
+                    whales=1,
+                    lead=handle,
                 )
                 if _TRADER_STATS is not None and mcap_val > 0:
                     _TRADER_STATS.mark_alerted(chain, ca, sym_raw, mcap_val, alert_liq=liq_usd)
@@ -6453,7 +6752,7 @@ async def _handle_multichain_evm_ws_event(
                 logger.info("💬 Multichain THESIS карточка (%s): @%s -> $%s", chain, handle, sym_raw)
         return
 
-    # ── ВЕТКА 2: MASS EXIT (sell) ───────────────────────────────────────────
+    # ── ВЕТКА 2: LEAD EXIT (solo cards) & MASS EXIT (2+ combo cards) ────────
     if alert_type == "sell":
         async with _get_token_lock(ca):
             if fomo_radar.is_cross_source_duplicate(chain, "sell", handle, ca, ev_source, window_sec=90.0):
@@ -6467,7 +6766,16 @@ async def _handle_multichain_evm_ws_event(
                 return
             init_buyers = rec.get("initial_buyers") or set()
             buyers_map = fomo_radar.token_buyers.get(ca) or {}
-            if h_low not in init_buyers and not any(k.lower() == h_low for k in buyers_map.keys()):
+            bw_map_mc = rec.get("buyers_wallets") or {}
+            ev_w_mc_low = str(ev.get("wallet") or "").strip().lower()
+            lead_mc_low = str(rec.get("lead") or "").strip().lower().lstrip("@")
+            matched_mc_buyer = (
+                h_low in init_buyers
+                or any(k.lower() == h_low for k in buyers_map.keys())
+                or (bool(ev_w_mc_low) and ev_w_mc_low in bw_map_mc)
+                or (bool(lead_mc_low) and h_low == lead_mc_low)
+            )
+            if not matched_mc_buyer:
                 return
             exited_set = rec.setdefault("exited_handles", set())
             if h_low in exited_set:
@@ -6490,7 +6798,60 @@ async def _handle_multichain_evm_ws_event(
                 len(ex_wave) >= 2
                 and (now_ts - float(rec.get("mass_exit_alerted_at") or 0.0)) >= 900.0
             )
+            is_solo_mc = bool(rec.get("is_solo_entry")) or len(init_buyers) <= 1
+            is_lead_mc = (not lead_mc_low) or h_low == lead_mc_low or (bool(ev_w_mc_low) and ev_w_mc_low in bw_map_mc) or h_low in init_buyers
             if not is_mass:
+                if (
+                    is_solo_mc
+                    and is_lead_mc
+                    and not rec.get("lead_exit_alerted")
+                    and ca not in getattr(fomo_radar, "lead_exit_alerted_set", set())
+                ):
+                    rec["lead_exit_alerted"] = True
+                    le_set_m = getattr(fomo_radar, "lead_exit_alerted_set", None)
+                    if le_set_m is None:
+                        le_set_m = set()
+                        fomo_radar.lead_exit_alerted_set = le_set_m
+                    le_set_m.add(ca)
+                    _mark_learning_lead_exit(chain, ca)
+                    cur_mc_le = 0.0
+                    tdata_le = await request_json_safe(client, "GET", DEX_TOKENS_URL.format(address=ca), timeout=6.0, max_retries=0)
+                    pairs_le = (tdata_le or {}).get("pairs") if isinstance(tdata_le, dict) else None
+                    if isinstance(pairs_le, list) and pairs_le:
+                        bp_le = select_best_pair(pairs_le, chain, ca)
+                        if bp_le:
+                            cur_mc_le = float(bp_le.get("marketCap") or bp_le.get("fdv") or 0.0)
+                    sym_le = html.escape(str(rec.get("symbol") or sym_hint))
+                    entry_mc_le = float(rec.get("entry_mcap") or 0.0)
+                    delta_le, _ = _format_mc_delta(cur_mc_le, entry_mc_le)
+                    mult_le = f" (<b>{delta_le}</b>)" if delta_le else ""
+                    exp_lbl_le, exp_tpl_le = _MULTICHAIN_EXPLORERS[chain]
+                    exp_url_le = html.escape(exp_tpl_le.format(ca=ca), quote=True)
+                    mc_row_le = (
+                        f'<b>MC</b> <code>{format_usd(cur_mc_le)}</code>{mult_le} · <a href="{exp_url_le}">{exp_lbl_le}</a>'
+                        if cur_mc_le > 0
+                        else f'<a href="{exp_url_le}">{exp_lbl_le}</a>'
+                    )
+                    lead_mc_txt = (
+                        f"🚪 <b>LEAD EXIT · ${sym_le}</b>  <code>-{format_usd(usd_val)}</code>\n"
+                        f"<blockquote>"
+                        f"{_buyer_links(handle, chain=chain, wallet=ev_w_mc_low, bold=True)} exited solo lead position\n"
+                        f"{mc_row_le}"
+                        f"</blockquote>"
+                    )
+                    fomo_radar.save_state()
+                    for t_chat, t_reply_id, t_thread_id in _reply_targets_for(fomo_radar, ca, rec.get("targets")):
+                        await send_telegram_message(
+                            client,
+                            cfg,
+                            lead_mc_txt,
+                            chat_id=t_chat,
+                            reply_to_message_id=t_reply_id,
+                            message_thread_id=t_thread_id,
+                            disable_notification=False,
+                        )
+                    logger.info("🚪 Multichain LEAD EXIT (%s): @%s -> $%s ($%.0f)", chain, handle, rec.get("symbol") or sym_hint, usd_val)
+                    return
                 fomo_radar.save_state()
                 return
 
@@ -6605,17 +6966,21 @@ async def _handle_multichain_evm_ws_event(
             eval_buyers = active_buyers
         pinned_vips_mc = getattr(_CALLOUTS, "pinned_vips", set()) if _CALLOUTS is not None else set()
         is_pinned_vip_mc = h_low in pinned_vips_mc
-        ev_wallet_mc = str(ev.get("wallet") or "").strip().lower()
+        ev_wallet_mc = str(ev.get("wallet") or ((prof or {}).get("evm") if isinstance(prof, dict) else "") or "").strip().lower()
+        if has_card and ev_wallet_mc:
+            fomo_radar.add_buyer_to_tracked(ca, ev_wallet_mc, handle)
         mc_ih = getattr(_CALLOUTS, "insider_hunter", None) if _CALLOUTS is not None else None
-        mc_insider_rec = (
+        raw_mc_ins = (
             mc_ih.is_tracked_insider(ev_wallet_mc)
             if (mc_ih is not None and ev_wallet_mc and hasattr(mc_ih, "is_tracked_insider"))
             else None
         )
+        mc_insider_rec = raw_mc_ins if _is_proven_insider_record(raw_mc_ins) else None
         is_shadow_evm = bool(
             _ALPHA_HUNTER is not None
             and ev_wallet_mc
             and ev_wallet_mc in (_ALPHA_HUNTER.shadow_wallets or {})
+            and len(((_ALPHA_HUNTER.shadow_wallets or {}).get(ev_wallet_mc) or {}).get("wins") or []) >= 2
         )
         is_insider_mc = bool(mc_insider_rec is not None or is_shadow_evm)
         buyer_tiers = {h: _get_multichain_tier(h, chain) for h in eval_buyers}
@@ -7048,12 +7413,17 @@ async def _handle_multichain_evm_ws_event(
                 symbol=sym_raw,
                 entry_mcap=mcap_val,
                 targets=targets,
-                buyer_wallet="",
+                buyer_wallet=mc_lead_w,
                 handle=handle,
                 pool_address=str(best_pair.get("pairAddress") or ""),
                 chain=chain,
                 creator_wallet=creator_addr,
                 alpha_score=alpha_mc,
+                setup=trigger_kind,
+                source="multichain",
+                lead=handle,
+                buyers_wallets_map=_resolve_buyers_wallets_map(chain, non_muted_buyers, handle, mc_lead_w),
+                is_solo_entry=(trigger_kind in ("ultra_solo", "whale_solo", "insider_solo", "sideways_whale") or combo_count <= 1),
             )
             if _TRADER_STATS is not None and mcap_val > 0:
                 _TRADER_STATS.mark_alerted(
@@ -7176,8 +7546,19 @@ def _get_watched_sol_wallets(limit: int = 250) -> dict[str, dict[str, Any]]:
         for w_pk, meta in (sol_ws_ih.get_promoted_wallets("solana") or {}).items():
             if _is_valid_sol_ws_pubkey(w_pk) and w_pk not in watched:
                 vip_ref = str((meta or {}).get("matched_vip") or "").strip()
-                lbl = f"🕵️ Alt @{vip_ref}" if (meta or {}).get("is_confirmed_alt") and vip_ref else f"🕵️ Insider {w_pk[:5]}..{w_pk[-4:]}"
-                watched[w_pk] = {"label": lbl, "handle": "", "is_shadow": True, "track_hop": True, "hop_depth": 0}
+                is_alt_p = bool((meta or {}).get("is_confirmed_alt") and vip_ref)
+                lbl = f"🕵️ Alt @{vip_ref}" if is_alt_p else f"🕵️ Insider {w_pk[:5]}..{w_pk[-4:]}"
+                p_wins = len((meta or {}).get("runner_wins") or [])
+                p_badge = f"Alt @{vip_ref}" if is_alt_p else (f"{p_wins} Runners" if p_wins >= 2 else "Promoted")
+                watched[w_pk] = {
+                    "label": lbl,
+                    "handle": "",
+                    "is_shadow": True,
+                    "insider_tier": "confirmed_alt" if is_alt_p else "promoted",
+                    "insider_badge": p_badge,
+                    "track_hop": True,
+                    "hop_depth": 0,
+                }
             if len(watched) >= cap:
                 return watched
 
@@ -7185,11 +7566,15 @@ def _get_watched_sol_wallets(limit: int = 250) -> dict[str, dict[str, Any]]:
         for pk_low, meta in (_ALPHA_HUNTER.sol_shadow_wallets or {}).items():
             raw_pk = str((meta or {}).get("raw_wallet") or (meta or {}).get("raw_address") or (meta or {}).get("address") or pk_low).strip()
             if _is_valid_sol_ws_pubkey(raw_pk) and raw_pk not in watched:
+                sw_wins = len((meta or {}).get("wins") or [])
+                is_sw_proven = sw_wins >= 2 or bool((meta or {}).get("label") in ("pre_dexpaid", "conv_auto"))
                 watched[raw_pk] = {
                     "label": f"Shadow {raw_pk[:5]}..{raw_pk[-4:]}",
                     "handle": "",
                     "is_shadow": True,
-                    "track_hop": True,
+                    "insider_tier": "shadow_2plus" if is_sw_proven else "candidate_1win",
+                    "insider_badge": f"{max(2, sw_wins)} Runners" if is_sw_proven else "Candidate (1 win)",
+                    "track_hop": is_sw_proven,
                     "hop_depth": 0,
                 }
             if len(watched) >= cap:
@@ -7221,6 +7606,8 @@ def _get_watched_sol_wallets(limit: int = 250) -> dict[str, dict[str, Any]]:
                     "handle": "",
                     "is_shadow": True,
                     "role": "hop_alt",
+                    "insider_tier": "hop_alt",
+                    "insider_badge": "Funding Hop",
                     "track_hop": h_depth < 2,
                     "hop_depth": h_depth,
                 }
@@ -7289,7 +7676,7 @@ def _get_watched_sol_wallets(limit: int = 250) -> dict[str, dict[str, Any]]:
             if _is_valid_sol_ws_pubkey(sol_pk) and sol_pk not in watched:
                 watched[sol_pk] = {"label": f"@{h}", "handle": h, "is_shadow": False}
 
-    # 5) sol_early_candidates (исправлено: сначала raw_wallet, пропускаем битые lowercase ключи)
+    # 5) sol_early_candidates (тихий watchlist: стреляют ТОЛЬКО в консенсусе 2+, НИКОГДА соло!)
     if _ALPHA_HUNTER is not None and len(watched) < cap:
         cands = sorted(
             (_ALPHA_HUNTER.sol_early_candidates or {}).items(),
@@ -7299,10 +7686,13 @@ def _get_watched_sol_wallets(limit: int = 250) -> dict[str, dict[str, Any]]:
         for pk_low, meta in cands:
             raw_pk = str((meta or {}).get("raw_wallet") or (meta or {}).get("raw_address") or (meta or {}).get("address") or pk_low).strip()
             if _is_valid_sol_ws_pubkey(raw_pk) and raw_pk not in watched:
+                c_wins = len((meta or {}).get("wins") or [])
                 watched[raw_pk] = {
                     "label": f"Shadow {raw_pk[:5]}..{raw_pk[-4:]}",
                     "handle": "",
                     "is_shadow": True,
+                    "insider_tier": "shadow_2plus" if c_wins >= 2 else "candidate_1win",
+                    "insider_badge": f"{c_wins} Runners" if c_wins >= 2 else "Candidate (1 win)",
                 }
             if len(watched) >= cap:
                 break
@@ -7362,6 +7752,42 @@ async def _handle_solana_shadow_ws_buy(
 
     wallet_pk = str(ev.get("wallet") or "").strip()
     sh_label = str(ev.get("label") or f"Shadow {wallet_pk[:5]}..{wallet_pk[-4:]}")
+    raw_tier = str(ev.get("insider_tier") or "").strip()
+    sh_badge = str(ev.get("insider_badge") or "").strip()
+    sol_ih_sh = getattr(_CALLOUTS, "insider_hunter", None) if _CALLOUTS is not None else None
+    if not raw_tier:
+        if str(ev.get("role") or "") == "hop_alt" or sh_label.startswith("🕵️ "):
+            raw_tier = "hop_alt" if "Hop" in sh_label else "promoted"
+            sh_badge = sh_badge or ("Funding Hop" if "Hop" in sh_label else "Promoted")
+        elif sol_ih_sh is not None and hasattr(sol_ih_sh, "classify_insider_tier"):
+            ok_cls, cls_b = sol_ih_sh.classify_insider_tier("solana", wallet_pk, _ALPHA_HUNTER)
+            raw_tier = "promoted" if ok_cls else "candidate_1win"
+            sh_badge = sh_badge or cls_b
+        elif _ALPHA_HUNTER is not None and wallet_pk.lower() in (_ALPHA_HUNTER.sol_shadow_wallets or {}):
+            sw_m = (_ALPHA_HUNTER.sol_shadow_wallets or {}).get(wallet_pk.lower()) or {}
+            sw_n = len(sw_m.get("wins") or [])
+            if sw_n >= 2 or sw_m.get("label") in ("pre_dexpaid", "conv_auto"):
+                raw_tier = "shadow_2plus"
+                sh_badge = sh_badge or f"{max(2, sw_n)} Runners"
+            else:
+                raw_tier = "candidate_1win"
+        elif sol_ih_sh is not None and hasattr(sol_ih_sh, "is_tracked_insider"):
+            tr_ins = sol_ih_sh.is_tracked_insider(wallet_pk)
+            if _is_proven_insider_record(tr_ins):
+                raw_tier = "promoted"
+                sh_badge = sh_badge or "Promoted"
+            elif tr_ins is not None:
+                raw_tier = "candidate_1win"
+        else:
+            # Backward-compatible default when external caller omits insider_tier and wallet is not a 1-win candidate
+            is_known_cand = bool(
+                _ALPHA_HUNTER is not None
+                and wallet_pk.lower() in (_ALPHA_HUNTER.sol_early_candidates or {})
+                and len(((_ALPHA_HUNTER.sol_early_candidates or {}).get(wallet_pk.lower()) or {}).get("wins") or []) < 2
+            )
+            raw_tier = "candidate_1win" if is_known_cand else "shadow_2plus"
+    is_proven_sh = raw_tier != "candidate_1win"
+
     tdata = await fetch_dex_token_cached(client, mint, ttl_sec=10.0, timeout=8.0, max_retries=1)
     pairs = (tdata or {}).get("pairs") if isinstance(tdata, dict) else None
     if not isinstance(pairs, list) or not pairs:
@@ -7394,6 +7820,8 @@ async def _handle_solana_shadow_ws_buy(
         fomo_radar.record_buyer_ts(t_key, sh_label, now_ts)
 
         if has_card:
+            if wallet_pk:
+                fomo_radar.add_buyer_to_tracked(mint, wallet_pk, sh_label)
             return
         sent_ms = fomo_radar.alerted_milestones.setdefault(t_key, set())
         if sent_ms:
@@ -7401,6 +7829,10 @@ async def _handle_solana_shadow_ws_buy(
 
         recent_b = fomo_radar.get_recent_buyers(t_key, window_sec=1500.0)
         shadow_buyers = {h: u for h, u in recent_b.items() if h.startswith("Shadow ") or h.startswith("🕵️ ")}
+        # Strict Anti-KEK Gate: 1-win candidates NEVER fire solo INSIDER ENTRY — require proven insider OR 2+ consensus!
+        if len(shadow_buyers) < 2 and not is_proven_sh:
+            logger.debug("🛡 Solana solo INSIDER ENTRY skipped (1-win candidate): %s -> $%s", wallet_pk[:8], sym_raw)
+            return
         if len(shadow_buyers) < 2 and age_min is not None and age_min > 360.0:
             return
         chase_blocked, _ = _check_anti_chase(best_pair, age_min, is_solo=(len(shadow_buyers) < 2))
@@ -7469,7 +7901,10 @@ async def _handle_solana_shadow_ws_buy(
             tags.append("💎 DEX PAID")
         title_line = f"🕵️ <b>INSIDER ENTRY · ${html.escape(sym_raw)}</b>  <i>{' · '.join(tags)}</i>"
         w_url = html.escape(explorer_address_url("solana", wallet_pk), quote=True)
-        sub_line = f'🕵️ <a href="{w_url}"><b>{html.escape(sh_label)}</b></a> · <b>~{format_usd(usd_est)}</b>'
+        badge_s = f" <i>({html.escape(sh_badge)})</i>" if (sh_badge and sh_badge != "Candidate (1 win)") else (
+            " <i>(2+ Cluster)</i>" if len(shadow_buyers) >= 2 else ""
+        )
+        sub_line = f'🕵️ <a href="{w_url}"><b>{html.escape(sh_label)}</b></a>{badge_s} · <b>~{format_usd(usd_est)}</b>'
         sh_targets = await _send_solana_alert_card(
             client,
             cfg,
@@ -7486,11 +7921,15 @@ async def _handle_solana_shadow_ws_buy(
             title_line=title_line,
             subtitle_line=sub_line,
             buyers_items=(shadow_buyers if len(shadow_buyers) >= 2 else None),
-            lead_handle="",
+            lead_handle=sh_label,
             disable_notification=(len(shadow_buyers) < 2 and usd_est < 500.0),
             milestone_code=(2 if len(shadow_buyers) >= 2 else 1),
             pre_rendered_chart=chart_png,
             alpha_score=alpha_sh,
+            setup="insider_onchain",
+            source="solana",
+            lead_wallet=wallet_pk,
+            is_solo_entry=(len(shadow_buyers) < 2),
         )
         if sh_targets:
             _record_learning_alert(
@@ -7505,7 +7944,7 @@ async def _handle_solana_shadow_ws_buy(
                 whales=max(1, len(shadow_buyers)),
                 lead=sh_label,
             )
-        if sh_targets and (len(shadow_buyers) >= 2 or usd_est >= 500.0):
+        if sh_targets and (len(shadow_buyers) >= 2 or (is_proven_sh and usd_est >= 500.0)):
             _spawn_bg(
                 _mirror_apex_signal(
                     client,
@@ -7696,6 +8135,8 @@ async def _handle_solana_winner_dev_launch(
             disable_notification=False,
             milestone_code=1,
             pre_rendered_chart=chart_png,
+            setup="proven_dev_launch",
+            source="solana",
         )
         if targets:
             fomo_radar.set_token_dev_meta(mint, dev_wallet, 0)
@@ -7769,6 +8210,8 @@ async def _handle_solana_funding_hop(ev: dict[str, Any]) -> dict[str, Any] | Non
             "handle": "",
             "is_shadow": True,
             "role": "hop_alt",
+            "insider_tier": "hop_alt",
+            "insider_badge": "Funding Hop",
             "track_hop": h_depth < 2,
             "hop_depth": h_depth,
         }
@@ -8020,11 +8463,24 @@ async def _evaluate_solana_migration(
                 disable_notification=True,
                 milestone_code=1,
                 pre_rendered_chart=chart_png,
+                setup="clean_migration",
+                source="solana",
             )
             if targets:
                 if t_key in fomo_radar.recent_sol_migrations:
                     fomo_radar.recent_sol_migrations[t_key]["evaluated"] = True
                     fomo_radar.save_state()
+                _record_learning_alert(
+                    chain="solana",
+                    ca=mint,
+                    symbol=sym_raw,
+                    source="solana",
+                    setup="clean_migration",
+                    entry_mcap=mcap_val,
+                    liq_usd=liq_usd,
+                    whales=max(1, len(shadow_hits)),
+                    lead=f"{dex_lbl} {mig_track}",
+                )
                 logger.info("🚀 CLEAN MIGRATION: $%s (MC %s, Liq %s, Top10 %.1f%%)", sym_raw, format_usd(mcap_val), format_usd(liq_usd), float(snap.get("people_top10_pct") or 0.0))
     except asyncio.CancelledError:
         pass
@@ -8712,7 +9168,15 @@ async def _maintenance_loop(
                     await process_solana_dev_dumps(client, cfg, fomo_radar)
                     await process_alpha_hunter(client, cfg, stats)
                     if _ALPHA_HUNTER is not None and _FOMO_DIR is not None:
-                        def _on_winner_cb(w_ch: str, w_dev: str, w_ca: str, w_sym: str, w_buyers: list[str]) -> None:
+                        def _on_winner_cb(
+                            w_ch: str,
+                            w_dev: str,
+                            w_ca: str,
+                            w_sym: str,
+                            w_buyers: list[str],
+                            w_peak_mcap: float = 0.0,
+                            w_peak_mult: float = 0.0,
+                        ) -> None:
                             if _CALLOUTS is None or not w_buyers:
                                 return
                             if w_dev:
@@ -8726,7 +9190,7 @@ async def _maintenance_loop(
                                 )
                                 for ins_r in new_dev_ins:
                                     _spawn_bg(_CALLOUTS._notify_owner_private_insider(client, cfg, ins_r))
-                            # Reverse-Mining feedback loop: record selective early buyers & trace shared funders
+                            # Reverse-Mining feedback loop: record REAL peak/entry instead of fake $50K / 4.0x template!
                             vip_w_map: dict[str, str] = {}
                             if _FOMO_DIR is not None:
                                 for vh in getattr(_CALLOUTS, "pinned_vips", None) or set():
@@ -8735,14 +9199,20 @@ async def _maintenance_loop(
                                         sp = str(vp.get("solana") or "").strip().lower()
                                         if sp:
                                             vip_w_map[sp] = str(vp.get("handle") or vh)
+                            eff_mult = round(max(3.0, float(w_peak_mult or 0.0)), 2) if float(w_peak_mult or 0.0) > 0.0 else 3.5
+                            eff_entry = (
+                                round(max(10_000.0, float(w_peak_mcap) / max(eff_mult, 1.0)), 1)
+                                if float(w_peak_mcap or 0.0) > 0.0
+                                else 50_000.0
+                            )
                             for wb in w_buyers[:12]:
                                 rec_w = _CALLOUTS.insider_hunter.observe_runner_win(
                                     chain=w_ch,
                                     ca=w_ca,
                                     symbol=w_sym,
                                     wallet=wb,
-                                    entry_mcap=50_000.0,
-                                    peak_mult=4.0,
+                                    entry_mcap=eff_entry,
+                                    peak_mult=eff_mult,
                                     source="reverse_miner",
                                 )
                                 if rec_w is not None and len(rec_w.get("runner_wins") or []) >= 2:
@@ -8773,23 +9243,24 @@ async def _maintenance_loop(
                                 )
                             )
                     if _MACRO_RADARS is not None and _GROUP_UI is not None:
-                        _spawn_bg(
-                            maybe_send_market_pulse(
-                                client=client,
-                                cfg=cfg,
-                                group_ui=_GROUP_UI,
-                                macro_radars=_MACRO_RADARS,
-                                send_text_fn=send_telegram_message,
-                                send_photo_fn=send_telegram_photo,
-                                delete_msg_fn=delete_telegram_message,
-                                trader_stats=_TRADER_STATS,
-                                scanner_stats={
-                                    "ws_events": len(fomo_radar.seen_ws_events),
-                                    "tokens_seen": len(fomo_radar.token_buyers),
-                                    "alerts_sent": int(getattr(stats, "alerts_sent", 0)),
-                                },
-                            )
-                        )
+                        pulse_kw: dict[str, Any] = {
+                            "client": client,
+                            "cfg": cfg,
+                            "group_ui": _GROUP_UI,
+                            "macro_radars": _MACRO_RADARS,
+                            "send_text_fn": send_telegram_message,
+                            "send_photo_fn": send_telegram_photo,
+                            "delete_msg_fn": delete_telegram_message,
+                            "trader_stats": _TRADER_STATS,
+                            "scanner_stats": {
+                                "ws_events": len(fomo_radar.seen_ws_events),
+                                "tokens_seen": len(fomo_radar.token_buyers),
+                                "alerts_sent": int(getattr(stats, "alerts_sent", 0)),
+                            },
+                        }
+                        if "learning_ledger" in maybe_send_market_pulse.__code__.co_varnames:
+                            pulse_kw["learning_ledger"] = _LEARNING_LEDGER
+                        _spawn_bg(maybe_send_market_pulse(**pulse_kw))
                     if _FOMO_DIR is not None and cfg.fomo_api_key:
                         now_ts = time.time()
                         if fomo_radar.last_fomo_refresh_ts <= 0.0:
@@ -9253,6 +9724,9 @@ async def main() -> None:
         if _CLOUD_BRIDGE is not None and _CLOUD_BRIDGE.is_enabled:
             logger.info("☁️ Cloudflare Edge + D1 Bridge активен (%s) — Webhook-очередь включена", _CLOUD_BRIDGE.base_url)
             await _CLOUD_BRIDGE.sync_edge_mutes_into_local(client, fomo_radar, _GROUP_UI, callouts_engine=_CALLOUTS, macro_radars=_MACRO_RADARS, watchdog_state=_WATCHDOG_PERSIST, on_learning_ledger=_merge_learning_ledger)
+            restored_n = _backfill_learning_ledger_from_tracked(fomo_radar)
+            if restored_n:
+                logger.info("📚 Learning ledger backfill from tracked_alerts: %d", restored_n)
             _spawn_bg(
                 _CLOUD_BRIDGE.push_sync(
                     client,
@@ -9308,6 +9782,10 @@ async def main() -> None:
                     )
                 except Exception as exc:
                     logger.debug("Warm EDGE_KV board/dossiers error: %s", _redact_secrets(exc))
+        else:
+            restored_n = _backfill_learning_ledger_from_tracked(fomo_radar)
+            if restored_n:
+                logger.info("📚 Learning ledger backfill from tracked_alerts: %d", restored_n)
         def _get_evm_wallets_map() -> dict[str, str]:
             out: dict[str, str] = {}
             if _FOMO_DIR is not None:

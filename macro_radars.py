@@ -918,11 +918,14 @@ class MacroRadarsEngine:
                     if isinstance(v, list)
                 }
             if isinstance(raw.get("pm_tracked_bets"), dict):
-                self.pm_tracked_bets = {
-                    str(k): dict(v)
-                    for k, v in raw["pm_tracked_bets"].items()
-                    if isinstance(v, dict) and v.get("cond_id")
-                }
+                loaded_bets: dict[str, dict[str, Any]] = {}
+                for k, v in raw["pm_tracked_bets"].items():
+                    if isinstance(v, dict) and v.get("cond_id"):
+                        bv = dict(v)
+                        if "ts" not in bv and "entry_ts" in bv:
+                            bv["ts"] = bv["entry_ts"]
+                        loaded_bets[str(k)] = bv
+                self.pm_tracked_bets = loaded_bets
             if isinstance(raw.get("pm_outcomes"), list):
                 self.pm_outcomes = [
                     dict(x) for x in raw["pm_outcomes"] if isinstance(x, dict) and "won" in x
@@ -1125,7 +1128,10 @@ class MacroRadarsEngine:
                 if not isinstance(bval, dict) or not bval.get("cond_id"):
                     continue
                 if bk not in self.pm_tracked_bets:
-                    self.pm_tracked_bets[str(bk)] = dict(bval)
+                    bv = dict(bval)
+                    if "ts" not in bv and "entry_ts" in bv:
+                        bv["ts"] = bv["entry_ts"]
+                    self.pm_tracked_bets[str(bk)] = bv
                     self._dirty = True
         cloud_out = data.get("pm_outcomes")
         if isinstance(cloud_out, list):
@@ -3431,6 +3437,7 @@ class MacroRadarsEngine:
         chat_id = str(chosen[0])
         msg_id = int(chosen[1])
         key = f"{chat_id}:{msg_id}"
+        ts_rounded = round(float(now), 1)
         self.pm_tracked_bets[key] = {
             "chat_id": chat_id,
             "msg_id": msg_id,
@@ -3445,7 +3452,8 @@ class MacroRadarsEngine:
             "shares": round(max(0.0, float(shares)), 4),
             "title": str(title or "")[:120],
             "slug": str(slug or ""),
-            "entry_ts": round(float(now), 1),
+            "entry_ts": ts_rounded,
+            "ts": ts_rounded,
             "milestones_sent": [],
             "player_exited": False,
             "resolved": False,
@@ -3458,6 +3466,33 @@ class MacroRadarsEngine:
             )
             self.pm_tracked_bets = dict(ordered[:60])
         self._dirty = True
+
+    def get_open_pm_bets_deduped(self, limit: int = 4) -> list[dict[str, Any]]:
+        if limit <= 0:
+            return []
+        open_bets = [
+            dict(b)
+            for b in self.pm_tracked_bets.values()
+            if isinstance(b, dict) and not b.get("resolved")
+        ]
+        open_bets.sort(
+            key=lambda b: (
+                float(b.get("entry_ts") or b.get("ts") or 0.0),
+                float(b.get("usd") or 0.0),
+            ),
+            reverse=True,
+        )
+        out: list[dict[str, Any]] = []
+        seen_markets: set[str] = set()
+        for b in open_bets:
+            m_key = str(b.get("cond_id") or b.get("title") or "").strip().lower()
+            if not m_key or m_key in seen_markets:
+                continue
+            seen_markets.add(m_key)
+            out.append(b)
+            if len(out) >= limit:
+                break
+        return out
 
     def get_pm_summary(self, days: int = 7) -> dict[str, Any]:
         cutoff = time.time() - max(1.0, float(days)) * 86400.0
@@ -3782,3 +3817,6 @@ class MacroRadarsEngine:
             await asyncio.gather(*tasks, return_exceptions=True)
 
         self.flush_if_dirty()
+
+
+MacroRadars = MacroRadarsEngine
