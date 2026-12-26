@@ -605,7 +605,7 @@ async def fetch_solana_deep_snapshot(
             fomo_list.append((str(f_item["handle"]), pct_f))
             fomo_owners.add(owner_s)
         if sol_shadow_wallets:
-            sw = sol_shadow_wallets.get(owner_s.lower())
+            sw = sol_shadow_wallets.get(owner_s) or sol_shadow_wallets.get(owner_s.lower())
             if isinstance(sw, dict):
                 shadow_list.append((owner_s, pct_f, len(sw.get("wins") or [])))
                 fomo_owners.add(owner_s)
@@ -639,7 +639,7 @@ async def extract_solana_early_winner_details(
         h
         for h in (snap.get("top_people_holders") or [])
         if isinstance(h, dict)
-        and float(h.get("pct") or 0.0) >= 0.08
+        and float(h.get("pct") or 0.0) >= 0.15
         and str(h.get("owner") or "")
         and str(h.get("owner") or "") not in fomo_sol_set
         and str(h.get("owner") or "") != creator
@@ -661,7 +661,7 @@ async def extract_solana_early_winner_details(
             idx_id += 1
         if owner_pk:
             batch_reqs.append(
-                {"jsonrpc": "2.0", "id": idx_id, "method": "getSignaturesForAddress", "params": [owner_pk, {"limit": 25}]}
+                {"jsonrpc": "2.0", "id": idx_id, "method": "getSignaturesForAddress", "params": [owner_pk, {"limit": 100}]}
             )
             req_meta.append(("wallet", owner_pk))
             idx_id += 1
@@ -701,9 +701,20 @@ async def extract_solana_early_winner_details(
             if len(sigs) <= 2:
                 bad_bots.add(owner_pk)
                 continue
-            # Filter spray-and-pray sniper/copy bots (>=25 tx in <1h); keep selective insiders
-            if len(sigs) >= 25 and bt_new > 0 and bt_old > 0 and (bt_new - bt_old) < 3600:
-                bad_bots.add(owner_pk)
+            sig_times = [
+                _safe_int(s.get("blockTime"), 0)
+                for s in sigs
+                if isinstance(s, dict) and _safe_int(s.get("blockTime"), 0) > 0
+            ]
+            if sig_times:
+                t_newest = max(sig_times)
+                t_oldest = min(sig_times)
+                span_days = max(0.0, (t_newest - t_oldest) / 86_400.0)
+                tx_24h = sum(1 for t in sig_times if (t_newest - t) <= 86_400)
+                tx_1h = sum(1 for t in sig_times if (t_newest - t) <= 3_600)
+                # Spray-bot cadence filter: >=30 tx/day over 100 txs, >=35 tx/24h, or >=15 tx/1h
+                if (len(sigs) >= 100 and span_days < 3.3) or tx_24h >= 35 or tx_1h >= 15:
+                    bad_bots.add(owner_pk)
 
     if not buy_times:
         return [], creator, True
@@ -1538,6 +1549,7 @@ def parse_solana_funding_hop_tx(
     tx_result: dict[str, Any],
     parent_wallet: str,
     min_sol: float = 0.25,
+    max_sol: float = 25.0,
     max_dest_pre_sol: float = 0.05,
 ) -> dict[str, Any] | None:
     """
@@ -1584,6 +1596,7 @@ def parse_solana_funding_hop_tx(
             all_ixs.extend(ix for ix in grp["instructions"] if isinstance(ix, dict))
 
     min_lamports = int(max(0.05, float(min_sol)) * 1_000_000_000)
+    max_lamports = int(max(float(min_sol), float(max_sol)) * 1_000_000_000)
     max_pre_lamports = int(max(0.0, float(max_dest_pre_sol)) * 1_000_000_000)
     out_transfers: dict[str, int] = {}
     for ix in all_ixs:
@@ -1608,7 +1621,7 @@ def parse_solana_funding_hop_tx(
     best_dst = ""
     best_lam = 0
     for dst, lam in out_transfers.items():
-        if lam < min_lamports:
+        if lam < min_lamports or lam > max_lamports:
             continue
         if (
             not _SOLANA_MINT_RE.match(dst)
@@ -2042,70 +2055,63 @@ async def run_solana_shadow_ws_loop(
             await asyncio.gather(*inflight, return_exceptions=True)
 
 
-async def get_solana_first_funder(
-    client: httpx.AsyncClient,
-    wallet_pk: str,
-    helius_api_key: str,
-) -> str:
-    """
-    Бюджетный поиск первого не-CEX спонсора (SOL funder) кошелька Solana:
-    макс. 2 RPC-страницы getSignaturesForAddress + 1 вызов getTransaction.
-    """
-    clean_w = str(wallet_pk or "").strip()
-    key_clean = str(helius_api_key or "").strip()
-    if not clean_w or not _SOLANA_MINT_RE.match(clean_w) or not key_clean or not can_spend_helius(3):
-        return ""
-    before_sig: str | None = None
-    oldest_sig = ""
-    exhausted_pages = False
-    for page_idx in range(2):
-        params: dict[str, Any] = {"limit": 100}
-        if before_sig:
-            params["before"] = before_sig
-        resp = await _helius_rpc_post(
-            client,
-            key_clean,
-            {
-                "jsonrpc": "2.0",
-                "id": 1,
-                "method": "getSignaturesForAddress",
-                "params": [clean_w, params],
-            },
-            timeout=6.0,
-        )
-        sigs = resp.get("result") if isinstance(resp, dict) else None
-        if not isinstance(sigs, list) or not sigs:
-            if page_idx == 0:
-                oldest_sig = ""
-            break
-        oldest = sigs[-1] if isinstance(sigs[-1], dict) else {}
-        oldest_sig = str(oldest.get("signature") or "").strip()
-        if len(sigs) < 100 or not oldest_sig:
-            break
-        if page_idx == 1:
-            exhausted_pages = True
-        before_sig = oldest_sig
-    if exhausted_pages or not oldest_sig or not can_spend_helius(1):
-        return ""
-    tx_resp = await _helius_rpc_post(
-        client,
-        key_clean,
-        {
-            "jsonrpc": "2.0",
-            "id": 2,
-            "method": "getTransaction",
-            "params": [
-                oldest_sig,
-                {"encoding": "jsonParsed", "maxSupportedTransactionVersion": 1, "commitment": "confirmed"},
-            ],
-        },
-        timeout=6.0,
-    )
-    tx_res = tx_resp.get("result") if isinstance(tx_resp, dict) else None
+_LAST_FUNDER_TRACE_STATUS: dict[str, str] = {}
+
+
+def _set_funder_trace_status(wallet_pk: str, status: str) -> None:
+    if len(_LAST_FUNDER_TRACE_STATUS) > 500:
+        for old_k in list(_LAST_FUNDER_TRACE_STATUS.keys())[:150]:
+            _LAST_FUNDER_TRACE_STATUS.pop(old_k, None)
+    _LAST_FUNDER_TRACE_STATUS[wallet_pk] = status
+
+
+def _extract_solana_funder_from_tx(tx_res: dict[str, Any], clean_w: str) -> str:
+    """Extracts first non-CEX/non-program inbound SOL funder from a jsonParsed Solana tx."""
     if not isinstance(tx_res, dict):
         return ""
     meta = tx_res.get("meta") if isinstance(tx_res.get("meta"), dict) else {}
-    msg = ((tx_res.get("transaction") or {}).get("message")) if isinstance(tx_res.get("transaction"), dict) else {}
+    if meta.get("err") is not None:
+        return ""
+    tx_obj = tx_res.get("transaction") if isinstance(tx_res.get("transaction"), dict) else {}
+    msg = tx_obj.get("message") if isinstance(tx_obj.get("message"), dict) else {}
+
+    # 1. Explicit parsed system instructions (transfer / transferWithSeed / createAccount / createAccountWithSeed)
+    all_ixs: list[dict[str, Any]] = []
+    top_ixs = msg.get("instructions")
+    if isinstance(top_ixs, list):
+        all_ixs.extend(ix for ix in top_ixs if isinstance(ix, dict))
+    for grp in (meta.get("innerInstructions") or []):
+        if isinstance(grp, dict) and isinstance(grp.get("instructions"), list):
+            all_ixs.extend(ix for ix in grp["instructions"] if isinstance(ix, dict))
+
+    best_sender = ""
+    best_lamports = 0
+    for ix in all_ixs:
+        prog = str(ix.get("program") or "").strip()
+        prog_id = str(ix.get("programId") or "").strip()
+        if prog != "system" and prog_id != SYSTEM_PROGRAM:
+            continue
+        parsed_ix = ix.get("parsed")
+        if not isinstance(parsed_ix, dict):
+            continue
+        ix_type = str(parsed_ix.get("type") or "").strip()
+        if ix_type not in ("transfer", "transferWithSeed", "createAccount", "createAccountWithSeed"):
+            continue
+        info = parsed_ix.get("info") if isinstance(parsed_ix.get("info"), dict) else {}
+        dst = str(info.get("destination") or info.get("newAccount") or "").strip()
+        src = str(info.get("source") or "").strip()
+        lam = _safe_int(info.get("lamports"), 0)
+        if dst != clean_w or not src or src == clean_w or src == SYSTEM_PROGRAM:
+            continue
+        if src in KNOWN_CEX_AND_ROUTERS or src in KNOWN_AMM_AND_PROGRAMS or src in BURN_ADDRESSES:
+            continue
+        if lam >= 5_000_000 and lam > best_lamports:
+            best_lamports = lam
+            best_sender = src
+    if best_sender:
+        return best_sender
+
+    # 2. Fallback: largest SOL outflow sender via preBalances - postBalances >= 5_000_000
     acct_raw = msg.get("accountKeys") if isinstance(msg, dict) else []
     accts: list[str] = []
     for ak in acct_raw or []:
@@ -2115,18 +2121,166 @@ async def get_solana_first_funder(
             accts.append(ak.strip())
     pre_b = meta.get("preBalances") or []
     post_b = meta.get("postBalances") or []
-    # Find largest SOL sender (other than target wallet, CEX, or known programs)
-    best_sender = ""
-    best_lamports = 0
     for idx, pk in enumerate(accts):
         if idx >= len(pre_b) or idx >= len(post_b):
             break
         if not pk or pk == clean_w or pk == SYSTEM_PROGRAM:
             continue
-        if pk in KNOWN_CEX_AND_ROUTERS or pk in KNOWN_AMM_AND_PROGRAMS:
+        if pk in KNOWN_CEX_AND_ROUTERS or pk in KNOWN_AMM_AND_PROGRAMS or pk in BURN_ADDRESSES:
             continue
         diff = _safe_int(pre_b[idx], 0) - _safe_int(post_b[idx], 0)
         if diff >= 5_000_000 and diff > best_lamports:
             best_lamports = diff
             best_sender = pk
     return best_sender
+
+
+async def get_solana_first_funder(
+    client: httpx.AsyncClient,
+    wallet_pk: str,
+    helius_api_key: str,
+) -> str:
+    """
+    Finds the first non-CEX/non-program inbound SOL funder for a Solana wallet:
+    1) Primary (Helius): 1-call getTransactionsForAddress(sortOrder="asc", limit=5) — works even for >200-tx wallets.
+    2) Fallback: up to 2 pages of getSignaturesForAddress + oldest 3 non-err txs via getTransaction.
+    Records trace resolution status in _LAST_FUNDER_TRACE_STATUS so callers avoid blacklisting transient RPC errors.
+    """
+    clean_w = str(wallet_pk or "").strip()
+    key_clean = str(helius_api_key or "").strip()
+    if not clean_w or not _SOLANA_MINT_RE.match(clean_w) or not key_clean:
+        return ""
+    if not can_spend_helius(1):
+        _set_funder_trace_status(clean_w, "no_budget")
+        return ""
+
+    # Path A: Helius getTransactionsForAddress (sortOrder="asc") — resolves >200-tx wallets in 1 call
+    asc_resp = await _helius_rpc_post(
+        client,
+        key_clean,
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "getTransactionsForAddress",
+            "params": [
+                clean_w,
+                {
+                    "transactionDetails": "full",
+                    "sortOrder": "asc",
+                    "limit": 5,
+                    "encoding": "jsonParsed",
+                    "maxSupportedTransactionVersion": 1,
+                    "filters": {"status": "succeeded"},
+                },
+            ],
+        },
+        timeout=7.5,
+    )
+    if isinstance(asc_resp, dict) and not asc_resp.get("error"):
+        asc_res = asc_resp.get("result")
+        asc_txs: list[dict[str, Any]] | None = None
+        if isinstance(asc_res, dict) and isinstance(asc_res.get("data"), list):
+            asc_txs = [tx for tx in asc_res["data"] if isinstance(tx, dict)]
+        elif (
+            isinstance(asc_res, list)
+            and asc_res
+            and isinstance(asc_res[0], dict)
+            and ("transaction" in asc_res[0] or "meta" in asc_res[0])
+        ):
+            asc_txs = [tx for tx in asc_res if isinstance(tx, dict)]
+        if asc_txs is not None and len(asc_txs) > 0:
+            for tx_item in asc_txs:
+                sender = _extract_solana_funder_from_tx(tx_item, clean_w)
+                if sender:
+                    _set_funder_trace_status(clean_w, "ok")
+                    return sender
+            _set_funder_trace_status(clean_w, "cex_or_none")
+            return ""
+
+    # Path B: Graceful fallback to getSignaturesForAddress (max 2 pages) + oldest 3 sigs getTransaction
+    before_sig: str | None = None
+    all_sigs: list[dict[str, Any]] = []
+    exhausted_pages = False
+    had_rpc_err = False
+    for page_idx in range(2):
+        if not can_spend_helius(1):
+            _set_funder_trace_status(clean_w, "no_budget")
+            return ""
+        params: dict[str, Any] = {"limit": 100}
+        if before_sig:
+            params["before"] = before_sig
+        resp = await _helius_rpc_post(
+            client,
+            key_clean,
+            {
+                "jsonrpc": "2.0",
+                "id": 10 + page_idx,
+                "method": "getSignaturesForAddress",
+                "params": [clean_w, params],
+            },
+            timeout=6.0,
+        )
+        if not isinstance(resp, dict) or resp.get("error"):
+            had_rpc_err = True
+            break
+        sigs = resp.get("result")
+        if not isinstance(sigs, list) or not sigs:
+            break
+        valid_page = [s for s in sigs if isinstance(s, dict) and s.get("signature")]
+        all_sigs.extend(valid_page)
+        oldest_sig = str((valid_page[-1] if valid_page else {}).get("signature") or "").strip()
+        if len(sigs) < 100 or not oldest_sig:
+            break
+        if page_idx == 1:
+            exhausted_pages = True
+        before_sig = oldest_sig
+
+    if exhausted_pages:
+        _set_funder_trace_status(clean_w, "capped")
+        return ""
+    if had_rpc_err and not all_sigs:
+        _set_funder_trace_status(clean_w, "rpc_error")
+        return ""
+    if not all_sigs:
+        _set_funder_trace_status(clean_w, "rpc_error")
+        return ""
+
+    # Inspect up to the 3 oldest non-errored signatures to bypass dust/ATA init txs
+    clean_oldest = [
+        str(s.get("signature") or "").strip()
+        for s in reversed(all_sigs)
+        if s.get("err") is None and str(s.get("signature") or "").strip()
+    ][:3]
+    if not clean_oldest:
+        clean_oldest = [str(s.get("signature") or "").strip() for s in reversed(all_sigs[-3:]) if s.get("signature")]
+
+    tx_err_cnt = 0
+    for idx_t, sig_t in enumerate(clean_oldest):
+        if not can_spend_helius(1):
+            _set_funder_trace_status(clean_w, "no_budget")
+            return ""
+        tx_resp = await _helius_rpc_post(
+            client,
+            key_clean,
+            {
+                "jsonrpc": "2.0",
+                "id": 20 + idx_t,
+                "method": "getTransaction",
+                "params": [
+                    sig_t,
+                    {"encoding": "jsonParsed", "maxSupportedTransactionVersion": 1, "commitment": "confirmed"},
+                ],
+            },
+            timeout=6.0,
+        )
+        tx_res = tx_resp.get("result") if isinstance(tx_resp, dict) else None
+        if not isinstance(tx_res, dict):
+            tx_err_cnt += 1
+            continue
+        sender = _extract_solana_funder_from_tx(tx_res, clean_w)
+        if sender:
+            _set_funder_trace_status(clean_w, "ok")
+            return sender
+
+    _set_funder_trace_status(clean_w, "rpc_error" if tx_err_cnt >= len(clean_oldest) else "cex_or_none")
+    return ""

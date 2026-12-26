@@ -509,12 +509,79 @@ class PrivateInsiderHunter:
             return
         now = float(ts or time.time())
         key = (str(chain or "").lower(), _norm_ca(ca).lower())
-        lst = [(t, w, h, mc) for (t, w, h, mc) in (self._recent_non_vip_buys.get(key) or []) if (now - t) <= 1800.0]
+        lst = [(t, w, h, mc) for (t, w, h, mc) in (self._recent_non_vip_buys.get(key) or []) if (now - t) <= 3600.0]
         lst.append((now, w_key, h_low, float(mcap_usd or 0.0)))
         self._recent_non_vip_buys[key] = lst[-25:]
         if len(self._recent_non_vip_buys) > 500:
             oldest_k = next(iter(self._recent_non_vip_buys))
             self._recent_non_vip_buys.pop(oldest_k, None)
+
+    def get_pre_dexpaid_candidates(
+        self,
+        chain: str,
+        ca: str,
+        *,
+        now_ts: float | None = None,
+    ) -> list[tuple[str, str]]:
+        """Returns non-public (label, wallet) entries that bought 2-60m before DexScreener Paid."""
+        now = float(now_ts or time.time())
+        key = (str(chain or "").lower(), _norm_ca(ca).lower())
+        out: list[tuple[str, str]] = []
+        seen: set[str] = set()
+        for t, w_key, h_low, _mc in (self._recent_non_vip_buys.get(key) or []):
+            dt = now - float(t or 0.0)
+            if not (120.0 <= dt <= 3600.0):
+                continue
+            w_l = str(w_key or "").lower()
+            if not w_l or w_l in seen:
+                continue
+            if self.is_public_trader(wallet=w_key, handle=h_low):
+                continue
+            seen.add(w_l)
+            out.append((h_low or f"{w_key[:6]}..{w_key[-4:]}", w_key))
+        return out
+
+    @staticmethod
+    def _is_legacy_4x_win(w: Any) -> bool:
+        """True for pre-v3 synthetic $50K / x4.00 runner_wins stamps."""
+        if not isinstance(w, dict):
+            return True
+        try:
+            mult = float(w.get("mult") or w.get("peak_mult") or 0.0)
+        except (TypeError, ValueError):
+            mult = 0.0
+        try:
+            entry = float(w.get("entry_mcap") or w.get("entry_mc") or 0.0)
+        except (TypeError, ValueError):
+            entry = 0.0
+        return abs(mult - 4.0) < 0.015 and (abs(entry) <= 500.0 or abs(entry - 50_000.0) <= 500.0)
+
+    @classmethod
+    def _real_runner_wins(cls, rec: dict[str, Any]) -> list[dict[str, Any]]:
+        return [
+            w
+            for w in (rec.get("runner_wins") or [])
+            if isinstance(w, dict) and not cls._is_legacy_4x_win(w)
+        ]
+
+    @classmethod
+    def _qualifies_as_promoted(cls, rec: dict[str, Any]) -> bool:
+        if not isinstance(rec, dict) or rec.get("status") == "pruned":
+            return False
+        real_wins = cls._real_runner_wins(rec)
+        has_verified_graph = bool(
+            rec.get("is_confirmed_alt")
+            or rec.get("is_dev_insider")
+            or rec.get("is_dexpaid_insider")
+            or rec.get("cluster_promoted")
+            or int(rec.get("co_buy_hits") or 0) >= 2
+            or len(rec.get("shadow_alert_wins") or []) >= 2
+        )
+        if has_verified_graph:
+            return True
+        if rec.get("status") == "promoted":
+            return len(real_wins) > 0
+        return len(real_wins) >= 2
 
     def is_tracked_insider(self, wallet: str) -> dict[str, Any] | None:
         """Returns insider record if wallet is a confirmed alt, promoted insider, or 2+ pre-VIP front-runner."""
@@ -526,12 +593,7 @@ class PrivateInsiderHunter:
             return None
         if self.is_public_trader(wallet=w_key, handle=str(rec.get("label") or "")):
             return None
-        if (
-            rec.get("is_confirmed_alt")
-            or rec.get("status") == "promoted"
-            or int(rec.get("co_buy_hits") or 0) >= 2
-            or len(rec.get("runner_wins") or []) >= 2
-        ):
+        if self._qualifies_as_promoted(rec):
             return rec
         return None
 
@@ -550,12 +612,7 @@ class PrivateInsiderHunter:
                     continue
             elif r_ch != ch_l:
                 continue
-            if (
-                rec.get("is_confirmed_alt")
-                or rec.get("status") == "promoted"
-                or int(rec.get("co_buy_hits") or 0) >= 2
-                or len(rec.get("runner_wins") or []) >= 2
-            ):
+            if self._qualifies_as_promoted(rec):
                 out[w_key] = rec
         return out
 
@@ -620,12 +677,8 @@ class PrivateInsiderHunter:
                 return (True, "Dev Circle")
             if rec.get("is_dexpaid_insider"):
                 return (True, "Pre-DexPaid")
-            rw = rec.get("runner_wins") or []
-            if (
-                rec.get("status") == "promoted"
-                or int(rec.get("co_buy_hits") or 0) >= 2
-                or len(rw) >= 2
-            ):
+            rw = self._real_runner_wins(rec)
+            if self._qualifies_as_promoted(rec):
                 return (True, f"{max(2, len(rw))}x Runner Insider")
 
         if alpha_hunter is not None:
@@ -670,6 +723,9 @@ class PrivateInsiderHunter:
         - Anti-disperser: ignores parents funding >5 fresh wallets within 1h.
         """
         if int(hop_depth or 0) >= 2:
+            return None
+        sol_f = float(sol_amount or 0.0)
+        if not (0.25 <= sol_f <= 25.0):
             return None
         p_raw = str(parent_wallet or "").strip()
         c_raw = str(child_wallet or "").strip()
@@ -843,17 +899,20 @@ class PrivateInsiderHunter:
         symbol: str,
         early_buyers: list[str],
         alpha_hunter: Any = None,
+        on_trace_needed: Callable[[dict[str, Any]], Any] | None = None,
     ) -> list[dict[str, Any]]:
         """
         Dev <-> Early Buyer repeat co-occurrence graph:
         If the same wallet buys early across >= 2 distinct tokens launched by the same creator_wallet,
-        promotes it to private insider + shadow wallet tracking.
+        promotes it to private insider + triggers funder trace hook when provided.
+        Preserves exact Solana base58 case for both creator_wallet and buyer_wallet (lowercases 0x EVM only).
         """
         ch = str(chain or "").lower()
-        dev_raw = str(creator_wallet or "").strip()
-        dev_low = dev_raw.lower()
-        ca_low = _norm_ca(ca).lower()
-        if not ch or not dev_low or not ca_low or not early_buyers:
+        dev_key = _norm_ca(creator_wallet)
+        dev_low = dev_key.lower()
+        ca_norm = _norm_ca(ca)
+        ca_low = ca_norm.lower()
+        if not ch or not dev_key or not ca_low or not early_buyers:
             return []
         now = int(time.time())
         newly_confirmed: list[dict[str, Any]] = []
@@ -867,24 +926,35 @@ class PrivateInsiderHunter:
                 continue
             if self.is_public_trader(wallet=w_key):
                 continue
-            gkey = f"{ch}:{dev_low}:{w_low}"
+            gkey = f"{ch}:{dev_key}:{w_key}"
             g = self.dev_insider_graph.get(gkey)
             if g is None:
-                g = {
-                    "key": gkey,
-                    "chain": ch,
-                    "creator_wallet": dev_low,
-                    "wallet": w_key,
-                    "tokens": [],
-                    "hits": 0,
-                    "last_symbol": str(symbol or "TOKEN")[:16],
-                    "last_seen": now,
-                }
+                legacy_gkey = f"{ch}:{dev_low}:{w_low}"
+                legacy_g = self.dev_insider_graph.pop(legacy_gkey, None) if legacy_gkey != gkey else None
+                if isinstance(legacy_g, dict):
+                    g = dict(legacy_g)
+                    g["key"] = gkey
+                    g["creator_wallet"] = dev_key
+                    g["wallet"] = w_key
+                else:
+                    g = {
+                        "key": gkey,
+                        "chain": ch,
+                        "creator_wallet": dev_key,
+                        "wallet": w_key,
+                        "tokens": [],
+                        "hits": 0,
+                        "last_symbol": str(symbol or "TOKEN")[:16],
+                        "last_seen": now,
+                    }
                 self.dev_insider_graph[gkey] = g
+            else:
+                g["creator_wallet"] = dev_key
+                g["wallet"] = w_key
             toks = list(g.get("tokens") or [])
-            if ca_low in toks:
+            if any(str(t).lower() == ca_low for t in toks):
                 continue
-            toks.append(ca_low)
+            toks.append(ca_norm)
             g["tokens"] = toks[-15:]
             g["hits"] = len(g["tokens"])
             g["last_symbol"] = str(symbol or "TOKEN")[:16]
@@ -905,7 +975,7 @@ class PrivateInsiderHunter:
                         "runner_wins": [],
                         "funder": "",
                         "matched_vip": "",
-                        "matched_dev": dev_low,
+                        "matched_dev": dev_key,
                         "conviction_score": 0.0,
                         "is_confirmed_alt": False,
                         "is_dev_insider": True,
@@ -916,10 +986,15 @@ class PrivateInsiderHunter:
                     }
                     self.insiders[w_key] = rec
                 rec["is_dev_insider"] = True
-                rec["matched_dev"] = dev_low
+                rec["matched_dev"] = dev_key
                 rec["status"] = "promoted"
                 rec["conviction_score"] = round(float(rec.get("conviction_score") or 0.0) + 8.0, 2)
                 rec["updated_at"] = now
+                if on_trace_needed is not None and not rec.get("funder") and w_key not in self._traced_wallets:
+                    try:
+                        on_trace_needed(dict(rec))
+                    except Exception:
+                        pass
                 # Privacy invariant: NEVER mirror private D1 insiders into public alpha_wallets.json!
                 if int(rec.get("notified_at") or 0) == 0:
                     rec["notified_at"] = now
@@ -1225,9 +1300,20 @@ class PrivateInsiderHunter:
         if not rec or rec.get("status") == "pruned":
             return ""
         co_hits = int(rec.get("co_buy_hits") or 0)
-        wins = rec.get("runner_wins") or []
-        early_big = [w for w in wins if isinstance(w, dict) and float(w.get("mult") or 0.0) >= 10.0 and float(w.get("entry_mcap") or 0.0) < 100_000.0]
-        if co_hits < 2 and len(wins) < 2:
+        real_wins = self._real_runner_wins(rec)
+        early_big = [
+            w
+            for w in real_wins
+            if float(w.get("mult") or 0.0) >= 10.0 and float(w.get("entry_mcap") or 0.0) < 100_000.0
+        ]
+        has_big_single_win = any(float(w.get("mult") or 0.0) >= 5.0 for w in real_wins)
+        if (
+            co_hits < 2
+            and len(real_wins) < 2
+            and not has_big_single_win
+            and not rec.get("is_dev_insider")
+            and not rec.get("is_dexpaid_insider")
+        ):
             return ""
 
         chain = str(rec.get("chain") or "solana").lower()
@@ -1236,23 +1322,35 @@ class PrivateInsiderHunter:
         elif chain == "eth":
             chain = "ethereum"
         newly_confirmed = False
-        if w_key not in self._traced_wallets and self._can_trace_now():
-            self._traced_wallets.add(w_key)
+        can_attempt_trace = (
+            (chain == "solana" and bool(helius_api_key))
+            or (chain == "elysium" and alpha_hunter is not None)
+        )
+        if w_key not in self._traced_wallets and can_attempt_trace and self._can_trace_now():
             self._trace_timestamps.append(time.time())
             funder = ""
+            trace_status = ""
             if chain == "solana" and helius_api_key:
                 try:
-                    from solana_explorer import get_solana_first_funder
+                    import solana_explorer as _se_mod
 
-                    funder = await get_solana_first_funder(client, w_key, helius_api_key)
+                    status_map = getattr(_se_mod, "_LAST_FUNDER_TRACE_STATUS", None)
+                    if isinstance(status_map, dict):
+                        status_map.pop(w_key, None)
+                    funder = await _se_mod.get_solana_first_funder(client, w_key, helius_api_key)
+                    if isinstance(status_map, dict):
+                        trace_status = str(status_map.pop(w_key, "") or "")
                 except Exception:
                     funder = ""
+                    trace_status = "rpc_error"
             elif chain == "elysium" and alpha_hunter is not None:
                 try:
                     funder = await alpha_hunter.get_elysium_first_funder(client, w_key)
                 except Exception:
                     funder = ""
+                    trace_status = "rpc_error"
             if funder:
+                self._traced_wallets.add(w_key)
                 rec["funder"] = funder
                 f_low = funder.lower()
                 matched_vip = vip_wallet_to_handle.get(f_low, "")
@@ -1276,7 +1374,7 @@ class PrivateInsiderHunter:
                             break
                 if not matched_vip and alpha_hunter is not None:
                     sol_sh = getattr(alpha_hunter, "sol_shadow_wallets", None) or {}
-                    if f_low in sol_sh:
+                    if funder in sol_sh or f_low in sol_sh or any(str(sk).lower() == f_low for sk in sol_sh):
                         matched_vip = f"shadow:{funder[:6]}"
                 if matched_vip:
                     rec["matched_vip"] = matched_vip
@@ -1284,6 +1382,9 @@ class PrivateInsiderHunter:
                     rec["conviction_score"] = round(float(rec.get("conviction_score") or 0.0) + 10.0, 2)
                     newly_confirmed = True
                 self.dirty = True
+            elif trace_status in ("cex_or_none", "capped"):
+                # Cache only on explicit clean resolution or non-retryable cap, never on transient RPC failure
+                self._traced_wallets.add(w_key)
 
         # Shared-funder cluster promotion across non-pruned wallets on the same chain
         newly_promoted = False
@@ -1347,8 +1448,8 @@ class PrivateInsiderHunter:
                         if m_low == w_key.lower():
                             newly_promoted = True
 
-        # Auto-promote confirmed alt or conviction monster (>= 2 early 10x+ OR >= 3 wins OR co_hits >= 3)
-        should_promote = bool(rec.get("is_confirmed_alt")) or len(early_big) >= 2 or len(wins) >= 3 or co_hits >= 3
+        # Auto-promote confirmed alt or conviction monster (>= 2 early 10x+ OR >= 3 real wins OR co_hits >= 3)
+        should_promote = bool(rec.get("is_confirmed_alt")) or len(early_big) >= 2 or len(real_wins) >= 3 or co_hits >= 3
         if should_promote and rec.get("status") != "promoted":
             rec["status"] = "promoted"
             rec["updated_at"] = int(time.time())

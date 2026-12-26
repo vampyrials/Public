@@ -64,7 +64,7 @@ _SOL_IGNORED_DEV_ADDRS = {
     "whirlbmiicvdio4qvufm5kag6ct8vwpyzgff3uctycc",
 }
 
-SOL_WINNER_MIN_PEAK_MCAP = 250_000.0
+SOL_WINNER_MIN_PEAK_MCAP = 300_000.0
 SOL_WINNER_MIN_PEAK_MULT = 4.0
 SOL_WINNER_MIN_LIVE_LIQ = 20_000.0
 
@@ -252,20 +252,41 @@ class AlphaHunter:
                     for k, v in (raw.get("sol_shadow_stats") or {}).items()
                     if isinstance(v, dict)
                 }
-                self.sol_early_candidates = {
-                    str(k).lower(): dict(v)
-                    for k, v in (raw.get("sol_early_candidates") or {}).items()
-                    if isinstance(v, dict)
-                    and str(k).lower() not in _SOL_IGNORED_DEV_ADDRS
-                    and not self.is_shadow_pruned(str(k))
-                }
-                self.sol_shadow_wallets = {
-                    str(k).lower(): dict(v)
-                    for k, v in (raw.get("sol_shadow_wallets") or {}).items()
-                    if isinstance(v, dict)
-                    and str(k).lower() not in _SOL_IGNORED_DEV_ADDRS
-                    and not self.is_shadow_pruned(str(k))
-                }
+                cleaned_sol_cands: dict[str, dict[str, Any]] = {}
+                for k, v in (raw.get("sol_early_candidates") or {}).items():
+                    if not isinstance(v, dict):
+                        continue
+                    addr = str(v.get("raw_wallet") or v.get("raw_address") or v.get("address") or k).strip()
+                    if (
+                        not addr
+                        or (addr == addr.lower() and not addr.startswith("0x"))
+                        or not _SOL_B58_RE.match(addr)
+                        or addr.lower() in _SOL_IGNORED_DEV_ADDRS
+                        or self.is_shadow_pruned(addr)
+                    ):
+                        continue
+                    v_copy = dict(v)
+                    v_copy["raw_wallet"] = addr
+                    cleaned_sol_cands[addr] = v_copy
+                self.sol_early_candidates = cleaned_sol_cands
+
+                cleaned_sol_shadows: dict[str, dict[str, Any]] = {}
+                for k, v in (raw.get("sol_shadow_wallets") or {}).items():
+                    if not isinstance(v, dict):
+                        continue
+                    addr = str(v.get("raw_wallet") or v.get("raw_address") or v.get("address") or k).strip()
+                    if (
+                        not addr
+                        or (addr == addr.lower() and not addr.startswith("0x"))
+                        or not _SOL_B58_RE.match(addr)
+                        or addr.lower() in _SOL_IGNORED_DEV_ADDRS
+                        or self.is_shadow_pruned(addr)
+                    ):
+                        continue
+                    v_copy = dict(v)
+                    v_copy["raw_wallet"] = addr
+                    cleaned_sol_shadows[addr] = v_copy
+                self.sol_shadow_wallets = cleaned_sol_shadows
                 self.sol_analyzed_winners = {
                     str(k).lower(): float(v)
                     for k, v in (raw.get("sol_analyzed_winners") or {}).items()
@@ -1298,11 +1319,11 @@ class AlphaHunter:
         now_ts = int(time.time())
         clean_wins = [w for w in (wins or []) if isinstance(w, dict)][-10:]
         if ch == "solana":
-            if not _SOL_B58_RE.match(rw) or w_key in _SOL_IGNORED_DEV_ADDRS:
+            if not _SOL_B58_RE.match(rw) or w_key in _SOL_IGNORED_DEV_ADDRS or rw == w_key:
                 return False
-            if w_key in self.sol_shadow_wallets:
+            if rw in self.sol_shadow_wallets or any(str(sk).lower() == w_key for sk in self.sol_shadow_wallets):
                 return False
-            self.sol_shadow_wallets[w_key] = {
+            self.sol_shadow_wallets[rw] = {
                 "raw_wallet": rw,
                 "chain": "solana",
                 "wins": clean_wins,
@@ -1352,6 +1373,9 @@ class AlphaHunter:
         cur_mult: float = 0.0,
         is_rug: bool = False,
         fast_exit: bool = False,
+        revoke_alive_win: bool = False,
+        count_call: bool = True,
+        count_win_2x: bool = True,
     ) -> bool:
         """Tracks real live outcomes per shadow wallet and auto-prunes toxic wallets."""
         w_low = str(wallet or "").strip().lower()
@@ -1370,10 +1394,17 @@ class AlphaHunter:
                 "updated_at": now_ts,
             },
         )
-        if is_rug or peak_mult > 0.0 or cur_mult > 0.0:
+        if revoke_alive_win:
+            st["alive_wins"] = max(0, int(st.get("alive_wins") or 0) - 1)
+            if int(st.get("strong_wins") or 0) > 0:
+                st["strong_wins"] = max(0, int(st.get("strong_wins") or 0) - 1)
+            if count_call and int(st.get("calls") or 0) == 0:
+                st["calls"] = 1
+        elif count_call and (is_rug or peak_mult > 0.0 or cur_mult > 0.0):
             st["calls"] = int(st.get("calls") or 0) + 1
-        if peak_mult >= 2.0:
-            st["wins_2x"] = int(st.get("wins_2x") or 0) + 1
+        if not revoke_alive_win and peak_mult >= 2.0:
+            if count_win_2x:
+                st["wins_2x"] = int(st.get("wins_2x") or 0) + 1
             if cur_mult >= 0.85 and not is_rug:
                 st["alive_wins"] = int(st.get("alive_wins") or 0) + 1
                 if peak_mult >= 2.5:
@@ -1388,12 +1419,14 @@ class AlphaHunter:
         should_prune = (
             int(st.get("rugs") or 0) >= 2
             or int(st.get("fast_exits") or 0) >= 2
-            or (int(st.get("calls") or 0) >= 4 and int(st.get("alive_wins") or 0) == 0)
+            or (int(st.get("calls") or 0) >= 3 and int(st.get("alive_wins") or 0) == 0)
         )
         if should_prune and not was_pruned:
             st["pruned"] = True
-            self.sol_shadow_wallets.pop(w_low, None)
-            self.sol_early_candidates.pop(w_low, None)
+            for sk in [k for k in self.sol_shadow_wallets if str(k).lower() == w_low]:
+                self.sol_shadow_wallets.pop(sk, None)
+            for sk in [k for k in self.sol_early_candidates if str(k).lower() == w_low]:
+                self.sol_early_candidates.pop(sk, None)
             self.shadow_wallets.pop(w_low, None)
             self.evm_early_candidates.pop(w_low, None)
             self.save()
@@ -1408,22 +1441,27 @@ class AlphaHunter:
             return True
         if (
             not st.get("pruned")
+            and not revoke_alive_win
+            and not is_rug
             and int(st.get("alive_wins") or 0) >= 2
             and int(st.get("rugs") or 0) == 0
             and int(st.get("fast_exits") or 0) == 0
             and peak_mult >= 2.5
         ):
-            if w_low in self.sol_early_candidates and w_low not in self.sol_shadow_wallets:
-                cand = self.sol_early_candidates[w_low]
-                raw_w = str(cand.get("raw_wallet") or wallet).strip()
-                self.sol_shadow_wallets[w_low] = {
-                    "raw_wallet": raw_w,
-                    "chain": str(cand.get("chain") or "solana"),
-                    "wins": [x for x in (cand.get("wins") or []) if isinstance(x, dict)][-10:],
-                    "promoted_at": now_ts,
-                    "source": "shadow_proof",
-                }
-                logger.info("🕵️ Shadow-proof promoted SOL wallet: %s (alive=%d)", raw_w[:10], int(st.get("alive_wins") or 0))
+            cand_k = next((k for k in self.sol_early_candidates if str(k).lower() == w_low), None)
+            in_sol_shadow = any(str(k).lower() == w_low for k in self.sol_shadow_wallets)
+            if cand_k is not None and not in_sol_shadow:
+                cand = self.sol_early_candidates[cand_k]
+                raw_w = str(cand.get("raw_wallet") or cand_k).strip()
+                if raw_w and _SOL_B58_RE.match(raw_w) and not (raw_w == raw_w.lower() and not raw_w.startswith("0x")):
+                    self.sol_shadow_wallets[raw_w] = {
+                        "raw_wallet": raw_w,
+                        "chain": str(cand.get("chain") or "solana"),
+                        "wins": [x for x in (cand.get("wins") or []) if isinstance(x, dict)][-10:],
+                        "promoted_at": now_ts,
+                        "source": "shadow_proof",
+                    }
+                    logger.info("🕵️ Shadow-proof promoted SOL wallet: %s (alive=%d)", raw_w[:10], int(st.get("alive_wins") or 0))
             elif w_low in self.evm_early_candidates and w_low not in self.shadow_wallets:
                 cand = self.evm_early_candidates[w_low]
                 self.shadow_wallets[w_low] = {
@@ -1608,15 +1646,24 @@ class AlphaHunter:
                 return 0
             self.sol_analyzed_winners[m_key] = now_ts
             for owner_pk in early_owners:
-                w_key = owner_pk.lower()
-                if w_key in _SOL_IGNORED_DEV_ADDRS or self.is_shadow_pruned(w_key):
+                w_low = owner_pk.lower()
+                if (
+                    w_low in _SOL_IGNORED_DEV_ADDRS
+                    or self.is_shadow_pruned(owner_pk)
+                    or (owner_pk == w_low and not owner_pk.startswith("0x"))
+                    or not _SOL_B58_RE.match(owner_pk)
+                ):
                     continue
-                cand = self.sol_early_candidates.setdefault(
-                    w_key,
-                    {"raw_wallet": owner_pk, "chain": "solana", "wins": [], "updated_at": now_ts},
-                )
-                if not cand.get("raw_wallet"):
-                    cand["raw_wallet"] = owner_pk
+                cand = self.sol_early_candidates.get(owner_pk)
+                if cand is None:
+                    legacy_cand = self.sol_early_candidates.pop(w_low, None)
+                    cand = (
+                        dict(legacy_cand)
+                        if isinstance(legacy_cand, dict)
+                        else {"raw_wallet": owner_pk, "chain": "solana", "wins": [], "updated_at": now_ts}
+                    )
+                    self.sol_early_candidates[owner_pk] = cand
+                cand["raw_wallet"] = owner_pk
                 cand["updated_at"] = now_ts
                 wins = [x for x in (cand.get("wins") or []) if isinstance(x, dict)]
                 if not any(str(x.get("ca") or "").lower() == m_key for x in wins):
@@ -1630,8 +1677,11 @@ class AlphaHunter:
                         }
                     )
                 cand["wins"] = wins[-12:]
-                if len(cand["wins"]) >= 2 and w_key not in self.sol_shadow_wallets:
-                    self.sol_shadow_wallets[w_key] = {
+                already_shadow = owner_pk in self.sol_shadow_wallets or any(
+                    str(sk).lower() == w_low for sk in self.sol_shadow_wallets
+                )
+                if len(cand["wins"]) >= 2 and not already_shadow:
+                    self.sol_shadow_wallets[owner_pk] = {
                         "raw_wallet": owner_pk,
                         "chain": "solana",
                         "wins": cand["wins"][-10:],
@@ -1711,7 +1761,7 @@ class AlphaHunter:
                 liq = float(attrs.get("reserve_in_usd") or 0.0)
             except Exception:
                 continue
-            if fdv < 250_000.0 or (liq > 0.0 and liq < 25_000.0):
+            if fdv < SOL_WINNER_MIN_PEAK_MCAP or (liq > 0.0 and liq < 25_000.0):
                 continue
             pc_obj = attrs.get("price_change_percentage") or {}
             try:
@@ -1720,9 +1770,7 @@ class AlphaHunter:
             except (TypeError, ValueError):
                 chg_h24, chg_h6 = 0.0, 0.0
             best_chg = max(chg_h24, chg_h6)
-            if best_chg < 200.0 and fdv < 500_000.0:
-                continue
-            est_mult = round(max(4.0 if (best_chg >= 300.0 or fdv >= 500_000.0) else (1.0 + best_chg / 100.0), 1.0 + best_chg / 100.0), 1)
+            est_mult = round(1.0 + best_chg / 100.0, 2)
             if est_mult < SOL_WINNER_MIN_PEAK_MULT:
                 continue
             created_str = str(attrs.get("pool_created_at") or "").strip()

@@ -1278,6 +1278,13 @@ async function handleApiPrivateSync(request, env) {
       const wRaw = String(r.wallet).trim();
       const wKey = wRaw.startsWith("0x") || wRaw.startsWith("0X") ? wRaw.toLowerCase() : wRaw;
       const prev = map.get(wKey) || {};
+      const matchedDevRaw = String(r.matched_dev || prev.matched_dev || "").trim();
+      const matchedDev = matchedDevRaw.startsWith("0x") || matchedDevRaw.startsWith("0X")
+        ? matchedDevRaw.toLowerCase()
+        : matchedDevRaw;
+      const shadowWins = Array.isArray(r.shadow_alert_wins)
+        ? r.shadow_alert_wins.slice(0, 15)
+        : (Array.isArray(prev.shadow_alert_wins) ? prev.shadow_alert_wins.slice(0, 15) : []);
       map.set(wKey, {
         wallet: wKey,
         chain: String(r.chain || prev.chain || "solana").toLowerCase(),
@@ -1285,9 +1292,19 @@ async function handleApiPrivateSync(request, env) {
         source: String(r.source || prev.source || ""),
         co_buy_whales: Array.isArray(r.co_buy_whales) ? r.co_buy_whales.slice(0, 20) : (prev.co_buy_whales || []),
         co_buy_hits: Math.max(Number(prev.co_buy_hits || 0), Number(r.co_buy_hits || 0)),
+        pre_vip_hits: Math.max(Number(prev.pre_vip_hits || 0), Number(r.pre_vip_hits || 0)),
         runner_wins: Array.isArray(r.runner_wins) ? r.runner_wins.slice(0, 15) : (prev.runner_wins || []),
         funder: String(r.funder || prev.funder || ""),
+        funder_kind: String(r.funder_kind || prev.funder_kind || ""),
+        funder_label: String(r.funder_label || prev.funder_label || ""),
+        is_cex_or_busy: Boolean(r.is_cex_or_busy ?? prev.is_cex_or_busy),
         matched_vip: String(r.matched_vip || prev.matched_vip || ""),
+        matched_dev: matchedDev,
+        is_dev_insider: Boolean(r.is_dev_insider || prev.is_dev_insider),
+        is_dexpaid_insider: Boolean(r.is_dexpaid_insider || prev.is_dexpaid_insider),
+        cluster_funder: String(r.cluster_funder || prev.cluster_funder || ""),
+        cluster_promoted: Boolean(r.cluster_promoted || prev.cluster_promoted),
+        shadow_alert_wins: shadowWins,
         conviction_score: Number(r.conviction_score ?? prev.conviction_score ?? 0),
         is_confirmed_alt: Boolean(r.is_confirmed_alt || prev.is_confirmed_alt),
         status: String(r.status || prev.status || "candidate"),
@@ -1343,11 +1360,15 @@ async function handleApiPrivateSync(request, env) {
       const k = String(g.key);
       const prev = map.get(k) || {};
       const toks = Array.isArray(g.tokens) ? g.tokens.slice(0, 15) : (prev.tokens || []);
+      const cwRaw = String(g.creator_wallet).trim();
+      const cwKey = cwRaw.startsWith("0x") || cwRaw.startsWith("0X") ? cwRaw.toLowerCase() : cwRaw;
+      const bwRaw = String(g.wallet).trim();
+      const bwKey = bwRaw.startsWith("0x") || bwRaw.startsWith("0X") ? bwRaw.toLowerCase() : bwRaw;
       map.set(k, {
         key: k,
         chain: String(g.chain || prev.chain || "solana").toLowerCase(),
-        creator_wallet: String(g.creator_wallet).toLowerCase(),
-        wallet: String(g.wallet),
+        creator_wallet: cwKey,
+        wallet: bwKey,
         tokens: toks,
         hits: Math.max(Number(prev.hits || 0), Number(g.hits || 0), toks.length),
         last_symbol: String(g.last_symbol || prev.last_symbol || "TOKEN").slice(0, 16),
@@ -1395,18 +1416,29 @@ async function handleApiPrivateSync(request, env) {
     const map = new Map();
     if (Array.isArray(existing)) {
       for (const it of existing) {
-        if (it && it.child && Number(it.expires_at || 0) > nowSec) map.set(String(it.child), it);
+        const itSol = Number((it && it.sol_amount) || 0);
+        if (
+          it &&
+          it.child &&
+          it.parent &&
+          Number(it.expires_at || 0) > nowSec &&
+          !(itSol > 0 && (itSol < 0.25 || itSol > 25.0))
+        ) {
+          map.set(String(it.child), it);
+        }
       }
     }
     for (const h of body.funding_hops.slice(0, 80)) {
       if (!h || !h.child || !h.parent || Number(h.expires_at || 0) <= nowSec) continue;
+      const solAmt = Number(h.sol_amount || 0);
+      if (solAmt > 0 && (solAmt < 0.25 || solAmt > 25.0)) continue;
       map.set(String(h.child), {
         chain: String(h.chain || "solana").toLowerCase(),
         parent: String(h.parent),
         child: String(h.child),
         parent_role: String(h.parent_role || "insider").slice(0, 24),
         parent_label: String(h.parent_label || "").slice(0, 32),
-        sol_amount: Number(h.sol_amount || 0),
+        sol_amount: solAmt,
         prev_symbol: String(h.prev_symbol || "").slice(0, 16),
         prev_token: String(h.prev_token || ""),
         prev_mult: Number(h.prev_mult || 0),
@@ -1416,9 +1448,20 @@ async function handleApiPrivateSync(request, env) {
         expires_at: Number(h.expires_at || (nowSec + 72 * 3600)),
       });
     }
-    const merged = Array.from(map.values())
-      .sort((a, b) => Number(b.created_at || 0) - Number(a.created_at || 0))
-      .slice(0, 80);
+    // Enforce <= 2 active hops per parent (keep 2 newest active hops per parent, prune expired/excess)
+    const sortedActive = Array.from(map.values())
+      .filter((h) => h && h.child && h.parent && Number(h.expires_at || 0) > nowSec)
+      .sort((a, b) => Number(b.created_at || 0) - Number(a.created_at || 0));
+    const perParent = new Map();
+    const merged = [];
+    for (const h of sortedActive) {
+      const pKey = String(h.parent).toLowerCase();
+      const cnt = perParent.get(pKey) || 0;
+      if (cnt >= 2) continue;
+      perParent.set(pKey, cnt + 1);
+      merged.push(h);
+      if (merged.length >= 80) break;
+    }
     trackPrivateKv("funding_hops_v1", merged);
   }
 

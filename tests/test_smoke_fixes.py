@@ -3953,7 +3953,7 @@ class TestSmokeAndRegressions(unittest.TestCase):
                     "pairCreatedAt": int(time.time() * 1000) - 180_000,
                     "baseToken": {"address": mint_kek, "symbol": "KEK"},
                     "liquidity": {"usd": 16_000.0},
-                    "marketCap": 35_000.0,
+                    "marketCap": 70_000.0,
                     "volume": {"m5": 12_000.0, "h1": 20_000.0},
                     "priceChange": {"m5": 15.0, "h1": 25.0},
                     "txns": {"m5": {"buys": 30, "sells": 12}, "h1": {"buys": 60, "sells": 25}},
@@ -4370,7 +4370,7 @@ class TestSmokeAndRegressions(unittest.TestCase):
         cand1 = "7bwGevcZDG2nKueEUkQQCLjmGNQ5W59KC8tFaLYAHayQ"
         cand2 = "8bwGevcZDG2nKueEUkQQCLjmGNQ5W59KC8tFaLYAHayR"
 
-        def _mk_pair(mint: str, sym: str, mc: float = 35_000.0, buys: int = 20, sells: int = 10) -> dict[str, Any]:
+        def _mk_pair(mint: str, sym: str, mc: float = 70_000.0, buys: int = 20, sells: int = 10) -> dict[str, Any]:
             return {
                 "pairs": [
                     {
@@ -4544,11 +4544,11 @@ class TestSmokeAndRegressions(unittest.TestCase):
                     self.assertEqual(len(sent_titles), 0)
                     self.assertEqual(ah.sol_shadow_stats[prov_pk.lower()]["fast_exits"], 1)
 
-                    # >20% dump after hold -> abort
+                    # >10% dump after hold -> abort
                     m_dp = "F2EPxaEvVWDjsPbof3xGwtGLfAVRxZ5roYiUhT3gpump"
                     with patch.object(
                         bot_main, "fetch_dex_token_cached",
-                        AsyncMock(side_effect=[_mk_pair(m_dp, "DUMPED", mc=40_000.0), _mk_pair(m_dp, "DUMPED", mc=30_000.0)]),
+                        AsyncMock(side_effect=[_mk_pair(m_dp, "DUMPED", mc=70_000.0), _mk_pair(m_dp, "DUMPED", mc=58_000.0)]),
                     ), patch.object(
                         bot_main, "fetch_solana_deep_snapshot", AsyncMock(return_value=clean_snap)
                     ), patch.object(
@@ -4569,7 +4569,7 @@ class TestSmokeAndRegressions(unittest.TestCase):
                     # Clean hold -> passes with "🛡 90s HOLD" badge
                     with patch.object(
                         bot_main, "fetch_dex_token_cached",
-                        AsyncMock(side_effect=[_mk_pair(mint_hold, "HOLDME", mc=40_000.0), _mk_pair(mint_hold, "HOLDME", mc=42_000.0, buys=12, sells=5)]),
+                        AsyncMock(side_effect=[_mk_pair(mint_hold, "HOLDME", mc=70_000.0), _mk_pair(mint_hold, "HOLDME", mc=72_000.0, buys=12, sells=5)]),
                     ), patch.object(
                         bot_main, "fetch_solana_deep_snapshot", AsyncMock(return_value=clean_snap)
                     ), patch.object(
@@ -6051,6 +6051,537 @@ class TestSmokeAndRegressions(unittest.TestCase):
                 self.assertIn("gmgn.ai/base/token/", sent_calls[-1][0])
                 self.assertNotIn("<blockquote>", sent_calls[-1][0])
                 self.assertFalse(sent_calls[-1][1])
+
+    def test_phase2_precision_honest_alive_funder_cobuy_and_worker_caps(self) -> None:
+        import json
+        import subprocess
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, patch
+        import alpha_hunter as ah_mod
+        import callouts_engine as ce_mod
+        import main as bot_main
+        import solana_explorer as se_mod
+        from fomo_tracker import ElysiumFomoRadar
+
+        now_ts = int(time.time())
+        now_iso = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+        # 1a) No fake est_mult=4.0 on flat/red $500K+ trending pools & $300K floor
+        self.assertEqual(ah_mod.SOL_WINNER_MIN_PEAK_MCAP, 300_000.0)
+        mint_flat = "F1atBig11111111111111111111111111111111pump"
+        mint_low = "LowMc1111111111111111111111111111111111pump"
+        mint_real = "Rea1Run11111111111111111111111111111111pump"
+        gt_pools = {
+            "data": [
+                {
+                    "attributes": {
+                        "name": "FLAT / SOL",
+                        "market_cap_usd": "2000000",
+                        "reserve_in_usd": "120000",
+                        "price_change_percentage": {"h24": "12", "h6": "-8"},
+                        "pool_created_at": now_iso,
+                    },
+                    "relationships": {"base_token": {"data": {"id": f"solana_{mint_flat}"}}},
+                },
+                {
+                    "attributes": {
+                        "name": "LOWMC / SOL",
+                        "market_cap_usd": "280000",
+                        "reserve_in_usd": "40000",
+                        "price_change_percentage": {"h24": "450", "h6": "380"},
+                        "pool_created_at": now_iso,
+                    },
+                    "relationships": {"base_token": {"data": {"id": f"solana_{mint_low}"}}},
+                },
+                {
+                    "attributes": {
+                        "name": "REALRUN / SOL",
+                        "market_cap_usd": "360000",
+                        "reserve_in_usd": "55000",
+                        "price_change_percentage": {"h24": "340", "h6": "220"},
+                        "pool_created_at": now_iso,
+                    },
+                    "relationships": {"base_token": {"data": {"id": f"solana_{mint_real}"}}},
+                },
+            ]
+        }
+        analyzed_calls: list[tuple[str, float, float]] = []
+
+        async def _fake_analyze_sol(**kw: Any) -> int:
+            analyzed_calls.append((str(kw["mint"]), float(kw["peak_mcap"]), float(kw["peak_mult"])))
+            return 0
+
+        with tempfile.TemporaryDirectory() as td:
+            ah = ah_mod.AlphaHunter(Path(td) / "ah.json")
+            fake_cli = SimpleNamespace(get=AsyncMock(return_value=SimpleNamespace(status_code=200, json=lambda: gt_pools)))
+            with (
+                patch.object(se_mod, "has_helius_budget", return_value=True),
+                patch.object(ah, "analyze_solana_winner_token", side_effect=_fake_analyze_sol),
+            ):
+                asyncio.run(ah.discover_solana_from_geckoterminal_trending(fake_cli, "test-key", min_interval_sec=0.0))
+        self.assertEqual(len(analyzed_calls), 1)
+        self.assertEqual(analyzed_calls[0][0], mint_real)
+        self.assertAlmostEqual(analyzed_calls[0][2], 4.4, places=2)
+
+        # 1b) Spray-bot cadence filter (limit=100, >=30 tx/day, >=35/24h, >=15/1h) + 0.15% floor
+        w_dust = "DustHo1der111111111111111111111111111111111"
+        w_spray_span = "SpraySpan1111111111111111111111111111111111"
+        w_spray_24h = "Spray24h11111111111111111111111111111111111"
+        w_spray_1h = "Spray1h111111111111111111111111111111111111"
+        w_human = "HumanSe1ect11111111111111111111111111111111"
+        fake_snap = {
+            "ok": True,
+            "creator": "CreatorWa1111111111111111111111111111111111",
+            "top_people_holders": [
+                {"owner": w_dust, "ata": "AtaDust11111111111111111111111111111111111", "pct": 0.10},
+                {"owner": w_spray_span, "ata": "AtaSpan11111111111111111111111111111111111", "pct": 0.30},
+                {"owner": w_spray_24h, "ata": "Ata24h111111111111111111111111111111111111", "pct": 0.30},
+                {"owner": w_spray_1h, "ata": "Ata1h1111111111111111111111111111111111111", "pct": 0.30},
+                {"owner": w_human, "ata": "AtaHum111111111111111111111111111111111111", "pct": 0.25},
+            ],
+        }
+        seen_wallet_limits: list[int] = []
+
+        async def _fake_batch(_cli: Any, _k: str, reqs: list[dict[str, Any]], **_kw: Any) -> list[dict[str, Any]]:
+            out: list[dict[str, Any]] = []
+            for req in reqs:
+                addr = req["params"][0]
+                lim = int(req["params"][1]["limit"])
+                if addr.startswith("Ata"):
+                    out.append({"id": req["id"], "result": [{"slot": 100, "blockTime": now_ts - 600}]})
+                else:
+                    seen_wallet_limits.append(lim)
+                    if addr == w_spray_span:
+                        # 100 txs over 2.0 days -> span_days < 3.3 -> SPRAY BOT
+                        sigs = [{"blockTime": now_ts - int(i * 1728)} for i in range(100)]
+                    elif addr == w_spray_24h:
+                        # 36 txs spread over 20h -> tx_24h >= 35 -> SPRAY BOT
+                        sigs = [{"blockTime": now_ts - int(i * 2000)} for i in range(36)]
+                    elif addr == w_spray_1h:
+                        # 16 txs in 30m -> tx_1h >= 15 -> SPRAY BOT
+                        sigs = [{"blockTime": now_ts - int(i * 100)} for i in range(16)]
+                    else:
+                        # Selective human: 100 txs over 10 days (~10 tx/day, tx_24h=10, tx_1h=1)
+                        sigs = [{"blockTime": now_ts - int(i * 8640)} for i in range(100)]
+                    out.append({"id": req["id"], "result": sigs})
+            return out
+
+        with (
+            patch.object(se_mod, "has_helius_budget", return_value=True),
+            patch.object(se_mod, "can_spend_helius", return_value=True),
+            patch.object(se_mod, "fetch_solana_deep_snapshot", AsyncMock(return_value=fake_snap)),
+            patch.object(se_mod, "_helius_rpc_batch_chunked", side_effect=_fake_batch),
+        ):
+            early_out, _, rpc_ok = asyncio.run(
+                se_mod.extract_solana_early_winner_details(None, mint_real, "test-key", set())
+            )
+        self.assertTrue(rpc_ok)
+        self.assertEqual(early_out, [w_human])
+        self.assertTrue(seen_wallet_limits and all(x == 100 for x in seen_wallet_limits))
+
+        # 1c) Legacy x4.00 non-promotion + AlphaHunter base58 case preservation & corrupted lowercase drop
+        ih = ce_mod.PrivateInsiderHunter()
+        self.assertTrue(ih._is_legacy_4x_win({"symbol": "SANT", "mult": 4.0, "entry_mcap": 50000}))
+        self.assertTrue(ih._is_legacy_4x_win({"symbol": "SI", "mult": 4.0}))
+        self.assertFalse(ih._is_legacy_4x_win({"symbol": "GOAT", "mult": 6.67, "entry_mcap": 39500}))
+        self.assertFalse(ih._is_legacy_4x_win({"symbol": "REAL4", "mult": 4.0, "entry_mcap": 90000}))
+
+        w_leg_cand = "LegCand11111111111111111111111111111111111"
+        w_leg_promo = "LegPromo1111111111111111111111111111111111"
+        w_real_cand = "RealCand1111111111111111111111111111111111"
+        w_dev_promo = "DevPromo1111111111111111111111111111111111"
+        ih.insiders[w_leg_cand] = {
+            "wallet": w_leg_cand, "chain": "solana", "status": "candidate",
+            "runner_wins": [{"ca": "a", "mult": 4.0, "entry_mcap": 50000}, {"ca": "b", "mult": 4.0, "entry_mcap": 0}],
+        }
+        ih.insiders[w_leg_promo] = {
+            "wallet": w_leg_promo, "chain": "solana", "status": "promoted", "co_buy_hits": 0,
+            "is_confirmed_alt": False, "is_dev_insider": False,
+            "runner_wins": [{"ca": "a", "mult": 4.0, "entry_mcap": 50000}],
+        }
+        ih.insiders[w_real_cand] = {
+            "wallet": w_real_cand, "chain": "solana", "status": "candidate",
+            "runner_wins": [{"ca": "a", "mult": 6.2, "entry_mcap": 42000}, {"ca": "b", "mult": 8.5, "entry_mcap": 38000}],
+        }
+        ih.insiders[w_dev_promo] = {
+            "wallet": w_dev_promo, "chain": "solana", "status": "promoted", "is_dev_insider": True, "runner_wins": [],
+        }
+        prom = ih.get_promoted_wallets("solana")
+        self.assertNotIn(w_leg_cand, prom)
+        self.assertNotIn(w_leg_promo, prom)
+        self.assertIn(w_real_cand, prom)
+        self.assertIn(w_dev_promo, prom)
+        self.assertIsNone(ih.is_tracked_insider(w_leg_cand))
+        self.assertIsNone(ih.is_tracked_insider(w_leg_promo))
+
+        with tempfile.TemporaryDirectory() as td:
+            p_ah = Path(td) / "alpha.json"
+            mixed_ok = "96qHjchfZukJsH46utHautrwM3M7fiuwuajkUeCf623R"
+            corrupt_low = "5fcuwncqthvhhwq1hepkfqmgz68ymgndtrbtntaekkp"
+            p_ah.write_text(
+                json.dumps(
+                    {
+                        "sol_shadow_wallets": {
+                            mixed_ok.lower(): {"raw_wallet": mixed_ok, "wins": [{"ca": "a"}, {"ca": "b"}]},
+                            corrupt_low: {"raw_wallet": corrupt_low, "wins": [{"ca": "c"}, {"ca": "d"}]},
+                        },
+                        "sol_early_candidates": {
+                            corrupt_low: {"wins": [{"ca": "e"}]},
+                            mixed_ok: {"raw_wallet": mixed_ok, "wins": [{"ca": "a"}]},
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            ah_b58 = ah_mod.AlphaHunter(p_ah)
+            self.assertIn(mixed_ok, ah_b58.sol_shadow_wallets)
+            self.assertNotIn(mixed_ok.lower(), ah_b58.sol_shadow_wallets)
+            self.assertNotIn(corrupt_low, ah_b58.sol_shadow_wallets)
+            self.assertNotIn(corrupt_low, ah_b58.sol_early_candidates)
+            self.assertIn(mixed_ok, ah_b58.sol_early_candidates)
+
+        # 2) Honest alive_win + 3-call auto-prune + 30m fast_exit + $60K solo / $30K 2-buyer floor + 0.90x hold
+        with tempfile.TemporaryDirectory() as td:
+            ah2 = ah_mod.AlphaHunter(Path(td) / "ah2.json")
+            w_p3 = "Prune3Ca11111111111111111111111111111111111"
+            self.assertFalse(ah2.record_shadow_signal_outcome(w_p3, peak_mult=1.5, cur_mult=0.6))
+            self.assertFalse(ah2.record_shadow_signal_outcome(w_p3, peak_mult=1.3, cur_mult=0.7))
+            self.assertTrue(ah2.record_shadow_signal_outcome(w_p3, peak_mult=1.4, cur_mult=0.6))
+            self.assertTrue(ah2.is_shadow_pruned(w_p3))
+
+            # Honest alive_win lifecycle in _update_learning_outcome: no instant credit, hold >=30m credits, collapse <=0.5x revokes!
+            w_honest = "HonestWa11111111111111111111111111111111111"
+            m_hon = "HonestM1nt11111111111111111111111111111pump"
+            bot_main._LEARNING_LEDGER.clear()
+            with patch.object(bot_main, "_ALPHA_HUNTER", ah2), patch.object(bot_main, "_CALLOUTS", None):
+                bot_main._record_learning_alert(
+                    chain="solana", ca=m_hon, symbol="HON", source="solana", setup="insider_onchain",
+                    entry_mcap=70_000.0, liq_usd=20_000.0, lead="Shadow Hon", lead_wallet=w_honest,
+                )
+                # Min 5 spike to 3.0x -> NOT yet sustained alive_win
+                bot_main._LEARNING_LEDGER[f"solana:{m_hon.lower()}"]["ts"] = time.time() - 300.0
+                bot_main._update_learning_outcome("solana", m_hon, cur_mcap=210_000.0, peak_mcap=210_000.0, liq_usd=30_000.0)
+                self.assertEqual(int((ah2.sol_shadow_stats.get(w_honest.lower()) or {}).get("alive_wins") or 0), 0)
+                # Min 35 still holding 2.0x (>= 0.85x) -> sustained alive_win credited!
+                bot_main._LEARNING_LEDGER[f"solana:{m_hon.lower()}"]["ts"] = time.time() - 2100.0
+                bot_main._update_learning_outcome("solana", m_hon, cur_mcap=140_000.0, peak_mcap=210_000.0, liq_usd=25_000.0)
+                self.assertEqual(ah2.sol_shadow_stats[w_honest.lower()]["alive_wins"], 1)
+                # Later collapses to 0.30x -> alive_win revoked (1 -> 0) and rugs incremented!
+                bot_main._update_learning_outcome("solana", m_hon, cur_mcap=21_000.0, peak_mcap=210_000.0, liq_usd=6_000.0)
+                self.assertEqual(ah2.sol_shadow_stats[w_honest.lower()]["alive_wins"], 0)
+                self.assertEqual(ah2.sol_shadow_stats[w_honest.lower()]["rugs"], 1)
+
+            # 30m fast_exit penalty window (20m sell penalizes insider_onchain wallet)
+            radar2 = ElysiumFomoRadar(Path(td) / "fomo2.json")
+            m_fe20 = "Fe20Mint1111111111111111111111111111111pump"
+            w_fe20 = "Fe20Wa1111111111111111111111111111111111111"
+            radar2.register_alert_for_exit_tracking(
+                token_address=m_fe20, symbol="FE20", entry_mcap=70_000.0,
+                targets=[("-1001", 410, 1142)], buyer_wallet=w_fe20, handle="Shadow Fe20..1111",
+                chain="solana", setup="insider_onchain", source="solana", lead="Shadow Fe20..1111", is_solo_entry=True,
+            )
+            radar2.tracked_alerts[m_fe20.lower()]["alerted_at_ts"] = time.time() - 1200.0  # 20 min (>10m, <=30m)
+            cfg2 = SimpleNamespace(
+                enable_fomo_radar=True,
+                helius_api_key="test",
+                telegram_chat_id="-1001",
+                gmgn_url_template="https://gmgn.ai/{chain}/token/{address}",
+            )
+            stats2 = SimpleNamespace(paused=False, alerts_sent=0)
+            with (
+                patch.object(bot_main, "_ALPHA_HUNTER", ah2),
+                patch.object(bot_main, "_CALLOUTS", None),
+                patch.object(bot_main, "request_json_safe", AsyncMock(return_value={"pairs": []})),
+                patch.object(bot_main, "send_telegram_message", AsyncMock(return_value=901)),
+            ):
+                asyncio.run(
+                    bot_main._handle_solana_ws_event(
+                        None, cfg2, radar2, stats2,
+                        {
+                            "chain": "solana", "alert_type": "sell", "trader": "Shadow Fe20..1111",
+                            "token_address": m_fe20, "usd_value": 500.0, "wallet": w_fe20, "source": "helius_ws",
+                        },
+                    )
+                )
+            self.assertEqual(ah2.sol_shadow_stats[w_fe20.lower()]["fast_exits"], 1)
+
+            # Solo $60K floor, 2-shadow $30K floor, 0.90x 90s hold, and Co-buy + Pre-DexPaid Catch-22 fix!
+            clean_snap = {
+                "ok": True, "rugged": False, "danger_risks": [], "mint_active": False, "freeze_active": False,
+                "has_toxic_ext": False, "lp_locked_pct": 100.0, "people_top10_pct": 16.0, "insider_networks_pct": 0.0,
+                "creator_pct": 0.0, "creator": "CreatorSol111111111111111111111111111111111",
+            }
+            sent_cards2: list[str] = []
+
+            async def _cap_sol(*_a: Any, **kw: Any) -> list[tuple[str, int, int | None]]:
+                sent_cards2.append(str(kw.get("title_line") or ""))
+                return [("-1001", 812, 1142)]
+
+            def _mk_sol_pair(mint: str, sym: str, mc: float) -> dict[str, Any]:
+                return {
+                    "pairs": [{
+                        "chainId": "solana", "dexId": "pumpswap",
+                        "pairAddress": "PairSol111111111111111111111111111111111111",
+                        "pairCreatedAt": int(time.time() * 1000) - 180_000,
+                        "baseToken": {"address": mint, "symbol": sym},
+                        "liquidity": {"usd": 18_000.0}, "marketCap": mc,
+                        "volume": {"m5": 10_000.0, "h1": 25_000.0},
+                        "priceChange": {"m5": 10.0, "h1": 22.0},
+                        "txns": {"m5": {"buys": 18, "sells": 7}, "h1": {"buys": 55, "sells": 22}},
+                    }]
+                }
+
+            co_eng = ce_mod.CalloutsEngine()
+            co_eng.pinned_vips = {"vipalpha"}
+            w_p1 = "ProvSh1111111111111111111111111111111111111"
+            w_p2 = "ProvSh2222222222222222222222222222222222222"
+            m_solo_low = "So1oLow11111111111111111111111111111111pump"
+            m_duo_35k = "Duo35k111111111111111111111111111111111pump"
+            m_hold85 = "Ho1d85x11111111111111111111111111111111pump"
+            m_hold93 = "Ho1d93x11111111111111111111111111111111pump"
+            bot_main._PENDING_INSIDER_INCUBATOR.clear()
+            with (
+                patch.object(bot_main, "_ALPHA_HUNTER", ah2),
+                patch.object(bot_main, "_CALLOUTS", co_eng),
+                patch.object(bot_main, "_FOMO_DIR", None),
+                patch.object(bot_main, "_INSIDER_CONFIRM_WAIT_SEC", 0.0),
+                patch.object(bot_main, "fetch_solana_deep_snapshot", AsyncMock(return_value=clean_snap)),
+                patch.object(bot_main, "check_chain_dex_paid", AsyncMock(return_value={"is_paid": False})),
+                patch.object(bot_main, "_render_live_chart_for_pair", AsyncMock(return_value=None)),
+                patch.object(bot_main, "detect_solana_bundles", AsyncMock(return_value={"pct": 2.0, "checked": True})),
+                patch.object(bot_main, "_send_solana_alert_card", side_effect=_cap_sol),
+                patch.object(bot_main, "_mirror_apex_signal", AsyncMock(return_value=None)),
+            ):
+                # Solo at $45K (< $60K) -> BLOCKED, yet STILL recorded in observe_non_vip_buy for Co-buy & Pre-DexPaid!
+                with patch.object(bot_main, "fetch_dex_token_cached", AsyncMock(return_value=_mk_sol_pair(m_solo_low, "SOLOW", 45_000.0))):
+                    asyncio.run(
+                        bot_main._handle_solana_shadow_ws_buy(
+                            None, cfg2, radar2, stats2,
+                            {"mint": m_solo_low, "signature": "sig_sl1", "is_shadow": True, "wallet": w_p1,
+                             "label": "🕵️ Ins1", "insider_tier": "promoted", "usd_est": 600.0},
+                        )
+                    )
+                self.assertEqual(len(sent_cards2), 0)
+                # Break Co-buy Catch-22: VIP buys 120s later -> matches shadow buy!
+                cb_matches = co_eng.insider_hunter.record_vip_buy("solana", m_solo_low, "vipalpha", ts=time.time() + 120.0)
+                self.assertEqual(len(cb_matches), 1)
+                self.assertEqual(cb_matches[0]["wallet"], w_p1)
+                self.assertEqual(cb_matches[0]["co_buy_hits"], 1)
+                # Break Pre-DexPaid Catch-22: DexPaid arrives 300s later -> sees shadow wallet!
+                dp_cands = co_eng.insider_hunter.get_pre_dexpaid_candidates("solana", m_solo_low, now_ts=time.time() + 300.0)
+                self.assertTrue(any(w == w_p1 for _, w in dp_cands))
+
+                # 2 independent shadow buyers at $35K (>= $30K) -> PASSES!
+                with patch.object(bot_main, "fetch_dex_token_cached", AsyncMock(return_value=_mk_sol_pair(m_duo_35k, "DUO35", 35_000.0))):
+                    asyncio.run(
+                        bot_main._handle_solana_shadow_ws_buy(
+                            None, cfg2, radar2, stats2,
+                            {"mint": m_duo_35k, "signature": "sig_d1", "is_shadow": True, "wallet": w_p1,
+                             "label": "🕵️ Ins1", "insider_tier": "promoted", "usd_est": 500.0},
+                        )
+                    )
+                    self.assertEqual(len(sent_cards2), 0)
+                    asyncio.run(
+                        bot_main._handle_solana_shadow_ws_buy(
+                            None, cfg2, radar2, stats2,
+                            {"mint": m_duo_35k, "signature": "sig_d2", "is_shadow": True, "wallet": w_p2,
+                             "label": "🕵️ Ins2", "insider_tier": "promoted", "usd_est": 500.0},
+                        )
+                    )
+                self.assertEqual(len(sent_cards2), 1)
+
+                # 90s hold tightened to 0.90x: 0.857x ($70K -> $60K) ABORTS; 0.928x ($70K -> $65K) PASSES!
+                with patch.object(bot_main, "_INSIDER_CONFIRM_WAIT_SEC", 0.01):
+                    with patch.object(
+                        bot_main, "fetch_dex_token_cached",
+                        AsyncMock(side_effect=[_mk_sol_pair(m_hold85, "H85", 70_000.0), _mk_sol_pair(m_hold85, "H85", 60_000.0)]),
+                    ):
+                        asyncio.run(
+                            bot_main._handle_solana_shadow_ws_buy(
+                                None, cfg2, radar2, stats2,
+                                {"mint": m_hold85, "signature": "sig_h85", "is_shadow": True, "wallet": w_p1,
+                                 "label": "🕵️ Ins1", "insider_tier": "promoted", "usd_est": 600.0},
+                            )
+                        )
+                    self.assertEqual(len(sent_cards2), 1)
+                    with patch.object(
+                        bot_main, "fetch_dex_token_cached",
+                        AsyncMock(side_effect=[_mk_sol_pair(m_hold93, "H93", 70_000.0), _mk_sol_pair(m_hold93, "H93", 65_000.0)]),
+                    ):
+                        asyncio.run(
+                            bot_main._handle_solana_shadow_ws_buy(
+                                None, cfg2, radar2, stats2,
+                                {"mint": m_hold93, "signature": "sig_h93", "is_shadow": True, "wallet": w_p1,
+                                 "label": "🕵️ Ins1", "insider_tier": "promoted", "usd_est": 600.0},
+                            )
+                        )
+                    self.assertEqual(len(sent_cards2), 2)
+                    self.assertIn("🛡 90s HOLD", sent_cards2[-1])
+
+        # 3) Helius getTransactionsForAddress asc funder resolution + fallback + non-blacklisting + 1-win 5x+ & dev_insider trace
+        target_w = "TargetFnd1111111111111111111111111111111111"
+        donor_w = "DonorPriv1111111111111111111111111111111111"
+        rpc_calls: list[dict[str, Any]] = []
+
+        async def _mock_asc_rpc(_cli: Any, _k: str, payload: dict[str, Any], **_kw: Any) -> dict[str, Any]:
+            rpc_calls.append(payload)
+            return {
+                "result": {
+                    "data": [{
+                        "meta": {"err": None, "innerInstructions": []},
+                        "transaction": {
+                            "message": {
+                                "accountKeys": [donor_w, target_w],
+                                "instructions": [{
+                                    "program": "system",
+                                    "parsed": {
+                                        "type": "transfer",
+                                        "info": {"source": donor_w, "destination": target_w, "lamports": 1_500_000_000},
+                                    },
+                                }],
+                            }
+                        },
+                    }]
+                }
+            }
+
+        with (
+            patch.object(se_mod, "can_spend_helius", return_value=True),
+            patch.object(se_mod, "_helius_rpc_post", side_effect=_mock_asc_rpc),
+        ):
+            got_donor = asyncio.run(se_mod.get_solana_first_funder(None, target_w, "test-key"))
+        self.assertEqual(got_donor, donor_w)
+        self.assertEqual(len(rpc_calls), 1)
+        self.assertEqual(rpc_calls[0]["method"], "getTransactionsForAddress")
+        self.assertEqual(rpc_calls[0]["params"][1]["sortOrder"], "asc")
+        self.assertEqual(rpc_calls[0]["params"][1]["filters"], {"status": "succeeded"})
+
+        # Fallback path: getTransactionsForAddress unavailable -> oldest 3 sigs + preBalances-postBalances fallback
+        fb_calls: list[str] = []
+
+        async def _mock_fb_rpc(_cli: Any, _k: str, payload: dict[str, Any], **_kw: Any) -> dict[str, Any]:
+            m_name = payload["method"]
+            fb_calls.append(m_name)
+            if m_name == "getTransactionsForAddress":
+                return {"error": {"code": -32601, "message": "Method not found"}}
+            if m_name == "getSignaturesForAddress":
+                return {"result": [{"signature": "sig_new", "err": None}, {"signature": "sig_mid_fund", "err": None}, {"signature": "sig_old_dust", "err": None}]}
+            sig_arg = payload["params"][0]
+            if sig_arg == "sig_old_dust":
+                return {"result": {"meta": {"err": None, "preBalances": [1000, 0], "postBalances": [900, 100]}, "transaction": {"message": {"accountKeys": [donor_w, target_w], "instructions": []}}}}
+            return {"result": {"meta": {"err": None, "preBalances": [2_000_000_000, 0], "postBalances": [1_000_000_000, 995_000_000]}, "transaction": {"message": {"accountKeys": [{"pubkey": donor_w}, {"pubkey": target_w}], "instructions": []}}}}
+
+        with (
+            patch.object(se_mod, "can_spend_helius", return_value=True),
+            patch.object(se_mod, "_helius_rpc_post", side_effect=_mock_fb_rpc),
+        ):
+            got_fb = asyncio.run(se_mod.get_solana_first_funder(None, target_w, "test-key"))
+        self.assertEqual(got_fb, donor_w)
+        self.assertEqual(fb_calls, ["getTransactionsForAddress", "getSignaturesForAddress", "getTransaction", "getTransaction"])
+
+        # Transient RPC failure does NOT permanently blacklist _traced_wallets; 1-win >=5x & dev_insider are traced!
+        ih3 = ce_mod.PrivateInsiderHunter()
+        ih3.observe_runner_win(chain="solana", ca="Mint5x11", symbol="FIVE", wallet=target_w, entry_mcap=40_000.0, peak_mult=6.5)
+        with patch.object(se_mod, "get_solana_first_funder", AsyncMock(side_effect=RuntimeError("503"))):
+            asyncio.run(ih3.maybe_trace_and_promote(None, wallet=target_w, helius_api_key="k", alpha_hunter=None, vip_wallet_to_handle={}))
+        self.assertNotIn(target_w, ih3._traced_wallets)
+        with patch.object(se_mod, "get_solana_first_funder", AsyncMock(return_value=donor_w)):
+            asyncio.run(ih3.maybe_trace_and_promote(None, wallet=target_w, helius_api_key="k", alpha_hunter=None, vip_wallet_to_handle={}))
+        self.assertEqual(ih3.insiders[target_w]["funder"], donor_w)
+        self.assertIn(target_w, ih3._traced_wallets)
+
+        # 4a) record_dev_launch_buyers preserves exact Solana base58 case & triggers on_trace_needed
+        dev_sol = "DevCaseAbCdEfGh1111111111111111111111111111"
+        buy_sol = "BuyCaseXyZaBcDe1111111111111111111111111111"
+        trace_triggered: list[str] = []
+        ih3.record_dev_launch_buyers(
+            chain="solana", creator_wallet=dev_sol, ca="MintD1", symbol="D1",
+            early_buyers=[buy_sol], on_trace_needed=lambda r: trace_triggered.append(str(r["wallet"])),
+        )
+        ih3.record_dev_launch_buyers(
+            chain="solana", creator_wallet=dev_sol, ca="MintD2", symbol="D2",
+            early_buyers=[buy_sol], on_trace_needed=lambda r: trace_triggered.append(str(r["wallet"])),
+        )
+        g_entry = ih3.dev_insider_graph[f"solana:{dev_sol}:{buy_sol}"]
+        self.assertEqual(g_entry["creator_wallet"], dev_sol)
+        self.assertEqual(g_entry["wallet"], buy_sol)
+        self.assertEqual(ih3.insiders[buy_sol]["matched_dev"], dev_sol)
+        self.assertEqual(trace_triggered, [buy_sol])
+        # dev_insider with 0 runner_wins is allowed to trace in maybe_trace_and_promote!
+        with patch.object(se_mod, "get_solana_first_funder", AsyncMock(return_value=donor_w)):
+            asyncio.run(ih3.maybe_trace_and_promote(None, wallet=buy_sol, helius_api_key="k", alpha_hunter=None, vip_wallet_to_handle={}))
+        self.assertEqual(ih3.insiders[buy_sol]["funder"], donor_w)
+
+        # 4b) Funding hop transfer size cap 0.25 <= sol_amount <= 25.0 (blocks 50-199 SOL treasury sweeps)
+        p_hop = "ParentHop1111111111111111111111111111111111"
+        c_hop = "Chi1dHop11111111111111111111111111111111111"
+
+        def _mk_hop_tx(lamports: int) -> dict[str, Any]:
+            return {
+                "meta": {"err": None, "logMessages": [f"Program {se_mod.SYSTEM_PROGRAM} invoke [1]"], "preBalances": [200_000_000_000, 0]},
+                "transaction": {
+                    "message": {
+                        "accountKeys": [{"pubkey": p_hop, "signer": True}, {"pubkey": c_hop, "signer": False}],
+                        "instructions": [{"parsed": {"type": "transfer", "info": {"source": p_hop, "destination": c_hop, "lamports": lamports}}}],
+                    }
+                },
+            }
+
+        self.assertIsNone(se_mod.parse_solana_funding_hop_tx(_mk_hop_tx(100_000_000), p_hop))       # 0.10 SOL < 0.25
+        self.assertIsNotNone(se_mod.parse_solana_funding_hop_tx(_mk_hop_tx(25_000_000_000), p_hop)) # 25.0 SOL ok
+        self.assertIsNone(se_mod.parse_solana_funding_hop_tx(_mk_hop_tx(50_000_000_000), p_hop))    # 50.0 SOL > 25
+        self.assertIsNone(ih3.record_funding_hop(chain="solana", parent_wallet=p_hop, child_wallet=c_hop, parent_role="insider", sol_amount=0.10))
+        self.assertIsNone(ih3.record_funding_hop(chain="solana", parent_wallet=p_hop, child_wallet=c_hop, parent_role="insider", sol_amount=95.0))
+        self.assertIsNotNone(ih3.record_funding_hop(chain="solana", parent_wallet=p_hop, child_wallet=c_hop, parent_role="insider", sol_amount=5.0))
+
+        # 5) Cloudflare Worker JS runtime check: private_insiders_v1 10 fields + dev_insider_graph base58 + funding_hops <=2/parent & <=25 SOL
+        js_path = ROOT / "cloudflare-worker" / "src" / "index.js"
+        node_script = (
+            "const fs = require('fs');\n"
+            "const src = fs.readFileSync(process.argv[1], 'utf8');\n"
+            "const s0 = src.indexOf('async function handleApiPrivateSync');\n"
+            "const e0 = src.indexOf('async function handleApiPrivateState');\n"
+            "if (s0 < 0 || e0 < 0) process.exit(2);\n"
+            "const fnSrc = src.slice(s0, e0);\n"
+            "const store = new Map();\n"
+            "const HOT_KV_EXACT = new Set();\n"
+            "const jsonResp = (obj, status = 200) => ({ status, obj });\n"
+            "const getKvJson = async (_env, k, def) => (store.has(k) ? JSON.parse(store.get(k)) : def);\n"
+            "const putHotKv = async () => {};\n"
+            "const env = { DB: { prepare: () => ({ bind: (k, v) => ({ k, v }) }), batch: async (stmts) => { for (const st of stmts) store.set(st.k, st.v); } } };\n"
+            "eval(fnSrc);\n"
+            "(async () => {\n"
+            "  const now = Math.floor(Date.now() / 1000);\n"
+            "  const req = { json: async () => ({\n"
+            "    private_insiders: [{\n"
+            "      wallet: 'SolInsAbCdEf1111111111111111111111111111111', chain: 'solana', status: 'promoted',\n"
+            "      is_dev_insider: true, matched_dev: 'DevSolXyZaBc1111111111111111111111111111111',\n"
+            "      is_dexpaid_insider: true, pre_vip_hits: 3, cluster_funder: 'ClusFnd111', cluster_promoted: true,\n"
+            "      shadow_alert_wins: ['Mint1', 'Mint2'], is_cex_or_busy: false, funder_kind: 'private', funder_label: 'PrivOp'\n"
+            "    }],\n"
+            "    dev_insider_graph: [{ key: 'solana:DevSolXyZ:BuySolAbC', chain: 'solana', creator_wallet: 'DevSolXyZ', wallet: 'BuySolAbC', tokens: ['M1'], hits: 1 }],\n"
+            "    funding_hops: [\n"
+            "      { chain: 'solana', parent: 'ParentA', child: 'C_old', sol_amount: 1.0, created_at: now - 300, expires_at: now + 3600 },\n"
+            "      { chain: 'solana', parent: 'ParentA', child: 'C_mid', sol_amount: 2.0, created_at: now - 200, expires_at: now + 3600 },\n"
+            "      { chain: 'solana', parent: 'ParentA', child: 'C_new', sol_amount: 3.0, created_at: now - 100, expires_at: now + 3600 },\n"
+            "      { chain: 'solana', parent: 'ParentA', child: 'C_big', sol_amount: 75.0, created_at: now - 50, expires_at: now + 3600 },\n"
+            "      { chain: 'solana', parent: 'ParentA', child: 'C_exp', sol_amount: 1.5, created_at: now - 10, expires_at: now - 5 }\n"
+            "    ]\n"
+            "  }) };\n"
+            "  await handleApiPrivateSync(req, env);\n"
+            "  const ins = JSON.parse(store.get('private_insiders_v1'))[0];\n"
+            "  if (!ins.is_dev_insider || ins.matched_dev !== 'DevSolXyZaBc1111111111111111111111111111111' || !ins.is_dexpaid_insider || ins.pre_vip_hits !== 3 || ins.cluster_funder !== 'ClusFnd111' || !ins.cluster_promoted || ins.shadow_alert_wins.length !== 2 || ins.is_cex_or_busy !== false || ins.funder_kind !== 'private' || ins.funder_label !== 'PrivOp') process.exit(3);\n"
+            "  const dg = JSON.parse(store.get('dev_insider_graph_v1'))[0];\n"
+            "  if (dg.creator_wallet !== 'DevSolXyZ' || dg.wallet !== 'BuySolAbC') process.exit(4);\n"
+            "  const hops = JSON.parse(store.get('funding_hops_v1'));\n"
+            "  const children = hops.map(h => h.child).sort().join(',');\n"
+            "  if (children !== 'C_mid,C_new') { console.error('BAD HOPS:', children); process.exit(5); }\n"
+            "  console.log('worker-phase2-ok');\n"
+            "})().catch((e) => { console.error(e); process.exit(9); });\n"
+        )
+        proc = subprocess.run(["node", "-e", node_script, str(js_path)], capture_output=True, text=True, check=False)
+        self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
+        self.assertIn("worker-phase2-ok", proc.stdout)
 
 
 if __name__ == "__main__":
