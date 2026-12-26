@@ -5,7 +5,7 @@ import html
 from typing import Any, Callable
 
 from alpha_hunter import AlphaHunter
-from formatting_ui import _trim_caption_html, format_fomo_token_url, format_usd
+from formatting_ui import _trim_caption_html, format_fomo_token_url, format_gmgn_token_url, format_usd
 
 _EMOJI_FN: Callable[[str], str] | None = None
 _FOMO_TOKEN_URL_FN: Callable[[str, str], str] | None = None
@@ -234,12 +234,10 @@ def format_digest_tab_caption(
             is_rug = bool(item.get("is_rug"))
             end_mc = lm if (is_rug and lm > 0) else pk
             rug_tag = " ⚠️rug" if is_rug else ""
-            dex_ch = {"eth": "ethereum", "sol": "solana", "bnb": "bsc"}.get(ch, ch)
-            f_url = html.escape(_fomo_token_url(dex_ch, addr), quote=True)
-            d_url = html.escape(f"https://dexscreener.com/{dex_ch}/{addr}", quote=True)
+            g_url = html.escape(format_gmgn_token_url(ch, addr), quote=True)
             lines.append(
-                f'{i}. <a href="{f_url}"><b>${sym}</b></a> <i>{ch_lbl}</i> <code>×{pm:.1f}</code> '
-                f'({format_usd(em)}→{format_usd(end_mc)}){rug_tag} · <a href="{d_url}">Dex</a>'
+                f'{i}. <a href="{g_url}"><b>${sym}</b></a> <i>{ch_lbl}</i> <code>×{pm:.1f}</code> '
+                f'({format_usd(em)}→{format_usd(end_mc)}){rug_tag}'
             )
     else:
         lines.append("<i>No signals in the last 24h.</i>")
@@ -281,16 +279,4 @@ def format_digest_tab_caption(
         lines.append("")
         lines.append(f"🧠 <b>7d Edge:</b> " + " · ".join(bits))
 
-    cal = digest.get("score_calibration") if isinstance(digest.get("score_calibration"), dict) else None
-    if cal:
-        hi_n = int(cal.get("hi_n") or 0)
-        hi_w2 = int(cal.get("hi_w2") or 0)
-        lo_n = int(cal.get("lo_n") or 0)
-        lo_w2 = int(cal.get("lo_w2") or 0)
-        if hi_n >= 3 and lo_n >= 3:
-            hi_wr = int(round(100.0 * hi_w2 / hi_n))
-            lo_wr = int(round(100.0 * lo_w2 / lo_n))
-            lines.append(
-                f"<i>Score 78+: {hi_wr}% 2x ({hi_w2}/{hi_n}) · &lt;78: {lo_wr}% ({lo_w2}/{lo_n})</i>"
-            )
     return _trim_caption_html("\n".join(lines), limit=1000)

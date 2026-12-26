@@ -75,6 +75,9 @@ from formatting_ui import (
     _check_anti_chase,
     format_buyer_links_html,
     format_fomo_token_url,
+    format_gmgn_token_url,
+    extract_risk_flags,
+    crossed_x_milestones,
     cap_header_tags,
     format_thesis_quote_block,
     _truncate_dos_handle,
@@ -267,7 +270,14 @@ def _fomo_profile_url(handle: str) -> str:
     return f"https://fomo.family/profile/{handle}"
 
 
-def _buyer_links(handle: str, *, chain: str = "", wallet: str = "", bold: bool = False) -> str:
+def _buyer_links(
+    handle: str,
+    *,
+    chain: str = "",
+    wallet: str = "",
+    bold: bool = False,
+    include_wallet_links: bool = True,
+) -> str:
     w = str(wallet or "").strip()
     if not w and _FOMO_DIR is not None:
         item = _FOMO_DIR.by_handle.get(str(handle or "").strip().lower().lstrip("@"))
@@ -279,6 +289,7 @@ def _buyer_links(handle: str, *, chain: str = "", wallet: str = "", bold: bool =
         chain=chain,
         wallet=w,
         bold_handle=bold,
+        include_wallet_links=include_wallet_links,
     )
 
 
@@ -1074,7 +1085,7 @@ async def run_and_reply_solana_dm_check(
 
 
 def format_sec_compact(snap: dict[str, Any] | None) -> str:
-    """Компактная строка сапплая и реальных рисков для <blockquote> на чистом русском."""
+    """Dark Cockpit: emits ONLY real ⚠️ risk warnings (empty string when clean)."""
     if not snap or not snap.get("ok"):
         return ""
     parts: list[str] = []
@@ -1107,8 +1118,6 @@ def format_sec_compact(snap: dict[str, Any] | None) -> str:
     creator_pct = float(snap.get("creator_pct") or 0.0)
     if creator_pct >= 5.0:
         parts.append(f"⚠️ Dev {creator_pct:.0f}%")
-    elif snap.get("creator"):
-        parts.append(f"Dev {creator_pct:.0f}%")
 
     bundle = snap.get("bundle") if isinstance(snap.get("bundle"), dict) else None
     b_pct = float((bundle or {}).get("pct") or 0.0)
@@ -1122,8 +1131,6 @@ def format_sec_compact(snap: dict[str, Any] | None) -> str:
         parts.append(f"⚠️ Bundle {b_pct:.0f}%")
     elif top10 >= 50.0:
         parts.append(f"⚠️ Top-10 {top10:.0f}%")
-    elif top10 >= 0.5:
-        parts.append(f"Top-10 {top10:.0f}%")
 
     if top1 >= 6.0:
         parts.append(f"⚠️ Top-1 {top1:.0f}%")
@@ -1133,17 +1140,11 @@ def format_sec_compact(snap: dict[str, Any] | None) -> str:
         parts.append(f"⚠️ Early {early_pct:.0f}%")
 
     pool_pct = float(snap.get("pool_pct") or 0.0)
-    burn_pct = float(snap.get("burn_pct") or 0.0)
     is_sol_snap = str(snap.get("chain") or "elysium").lower() == "solana"
     if 0.0 < pool_pct < 3.0 and (not is_sol_snap or lp_locked is None or float(lp_locked) < 80.0):
         parts.append(f"⚠️ Thin LP {pool_pct:.1f}%")
     elif pool_pct >= 90.0:
         parts.append(f"⚠️ Pool {pool_pct:.0f}%")
-    if burn_pct >= 20.0:
-        parts.append(f"Burn {burn_pct:.0f}%")
-
-    if not any(p.startswith("⚠️") for p in parts):
-        parts.insert(0, "🟢 Clean")
 
     return " · ".join(parts)
 
@@ -1321,7 +1322,8 @@ def build_pro_keyboard(
     tx_label: str = "Tx",
     chain: str = "elysium",
 ) -> dict[str, Any]:
-    """Идеальная 2-рядная терминальная клавиатура без прыгающего 3-го ряда."""
+    """v7 ultra-clean 1-row terminal keyboard: [⚡ GMGN] [MC]."""
+    _ = (dex_url, tx_url, topic_slot, handle, token_muted, trader_muted, tx_label)
     c_low = str(chain or "elysium").strip().lower()
     is_sol = c_low == "solana"
     ca = token_address if is_sol else (token_address.lower() if token_address.startswith("0x") else token_address)
@@ -1334,32 +1336,15 @@ def build_pro_keyboard(
         "bsc": "bsc",
         "bnb": "bsc",
     }.get(c_low, "elysium")
-    fomo_chain = {
-        "solana": "solana",
-        "elysium": "elysium",
-        "base": "base",
-        "ethereum": "ethereum",
-        "eth": "ethereum",
-        "bsc": "bsc",
-        "bnb": "bsc",
-    }.get(c_low, "elysium")
     gmgn_url = cfg.gmgn_url_template.format(chain=gmgn_chain, address=token_address)
-    fomo_url = _fomo_token_url(fomo_chain, token_address)
-
-    row1: list[dict[str, Any]] = [
-        {"text": "⚡ GMGN", "url": gmgn_url},
-        {"text": "FOMO", "url": fomo_url},
-    ]
-    row2: list[dict[str, Any]] = [
-        build_live_mc_button(ca, cur_mcap, entry_mcap),
-    ]
-    h_raw = str(handle or "").strip()
-    h_low = h_raw.lower().lstrip("@")
-    if h_low and not h_low.startswith("shadow ") and not h_raw.startswith("🕵️"):
-        h_cb = _truncate_dos_handle(h_low)
-        if h_cb:
-            row2.append({"text": "Dossier", "callback_data": f"dos:{h_cb}"})
-    return {"inline_keyboard": [row1, row2]}
+    return {
+        "inline_keyboard": [
+            [
+                {"text": "⚡ GMGN", "url": gmgn_url},
+                build_live_mc_button(ca, cur_mcap, entry_mcap),
+            ]
+        ]
+    }
 
 
 
@@ -2086,25 +2071,7 @@ async def _render_live_chart_for_pair(
             except Exception as exc:
                 logger.debug("Ошибка рендера PNG-графика %s: %s", sym, exc)
 
-    try:
-        return await asyncio.to_thread(
-            render_token_splash_png,
-            symbol=sym,
-            cur_mcap=cur_mcap,
-            liq_usd=liq_usd,
-            vol_h1=vol_h1,
-            entry_mcap=entry_mcap,
-            pc_m5=pc_m5_f,
-            pc_h1=pc_h1_f,
-            buys_pct=eff_buys_pct,
-            buys=buys_cnt,
-            sells=sells_cnt,
-            age_min=age_min,
-            network=eff_net,
-        )
-    except Exception as exc:
-        logger.debug("Ошибка рендера Splash PNG %s: %s", sym, exc)
-        return None
+    return None
 
 
 
@@ -2186,10 +2153,11 @@ async def handle_callback_query(
                 mids_d = mids_r.json() if mids_r.status_code == 200 and isinstance(mids_r.json(), dict) else {}
                 mark_px = float(mids_d.get(coin_h) or 0.0)
                 cur_mk = msg.get("reply_markup") or {}
-                row1 = (cur_mk.get("inline_keyboard") or [[]])[0] or [
-                    {"text": f"Open {coin_h} on HL", "url": f"https://app.hyperliquid.xyz/trade/{coin_h}"},
-                    {"text": "Whale Wallet", "url": f"https://hypurrscan.io/address/{addr_h}"},
+                kb_rows = cur_mk.get("inline_keyboard") or []
+                row0 = list(kb_rows[0]) if kb_rows else [
+                    {"text": f"HL · {coin_h}", "url": f"https://app.hyperliquid.xyz/trade/{coin_h}"},
                 ]
+                pnl_in_row0 = any(str((b or {}).get("callback_data") or "").startswith("hlpnl:") for b in row0)
                 pos_found = None
                 for ap in (st_d.get("assetPositions") or []):
                     pos = ap.get("position") if isinstance(ap, dict) else None
@@ -2199,7 +2167,7 @@ async def handle_callback_query(
                 def _fp(p: float) -> str:
                     return f"${p:,.0f}" if p >= 1000 else (f"${p:.2f}" if p >= 1 else f"${p:.4f}")
                 if pos_found is None:
-                    new_mk = {"inline_keyboard": [row1, [{"text": "🏁 Closed · 🔄", "callback_data": data}]]}
+                    btn_upd = {"text": "🏁 Closed · 🔄", "callback_data": data}
                     toast = f"Whale closed ${coin_h} (Mark {_fp(mark_px)})" if mark_px > 0 else f"Whale closed ${coin_h} position"
                 else:
                     ntl = abs(float(pos_found.get("positionValue") or 0.0))
@@ -2207,17 +2175,24 @@ async def handle_callback_query(
                     lev_v = max(1.0, float(((pos_found.get("leverage") or {}).get("value")) or 1.0))
                     roe = (upnl / max(ntl / lev_v, 1.0)) * 100.0
                     u_sign = "+" if upnl >= 0 else "-"
-                    btn_live = {
+                    btn_upd = {
                         "text": f"{'🟢' if upnl >= 0 else '🔴'} {u_sign}{format_usd(abs(upnl))} ({roe:+.0f}%) · 🔄",
                         "callback_data": data,
                         "style": "success" if upnl >= 0 else "danger",
                     }
-                    new_mk = {"inline_keyboard": [row1, [btn_live]]}
                     t_parts = ([f"Mark {_fp(mark_px)}"] if mark_px > 0 else []) + [
                         f"Pos {format_usd(ntl)}",
                         f"uPnL {u_sign}{format_usd(abs(upnl))} ({roe:+.0f}% ROE)",
                     ]
                     toast = " · ".join(t_parts)
+                if pnl_in_row0:
+                    new_row0 = [
+                        btn_upd if str((b or {}).get("callback_data") or "").startswith("hlpnl:") else dict(b)
+                        for b in row0
+                    ]
+                    new_mk = {"inline_keyboard": [new_row0]}
+                else:
+                    new_mk = {"inline_keyboard": [row0, [btn_upd]]}
                 if msg_id:
                     await client.post(
                         f"https://api.telegram.org/bot{cfg.telegram_bot_token}/editMessageReplyMarkup",
@@ -3681,10 +3656,11 @@ async def process_fomo_radar_buys(
                 meta_parts.append(pnl_badge)
             meta_suffix = f' <i>({" · ".join(meta_parts)})</i>' if meta_parts else ""
 
-            head_prefix: list[str] = [
-                header,
-                f'{_ui_emoji("user")} <a href="{fomo_prof_url}">{actor_disp}</a>{vip_tag} · <b>{format_usd(display_buy_usd)}</b>{meta_suffix}',
-            ]
+            head_prefix: list[str] = [header]
+            if combo_count < 2:
+                head_prefix.append(
+                    f'{_ui_emoji("user")} <a href="{fomo_prof_url}">{actor_disp}</a>{vip_tag} · <b>{format_usd(display_buy_usd)}</b>{meta_suffix}'
+                )
             if is_conviction and milestone >= 2:
                 head_prefix.append(
                     f"{_ui_emoji('combo')} <b>Size ×{size_mult:.1f}</b> <i>(avg {format_usd(avg_buy_u)})</i>"
@@ -3745,13 +3721,6 @@ async def process_fomo_radar_buys(
                     if pre_snap.get("creator") and not existing_creator:
                         existing_creator = str(pre_snap.get("creator") or "").lower()
 
-            if milestone >= 2 and _TRADER_STATS is not None:
-                syn = _TRADER_STATS.get_best_synergy(list(buyers_map.keys()))
-                if syn is not None:
-                    s_h1, s_h2, s_w, s_n = syn
-                    head_prefix.append(
-                        f"{_ui_emoji('combo')} <b>SYNERGY</b> @{html.escape(s_h1)} + @{html.escape(s_h2)} <i>({s_w}/{s_n} wins)</i>"
-                    )
             if rugger_meta is not None:
                 head_prefix.append(
                     f"{_ui_emoji('alert')} <b>SERIAL RUGGER ({int(rugger_meta.get('count') or 2)} rugs)</b>"
@@ -4887,37 +4856,30 @@ async def process_fomo_radar_milestones(
                             if upd_mk:
                                 await edit_telegram_reply_markup(client, cfg, t_chat, t_msg_id, upd_mk)
 
-            # 2. Реплаи иксов 1.5x (+50%) / 2x / 3x / 5x / 10x / 15x / 20x / 30x / 50x (НИКОГДА на падении от старого пика!)
+            # 2. Unbounded 1-line X milestone replies (2, 5, 10, 20, 50, 100, 200, 500, 1000...)
             if liq_usd < 3000.0:
                 continue
             mult = cur_mcap / entry_mcap
             peak_mc_ms = max(float(rec.get("peak_mcap") or 0.0), cur_mcap)
             is_crashing_from_ath = bool(peak_mc_ms > 0.0 and cur_mcap < peak_mc_ms * 0.80)
             sent_set = fomo_radar.x_milestones_sent.setdefault(ca, set())
-            all_x_ladder = (2, 3, 5, 10, 15, 20, 30, 50)
-            crossed = [m for m in all_x_ladder if mult >= float(m) and m not in sent_set]
-            if crossed:
-                top_m = max(crossed)
+            top_m, ladder = crossed_x_milestones(mult, sent_set)
+            if top_m is not None:
                 sent_set.add(1)
-                for m in all_x_ladder:
+                for m in ladder:
                     if m <= top_m:
                         sent_set.add(m)
                 state_dirty = True
 
                 if is_crashing_from_ath:
-                    # Token already peaked much higher before restart — silently mark crossed milestones, do not celebrate on a dump!
                     continue
 
                 sym_raw = str(rec.get("symbol") or (best_pair.get("baseToken") or {}).get("symbol") or "TOKEN")
                 sym = html.escape(sym_raw)
-                ico = _ui_emoji("combo") if top_m >= 5 else _ui_emoji("gem")
-                plan_row_ms = "\n✅ <b>Take initial out</b> (free moonbag)" if top_m == 2 else ""
+                ico = "🔥" if top_m >= 5 else "🚀"
                 msg_text = (
-                    f"{ico} <b>${sym} · ×{mult:.1f}</b>\n"
-                    f"<blockquote>"
-                    f"<b>MC</b> <code>{format_usd(entry_mcap)} → {format_usd(cur_mcap)}</code> · <b>LIQ</b> <code>{format_usd(liq_usd)}</code>"
-                    f"{plan_row_ms}"
-                    f"</blockquote>"
+                    f"{ico} <b>${sym} · ×{mult:.1f}</b>  "
+                    f"<code>{format_usd(entry_mcap)} → {format_usd(cur_mcap)}</code> · Liq <code>{format_usd(liq_usd)}</code>"
                 )
                 for t_chat, t_reply_id, t_thread_id in _reply_targets_for(fomo_radar, ca, rec.get("targets")):
                     await send_telegram_message(
@@ -4987,40 +4949,6 @@ async def process_fomo_radar_milestones(
                         ):
                             _ALPHA_HUNTER.record_shadow_signal_outcome(lw_win, peak_mult=mult, cur_mult=mult, is_rug=False)
                 logger.info("🚀 Икс-реплай отправлен: $%s %.1fx (%s -> %s)", sym_raw, mult, format_usd(entry_mcap), format_usd(cur_mcap))
-            elif mult >= 1.5 and 1 not in sent_set and not any(m >= 2 for m in sent_set):
-                sent_set.add(1)
-                state_dirty = True
-                sym_raw = str(rec.get("symbol") or (best_pair.get("baseToken") or {}).get("symbol") or "TOKEN")
-                sym = html.escape(sym_raw)
-                pc_h1 = (best_pair.get("priceChange") or {}).get("h1")
-                init_b = rec.get("initial_buyers") or set()
-                exited_h = rec.get("exited_handles") or set()
-                total_w = len(init_b)
-                exited_w = len(init_b & exited_h) if total_w > 0 else len(exited_h)
-                holding_w = max(0, total_w - exited_w)
-                whales_line = f"\n<b>Whales</b> <code>Holding: {holding_w} · Exited: {exited_w}</code>" if (total_w > 0 or exited_w > 0) else ""
-                pct_gain = int(round((mult - 1.0) * 100.0))
-                peak_mc_50 = max(float(rec.get("peak_mcap") or 0.0), cur_mcap)
-                ath_bit_50 = f" · ATH <code>{format_usd(peak_mc_50)}</code>" if peak_mc_50 > cur_mcap * 1.05 else ""
-                whales_row_50 = f"\n<b>Whales</b> <code>{holding_w}/{total_w} holding</code>" if total_w > 0 else ""
-                msg_text = (
-                    f"{_ui_emoji('gem')} <b>${sym} · +{pct_gain}% (×{mult:.2f})</b>\n"
-                    f"<blockquote>"
-                    f"<b>MC</b> <code>{format_usd(entry_mcap)} → {format_usd(cur_mcap)}</code> · <b>LIQ</b> <code>{format_usd(liq_usd)}</code>{ath_bit_50}"
-                    f"{whales_row_50}"
-                    f"</blockquote>"
-                )
-                for t_chat, t_reply_id, t_thread_id in _reply_targets_for(fomo_radar, ca, rec.get("targets")):
-                    await send_telegram_message(
-                        client,
-                        cfg,
-                        msg_text,
-                        chat_id=t_chat,
-                        reply_to_message_id=t_reply_id,
-                        message_thread_id=t_thread_id,
-                        disable_notification=True,
-                    )
-                logger.info("📈 +50%% ориентир отправлен: $%s %.2fx (%s -> %s)", sym_raw, mult, format_usd(entry_mcap), format_usd(cur_mcap))
 
             # 3. Уведомление об откате от пика (здоровый дип 35%..65% от пика >= 2.0x, монета жива >= 0.85x от входа!)
             peak_mc_pb = float(rec.get("peak_mcap") or 0.0)
@@ -5039,12 +4967,9 @@ async def process_fomo_radar_milestones(
                     fomo_radar.pullback_alerted_set.add(ca)
                 state_dirty = True
                 sym_pb = html.escape(str(rec.get("symbol") or (best_pair.get("baseToken") or {}).get("symbol") or "TOKEN"))
-                hold_part = f" · <code>{hold_lbl}</code>" if hold_lbl else ""
                 pb_text = (
-                    f"📉 <b>DIP · ${sym_pb}</b>  <code>-{drawdown_pb:.0f}% from ×{peak_mult_pb:.1f}</code>\n"
-                    f"<blockquote>"
-                    f"<b>MC</b> <code>{format_usd(cur_mcap)}</code> (<code>×{mult:.1f}</code>){hold_part}"
-                    f"</blockquote>"
+                    f"📉 <b>DIP · ${sym_pb}</b>  <code>-{drawdown_pb:.0f}% from ×{peak_mult_pb:.1f}</code> · "
+                    f"<code>{format_usd(cur_mcap)}</code>"
                 )
                 for t_chat, t_reply_id, t_thread_id in _reply_targets_for(fomo_radar, ca, rec.get("targets")):
                     await send_telegram_message(
@@ -5938,22 +5863,33 @@ async def _send_solana_alert_card(
     buys, sells, buys_pct = extract_buys_sells(best_pair, age_min)
     sec_line = format_sec_compact(snap)
 
+    is_combo_sol = bool(buyers_items and len(buyers_items) >= 2)
     head_lines: list[str] = [title_line]
     if subtitle_line:
-        head_lines.append(subtitle_line)
+        if is_combo_sol:
+            if "\n🏆 " in subtitle_line:
+                head_lines.append("🏆 " + subtitle_line.split("\n🏆 ", 1)[1])
+        else:
+            head_lines.append(subtitle_line)
     if rugger_meta is not None:
         r_cnt = int(rugger_meta.get("count") or 2)
         head_lines.append(f"🚨 <b>SERIAL RUGGER</b> <i>({r_cnt} rugs)</i>")
 
-    if buyers_items:
+    if is_combo_sol and buyers_items:
         total_u = sum(buyers_items.values())
         ranked_b = sorted(buyers_items.items(), key=lambda x: x[1], reverse=True)
+        lead_key = str(lead_handle or "").strip().lower().lstrip("@")
+        lead_chosen = next((h for h, _ in ranked_b if h.strip().lower().lstrip("@") == lead_key), ranked_b[0][0])
         b_items: list[str] = []
         for h, u in ranked_b[:8]:
             b_badge = _TRADER_STATS.format_badge(h, chain_id="solana") if _TRADER_STATS else ""
             b_lbl = f" <i>({b_badge})</i>" if b_badge else ""
             u_pfx = "👑 " if _is_sol_ultra_handle(h) else ""
-            b_items.append(f"{u_pfx}{_buyer_links(h, chain='solana', bold=False)}{b_lbl} {format_usd(u)}")
+            is_lead_b = h == lead_chosen
+            w_hint = lead_wallet if is_lead_b else ""
+            b_items.append(
+                f"{u_pfx}{_buyer_links(h, chain='solana', wallet=w_hint, bold=is_lead_b, include_wallet_links=is_lead_b)}{b_lbl} {format_usd(u)}"
+            )
         if len(ranked_b) >= 4:
             p_lines = [" · ".join(b_items[j : j + 2]) for j in range(0, len(b_items), 2)]
             if len(ranked_b) > 8:
@@ -5967,21 +5903,7 @@ async def _send_solana_alert_card(
             head_lines.append(
                 f"{_ui_emoji('gem')} <b>In ({format_usd(total_u)}):</b> " + " · ".join(b_items)
             )
-        if _TRADER_STATS is not None:
-            syn = _TRADER_STATS.get_best_synergy(list(buyers_items.keys()), chain_id="solana")
-            if syn:
-                sa, sb, sw, sn = syn
-                head_lines.append(
-                    f"🔥 <b>SYNERGY</b> {_buyer_links(sa, chain='solana', bold=False)} + {_buyer_links(sb, chain='solana', bold=False)} (<code>{sw}/{sn}</code> wins)"
-                )
 
-    sol_cat = catalyst or detect_onchain_catalyst(
-        best_pair,
-        liq_usd,
-        buys_pct,
-        insider_cnt=len(snap.get("shadow_holders") or []),
-        whale_cnt=max(len(buyers_items or {}), 1),
-    )
     head_lines.append(
         ("\n" if not head_lines[-1].endswith("</blockquote>") else "")
         + build_metrics_blockquote(
@@ -5996,9 +5918,9 @@ async def _send_solana_alert_card(
             sells=sells,
             buys_pct=buys_pct,
             vol_m5=vol_m5,
-            catalyst=sol_cat,
-            pre_chart=pre_chart,
-            entry_plan=entry_plan,
+            catalyst="",
+            pre_chart="",
+            entry_plan="",
         )
     )
     soc_s = format_socials_inline(links)
@@ -7139,13 +7061,19 @@ async def _handle_solana_ws_event(
                     else ("INSIDER ENTRY" if sol_insider_rec is not None else ("PROVEN DEV" if sol_w_dev is not None else (f"{combo_count} WHALES" if combo_count >= 3 else f"ALPHA {alpha_sc}")))
                 )
                 sol_pc_ax = best_pair.get("priceChange") or {}
-                sol_sec_ax = format_sec_compact(snap)
-                sol_age_rows_ax = _format_age_and_sec_rows(format_age(age_min), sol_sec_ax)
+                sol_vol_h1_ax = (best_pair.get("volume") or {}).get("h1")
+                sol_b_ax, sol_s_ax, sol_bp_ax = extract_buys_sells(best_pair, age_min)
+                sol_age_ax = format_age(age_min)
+                sol_age_part_ax = f" · <b>Age</b> <code>{html.escape(sol_age_ax)}</code>" if sol_age_ax and sol_age_ax != "?" else ""
+                sol_buys_part_ax = f" · <code>{int(sol_bp_ax)}% B</code>" if sol_bp_ax is not None and (sol_b_ax + sol_s_ax) > 0 else ""
                 sol_apex_lines = [
                     f"<b>Lead:</b> {sol_lead_html} ({format_usd(usd_val)}) · <b>Total:</b> {combo_count} ({format_usd(total_combo_u)})",
-                    f"<b>MC</b> <code>{format_usd(mcap_val)}</code> · <b>LIQ</b> <code>{format_usd(liq_usd)}</code> · <b>5m/1h</b> <code>{format_pct(sol_pc_ax.get('m5'))} / {format_pct(sol_pc_ax.get('h1'))}</code>",
+                    f"<b>MC</b> <code>{format_usd(mcap_val)}</code> · <b>Liq</b> <code>{format_usd(liq_usd)}</code>{sol_age_part_ax}",
+                    f"<b>1h</b> <code>{format_usd(sol_vol_h1_ax)}</code> · <b>5m/1h</b> <code>{format_pct(sol_pc_ax.get('m5'))} / {format_pct(sol_pc_ax.get('h1'))}</code>{sol_buys_part_ax}",
                 ]
-                sol_apex_lines.extend(sol_age_rows_ax[:1])
+                sol_risk_ax = extract_risk_flags(format_sec_compact(snap))
+                if sol_risk_ax:
+                    sol_apex_lines.append(f"<code>{html.escape(sol_risk_ax)}</code>")
                 _spawn_bg(
                     _mirror_apex_signal(
                         client,
@@ -8056,17 +7984,31 @@ async def _handle_multichain_evm_ws_event(
             wd_m = float(mc_w_dev.get("peak_mult") or 0.0)
             subtitle_line += f"\n🏆 <i>Dev previously launched ${wd_sym} (×{wd_m:.1f})</i>"
 
-        head_lines: list[str] = [title_line, subtitle_line]
+        is_combo_mc = bool(trigger_kind != "ultra_solo" and len(non_muted_buyers) >= 2)
+        head_lines: list[str] = [title_line]
+        if is_combo_mc:
+            if mc_w_dev is not None:
+                wd_sym = html.escape(str(mc_w_dev.get("symbol") or "TOKEN"))
+                wd_m = float(mc_w_dev.get("peak_mult") or 0.0)
+                head_lines.append(f"🏆 <i>Dev previously launched ${wd_sym} (×{wd_m:.1f})</i>")
+        else:
+            head_lines.append(subtitle_line)
         if r_meta_mc is not None:
             head_lines.append(f"🚨 <b>SERIAL RUGGER</b> <i>({int(r_meta_mc.get('count') or 2)} rugs)</i>")
-        if trigger_kind != "ultra_solo" and len(non_muted_buyers) >= 2:
+        if is_combo_mc:
             ranked_b = sorted(non_muted_buyers.items(), key=lambda x: x[1], reverse=True)
+            lead_key_mc = str(handle or "").strip().lower().lstrip("@")
+            lead_chosen_mc = next((h for h, _ in ranked_b if h.strip().lower().lstrip("@") == lead_key_mc), ranked_b[0][0])
             b_items: list[str] = []
             for h, u in ranked_b[:8]:
                 b_badge = _TRADER_STATS.format_badge(h, chain_id=chain) if _TRADER_STATS else ""
                 b_lbl = f" <i>({b_badge})</i>" if b_badge else ""
                 u_pfx = "👑 " if buyer_tiers.get(h) == "ultra" else ""
-                b_items.append(f"{u_pfx}{_buyer_links(h, chain=chain, bold=False)}{b_lbl} {format_usd(u)}")
+                is_lead_mc = h == lead_chosen_mc
+                w_hint_mc = mc_lead_w if is_lead_mc else ""
+                b_items.append(
+                    f"{u_pfx}{_buyer_links(h, chain=chain, wallet=w_hint_mc, bold=is_lead_mc, include_wallet_links=is_lead_mc)}{b_lbl} {format_usd(u)}"
+                )
             if len(ranked_b) >= 4:
                 p_lines = [" · ".join(b_items[j : j + 2]) for j in range(0, len(b_items), 2)]
                 if len(ranked_b) > 8:
@@ -8079,11 +8021,6 @@ async def _handle_multichain_evm_ws_event(
             else:
                 head_lines.append(
                     f"{_ui_emoji('gem')} <b>In ({format_usd(total_combo_u)}):</b> " + " · ".join(b_items)
-                )
-            if syn_mc:
-                sa, sb, sw, sn = syn_mc
-                head_lines.append(
-                    f"🔥 <b>SYNERGY</b> {_buyer_links(sa, chain=chain, bold=False)} + {_buyer_links(sb, chain=chain, bold=False)} (<code>{sw}/{sn}</code> wins)"
                 )
 
         vol_h1 = (best_pair.get("volume") or {}).get("h1")
@@ -8198,7 +8135,6 @@ async def _handle_multichain_evm_ws_event(
             if _CLOUD_BRIDGE is not None and _CLOUD_BRIDGE.is_enabled:
                 hld_bq_mc = _build_multichain_holders_blockquote(chain, ca, sec_data=mc_sec)
                 _spawn_bg(_CLOUD_BRIDGE.push_sync(client, snapshots=[{"ca": ca, "holders_html": hld_bq_mc}]))
-            _spawn_bg(_bg_attach_multichain_ai(client, cfg, targets, ca, chain, best_pair, links, age_min, stats))
             logger.info("🔥 Multichain %s (%s): $%s (MC %s, Liq %s)", trigger_kind.upper(), chain, sym_raw, format_usd(mcap_val), format_usd(liq_usd))
             _record_learning_alert(
                 chain=chain,
@@ -8234,12 +8170,17 @@ async def _handle_multichain_evm_ws_event(
                     if is_insider_mc
                     else ("PROVEN DEV" if mc_w_dev is not None else (f"{combo_count} WHALES" if combo_count >= 3 else f"ALPHA {alpha_mc}"))
                 )
-                mc_age_rows_ax = _format_age_and_sec_rows(format_age(age_min), mc_sec_text)
+                mc_age_ax = format_age(age_min)
+                mc_age_part_ax = f" · <b>Age</b> <code>{html.escape(mc_age_ax)}</code>" if mc_age_ax and mc_age_ax != "?" else ""
+                mc_buys_part_ax = f" · <code>{int(buys_pct)}% B</code>" if buys_pct is not None and (buys + sells) > 0 else ""
                 evm_apex_lines = [
                     f"<b>Lead:</b> {mc_lead_html} ({format_usd(usd_val)}) · <b>Total:</b> {combo_count} ({format_usd(total_combo_u)})",
-                    f"<b>MC</b> <code>{format_usd(mcap_val)}</code> · <b>LIQ</b> <code>{format_usd(liq_usd)}</code> · <b>5m/1h</b> <code>{format_pct(pc_m5)} / {format_pct(pc_h1)}</code>",
+                    f"<b>MC</b> <code>{format_usd(mcap_val)}</code> · <b>Liq</b> <code>{format_usd(liq_usd)}</code>{mc_age_part_ax}",
+                    f"<b>1h</b> <code>{format_usd(vol_h1)}</code> · <b>5m/1h</b> <code>{format_pct(pc_m5)} / {format_pct(pc_h1)}</code>{mc_buys_part_ax}",
                 ]
-                evm_apex_lines.extend(mc_age_rows_ax[:1])
+                mc_risk_ax = extract_risk_flags(mc_sec_text)
+                if mc_risk_ax:
+                    evm_apex_lines.append(f"<code>{html.escape(mc_risk_ax)}</code>")
                 _spawn_bg(
                     _mirror_apex_signal(
                         client,
@@ -8917,12 +8858,19 @@ async def _handle_solana_shadow_ws_buy(
             alpha_score=alpha_sh,
         ) and (len(proven_in_token) >= 2 or (is_proven_sh and usd_est >= 800.0 and is_paid_sh and alpha_sh >= 72)):
             sh_pc_ax = best_pair.get("priceChange") or {}
-            sh_age_rows_ax = _format_age_and_sec_rows(format_age(age_min), format_sec_compact(snap))
+            sh_vol_h1_ax = (best_pair.get("volume") or {}).get("h1")
+            sh_b_ax, sh_s_ax, sh_bp_ax = extract_buys_sells(best_pair, age_min)
+            sh_age_ax = format_age(age_min)
+            sh_age_part_ax = f" · <b>Age</b> <code>{html.escape(sh_age_ax)}</code>" if sh_age_ax and sh_age_ax != "?" else ""
+            sh_buys_part_ax = f" · <code>{int(sh_bp_ax)}% B</code>" if sh_bp_ax is not None and (sh_b_ax + sh_s_ax) > 0 else ""
             sh_apex_lines = [
                 f"<b>Entry:</b> ~{format_usd(usd_est)} ({len(shadow_buyers)} insider{'s' if len(shadow_buyers) != 1 else ''})",
-                f"<b>MC</b> <code>{format_usd(mcap_val)}</code> · <b>LIQ</b> <code>{format_usd(liq_usd)}</code> · <b>5m/1h</b> <code>{format_pct(sh_pc_ax.get('m5'))} / {format_pct(sh_pc_ax.get('h1'))}</code>",
+                f"<b>MC</b> <code>{format_usd(mcap_val)}</code> · <b>Liq</b> <code>{format_usd(liq_usd)}</code>{sh_age_part_ax}",
+                f"<b>1h</b> <code>{format_usd(sh_vol_h1_ax)}</code> · <b>5m/1h</b> <code>{format_pct(sh_pc_ax.get('m5'))} / {format_pct(sh_pc_ax.get('h1'))}</code>{sh_buys_part_ax}",
             ]
-            sh_apex_lines.extend(sh_age_rows_ax[:1])
+            sh_risk_ax = extract_risk_flags(format_sec_compact(snap))
+            if sh_risk_ax:
+                sh_apex_lines.append(f"<code>{html.escape(sh_risk_ax)}</code>")
             _spawn_bg(
                 _mirror_apex_signal(
                     client,
@@ -9737,12 +9685,13 @@ async def _dispatch_callout_ws_event(
             h_low_r = str(res.get("handle") or handle.lower())
             cap_r = str(res.get("caption") or "")
             mk_r = res.get("markup")
+            is_photo_co = bool(res.get("is_photo", False))
             _cache_alert_html(
                 cid_s,
                 mid_i,
                 cap_r,
                 mk_r,
-                is_photo=True,
+                is_photo=is_photo_co,
                 active_tab="overview",
                 meta={"entry_mcap": mcap_v, "ca": ca_norm, "chain": ch, "dossier_handle": h_low_r},
             )
@@ -9757,7 +9706,7 @@ async def _dispatch_callout_ws_event(
                                 "chat_id": cid_s,
                                 "msg_id": mid_i,
                                 "thread_id": res.get("thread_id"),
-                                "is_photo": True,
+                                "is_photo": is_photo_co,
                                 "entry_mcap": mcap_v,
                                 "overview_html": cap_r,
                                 "markup": mk_r,

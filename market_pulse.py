@@ -11,7 +11,7 @@ from typing import Any, Awaitable, Callable
 import httpx
 
 from chart_renderer import render_market_pulse_png
-from formatting_ui import _trim_caption_html
+from formatting_ui import _trim_caption_html, format_gmgn_token_url
 
 logger = logging.getLogger("dexscreener-bot")
 
@@ -633,16 +633,21 @@ def build_market_pulse_html(
     reg_lbl = html.escape(str(reg.get("label") or "CHOP"))
     lines: list[str] = [f"🗺 <b>MARKET PULSE · {html.escape(slot_label)}</b> · <code>{reg_lbl}</code>"]
 
-    # 1. Verified Bot Top Signals (24h) — tokens only (no truncated Polymarket clutter; PM lives in its own topic/tab)
+    # 1. Verified Bot Top Signals (24h) — direct GMGN links on symbol (no Dex/FOMO clutter)
     sig_lines: list[str] = []
     for it in tok_sigs:
-        links = _token_links_html(str(it.get("chain") or ""), str(it.get("ca") or ""))
-        lk_s = f" · {links}" if links else ""
-        ch_s = f" <i>{html.escape(str(it.get('chain') or ''))}</i>" if it.get("chain") else ""
+        sym_e = html.escape(str(it.get("symbol") or ""))
+        ta = str(it.get("ca") or "").strip()
+        ch_raw = str(it.get("chain") or "")
+        if ta:
+            g_url = html.escape(format_gmgn_token_url(ch_raw, ta), quote=True)
+            sym_html = f'<a href="{g_url}"><b>${sym_e}</b></a>'
+        else:
+            sym_html = f"<b>${sym_e}</b>"
+        ch_s = f" <i>{html.escape(ch_raw)}</i>" if ch_raw else ""
         mc_s = f" · <code>{_fmt_usd_short(float(it.get('entry_mcap') or 0.0))}</code>" if float(it.get("entry_mcap") or 0.0) > 0 else ""
         sig_lines.append(
-            f"🟢 <b>${html.escape(str(it.get('symbol') or ''))}</b>{ch_s} · "
-            f"<b>×{float(it.get('peak_mult') or 0.0):.1f}</b>{mc_s}{lk_s}"
+            f"🟢 {sym_html}{ch_s} · <b>×{float(it.get('peak_mult') or 0.0):.1f}</b>{mc_s}"
         )
     if sig_lines:
         lines.append("<blockquote><b>🏆 BOT TOP SIGNALS (24H)</b>\n" + "\n".join(sig_lines) + "</blockquote>")
@@ -654,11 +659,6 @@ def build_market_pulse_html(
             f"<code>{float(top_carry['spread_apr']):.0f}% APR</code> "
             f"(SHORT {html.escape(str(top_carry['short_v']))} / LONG {html.escape(str(top_carry['long_v']))})"
         )
-
-    # 3. Playbook Takeaway
-    summary = str(reg.get("summary") or "").strip()
-    if summary:
-        lines.append(f"💡 <b>Playbook:</b> {html.escape(summary)}")
 
     return _trim_caption_html("\n".join(lines), limit=1000)
 

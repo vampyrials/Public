@@ -152,13 +152,12 @@ class TestSmokeAndRegressions(unittest.TestCase):
         self.assertEqual(eng.pinned_vips, {"alice", "charlie"})
         self.assertTrue(eng._dirty_rep)
 
-        # UTF-8 callback_data stays <= 64 bytes; Row 1 strictly [⚡ GMGN, FOMO]; Row 2 clean [MC, Dossier]
+        # v7: Strictly 1 clean button row [⚡ GMGN, MC]; ref: callback_data stays <= 64 bytes
         mk = eng._build_callout_markup("solana", "So11111111111111111111111111111111111111112", "тест" * 20, 100000, 50000)
-        self.assertEqual([b["text"] for b in mk["inline_keyboard"][0]], ["⚡ GMGN", "FOMO"])
-        self.assertEqual(mk["inline_keyboard"][0][1]["url"], "https://fomo.family/tokens/solana/So11111111111111111111111111111111111111112")
-        self.assertEqual([b["text"] for b in mk["inline_keyboard"][1][1:]], ["Dossier"])
-        dos_cb = mk["inline_keyboard"][1][1]["callback_data"]
-        self.assertLessEqual(len(dos_cb.encode("utf-8")), 64)
+        self.assertEqual(len(mk["inline_keyboard"]), 1)
+        self.assertEqual([b["text"] for b in mk["inline_keyboard"][0]], ["⚡ GMGN", "$100K ×2.0"])
+        self.assertEqual(mk["inline_keyboard"][0][0]["url"], "https://gmgn.ai/sol/token/So11111111111111111111111111111111111111112")
+        self.assertLessEqual(len(mk["inline_keyboard"][0][1]["callback_data"].encode("utf-8")), 64)
 
         # Dedup state preserves ca, buyers_usd, reconciled_outcomes; reconcile is idempotent
         now_ts = int(time.time())
@@ -1199,14 +1198,14 @@ class TestSmokeAndRegressions(unittest.TestCase):
             self.assertTrue(all(a[0] == "polymarket" and not a[1] for a in sent_alerts))
             joined = "\n".join(a[2] for a in sent_alerts)
             self.assertIn("INSIDER ALERT", joined)
-            self.assertIn("40% chance", joined)
+            self.assertIn("@ <code>60¢</code>", joined)
             self.assertIn("ALL-IN", joined)
-            self.assertIn("Holders:", joined)
+            self.assertNotIn("Holders:", joined)
             self.assertIn("HIGH-CONVICTION BET", joined)
             self.assertIn("65% of wallet", joined)
             self.assertIn("BIG POSITION", joined)
             self.assertIn("$114.0K", joined)
-            self.assertEqual([b["text"] for b in sent_alerts[0][3]["inline_keyboard"][0]], ["Market", "Trader"])
+            self.assertEqual([b["text"] for b in sent_alerts[0][3]["inline_keyboard"][0]], ["Market"])
 
             # Run market scanner: seed 30m-old 34% snapshot -> jump to 52% triggers silent BIG ODDS SHIFT
             eng.pm_snapshots["m_shift"] = {"p": 0.34, "ts": float(now_i - 1800), "hist": [[float(now_i - 1800), 0.34]]}
@@ -1615,7 +1614,7 @@ class TestSmokeAndRegressions(unittest.TestCase):
         self.assertEqual(eng.active_callouts[("base", ca_gl)]["peak_mcap"], 50_000.0)  # glitch blocked!
         texts = [m["text"] for m in posted_msgs]
         self.assertTrue(all(m.get("disable_notification") is True for m in posted_msgs))
-        self.assertTrue(any("2.0x · $WIN" in t for t in texts))
+        self.assertTrue(any("$WIN · ×2.2" in t and "<blockquote>" not in t for t in texts))
         self.assertTrue(any("RUG / -75% · $DEAD" in t for t in texts))
 
         # 5. Unified Obsidian PNG facelifts render cleanly
@@ -1835,9 +1834,11 @@ class TestSmokeAndRegressions(unittest.TestCase):
             asyncio.run(eng._poll_hl_whales(types.SimpleNamespace(post=_poll_post_open), types.SimpleNamespace(), None, _fake_send))
             self.assertEqual(len(sent_log), 1)
             entry_msg = sent_log[0]
-            self.assertIn("Book:", entry_msg["text"])
+            self.assertIn("WHALE OPEN", entry_msg["text"])
+            self.assertNotIn("Book:", entry_msg["text"])
             self.assertIn("Orders:", entry_msg["text"])
-            cb_val = entry_msg["mk"]["inline_keyboard"][1][0]["callback_data"]
+            self.assertEqual(len(entry_msg["mk"]["inline_keyboard"]), 1)
+            cb_val = entry_msg["mk"]["inline_keyboard"][0][1]["callback_data"]
             self.assertTrue(cb_val.startswith("hlpnl:"))
             self.assertLessEqual(len(cb_val.encode("utf-8")), 64)
             self.assertIn(f"{w_week}:SOL", eng.hl_tracked_alerts)
@@ -2414,8 +2415,8 @@ class TestSmokeAndRegressions(unittest.TestCase):
         self.assertIsNone(dedup_res)
         self.assertEqual(len(sent_photos), 0)
 
-        # But confirmed insider DOES fire in CALLOUTS even when already_alerted_in_main_feed=True,
-        # and seeds ALL prior whales into active["buyers"] with clickable links + Catalyst!
+        # But confirmed insider DOES fire in CALLOUTS even when already_alerted_in_main_feed=True;
+        # v7 sends clean text when candlestick_png is None (NO splash/quote PNG, NO Catalyst line, GMGN on lead only).
         res_card = asyncio.run(
             eng.process_event(
                 client=None, cfg=cfg, group_ui=gui, fomo_dir=fomo_dir, trader_stats=None, alpha_hunter=None,
@@ -2427,11 +2428,13 @@ class TestSmokeAndRegressions(unittest.TestCase):
             )
         )
         self.assertIsNotNone(res_card)
-        self.assertEqual(len(sent_photos), 1)
-        self.assertIn("whale1", sent_photos[0])
-        self.assertIn("whale2", sent_photos[0])
-        self.assertIn("gmgn.ai/base/address/", sent_photos[0])
-        self.assertIn("Catalyst:", sent_photos[0])
+        self.assertFalse(res_card["is_photo"])
+        self.assertEqual(len(sent_photos), 0)
+        self.assertEqual(len(sent_texts), 1)
+        self.assertIn("whale1", sent_texts[0])
+        self.assertIn("whale2", sent_texts[0])
+        self.assertIn("gmgn.ai/base/address/", sent_texts[0])
+        self.assertNotIn("Catalyst:", sent_texts[0])
         self.assertEqual(eng.active_callouts[("base", ca)]["buyers"], {"whale1", "whale2"})
 
         # Buy 3: UPDATE reply increments accurately to (3 total) with clickable GMGN link & ATH!
@@ -2444,10 +2447,10 @@ class TestSmokeAndRegressions(unittest.TestCase):
                 wallet="0x3333333333333333333333333333333333333333", pair=pair_sample,
             )
         )
-        self.assertEqual(len(sent_texts), 1)
-        self.assertIn("+1 whale (3 total)", sent_texts[0])
-        self.assertIn('href="https://fomo.family/profile/whale3"', sent_texts[0])
-        self.assertIn('href="https://gmgn.ai/base/address/0x3333333333333333333333333333333333333333"', sent_texts[0])
+        self.assertEqual(len(sent_texts), 2)
+        self.assertIn("+1 whale (3 total)", sent_texts[1])
+        self.assertIn('href="https://fomo.family/profile/whale3"', sent_texts[1])
+        self.assertIn('href="https://gmgn.ai/base/address/0x3333333333333333333333333333333333333333"', sent_texts[1])
 
         # 60s reprice: batched DexScreener call updates ATH + fires 2.0x reply with clickable lead link
         reprice_posts: list[tuple[str, dict]] = []
@@ -2479,8 +2482,8 @@ class TestSmokeAndRegressions(unittest.TestCase):
         self.assertEqual(eng.active_callouts[("base", ca)]["peak_mcap"], 250_000.0)
         ms_msgs = [p[1].get("text", "") for p in reprice_posts if p[0].endswith("/sendMessage")]
         self.assertEqual(len(ms_msgs), 1)
-        self.assertIn("2.0x · $RATTLE", ms_msgs[0])
-        self.assertIn('href="https://fomo.family/profile/whale2"', ms_msgs[0])
+        self.assertIn("$RATTLE · ×2.7", ms_msgs[0])
+        self.assertNotIn("<blockquote>", ms_msgs[0])
 
     def test_learning_ledger_and_snapshot_aggregator(self) -> None:
         import main as bot_main
@@ -3081,10 +3084,23 @@ class TestSmokeAndRegressions(unittest.TestCase):
 
         bq = build_metrics_blockquote(
             90_000.0, 30_000.0, 80_000.0, 12.0, 25.0, 15.0,
+            sec_text="🟢 Clean · Dev 0% · Top-10 19%",
+            buys=20, sells=10, buys_pct=67,
             catalyst="DEX Paid", pre_chart=ev3["timeline"], entry_plan=ep_safe,
         )
-        self.assertIn("Pre-chart:", bq)
-        self.assertIn("SAFE", bq)
+        self.assertEqual(len(bq.splitlines()), 2)
+        self.assertNotIn("Pre-chart:", bq)
+        self.assertNotIn("Catalyst:", bq)
+        self.assertNotIn("SAFE", bq)
+        self.assertNotIn("Clean", bq)
+        self.assertIn("67% B", bq)
+        bq_risk = build_metrics_blockquote(
+            90_000.0, 30_000.0, 80_000.0, 12.0, 25.0, 15.0,
+            sec_text="🟢 Clean · ⚠️ Fresh 14% · Dev 0%",
+            buys=20, sells=10, buys_pct=67,
+        )
+        self.assertEqual(len(bq_risk.splitlines()), 3)
+        self.assertIn("⚠️ Fresh 14%", bq_risk)
 
     def test_polymarket_all_time_pnl_display_and_loser_low_upside_filter(self) -> None:
         import asyncio
@@ -3868,7 +3884,8 @@ class TestSmokeAndRegressions(unittest.TestCase):
                 setup="combo",
                 source="multichain",
             )
-            radar.x_milestones_sent[ca_runner] = {1, 2, 3, 5, 10}
+            # v7: open-ended 1-2-5 ladder (2, 5, 10, 20, 50, 100...) — 15x is skipped, 20x crosses!
+            radar.x_milestones_sent[ca_runner] = {1, 2, 5, 10}
             fake_cfg = SimpleNamespace(enable_fomo_radar=True, helius_api_key="", telegram_chat_id="-1001")
             fake_stats = SimpleNamespace(paused=False)
             with patch.object(bot_main, "request_json_safe", side_effect=_fake_req_json), patch.object(
@@ -3877,10 +3894,24 @@ class TestSmokeAndRegressions(unittest.TestCase):
                 import web_intel
                 web_intel._DEX_TOKEN_CACHE.clear()
                 asyncio.run(bot_main.process_fomo_radar_milestones(None, fake_cfg, radar, fake_stats))
-            self.assertIn(15, radar.x_milestones_sent[ca_runner])
-            self.assertTrue(any("×15.0" in m for m in sent_msgs), f"Expected x15 reply, got {sent_msgs}")
+            self.assertNotIn(20, radar.x_milestones_sent[ca_runner])
+            # Bump runner to 450K (x20.5) -> crosses 20x with 1-line reply (no blockquote, no Take initial out)
+            async def _fake_req_20x(_cl: Any, _m: str, url: str, **_kw: Any) -> Any:
+                data = (await _BatchTruncClient().get(url)).json()
+                for p in data.get("pairs") or []:
+                    if str((p.get("baseToken") or {}).get("address") or "").lower() == ca_runner:
+                        p["marketCap"] = 450_000.0
+                return data
+            with patch.object(bot_main, "request_json_safe", side_effect=_fake_req_20x), patch.object(
+                bot_main, "send_telegram_message", side_effect=_fake_send
+            ), patch("web_intel.request_json_safe", side_effect=_fake_req_20x):
+                web_intel._DEX_TOKEN_CACHE.clear()
+                bot_main._LAST_MILESTONE_CHECK_MONO = 0.0
+                asyncio.run(bot_main.process_fomo_radar_milestones(None, fake_cfg, radar, fake_stats))
+            self.assertIn(20, radar.x_milestones_sent[ca_runner])
+            self.assertTrue(any("×20.5" in m and "<blockquote>" not in m and "Take initial out" not in m for m in sent_msgs), f"Expected 1-line x20.5 reply, got {sent_msgs}")
             led = bot_main._LEARNING_LEDGER[f"bsc:{ca_runner}"]
-            self.assertAlmostEqual(float(led["peak_mcap"]), 330_000.0)
+            self.assertAlmostEqual(float(led["peak_mcap"]), 450_000.0)
             self.assertEqual(led["outcome"], "win_5x")
             self.assertGreater(float(led["mc_15m"]), 0.0)
 
@@ -4838,10 +4869,9 @@ class TestSmokeAndRegressions(unittest.TestCase):
             self.assertEqual(gui.fomo_token_url("eth", evm_ca), f"https://fomo.family/tokens/ethereum/{evm_ca}?r=abc")
             co = callouts_engine.CalloutsEngine(Path(td) / "callouts_state.json")
             mk_co = co._build_callout_markup("bsc", evm_ca, "alice", 100_000, 50_000, fomo_ref="abc")
-            self.assertEqual([b["text"] for b in mk_co["inline_keyboard"][0]], ["⚡ GMGN", "FOMO"])
-            self.assertIn("/tokens/bsc/", mk_co["inline_keyboard"][0][1]["url"])
-            self.assertNotIn("/token/", mk_co["inline_keyboard"][0][1]["url"])
-            self.assertEqual([b["text"] for b in mk_co["inline_keyboard"][1][1:]], ["Dossier"])
+            self.assertEqual(len(mk_co["inline_keyboard"]), 1)
+            self.assertEqual([b["text"] for b in mk_co["inline_keyboard"][0]], ["⚡ GMGN", "$100K ×2.0"])
+            self.assertIn("gmgn.ai/bsc/token/", mk_co["inline_keyboard"][0][0]["url"])
         old_fn = digest_ui._FOMO_TOKEN_URL_FN
         try:
             digest_ui._FOMO_TOKEN_URL_FN = None
@@ -4855,15 +4885,15 @@ class TestSmokeAndRegressions(unittest.TestCase):
             cfg_stub, sol_ca, "https://dexscreener.com/solana/" + sol_ca, "https://solscan.io/token/" + sol_ca,
             80_000, 40_000, handle="whale_one", tx_label="Solscan", chain="solana",
         )
-        self.assertEqual([b["text"] for b in mk_pro["inline_keyboard"][0]], ["⚡ GMGN", "FOMO"])
-        self.assertIn("/tokens/solana/", mk_pro["inline_keyboard"][0][1]["url"])
-        self.assertNotIn("/token/", mk_pro["inline_keyboard"][0][1]["url"])
-        self.assertEqual([b["text"] for b in mk_pro["inline_keyboard"][1][1:]], ["Dossier"])
+        self.assertEqual(len(mk_pro["inline_keyboard"]), 1)
+        self.assertEqual([b["text"] for b in mk_pro["inline_keyboard"][0]], ["⚡ GMGN", "$80.0K ×2.0"])
+        self.assertIn("gmgn.ai/sol/token/", mk_pro["inline_keyboard"][0][0]["url"])
         mk_sh = main.build_pro_keyboard(
             cfg_stub, sol_ca, "https://dexscreener.com/solana/" + sol_ca, "https://solscan.io/token/" + sol_ca,
             80_000, 40_000, handle="Shadow AbCd", tx_label="Solscan", chain="solana",
         )
-        self.assertEqual(len(mk_sh["inline_keyboard"][1]), 1)
+        self.assertEqual(len(mk_sh["inline_keyboard"]), 1)
+        self.assertEqual([b["text"] for b in mk_sh["inline_keyboard"][0]], ["⚡ GMGN", "$80.0K ×2.0"])
 
         # 2. Header tag capping & noisy tag stripping
         capped = cap_header_tags(
@@ -4897,38 +4927,46 @@ class TestSmokeAndRegressions(unittest.TestCase):
         self.assertIn("<blockquote>NEW_BQ</blockquote>", replaced)
         self.assertEqual(replaced.count("<blockquote>"), 1)
 
-        # 5. Python toggle: clean 1-btn [MC], clean 2-btn [MC, Dossier], legacy 3-btn [MC, Holders, Dossier]
+        # 5. Python toggle: v7 1-row [GMGN, MC], legacy 1-btn [MC], legacy 2-btn [MC, Dossier], legacy 3-btn [MC, Holders, Dossier]
+        mk_v7_upd = _patch_keyboard_action_row(
+            mk_pro, sol_ca, new_mc_btn={"text": "$120K ×3.0", "callback_data": f"ref:{sol_ca}", "style": "success"}, tab="overview"
+        )
+        self.assertEqual(len(mk_v7_upd["inline_keyboard"]), 1)
+        self.assertEqual([b["text"] for b in mk_v7_upd["inline_keyboard"][0]], ["⚡ GMGN", "$120K ×3.0"])
+
+        mk_legacy_row0 = {"inline_keyboard": [[{"text": "⚡ GMGN", "url": "https://gmgn.ai/sol/token/" + sol_ca}, {"text": "FOMO", "url": "https://fomo.family/tokens/solana/" + sol_ca}], [{"text": "$80K", "callback_data": f"ref:{sol_ca}"}]]}
         mk_1_upd = _patch_keyboard_action_row(
-            mk_sh, sol_ca, new_mc_btn={"text": "$120K ×3.0", "callback_data": f"ref:{sol_ca}", "style": "success"}
+            mk_legacy_row0, sol_ca, new_mc_btn={"text": "$120K ×3.0", "callback_data": f"ref:{sol_ca}", "style": "success"}
         )
         self.assertEqual(len(mk_1_upd["inline_keyboard"][1]), 1)
         self.assertEqual(mk_1_upd["inline_keyboard"][1][0]["text"], "$120K ×3.0")
 
-        mk_2_d = _patch_keyboard_action_row(mk_pro, sol_ca, tab="dossier")
-        self.assertEqual([b["text"] for b in mk_2_d["inline_keyboard"][1]], [mk_pro["inline_keyboard"][1][0]["text"], "Overview"])
+        mk_legacy_2 = {"inline_keyboard": [mk_legacy_row0["inline_keyboard"][0], [{"text": "$80K", "callback_data": f"ref:{sol_ca}"}, {"text": "Dossier", "callback_data": "dos:whale_one"}]]}
+        mk_2_d = _patch_keyboard_action_row(mk_legacy_2, sol_ca, tab="dossier")
+        self.assertEqual([b["text"] for b in mk_2_d["inline_keyboard"][1]], ["$80K", "Overview"])
         self.assertEqual(mk_2_d["inline_keyboard"][1][1]["style"], "primary")
         mk_2_o = _patch_keyboard_action_row(mk_2_d, sol_ca, tab="overview", dossier_handle="whale_one")
-        self.assertEqual([b["text"] for b in mk_2_o["inline_keyboard"][1]], [mk_pro["inline_keyboard"][1][0]["text"], "Dossier"])
+        self.assertEqual([b["text"] for b in mk_2_o["inline_keyboard"][1]], ["$80K", "Dossier"])
         self.assertEqual(mk_2_o["inline_keyboard"][1][1]["callback_data"], "dos:whale_one")
 
         mk_legacy3 = {
             "inline_keyboard": [
-                mk_pro["inline_keyboard"][0],
+                mk_legacy_row0["inline_keyboard"][0],
                 [
-                    mk_pro["inline_keyboard"][1][0],
+                    {"text": "$80K", "callback_data": f"ref:{sol_ca}"},
                     {"text": "Holders", "callback_data": f"hld:{sol_ca}"},
                     {"text": "Dossier", "callback_data": "dos:whale_one"},
                 ],
             ]
         }
         mk_h = _patch_keyboard_action_row(mk_legacy3, sol_ca, tab="holders")
-        self.assertEqual([b["text"] for b in mk_h["inline_keyboard"][1]], [mk_pro["inline_keyboard"][1][0]["text"], "Overview", "Dossier"])
+        self.assertEqual([b["text"] for b in mk_h["inline_keyboard"][1]], ["$80K", "Overview", "Dossier"])
         self.assertEqual(mk_h["inline_keyboard"][1][1]["style"], "primary")
         mk_d = _patch_keyboard_action_row(mk_h, sol_ca, tab="dossier")
-        self.assertEqual([b["text"] for b in mk_d["inline_keyboard"][1]], [mk_pro["inline_keyboard"][1][0]["text"], "Holders", "Overview"])
+        self.assertEqual([b["text"] for b in mk_d["inline_keyboard"][1]], ["$80K", "Holders", "Overview"])
         self.assertEqual(mk_d["inline_keyboard"][1][2]["style"], "primary")
         mk_o = _patch_keyboard_action_row(mk_d, sol_ca, tab="overview", dossier_handle="whale_one")
-        self.assertEqual([b["text"] for b in mk_o["inline_keyboard"][1]], [mk_pro["inline_keyboard"][1][0]["text"], "Holders", "Dossier"])
+        self.assertEqual([b["text"] for b in mk_o["inline_keyboard"][1]], ["$80K", "Holders", "Dossier"])
         self.assertEqual(mk_o["inline_keyboard"][1][2]["callback_data"], "dos:whale_one")
 
         # 6. Cloudflare Worker JS 1-btn, 2-btn [MC, Dossier], and legacy 3-btn toggle
@@ -5512,6 +5550,160 @@ class TestSmokeAndRegressions(unittest.TestCase):
         self.assertFalse(bot_main._passes_apex_volume_gate(thin_pair, 20_000, whale_count=3, alpha_score=85))
         self.assertTrue(bot_main._passes_apex_volume_gate(hot_pair, 20_000, whale_count=2, alpha_score=70))
         self.assertFalse(bot_main._passes_apex_volume_gate(hot_pair, 8_000, whale_count=3, alpha_score=85))
+
+    def test_v7_dark_cockpit_hud_ui_and_unbounded_milestones(self) -> None:
+        import subprocess
+        from callouts_engine import CalloutsEngine
+        import digest_ui
+        from formatting_ui import (
+            build_metrics_blockquote,
+            crossed_x_milestones,
+            extract_risk_flags,
+            format_buyer_links_html,
+            format_gmgn_token_url,
+        )
+        import main as bot_main
+        import market_pulse
+
+        sol_ca = "So11111111111111111111111111111111111111112"
+        evm_ca = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
+
+        # 1. Dark Cockpit risk extraction strips clean noise, keeps real warnings only
+        self.assertEqual(extract_risk_flags("🟢 Clean · Dev 0% · Top-10 19%"), "")
+        self.assertEqual(extract_risk_flags("Mint/Freeze OK · LP 100%"), "")
+        self.assertEqual(extract_risk_flags("Clean"), "")
+        self.assertEqual(extract_risk_flags("Dev 0% · ⚠️ Bundle 16% · Burn 25% · ⚠️ Fresh 12%"), "⚠️ Bundle 16% · ⚠️ Fresh 12%")
+
+        # 2. build_metrics_blockquote: strictly 2 lines when clean, 3rd line ONLY on ⚠️
+        bq_clean = build_metrics_blockquote(
+            48_000.0, 19_000.0, 62_000.0, 12.4, 44.2, 14.0,
+            sec_text="🟢 Clean · Dev 0% · Top-10 19%",
+            buys=25, sells=12, buys_pct=68, vol_m5=20_000.0,
+            catalyst="DEX Paid", pre_chart="12:01 Mig", entry_plan="SAFE",
+        )
+        self.assertEqual(len(bq_clean.splitlines()), 2)
+        for banned in ("Clean", "Dev 0%", "Top-10", "🟩", "🟥", "V/L", "Catalyst", "Pre-chart", "Entry:"):
+            self.assertNotIn(banned, bq_clean)
+        bq_warn = build_metrics_blockquote(
+            48_000.0, 19_000.0, 62_000.0, 12.4, 44.2, 14.0,
+            sec_text="🟢 Clean · ⚠️ Fresh 14% · ⚠️ Bundle 18%",
+            buys=25, sells=12, buys_pct=68,
+        )
+        self.assertEqual(len(bq_warn.splitlines()), 3)
+        self.assertIn("⚠️ Fresh 14% · ⚠️ Bundle 18%", bq_warn)
+
+        # 3. format_sec_compact emits "" on clean snap and warnings only on risky snap
+        self.assertEqual(
+            bot_main.format_sec_compact({"ok": True, "chain": "solana", "creator": "dev1", "creator_pct": 0.0, "people_top10_pct": 19.0, "burn_pct": 30.0}),
+            "",
+        )
+        self.assertEqual(
+            bot_main.format_sec_compact({"ok": True, "chain": "solana", "creator": "dev1", "creator_pct": 8.0, "people_top10_pct": 19.0, "bundle": {"pct": 15.0}}),
+            "⚠️ Dev 8% · ⚠️ Bundle 15%",
+        )
+
+        # 4. Open-ended 1-2-5 milestone ladder with ZERO ceiling
+        self.assertEqual(crossed_x_milestones(1.5, set())[0], None)
+        self.assertEqual(crossed_x_milestones(2.0, set())[0], 2)
+        self.assertEqual(crossed_x_milestones(3.5, {2})[0], None)
+        self.assertEqual(crossed_x_milestones(5.0, {2})[0], 5)
+        self.assertEqual(crossed_x_milestones(15.0, {2, 5, 10})[0], None)
+        self.assertEqual(crossed_x_milestones(20.0, {2, 5, 10})[0], 20)
+        self.assertEqual(crossed_x_milestones(50.0, {2, 5, 10, 20})[0], 50)
+        self.assertEqual(crossed_x_milestones(100.0, {2, 5, 10, 20, 50})[0], 100)
+        self.assertEqual(crossed_x_milestones(250.0, {2, 5, 10, 20, 50, 100})[0], 200)
+        self.assertEqual(crossed_x_milestones(1200.0, {2, 5, 10, 20, 50, 100, 200, 500})[0], 1000)
+
+        # 5. Strictly 1-row [⚡ GMGN, MC] keyboards (no FOMO, no Dossier)
+        cfg_stub = types.SimpleNamespace(gmgn_url_template="https://gmgn.ai/{chain}/token/{address}")
+        mk_pro = bot_main.build_pro_keyboard(cfg_stub, sol_ca, "https://dexscreener.com", "https://solscan.io", 50_000, 50_000, handle="alice", chain="solana")
+        mk_co = CalloutsEngine()._build_callout_markup("base", evm_ca, "alice", 50_000, 50_000)
+        for mk in (mk_pro, mk_co):
+            self.assertEqual(len(mk["inline_keyboard"]), 1)
+            self.assertEqual(len(mk["inline_keyboard"][0]), 2)
+            self.assertEqual(mk["inline_keyboard"][0][0]["text"], "⚡ GMGN")
+            self.assertNotIn("FOMO", str(mk))
+            self.assertNotIn("Dossier", str(mk))
+
+        # 6. _render_live_chart_for_pair returns None when OHLCV candles are empty (no splash PNG)
+        pair_no_candles = {
+            "chainId": "solana",
+            "pairAddress": "PoolNoCandles1111111111111111111111111111111",
+            "baseToken": {"address": sol_ca, "symbol": "NOC"},
+            "marketCap": 50_000.0,
+            "priceUsd": "0.0005",
+            "liquidity": {"usd": 20_000.0},
+        }
+        with patch.object(bot_main, "fetch_elysium_ohlcv", AsyncMock(return_value=([], "5m"))):
+            self.assertIsNone(asyncio.run(bot_main._render_live_chart_for_pair(None, pair_no_candles, 10.0, network="solana")))
+
+        # 7. format_buyer_links_html(include_wallet_links=False) omits (GMGN·PF) for combo members, links Shadow directly
+        normal_no_w = format_buyer_links_html("bob", profile_url="https://fomo.family/profile/bob", chain="solana", wallet=sol_ca, include_wallet_links=False)
+        self.assertIn("fomo.family/profile/bob", normal_no_w)
+        self.assertNotIn("GMGN", normal_no_w)
+        self.assertNotIn("PF", normal_no_w)
+        shadow_no_w = format_buyer_links_html("Shadow AbCd", profile_url="", chain="solana", wallet=sol_ca, include_wallet_links=False)
+        self.assertIn(f"https://gmgn.ai/sol/address/{sol_ca}", shadow_no_w)
+        self.assertNotIn("(GMGN", shadow_no_w)
+        lead_with_w = format_buyer_links_html("alice", profile_url="https://fomo.family/profile/alice", chain="solana", wallet=sol_ca, include_wallet_links=True)
+        self.assertIn("GMGN", lead_with_w)
+        self.assertIn("PF", lead_with_w)
+
+        # 8. Market Pulse & Digest coins tab link directly to GMGN (no Dex link, no Playbook)
+        self.assertEqual(format_gmgn_token_url("bsc", evm_ca), f"https://gmgn.ai/bsc/token/{evm_ca}")
+        mp_html = market_pulse.build_market_pulse_html(
+            {},
+            bot_token_signals=[{"chain": "SOL", "symbol": "PEPE", "ca": sol_ca, "peak_mult": 4.2, "entry_mcap": 50_000}],
+            regime={"label": "CHOP", "summary": "Should not appear"},
+        )
+        self.assertIn(f"https://gmgn.ai/sol/token/{sol_ca}", mp_html)
+        self.assertNotIn("Dex", mp_html)
+        self.assertNotIn("Playbook:", mp_html)
+        dig_html = digest_ui.format_digest_tab_caption(
+            "coins",
+            {
+                "date_str": "26.12.2026",
+                "total_tokens": 1,
+                "green_count": 1,
+                "rugs": 0,
+                "avg_peak_mult": 4.2,
+                "top_runners": [{"symbol": "PEPE", "chain_id": "solana", "token_address": sol_ca, "peak_mult": 4.2, "entry_mcap": 50_000, "peak_mcap": 210_000}],
+                "score_calibration": {"hi_n": 5, "hi_w2": 4, "lo_n": 5, "lo_w2": 1},
+            },
+        )
+        self.assertIn(f"https://gmgn.ai/sol/token/{sol_ca}", dig_html)
+        self.assertNotIn(">Dex<", dig_html)
+        self.assertNotIn("Score 78+:", dig_html)
+
+        # 9. Cloudflare Worker JS: v7 1-row [GMGN, MC], legacy 2/3-row, and HL 1-row hlpnl:
+        js_path = Path(__file__).resolve().parent.parent / "cloudflare-worker" / "src" / "index.js"
+        node_v7 = (
+            "const fs = require('fs'); const vm = require('vm');\n"
+            "const src = fs.readFileSync(process.argv[1], 'utf8').replace(/export default[\\s\\S]*$/, '');\n"
+            "const ctx = { TextEncoder, JSON, String, Number, Array, Object, Math, Date, console };\n"
+            "vm.createContext(ctx); vm.runInContext(src, ctx);\n"
+            f"const ca = '{sol_ca}';\n"
+            "const v7 = { inline_keyboard: [[{ text: '⚡ GMGN', url: 'https://gmgn.ai/sol/token/' + ca }, { text: '$50K', callback_data: 'ref:' + ca }]] };\n"
+            "const u = ctx.patchActionRow(v7, ca, { newMcBtn: { text: '$110K ×2.2', callback_data: 'ref:' + ca, style: 'success' }, tab: 'overview' });\n"
+            "if (u.inline_keyboard.length !== 1 || u.inline_keyboard[0].length !== 2) process.exit(2);\n"
+            "if (u.inline_keyboard[0][0].text !== '⚡ GMGN' || u.inline_keyboard[0][1].text !== '$110K ×2.2') process.exit(3);\n"
+            "const hl1 = { inline_keyboard: [[{ text: 'HL · BTC', url: 'https://app.hyperliquid.xyz/trade/BTC' }, { text: '🔄 Live PnL', callback_data: 'hlpnl:0x1:BTC' }]] };\n"
+            "const hl1u = ctx.patchHlLivePnlMarkup(hl1, 'BTC', 'hlpnl:0x1:BTC', { text: '🟢 +$10K · 🔄', callback_data: 'hlpnl:0x1:BTC', style: 'success' });\n"
+            "if (hl1u.inline_keyboard.length !== 1 || hl1u.inline_keyboard[0].length !== 2 || hl1u.inline_keyboard[0][1].text !== '🟢 +$10K · 🔄') process.exit(4);\n"
+            "const hl2 = { inline_keyboard: [[{ text: 'HL · BTC', url: 'https://app.hyperliquid.xyz/trade/BTC' }, { text: 'Wallet', url: 'https://hypurrscan.io' }], [{ text: '🔄 Live PnL', callback_data: 'hlpnl:0x1:BTC' }]] };\n"
+            "const hl2u = ctx.patchHlLivePnlMarkup(hl2, 'BTC', 'hlpnl:0x1:BTC', { text: '🏁 Closed · 🔄', callback_data: 'hlpnl:0x1:BTC' });\n"
+            "if (hl2u.inline_keyboard.length !== 2 || hl2u.inline_keyboard[1][0].text !== '🏁 Closed · 🔄') process.exit(5);\n"
+            "console.log('worker-v7-ok');\n"
+        )
+        proc = subprocess.run(["node", "-e", node_v7, str(js_path)], capture_output=True, text=True, check=False)
+        self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
+        self.assertIn("worker-v7-ok", proc.stdout)
+
+        # 10. Global UI invariants
+        import re
+        for sample in (bq_clean, bq_warn, mp_html, dig_html):
+            self.assertIsNone(re.search(r"\[[SAB]\]", sample))
+            self.assertIsNone(re.search(r"\bSNIPER?\b", sample, re.IGNORECASE))
 
 
 if __name__ == "__main__":

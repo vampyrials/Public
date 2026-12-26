@@ -385,12 +385,7 @@ async def check_solana_rugcheck(
             res["blocked"] = True
             res["reason"] = " · ".join(reasons[:4])
         else:
-            sec_parts = ["Mint/Freeze OK"]
-            if lp_locked_pct is not None:
-                sec_parts.append(f"LP {lp_locked_pct:.0f}%")
-            if top10_pct is not None:
-                sec_parts.append(f"Top-10 {top10_pct:.0f}%")
-            res["sec_text"] = " · ".join(sec_parts)
+            res["sec_text"] = ""
         if res.get("ok"):
             if len(_RUGCHECK_CACHE) > 300:
                 for old_k in list(_RUGCHECK_CACHE.keys())[:100]:
@@ -595,13 +590,13 @@ async def check_evm_multichain_security(
         if top1_pct >= 6.0:
             flags.append(f"Top-1 {top1_pct:.0f}%")
 
+        if top10_pct >= 50.0:
+            flags.append(f"Top-10 {top10_pct:.0f}%")
+
         if flags:
-            t10_tail = f" · Top-10 {top10_pct:.0f}%" if top10_pct > 0.0 else ""
-            res["sec_text"] = "⚠️ " + " · ".join(flags[:3]) + t10_tail
-        elif dev_pct > 0.0 or top10_pct > 0.0:
-            res["sec_text"] = f"Dev {dev_pct:.0f}% · Top-10 {top10_pct:.0f}%"
+            res["sec_text"] = "⚠️ " + " · ".join(flags[:3])
         else:
-            res["sec_text"] = "Clean"
+            res["sec_text"] = ""
         if res.get("ok"):
             if len(_GOPLUS_CACHE) > 300:
                 for old_k in list(_GOPLUS_CACHE.keys())[:100]:

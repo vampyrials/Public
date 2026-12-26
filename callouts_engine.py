@@ -25,9 +25,11 @@ from formatting_ui import (
     _trim_caption_html,
     build_metrics_blockquote,
     cap_header_tags,
+    crossed_x_milestones,
     detect_onchain_catalyst,
     extract_buys_sells,
     extract_links,
+    extract_risk_flags,
     format_buyer_links_html,
     format_fomo_token_url,
     format_socials_inline,
@@ -213,10 +215,18 @@ def _buyer_links_html(
     wallet: str = "",
     chain: str = "",
     bold_handle: bool = True,
+    include_wallet_links: bool = True,
 ) -> str:
     w = _resolve_buyer_wallet(handle, fomo_dir=fomo_dir, wallet=wallet, chain=chain)
     url = _profile_url(handle, fomo_dir=fomo_dir, wallet=w, chain=chain)
-    return format_buyer_links_html(handle, profile_url=url, chain=chain, wallet=w, bold_handle=bold_handle)
+    return format_buyer_links_html(
+        handle,
+        profile_url=url,
+        chain=chain,
+        wallet=w,
+        bold_handle=bold_handle,
+        include_wallet_links=include_wallet_links,
+    )
 
 
 def _is_pump_token(ca: str, pair: dict[str, Any] | None = None, is_migration: bool = False) -> bool:
@@ -1630,9 +1640,9 @@ class CalloutsEngine:
         tx_hash: str = "",
         fomo_ref: str = "",
     ) -> dict[str, Any]:
-        """Strictly 2 clean button rows: ⚡ GMGN always #1, FOMO link, [MC][Dossier]."""
+        """v7 ultra-clean 1-row keyboard: [⚡ GMGN] [MC]."""
+        _ = (handle, tx_hash, fomo_ref)
         ca_norm = _norm_ca(ca)
-        h_cb = _norm_handle(handle).encode("utf-8")[:56].decode("utf-8", "ignore")
         mc_lbl = _fmt_usd(cur_mcap or entry_mcap) if (cur_mcap or entry_mcap) > 0 else "MC"
         mc_btn: dict[str, Any] = {"text": mc_lbl, "callback_data": f"ref:{ca_norm}"}
         if entry_mcap > 0 and cur_mcap > 0:
@@ -1646,14 +1656,14 @@ class CalloutsEngine:
             elif ratio <= 0.95:
                 mc_btn["text"] = f"{mc_lbl} {int(round((ratio - 1.0) * 100))}%"
                 mc_btn["style"] = "danger"
-        row1 = [
-            {"text": "⚡ GMGN", "url": _gmgn_url(chain, ca_norm)},
-            {"text": "FOMO", "url": format_fomo_token_url(chain, ca_norm, fomo_ref)},
-        ]
-        row2: list[dict[str, Any]] = [mc_btn]
-        if h_cb and not h_cb.startswith("shadow "):
-            row2.append({"text": "Dossier", "callback_data": f"dos:{h_cb}"})
-        return {"inline_keyboard": [row1, row2]}
+        return {
+            "inline_keyboard": [
+                [
+                    {"text": "⚡ GMGN", "url": _gmgn_url(chain, ca_norm)},
+                    mc_btn,
+                ]
+            ]
+        }
 
     def build_dossier_html(self, handle: str, trader_stats: Any = None, chain: str = "elysium") -> str:
         h = _norm_handle(handle)
@@ -2366,57 +2376,9 @@ class CalloutsEngine:
             h_clean, ch, usd_val, mcap_val, float(ctx_info.get("chg_h1") or 0.0), trader_stats=trader_stats
         )
 
-        # Prefer live candlestick chart for BOTH buys & theses; fall back to Obsidian quote PNG when no candles exist
-        photo_bytes: bytes | None
+        # v7: Real candlestick chart ONLY — send clean text when no candles exist (no quote PNG splash).
+        photo_bytes: bytes | None = candlestick_png
         used_quote_card = False
-        if candlestick_png is not None:
-            photo_bytes = candlestick_png
-        elif is_real_quote:
-            photo_bytes = await asyncio.to_thread(
-                render_callout_quote_card,
-                symbol=symbol,
-                chain_label=ch_badge,
-                source_label=src_badge,
-                quote_text=real_quote,
-                handle=h_clean,
-                entry_mcap=mcap_val,
-                cur_mcap=mcap_val,
-                buy_usd=usd_val,
-                liq_usd=liq_usd,
-                rep_score=rep_v,
-                avg_mult=avg_m,
-                calls_count=calls_c,
-                is_pinned_vip=is_vip,
-                is_flipper=is_flip,
-                is_real_quote=True,
-                sparkline_prices=sparkline_prices,
-                zone_badge=zone_badge,
-                conv_tag=conv_tag,
-            )
-            used_quote_card = True
-        else:
-            photo_bytes = await asyncio.to_thread(
-                render_callout_quote_card,
-                symbol=symbol,
-                chain_label=ch_badge,
-                source_label=src_badge,
-                quote_text=auto_summary,
-                handle=h_clean,
-                entry_mcap=mcap_val,
-                cur_mcap=mcap_val,
-                buy_usd=usd_val,
-                liq_usd=liq_usd,
-                rep_score=rep_v,
-                avg_mult=avg_m,
-                calls_count=calls_c,
-                is_pinned_vip=is_vip,
-                is_flipper=is_flip,
-                is_real_quote=False,
-                sparkline_prices=sparkline_prices,
-                zone_badge=zone_badge,
-                conv_tag=conv_tag,
-            )
-            used_quote_card = True
 
         fresh_buyers_map: dict[str, dict[str, Any]] = {
             k: v
@@ -2464,7 +2426,10 @@ class CalloutsEngine:
         lead_links = _buyer_links_html(h_clean, fomo_dir=fomo_dir, wallet=wallet, chain=ch, bold_handle=True)
         trader_line = f"{lead_links}{sitg_part}{rep_part}{conv_part}"
 
-        cap_lines: list[str] = [header_line, trader_line]
+        is_combo_co = len(all_buyer_keys) >= 2 and not is_real_quote
+        cap_lines: list[str] = [header_line]
+        if not is_combo_co:
+            cap_lines.append(trader_line)
         if is_real_quote:
             q_blk = format_thesis_quote_block(real_quote)
             if q_blk:
@@ -2477,11 +2442,20 @@ class CalloutsEngine:
             )[:5]
             fb_parts: list[str] = []
             tot_fb_u = sum(float(v.get("buy_usd") or 0.0) for _, v in ranked_fb)
+            lead_co_k = h_low if any(bk == h_low for bk, _ in ranked_fb) else (ranked_fb[0][0] if ranked_fb else "")
             for bk, bv in ranked_fb:
                 bh_disp = str(bv.get("handle") or bk)
                 bw = str(bv.get("wallet") or "")
                 bu = float(bv.get("buy_usd") or 0.0)
-                b_lnk = _buyer_links_html(bh_disp, fomo_dir=fomo_dir, wallet=bw, chain=ch, bold_handle=False)
+                is_lead_co = (bk == lead_co_k) and not is_real_quote
+                b_lnk = _buyer_links_html(
+                    bh_disp,
+                    fomo_dir=fomo_dir,
+                    wallet=bw,
+                    chain=ch,
+                    bold_handle=is_lead_co,
+                    include_wallet_links=is_lead_co,
+                )
                 fb_parts.append(f"{b_lnk} {_fmt_usd(bu)}" if bu >= 100.0 else b_lnk)
             tot_lbl = f" · {_fmt_usd(tot_fb_u)}" if tot_fb_u >= 100.0 else ""
             cap_lines.append(f"💎 <b>In ({len(all_buyer_keys)}{tot_lbl}):</b> " + " · ".join(fb_parts))
@@ -2492,14 +2466,6 @@ class CalloutsEngine:
         if stealth_insider_hit:
             cap_lines.append("🕵️ <b>Stealth insider co-buy</b>")
 
-        cat_line = detect_onchain_catalyst(
-            pair,
-            liq_usd,
-            ctx_info.get("buys_h1_pct"),
-            insider_cnt=(1 if (is_confirmed_insider or stealth_insider_hit) else 0),
-            whale_cnt=max(len(all_buyer_keys), 1),
-            is_migration=is_migration,
-        )
         if isinstance(pair, dict):
             age_m_co = _extract_pair_age_min(pair)
             buys_co, sells_co, bpct_co = extract_buys_sells(pair, age_m_co)
@@ -2520,7 +2486,7 @@ class CalloutsEngine:
                     sells=sells_co,
                     buys_pct=bpct_co,
                     vol_m5=vol_m5_co,
-                    catalyst=cat_line,
+                    catalyst="",
                 )
             )
             soc_co = format_socials_inline(extract_links({}, pair))
@@ -2528,10 +2494,11 @@ class CalloutsEngine:
                 cap_lines.append(soc_co)
         else:
             fallback_bq: list[str] = [
-                f"<b>MC</b> <code>{_fmt_usd(mcap_val)}</code> · <b>LIQ</b> <code>{_fmt_usd(liq_usd)}</code>"
+                f"<b>MC</b> <code>{_fmt_usd(mcap_val)}</code> · <b>Liq</b> <code>{_fmt_usd(liq_usd)}</code>"
             ]
-            if cat_line:
-                fallback_bq.append(f"⚡ <b>Catalyst:</b> <i>{html.escape(cat_line)}</i>")
+            fb_risk = extract_risk_flags(sec_text)
+            if fb_risk:
+                fallback_bq.append(f"<code>{html.escape(fb_risk)}</code>")
             cap_lines.append("<blockquote>" + "\n".join(fallback_bq) + "</blockquote>")
         cap_lines.append(f"<code>{html.escape(ca_norm)}</code>")
         caption = _trim_caption_html("\n".join(cap_lines), limit=1000)
@@ -2545,16 +2512,28 @@ class CalloutsEngine:
             tx_hash=tx_hash,
             fomo_ref=str(getattr(group_ui, "fomo_ref", "") or ""),
         )
-        msg_id = await send_photo_fn(
-            client,
-            cfg,
-            photo_bytes,
-            caption,
-            reply_markup=markup,
-            chat_id=group_ui.group_chat_id,
-            message_thread_id=tid,
-            disable_notification=not sound_on,
-        )
+        is_photo_sent = photo_bytes is not None
+        if is_photo_sent:
+            msg_id = await send_photo_fn(
+                client,
+                cfg,
+                photo_bytes,
+                caption,
+                reply_markup=markup,
+                chat_id=group_ui.group_chat_id,
+                message_thread_id=tid,
+                disable_notification=not sound_on,
+            )
+        else:
+            msg_id = await send_text_fn(
+                client,
+                cfg,
+                caption,
+                reply_markup=markup,
+                chat_id=group_ui.group_chat_id,
+                message_thread_id=tid,
+                disable_notification=not sound_on,
+            )
         if msg_id:
             self.active_callouts[pair_k] = {
                 "msg_id": int(msg_id),
@@ -2580,6 +2559,7 @@ class CalloutsEngine:
                 "caption": caption,
                 "is_real_quote": is_real_quote,
                 "used_quote_card": used_quote_card,
+                "is_photo": is_photo_sent,
                 "is_vip": is_vip,
                 "is_flip": is_flip,
                 "rep_v": rep_v,
@@ -2606,6 +2586,7 @@ class CalloutsEngine:
                 "entry_mcap": mcap_val,
                 "caption": caption,
                 "markup": markup,
+                "is_photo": is_photo_sent,
                 "dossier_html": self._dossiers_cache[h_low],
                 "reason": reason,
                 "co_cnt": len(all_buyer_keys),
@@ -3045,24 +3026,20 @@ class CalloutsEngine:
                 lead_lnk = _buyer_links_html(lead_raw, fomo_dir=fomo_dir, wallet=lead_w, chain=ch, bold_handle=False)
                 sym_disp = html.escape(str(rec.get("symbol") or "TOKEN"))
 
-                # Silent outcome milestone replies (2x / 3x / 5x / 10x) — highest newly crossed only
+                # Silent unbounded 1-line outcome milestone replies (2, 5, 10, 20, 50, 100, 200, ...)
                 ms_rep = rec.setdefault("milestone_replies", set())
                 if isinstance(ms_rep, list):
                     ms_rep = set(int(x) for x in ms_rep if str(x).isdigit())
                     rec["milestone_replies"] = ms_rep
-                crossed_ms = [m for m in (2, 3, 5, 10) if mult >= float(m) and m not in ms_rep]
-                if crossed_ms:
-                    top_m = max(crossed_ms)
-                    for cm in (2, 3, 5, 10):
+                top_m, ms_ladder = crossed_x_milestones(mult, ms_rep)
+                if top_m is not None:
+                    for cm in ms_ladder:
                         if cm <= top_m:
                             ms_rep.add(cm)
-                    ms_ico = {2: "🚀", 3: "🔥", 5: "💎", 10: "🏆"}.get(top_m, "🚀")
-                    ath_row = f"\n<b>ATH:</b> <code>{_fmt_usd(peak_mc)}</code> (<b>×{peak_mult:.1f}</b>)" if peak_mc > cur_mc * 1.03 else ""
+                    ms_ico = "🔥" if top_m >= 5 else "🚀"
                     ms_txt = (
-                        f"{ms_ico} <b>{top_m}.0x · ${sym_disp}</b>\n"
-                        f"<blockquote><b>Entry:</b> <code>{_fmt_usd(em)}</code> → <b>Now:</b> <code>{_fmt_usd(cur_mc)}</code> "
-                        f"(<b>×{mult:.1f}</b>){ath_row}\n"
-                        f"by {lead_lnk}</blockquote>"
+                        f"{ms_ico} <b>${sym_disp} · ×{mult:.1f}</b>  "
+                        f"<code>{_fmt_usd(em)} → {_fmt_usd(cur_mc)}</code> · Liq <code>{_fmt_usd(liq_u)}</code>"
                     )
                     try:
                         await client.post(
@@ -3081,7 +3058,7 @@ class CalloutsEngine:
                     except Exception:
                         pass
 
-                # Silent RUG / -75% or LP DRAINED reply (never flag flat +0% low-liq / dead side pools)
+                # Silent RUG / -75% or LP DRAINED 1-line reply (never flag flat +0% low-liq / dead side pools)
                 entry_liq = float(rec.get("entry_liq") or 0.0)
                 is_price_rug = mult <= 0.25
                 is_liq_rug = bool(
@@ -3100,15 +3077,11 @@ class CalloutsEngine:
                 ):
                     rec["rug_notified"] = True
                     rug_pct = int(round((mult - 1.0) * 100.0))
-                    rug_hdr = (
-                        f"💀 <b>RUG / -75% · ${sym_disp}</b>"
-                        if is_price_rug
-                        else f"💀 <b>LP DRAINED · ${sym_disp}</b>"
-                    )
+                    rug_lbl = "RUG / -75%" if is_price_rug else "LP DRAINED"
                     rug_txt = (
-                        f"{rug_hdr}\n"
-                        f"<blockquote><b>Entry:</b> {_fmt_usd(em)} → <b>Now:</b> {_fmt_usd(cur_mc)} "
-                        f"(<b>{rug_pct:+d}%</b>) · LIQ {_fmt_usd(liq_u)}</blockquote>"
+                        f"💀 <b>{rug_lbl} · ${sym_disp}</b>  "
+                        f"<code>{_fmt_usd(em)} → {_fmt_usd(cur_mc)}</code> (<code>{rug_pct:+d}%</code>) · "
+                        f"Liq <code>{_fmt_usd(liq_u)}</code>"
                     )
                     try:
                         await client.post(

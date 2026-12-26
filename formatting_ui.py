@@ -444,6 +444,70 @@ def _format_age_and_sec_rows(age_lbl: str, sec_text: str = "") -> list[str]:
     return rows
 
 
+def extract_risk_flags(sec_text: str) -> str:
+    """Dark Cockpit filter: keeps ONLY real ⚠️ warning segments from sec_text."""
+    raw = str(sec_text or "").strip()
+    if not raw or "⚠️" not in raw:
+        return ""
+    warns = [part.strip() for part in raw.split(" · ") if "⚠️" in part]
+    return " · ".join(warns)
+
+
+def crossed_x_milestones(mult: float, sent_set: set[int]) -> tuple[int | None, list[int]]:
+    """Open-ended 1-2-5 logarithmic X milestone ladder with zero ceiling (2, 5, 10, 20, 50, 100, 200, ...)."""
+    try:
+        m_f = float(mult or 0.0)
+    except (TypeError, ValueError):
+        return None, []
+    if not math.isfinite(m_f) or m_f < 2.0:
+        return None, []
+    ladder: list[int] = []
+    decade = 1
+    while True:
+        for step in (2, 5, 10):
+            val = step * decade
+            if val <= m_f + 1e-9:
+                ladder.append(val)
+        if 10 * decade > m_f + 1e-9:
+            break
+        decade *= 10
+    newly = [m for m in ladder if m not in sent_set]
+    if not newly:
+        return None, []
+    return max(newly), ladder
+
+
+def format_gmgn_token_url(chain_id: str, address: str) -> str:
+    """Canonical GMGN token URL with chain normalization."""
+    ch_map = {
+        "sol": "sol",
+        "solana": "sol",
+        "base": "base",
+        "eth": "eth",
+        "ethereum": "eth",
+        "bnb": "bsc",
+        "bsc": "bsc",
+        "elysium": "elysium",
+    }
+    raw_ch = str(chain_id or "solana").strip().lower()
+    slug = ch_map.get(raw_ch, raw_ch or "sol")
+    return f"https://gmgn.ai/{slug}/token/{str(address or '').strip()}"
+
+
+def _format_pct_int(value: float | int | None) -> str:
+    if value is None:
+        return "0%"
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return "0%"
+    if not math.isfinite(v):
+        return "0%"
+    rv = int(round(v))
+    sign = "+" if rv > 0 else ""
+    return f"{sign}{rv}%"
+
+
 def build_metrics_blockquote(
     cur_mcap: float | int | None,
     liq_usd: float | int | None,
@@ -462,43 +526,33 @@ def build_metrics_blockquote(
     pre_chart: str = "",
     entry_plan: str = "",
 ) -> str:
-    """Строгий Pro-терминал <blockquote> (моноширинные цифры + премиум-полоска Buy/Sell + V/L импульс, <= 38 симв./строку)."""
+    """Dark Cockpit 2-line HUD <blockquote> (+ optional 3rd line ONLY for real ⚠️ risk flags)."""
+    _ = (vol_m5, holding_status, catalyst, pre_chart, entry_plan)
     delta_s, _ = _format_mc_delta(cur_mcap, entry_mcap)
     delta_html = f" (<b>{delta_s}</b>)" if delta_s else ""
-    rows = [
-        f"<b>MC</b> <code>{format_usd(cur_mcap)}</code>{delta_html} · <b>LIQ</b> <code>{format_usd(liq_usd)}</code>",
-        f"<b>1H</b> <code>{format_usd(vol_h1)}</code> · <b>5m/1h</b> <code>{format_pct(pc_m5)} / {format_pct(pc_h1)}</code>",
-    ]
-    vl_tag = ""
-    try:
-        liq_f = float(liq_usd or 0.0)
-        vm5_f = float(vol_m5 or 0.0)
-        if liq_f > 0.0 and vm5_f > 0.0 and (vm5_f / liq_f) >= 0.6:
-            vl_tag = f" · ⚡V/L {vm5_f / liq_f:.1f}×"
-    except (TypeError, ValueError):
-        vl_tag = ""
-    hold_tag = f" · {holding_status}" if holding_status else ""
-
-    if buys_pct is not None and (buys + sells) > 0:
-        bar_txt = f"{buys_pct}% · {buys}/{sells}"
-        if vl_tag and len(bar_txt + vl_tag) <= 28:
-            bar_txt += vl_tag
-            vl_tag = ""
-        rows.append(f"{render_buys_emoji_bar(buys_pct)} <code>{bar_txt}</code>")
-    if vl_tag or hold_tag:
-        extra_bits = [b for b in (vl_tag.lstrip(" ·"), hold_tag.lstrip(" ·")) if b]
-        if extra_bits:
-            rows.append(f"<code>{html.escape(' · '.join(extra_bits))}</code>")
-    rows.extend(_format_age_and_sec_rows(format_age(age_min), sec_text))
-    cat_clean = str(catalyst or "").strip()
-    if cat_clean:
-        rows.append(f"⚡ <b>Catalyst:</b> <i>{html.escape(cat_clean)}</i>")
-    pc_clean = str(pre_chart or "").strip()
-    if pc_clean:
-        rows.append(f"🧭 <b>Pre-chart:</b> <i>{html.escape(pc_clean)}</i>")
-    ep_clean = str(entry_plan or "").strip()
-    if ep_clean:
-        rows.append(ep_clean)
+    age_lbl = format_age(age_min)
+    age_part = f" · <b>Age</b> <code>{html.escape(age_lbl)}</code>" if age_lbl and age_lbl != "?" else ""
+    line1 = f"<b>MC</b> <code>{format_usd(cur_mcap)}</code>{delta_html} · <b>Liq</b> <code>{format_usd(liq_usd)}</code>{age_part}"
+    buys_part = f" · <code>{int(buys_pct)}% B</code>" if buys_pct is not None and (buys + sells) > 0 else ""
+    line2 = (
+        f"<b>1h</b> <code>{format_usd(vol_h1)}</code> · "
+        f"<b>5m</b> <code>{_format_pct_int(pc_m5)}</code> · "
+        f"<b>1h</b> <code>{_format_pct_int(pc_h1)}</code>{buys_part}"
+    )
+    rows = [line1, line2]
+    risk_line = extract_risk_flags(sec_text)
+    if risk_line:
+        chunks = [c.strip() for c in risk_line.split(" · ") if c.strip()]
+        cur_line = ""
+        for ch in chunks:
+            cand = f"{cur_line} · {ch}" if cur_line else ch
+            if cur_line and len(cand) > 38:
+                rows.append(f"<code>{html.escape(cur_line)}</code>")
+                cur_line = ch
+            else:
+                cur_line = cand
+        if cur_line:
+            rows.append(f"<code>{html.escape(cur_line)}</code>")
     return "<blockquote>" + "\n".join(rows) + "</blockquote>"
 
 
@@ -688,24 +742,28 @@ def _patch_keyboard_action_row(
     tab: str | None = None,  # "overview" | "holders" | "dossier"
     dossier_handle: str = "",
 ) -> dict[str, Any] | None:
-    """Обновляет кнопку MC и/или переключатель Overview ↔ Holders ↔ Dossier (поддерживает 1, 2 и 3 кнопки в ряду)."""
+    """Обновляет кнопку MC и/или legacy-переключатель (поддерживает v7 1-row [GMGN, MC] и legacy 2-row)."""
     if not isinstance(markup, dict):
         return markup
     ca_low = ca.lower()
     kb = markup.get("inline_keyboard") or []
     new_kb: list[list[dict[str, Any]]] = []
     for row in kb:
-        is_action_row = (
-            len(row) >= 1
-            and str((row[0] or {}).get("callback_data") or "").lower() == f"ref:{ca_low}"
+        mc_idx = next(
+            (
+                i
+                for i, btn in enumerate(row)
+                if str((btn or {}).get("callback_data") or "").lower() == f"ref:{ca_low}"
+            ),
+            -1,
         )
-        if not is_action_row:
+        if mc_idx < 0:
             new_kb.append([dict(btn) for btn in row])
             continue
         new_row = [dict(btn) for btn in row]
         if new_mc_btn is not None:
-            new_row[0] = dict(new_mc_btn)
-        if tab is not None and len(new_row) >= 2:
+            new_row[mc_idx] = dict(new_mc_btn)
+        if mc_idx == 0 and tab is not None and len(new_row) >= 2:
             existing_dos_h = ""
             for btn in new_row:
                 cb_s = str(btn.get("callback_data") or "")
@@ -1033,18 +1091,12 @@ def format_buyer_links_html(
     chain: str = "",
     wallet: str = "",
     bold_handle: bool = True,
+    include_wallet_links: bool = True,
 ) -> str:
-    """Formats a clickable @handle (FOMO/X) + compact GMGN (+ Pump.fun on Solana) wallet links."""
+    """Formats a clickable @handle (FOMO/X) + optional compact GMGN (+ PF on Solana) wallet links."""
     h_clean = str(handle or "").strip().lstrip("@")
     w = str(wallet or "").strip()
     ch = str(chain or "").strip().lower()
-    if h_clean.lower().startswith("shadow "):
-        base = f"<b>{html.escape(h_clean)}</b>"
-    else:
-        p_url = html.escape(str(profile_url or f"https://fomo.family/profile/{h_clean}"), quote=True)
-        disp = f"<b>@{html.escape(h_clean)}</b>" if bold_handle else f"@{html.escape(h_clean)}"
-        base = f'<a href="{p_url}">{disp}</a>'
-
     slug = _GMGN_CHAIN_SLUG.get(ch, "")
     w_valid = bool(
         w
@@ -1053,9 +1105,24 @@ def format_buyer_links_html(
             or (slug in ("base", "bsc", "eth") and w.lower().startswith("0x") and len(w) == 42)
         )
     )
-    if not w_valid:
+    w_esc = html.escape(w, quote=True) if w_valid else ""
+    if h_clean.lower().startswith("shadow "):
+        disp_sh = f"<b>{html.escape(h_clean)}</b>" if bold_handle else html.escape(h_clean)
+        if not w_valid:
+            return disp_sh
+        if not include_wallet_links:
+            return f'<a href="https://gmgn.ai/{slug}/address/{w_esc}">{disp_sh}</a>'
+        gmgn_a = f'<a href="https://gmgn.ai/{slug}/address/{w_esc}">GMGN</a>'
+        if slug == "sol":
+            pf_a = f'<a href="https://pump.fun/profile/{w_esc}">PF</a>'
+            return f"{disp_sh} ({gmgn_a}·{pf_a})"
+        return f"{disp_sh} ({gmgn_a})"
+
+    p_url = html.escape(str(profile_url or f"https://fomo.family/profile/{h_clean}"), quote=True)
+    disp = f"<b>@{html.escape(h_clean)}</b>" if bold_handle else f"@{html.escape(h_clean)}"
+    base = f'<a href="{p_url}">{disp}</a>'
+    if not w_valid or not include_wallet_links:
         return base
-    w_esc = html.escape(w, quote=True)
     gmgn_a = f'<a href="https://gmgn.ai/{slug}/address/{w_esc}">GMGN</a>'
     if slug == "sol":
         pf_a = f'<a href="https://pump.fun/profile/{w_esc}">PF</a>'

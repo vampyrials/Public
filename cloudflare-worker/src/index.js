@@ -166,11 +166,13 @@ function patchActionRow(markup, ca, { newMcBtn = null, tab = null, dossierHandle
   const caRaw = normCa(ca);
   const caLow = caRaw.toLowerCase();
   const nextKb = markup.inline_keyboard.map((row) => {
-    const isActionRow = Array.isArray(row) && row.length >= 1 && String(row[0]?.callback_data || "").toLowerCase() === `ref:${caLow}`;
-    if (!isActionRow) return row.map((btn) => ({ ...btn }));
+    const mcIdx = Array.isArray(row)
+      ? row.findIndex((btn) => String(btn?.callback_data || "").toLowerCase() === `ref:${caLow}`)
+      : -1;
+    if (mcIdx < 0) return row.map((btn) => ({ ...btn }));
     const copyRow = row.map((btn) => ({ ...btn }));
-    if (newMcBtn) copyRow[0] = { ...newMcBtn };
-    if (tab && copyRow.length >= 2) {
+    if (newMcBtn) copyRow[mcIdx] = { ...newMcBtn };
+    if (mcIdx === 0 && tab && copyRow.length >= 2) {
       let existingDosH = "";
       for (const b of copyRow) {
         const bcb = String(b?.callback_data || "");
@@ -213,6 +215,21 @@ function patchActionRow(markup, ca, { newMcBtn = null, tab = null, dossierHandle
     return copyRow;
   });
   return { inline_keyboard: nextKb };
+}
+
+function patchHlLivePnlMarkup(curMk, coin, data, nextBtn) {
+  const row0 = Array.isArray(curMk?.inline_keyboard?.[0]) && curMk.inline_keyboard[0].length > 0
+    ? curMk.inline_keyboard[0]
+    : [{ text: `HL · ${coin}`, url: `https://app.hyperliquid.xyz/trade/${encodeURIComponent(coin)}` }];
+  const pnlInRow0 = row0.some((b) => String(b?.callback_data || "").startsWith("hlpnl:"));
+  if (pnlInRow0) {
+    return {
+      inline_keyboard: [
+        row0.map((b) => (String(b?.callback_data || "").startsWith("hlpnl:") ? { ...nextBtn } : { ...b })),
+      ],
+    };
+  }
+  return { inline_keyboard: [row0.map((b) => ({ ...b })), [{ ...nextBtn }]] };
 }
 
 async function tgCall(env, method, body) {
@@ -884,10 +901,6 @@ async function handleTelegramWebhook(request, env, ctx) {
           (ap) => String(ap?.position?.coin || "").toUpperCase() === coin && Number(ap?.position?.szi || 0) !== 0
         );
         const curMk = msg?.reply_markup;
-        const row1 = curMk?.inline_keyboard?.[0] || [
-          { text: `HL · ${coin}`, url: `https://app.hyperliquid.xyz/trade/${encodeURIComponent(coin)}` },
-          { text: "Wallet", url: `https://hypurrscan.io/address/${encodeURIComponent(addr)}` },
-        ];
         const fmtPxS = (p) => (p >= 1000 ? `$${Math.round(p).toLocaleString("en-US")}` : p >= 1 ? `$${p.toFixed(2)}` : `$${p.toFixed(4)}`);
         if (!posWrap) {
           const btnClosed = { text: "🏁 Closed · 🔄", callback_data: data };
@@ -895,7 +908,7 @@ async function handleTelegramWebhook(request, env, ctx) {
             await tgCall(env, "editMessageReplyMarkup", {
               chat_id: chatId,
               message_id: msgId,
-              reply_markup: { inline_keyboard: [row1, [btnClosed]] },
+              reply_markup: patchHlLivePnlMarkup(curMk, coin, data, btnClosed),
             });
           }
           await tgCall(env, "answerCallbackQuery", {
@@ -921,7 +934,7 @@ async function handleTelegramWebhook(request, env, ctx) {
           await tgCall(env, "editMessageReplyMarkup", {
             chat_id: chatId,
             message_id: msgId,
-            reply_markup: { inline_keyboard: [row1, [btnLive]] },
+            reply_markup: patchHlLivePnlMarkup(curMk, coin, data, btnLive),
           });
         }
         const toastParts = [];
