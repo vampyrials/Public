@@ -652,32 +652,20 @@ def format_backstage_reply_html(
         pct_v = data.get("pct")
         pct_tag = f"{float(pct_v):+.0f}% · " if pct_v is not None and float(pct_v) != 0.0 else ""
         sellers = [html.escape(str(s), quote=True) for s in (data.get("smart_sellers") or [])[:3] if str(s).strip()]
-        who_part = f"Sold: {', '.join(sellers)} · " if sellers else ""
-        return (
-            f'🔴 <b>INSIDER DUMP · ${sym_e}</b>  <code>{pct_tag}-{sell_usd}</code>\n'
-            f'<blockquote>{who_part}Top-2 <code>{top2_pct}%</code> · <b>MC</b> <code>{mc_str}</code>{mult_str} · <a href="{tok_url}">Explorer</a></blockquote>'
-        )
+        who_or_top2 = f"Sold: {', '.join(sellers)}" if sellers else f"Top-2 <code>{top2_pct}%</code>"
+        return f'🔴 <b>DUMPING · ${sym_e}</b>  <code>{pct_tag}-{sell_usd}</code> · {who_or_top2} · <code>MC {mc_str}</code>{mult_str}'
 
     if k == "dip_absorbed":
         r3_buy = _fmt_usd(float(data.get("recent_3m_buy_usd") or 0.0))
         r3_sell = _fmt_usd(float(data.get("recent_3m_sell_usd") or 0.0))
         buyers = [html.escape(str(b), quote=True) for b in (data.get("smart_buyers") or [])[:3] if str(b).strip()]
         tail = f"Smart: {', '.join(buyers)}" if buyers else f"Dip buyers <code>{int(data.get('large_dip_buyers') or 0)}</code>"
-        return (
-            f'🟢 <b>DIP ABSORBED · ${sym_e}</b>  <code>3m +{r3_buy} / -{r3_sell}</code>\n'
-            f'<blockquote>{tail} · <b>MC</b> <code>{mc_str}</code>{mult_str} · <a href="{tok_url}">Explorer</a></blockquote>'
-        )
+        return f'🟢 <b>DIP BOUGHT · ${sym_e}</b>  <code>+{r3_buy} / -{r3_sell}</code> · {tail} · <code>MC {mc_str}</code>{mult_str}'
 
     if k == "smart_impulse":
         buy_pct = int(round(float(data.get("buy_ratio") or 0.0) * 100.0))
         buy_usd = _fmt_usd(float(data.get("total_buy_usd") or 0.0))
-        u_buyers = int(data.get("unique_buyers") or 0)
-        buyers = [html.escape(str(b), quote=True) for b in (data.get("smart_buyers") or [])[:3] if str(b).strip()]
-        smart_part = f" · {', '.join(buyers)}" if buyers else ""
-        return (
-            f'⚡ <b>SMART IMPULSE · ${sym_e}</b>  <code>+{buy_usd} · {buy_pct}% B</code>\n'
-            f'<blockquote><code>{u_buyers}</code> buyers{smart_part} · <b>MC</b> <code>{mc_str}</code>{mult_str} · <a href="{tok_url}">Explorer</a></blockquote>'
-        )
+        return f'⚡ <b>PUMPING · ${sym_e}</b>  <code>+{buy_usd} · {buy_pct}% B</code> · <code>MC {mc_str}</code>{mult_str}'
 
     if k == "funder_cluster":
         funder = str(data.get("funder") or "").strip()
@@ -685,22 +673,11 @@ def format_backstage_reply_html(
         short_f = html.escape(_short_addr(funder), quote=True)
         n_w = len(data.get("wallets") or [])
         total_usd = _fmt_usd(float(data.get("total_usd") or 0.0))
-        known_bit = "Known insider funder · " if data.get("matched_known") else ""
-        return (
-            f'🔀 <b>CLUSTER IN · ${sym_e}</b>  <code>{n_w} wallets · +{total_usd}</code>\n'
-            f'<blockquote>{known_bit}Same funder <a href="{funder_url}"><code>{short_f}</code></a> · <b>MC</b> <code>{mc_str}</code>{mult_str}</blockquote>'
-        )
+        return f'🔀 <b>BUNDLED WALLETS · ${sym_e}</b>  <code>{n_w} wallets · +{total_usd}</code> · <a href="{funder_url}"><code>{short_f}</code></a> · <code>MC {mc_str}</code>{mult_str}'
 
     if k == "fresh_cluster":
         n_w = len(data.get("wallets") or [])
         total_usd = _fmt_usd(float(data.get("total_usd") or 0.0))
-        max_n = int(data.get("max_nonce") or 0)
-        return (
-            f'🔀 <b>FRESH CLUSTER · ${sym_e}</b>  <code>{n_w} fresh · +{total_usd}</code>\n'
-            f'<blockquote>Max nonce <code>{max_n}</code> · <b>MC</b> <code>{mc_str}</code>{mult_str} · <a href="{tok_url}">Explorer</a></blockquote>'
-        )
+        return f'🔀 <b>FRESH WALLETS · ${sym_e}</b>  <code>{n_w} fresh · +{total_usd}</code> · <code>MC {mc_str}</code>{mult_str}'
 
-    return (
-        f'📡 <b>FLOW SIGNAL · ${sym_e}</b>\n'
-        f'<blockquote><b>MC</b> <code>{mc_str}</code>{mult_str} · <a href="{tok_url}">Explorer</a></blockquote>'
-    )
+    return f'📡 <b>FLOW · ${sym_e}</b>  <code>MC {mc_str}</code>{mult_str}'

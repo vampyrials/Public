@@ -383,8 +383,75 @@ class PrivateInsiderHunter:
         # Rate limiting funder traces
         self._trace_timestamps: list[float] = []
         self._traced_wallets: set[str] = set()
+        self._public_handles: set[str] = set()
+        self._public_wallets: set[str] = set()
+        self._public_exclusions_sig: tuple[int, int] = (0, 0)
         self.last_csv_sent_ts: float = 0.0
         self.dirty: bool = False
+
+    def set_public_exclusions(self, fomo_dir: Any = None, pinned_vips: set[str] | None = None) -> None:
+        by_handle = getattr(fomo_dir, "by_handle", None) or {}
+        pv = pinned_vips or set()
+        sig = (len(by_handle), len(pv))
+        if sig == self._public_exclusions_sig and (self._public_handles or self._public_wallets):
+            return
+        pub_h: set[str] = set()
+        pub_w: set[str] = set()
+        for h in pv:
+            nh = _norm_handle(h)
+            if nh:
+                pub_h.add(nh)
+        for h, prof in by_handle.items():
+            nh = _norm_handle(h)
+            if nh:
+                pub_h.add(nh)
+            if isinstance(prof, dict):
+                for wk in ("solana", "evm"):
+                    wv = str(prof.get(wk) or "").strip().lower()
+                    if wv:
+                        pub_w.add(wv)
+        for idx_attr in ("by_solana", "by_evm"):
+            idx_map = getattr(fomo_dir, idx_attr, None) or {}
+            if isinstance(idx_map, dict):
+                for wk in idx_map.keys():
+                    wv = str(wk or "").strip().lower()
+                    if wv:
+                        pub_w.add(wv)
+        self._public_handles = pub_h
+        self._public_wallets = pub_w
+        self._public_exclusions_sig = sig
+
+    def is_public_trader(self, wallet: str = "", handle: str = "") -> bool:
+        w_low = str(wallet or "").strip().lower()
+        if w_low and w_low in self._public_wallets:
+            return True
+        nh = _norm_handle(handle)
+        if nh and nh in self._public_handles:
+            return True
+        return False
+
+    def purge_public_insiders(self, fomo_dir: Any = None, pinned_vips: set[str] | None = None) -> int:
+        self.set_public_exclusions(fomo_dir=fomo_dir, pinned_vips=pinned_vips)
+        removed = 0
+        for w_key in list(self.insiders.keys()):
+            rec = self.insiders.get(w_key) or {}
+            if self.is_public_trader(wallet=w_key, handle=str(rec.get("label") or "")):
+                self.insiders.pop(w_key, None)
+                self.revoke_hops_for_parent(w_key)
+                removed += 1
+        for pk in list(self.co_buy_graph.keys()):
+            gv = self.co_buy_graph.get(pk) or {}
+            if self.is_public_trader(wallet=str(gv.get("wallet") or "")):
+                self.co_buy_graph.pop(pk, None)
+                removed += 1
+        for pk in list(self.pre_dexpaid_graph.keys()):
+            gv = self.pre_dexpaid_graph.get(pk) or {}
+            if self.is_public_trader(wallet=str(gv.get("wallet") or ""), handle=str(gv.get("label") or "")):
+                self.pre_dexpaid_graph.pop(pk, None)
+                removed += 1
+        if removed:
+            self.dirty = True
+        return removed
 
     def load_from_cloud_state(self, state: dict[str, Any]) -> None:
         if not isinstance(state, dict):
@@ -438,6 +505,8 @@ class PrivateInsiderHunter:
             return
         if vip_wallets and w_key.lower() in vip_wallets:
             return
+        if self.is_public_trader(wallet=w_key, handle=h_low):
+            return
         now = float(ts or time.time())
         key = (str(chain or "").lower(), _norm_ca(ca).lower())
         lst = [(t, w, h, mc) for (t, w, h, mc) in (self._recent_non_vip_buys.get(key) or []) if (now - t) <= 1800.0]
@@ -455,6 +524,8 @@ class PrivateInsiderHunter:
         rec = self.insiders.get(w_key) or self.insiders.get(w_key.lower())
         if not isinstance(rec, dict) or rec.get("status") == "pruned":
             return None
+        if self.is_public_trader(wallet=w_key, handle=str(rec.get("label") or "")):
+            return None
         if (
             rec.get("is_confirmed_alt")
             or rec.get("status") == "promoted"
@@ -470,6 +541,8 @@ class PrivateInsiderHunter:
         out: dict[str, dict[str, Any]] = {}
         for w_key, rec in self.insiders.items():
             if not isinstance(rec, dict) or rec.get("status") == "pruned":
+                continue
+            if self.is_public_trader(wallet=w_key, handle=str(rec.get("label") or "")):
                 continue
             r_ch = str(rec.get("chain") or "").strip().lower()
             if ch_l == "evm":
@@ -792,6 +865,8 @@ class PrivateInsiderHunter:
             w_low = w_key.lower()
             if w_low == dev_low:
                 continue
+            if self.is_public_trader(wallet=w_key):
+                continue
             gkey = f"{ch}:{dev_low}:{w_low}"
             g = self.dev_insider_graph.get(gkey)
             if g is None:
@@ -874,6 +949,8 @@ class PrivateInsiderHunter:
         seen_keys: set[str] = set()
         for label_raw, w_raw in pre_buyers:
             w_clean = _norm_ca(w_raw) if w_raw else ""
+            if self.is_public_trader(wallet=w_clean, handle=label_raw):
+                continue
             id_tok = w_clean.lower() if w_clean else _norm_handle(label_raw)
             if not id_tok or id_tok in seen_keys:
                 continue
@@ -962,6 +1039,8 @@ class PrivateInsiderHunter:
             return None
         if vip_wallets and w_key.lower() in vip_wallets:
             return None
+        if self.is_public_trader(wallet=w_key, handle=h_low):
+            return None
 
         now = float(ts or time.time())
         ch = str(chain or "").lower()
@@ -1037,6 +1116,8 @@ class PrivateInsiderHunter:
         if not w_raw or peak_mult < 3.0:
             return None
         w_key = _norm_ca(w_raw)
+        if self.is_public_trader(wallet=w_key, handle=label):
+            return None
         now = int(time.time())
         rec = self.insiders.get(w_key)
         if rec is None:
@@ -1836,26 +1917,18 @@ class CalloutsEngine:
                     return (False, False, "", co_cnt)
                 if liq_usd < 8_000.0 and not (is_vip and usd_val >= 1_500.0 and liq_usd >= 5_000.0):
                     return (False, False, "", co_cnt)
-            if is_confirmed_insider and usd_val >= 300.0:
-                return (True, True, "insider_entry", max(1, co_cnt))
-            if is_vip:
-                # Anti-dust guard on VIP solo entries
-                if usd_val > 0.0:
-                    min_vip = 400.0 if mcap_usd > 100_000.0 else 300.0
-                    if usd_val < min_vip:
-                        if co_cnt >= 2 and not already_alerted_in_main_feed:
-                            return (True, True, "consensus", co_cnt)
-                        return (False, False, "", co_cnt)
-                return (True, True, "pinned_vip_solo", max(1, co_cnt))
-            # Clean topic role separation: if EVM MULTICHAIN / SOLANA already posted the token,
-            # CALLOUTS stays focused on people (Theses, Pinned VIPs, confirmed Insiders) — no duplicate buy-only cards.
-            if already_alerted_in_main_feed:
+            # v7.2: NEW CALLOUTS cards are strictly Thesis + Pinned VIP solo; SOLANA/EVM own whale consensus & on-chain insiders.
+            if not is_vip:
+                if has_active_callout and co_cnt >= 2:
+                    return (True, False, "consensus", co_cnt)
                 return (False, False, "", co_cnt)
-            if co_cnt >= 2:
-                return (True, True, "consensus", co_cnt)
-            # High-conviction Core/Insider solo buy when clean LP >= $10K (keeps Callouts alive during FOMO WS downtime)
-            if trader_class == "core" and usd_val >= 1_500.0 and liq_usd >= 10_000.0:
-                return (True, False, "core_whale", max(1, co_cnt))
+            if already_alerted_in_main_feed and not has_active_callout:
+                return (False, False, "", co_cnt)
+            if usd_val > 0.0:
+                min_vip = 400.0 if mcap_usd > 100_000.0 else 300.0
+                if usd_val < min_vip:
+                    return (False, False, "", co_cnt)
+            return (True, True, "pinned_vip_solo", max(1, co_cnt))
         return (False, False, "", co_cnt)
 
     def check_crowd_top(
@@ -2048,7 +2121,8 @@ class CalloutsEngine:
         now = time.time()
         pair_k = (ch, ca_key)
 
-        # Feed PrivateInsiderHunter: strictly pre-VIP front-runners (2-15m BEFORE VIP), zero copytraders!
+        # Feed PrivateInsiderHunter: strictly pre-VIP front-runners (2-15m BEFORE VIP), zero public callers/copytraders!
+        self.insider_hunter.set_public_exclusions(fomo_dir=fomo_dir, pinned_vips=self.pinned_vips)
         vip_wallets_set = set(self._vip_wallet_to_handle(fomo_dir).keys())
         if alert_type in ("buy", "thesis") and h_low in self.pinned_vips:
             pre_matches = self.insider_hunter.record_vip_buy(ch, ca_norm, h_low, wallet, ts=now)
@@ -2084,32 +2158,23 @@ class CalloutsEngine:
                 now_ts=now,
             )
             if expose and group_ui and getattr(group_ui, "group_chat_id", ""):
+                active_ex = self.active_callouts.get(pair_k) or {}
+                card_age_ex = (now - float(active_ex.get("entry_ts") or now)) if active_ex.get("entry_ts") else 0.0
+                if card_age_ex > 12 * 3600.0:
+                    return expose
                 tid = self._target_thread_id(group_ui)
                 if tid:
                     pnl_s = f"{expose['pnl_pct']:+.0f}%" if expose["entry_mcap"] > 0 else "—"
                     mc_s = _fmt_usd(expose["cur_mcap"]) if expose["cur_mcap"] > 0 else "—"
                     kind_e = str(expose.get("kind") or "thesis_flip")
                     ex_buyer_html = _buyer_links_html(expose["handle"], fomo_dir=fomo_dir, wallet=wallet, chain=ch, bold_handle=True)
-                    if kind_e == "silent_flip":
-                        txt = (
-                            f"🚨 <b>SILENT FLIP · ${html.escape(expose['symbol'])}</b>\n"
-                            f"{ex_buyer_html} dumped ~{expose['sold_pct']}% ({_fmt_usd(expose['sell_usd'])}) "
-                            f"just <b>{expose['hold_min']}m</b> after entry · MC {mc_s} · PnL {pnl_s}\n"
-                            f"<i>Alpha Rep −1 · no thesis posted</i>"
-                        )
-                    elif kind_e == "lead_exit":
-                        txt = (
-                            f"🚪 <b>LEAD EXITED · ${html.escape(expose['symbol'])}</b>\n"
-                            f"{ex_buyer_html} sold ~{expose['sold_pct']}% ({_fmt_usd(expose['sell_usd'])}) "
-                            f"after <b>{expose['hold_min']}m</b> · MC {mc_s} · PnL {pnl_s}"
-                        )
+                    gmgn_u = html.escape(format_gmgn_token_url(ch, ca_norm), quote=True)
+                    sym_lnk = f'<a href="{gmgn_u}"><b>${html.escape(expose["symbol"])}</b></a>'
+                    if kind_e in ("silent_flip", "thesis_flip"):
+                        txt = f"🚨 <b>JEETED · {sym_lnk}</b>  {ex_buyer_html} sold <code>{expose['sold_pct']}% ({_fmt_usd(expose['sell_usd'])})</code> in <code>{expose['hold_min']}m</code> · <code>MC {mc_s}</code> ({pnl_s})"
                     else:
-                        txt = (
-                            f"🚨 <b>FLIPPED · ${html.escape(expose['symbol'])}</b>\n"
-                            f"{ex_buyer_html} sold ~{expose['sold_pct']}% ({_fmt_usd(expose['sell_usd'])}) "
-                            f"just <b>{expose['hold_min']}m</b> after thesis · MC {mc_s} · PnL {pnl_s}\n"
-                            f"<i>Alpha Rep −2 · flagged ⚠️ FLIPPER</i>"
-                        )
+                        txt = f"🚪 <b>OUT · {sym_lnk}</b>  {ex_buyer_html} sold <code>{expose['sold_pct']}% ({_fmt_usd(expose['sell_usd'])})</code> after <code>{expose['hold_min']}m</code> · <code>MC {mc_s}</code> ({pnl_s})"
+                    is_loud_ex = bool(expose.get("sound_on", True)) and card_age_ex <= 4 * 3600.0
                     await send_text_fn(
                         client,
                         cfg,
@@ -2117,7 +2182,7 @@ class CalloutsEngine:
                         chat_id=group_ui.group_chat_id,
                         message_thread_id=tid,
                         reply_to_message_id=expose["card_msg_id"] or None,
-                        disable_notification=not bool(expose.get("sound_on", True)),
+                        disable_notification=not is_loud_ex,
                     )
             return expose
 
@@ -2406,10 +2471,7 @@ class CalloutsEngine:
         reason_meta = {
             "vip_thesis": "★ VIP THESIS",
             "thesis": "THESIS",
-            "pinned_vip_solo": "★ VIP ENTRY",
-            "insider_entry": "🕵️ INSIDER",
-            "core_whale": "🐳 CORE WHALE",
-            "consensus": f"{max(2, len(all_buyer_keys))} WHALES",
+            "pinned_vip_solo": "★ VIP",
         }
         r_badge = reason_meta.get(reason, "SIGNAL")
         extra_co_tags: list[str] = []

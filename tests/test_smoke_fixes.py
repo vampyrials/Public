@@ -2415,9 +2415,8 @@ class TestSmokeAndRegressions(unittest.TestCase):
         self.assertIsNone(dedup_res)
         self.assertEqual(len(sent_photos), 0)
 
-        # But confirmed insider DOES fire in CALLOUTS even when already_alerted_in_main_feed=True;
-        # v7 sends clean text when candlestick_png is None (NO splash/quote PNG, NO Catalyst line, GMGN on lead only).
-        res_card = asyncio.run(
+        # v7.2: buy-only insider_entry is also rejected in CALLOUTS (SOLANA/EVM own on-chain insiders).
+        ins_rej = asyncio.run(
             eng.process_event(
                 client=None, cfg=cfg, group_ui=gui, fomo_dir=fomo_dir, trader_stats=None, alpha_hunter=None,
                 send_photo_fn=_fake_photo, send_text_fn=_fake_text,
@@ -2425,6 +2424,22 @@ class TestSmokeAndRegressions(unittest.TestCase):
                 usd_val=800.0, mcap_val=94_000.0, liq_usd=35_000.0,
                 wallet="0x2222222222222222222222222222222222222222", pair=pair_sample,
                 already_alerted_in_main_feed=True, is_confirmed_insider=True,
+            )
+        )
+        self.assertIsNone(ins_rej)
+        self.assertEqual(len(sent_photos), 0)
+
+        # Fresh pinned VIP DOES fire in CALLOUTS when not yet in main feed;
+        # v7 sends clean text when candlestick_png is None (NO splash/quote PNG, NO Catalyst line, GMGN on lead only).
+        eng.pinned_vips = {"whale2"}
+        res_card = asyncio.run(
+            eng.process_event(
+                client=None, cfg=cfg, group_ui=gui, fomo_dir=fomo_dir, trader_stats=None, alpha_hunter=None,
+                send_photo_fn=_fake_photo, send_text_fn=_fake_text,
+                chain="base", ca=ca, symbol="RATTLE", handle="whale2", alert_type="buy",
+                usd_val=800.0, mcap_val=94_000.0, liq_usd=35_000.0,
+                wallet="0x2222222222222222222222222222222222222222", pair=pair_sample,
+                already_alerted_in_main_feed=False,
             )
         )
         self.assertIsNotNone(res_card)
@@ -4129,7 +4144,9 @@ class TestSmokeAndRegressions(unittest.TestCase):
                     )
                 )
                 self.assertEqual(len(sent_replies), 1)
-                self.assertIn("LEAD EXIT", sent_replies[0])
+                self.assertIn("OUT", sent_replies[0])
+                self.assertIn("gmgn.ai/sol/token/", sent_replies[0])
+                self.assertNotIn("<blockquote>", sent_replies[0])
                 self.assertTrue(bot_main._LEARNING_LEDGER[f"solana:{sol_mint.lower()}"]["lead_exited"])
                 # Dedup persists across restart
                 dedup = radar.export_dedup_state()
@@ -5478,17 +5495,18 @@ class TestSmokeAndRegressions(unittest.TestCase):
         self.assertIsNotNone(cl)
         self.assertEqual(cl["kind"], "fresh_cluster")
         html_out = br.format_backstage_reply_html("fresh_cluster", "TST", "base", ca, 120_000.0, 100_000.0, cl)
-        self.assertIn("FRESH CLUSTER", html_out)
+        self.assertIn("FRESH WALLETS", html_out)
+        self.assertNotIn("<blockquote>", html_out)
         self.assertNotIn("SNIPE", html_out.upper())
         for kind_k, expected_lbl, payload_k in (
-            ("insider_dump", "INSIDER DUMP", {"total_sell_usd": 2500.0, "top2_sell_share": 0.6, "smart_sellers": ["Lead"]}),
-            ("dip_absorbed", "DIP ABSORBED", {"recent_3m_buy_usd": 2200.0, "recent_3m_sell_usd": 1100.0, "smart_buyers": ["@whale"]}),
-            ("smart_impulse", "SMART IMPULSE", {"buy_ratio": 0.72, "total_buy_usd": 6500.0, "unique_buyers": 9, "smart_buyers": ["@whale"]}),
-            ("funder_cluster", "CLUSTER IN", {"funder": "Funder1111111111111111111111111111111111111", "wallets": ["w1", "w2", "w3"], "total_usd": 2100.0, "matched_known": True}),
+            ("insider_dump", "DUMPING", {"total_sell_usd": 2500.0, "top2_sell_share": 0.6, "smart_sellers": ["Lead"]}),
+            ("dip_absorbed", "DIP BOUGHT", {"recent_3m_buy_usd": 2200.0, "recent_3m_sell_usd": 1100.0, "smart_buyers": ["@whale"]}),
+            ("smart_impulse", "PUMPING", {"buy_ratio": 0.72, "total_buy_usd": 6500.0, "unique_buyers": 9, "smart_buyers": ["@whale"]}),
+            ("funder_cluster", "BUNDLED WALLETS", {"funder": "Funder1111111111111111111111111111111111111", "wallets": ["w1", "w2", "w3"], "total_usd": 2100.0, "matched_known": True}),
         ):
             rendered_k = br.format_backstage_reply_html(kind_k, "TST", "solana", "7EYnhQoR9YM3N7UoaKRoA44Uy8JeaZV3qyouov87awMs", 120_000.0, 100_000.0, payload_k)
             self.assertIn(expected_lbl, rendered_k)
-            self.assertIn("<blockquote>", rendered_k)
+            self.assertNotIn("<blockquote>", rendered_k)
             self.assertNotIn("SNIPE", rendered_k.upper())
 
     def test_v6_shared_funder_promotion_evm_miner_and_apex_gate(self) -> None:
@@ -5852,6 +5870,187 @@ class TestSmokeAndRegressions(unittest.TestCase):
         proc = subprocess.run(["node", "-e", node_check, str(js_path)], capture_output=True, text=True, check=False)
         self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
         self.assertIn("worker-v71-ok", proc.stdout)
+
+    def test_v72_pure_insiders_degen_replies_and_zero_cross_topic_dups(self) -> None:
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, patch
+        import main as bot_main
+        from callouts_engine import CalloutsEngine, PrivateInsiderHunter
+
+        # 1. Public FOMO exclusion shield + purge_public_insiders
+        pub_sol = "4hwPamSooBr5JhxHdcEC21HoxN5HUwYR2hGucLPyZAi8"
+        vip_sol = "2F7S56YghUz4UpQ8ivUe6ceUhzoZiGvXPtbnJY43pJrJ"
+        anon_sol = "6MkqQcHN2oWGPDzA5dz8bnsGKvjHtWPd1tunZqgLLWMa"
+        hop_child = "HopCh11111111111111111111111111111111111111"
+        fomo_dir = SimpleNamespace(
+            by_handle={
+                "jotagezin": {"handle": "jotagezin", "solana": pub_sol, "evm": "0xc1d4b5e64473fd90bf0390a1e0b61876064fd503"},
+                "technologically": {"handle": "technologically", "solana": vip_sol, "evm": ""},
+            },
+            by_solana={pub_sol.lower(): {}, vip_sol.lower(): {}},
+            by_evm={"0xc1d4b5e64473fd90bf0390a1e0b61876064fd503": {}},
+        )
+        ih = PrivateInsiderHunter()
+        ih.insiders[pub_sol] = {"wallet": pub_sol, "chain": "solana", "label": "jotagezin", "status": "promoted", "co_buy_hits": 3}
+        ih.insiders[vip_sol] = {"wallet": vip_sol, "chain": "solana", "label": "technologically", "status": "promoted"}
+        ih.insiders[anon_sol] = {"wallet": anon_sol, "chain": "solana", "label": "6MkqQc..LWMa", "status": "promoted", "runner_wins": [{"ca": "a"}, {"ca": "b"}]}
+        ih.funding_hops[hop_child] = {"child": hop_child, "parent": pub_sol, "chain": "solana", "expires_at": int(time.time()) + 3600}
+        ih.co_buy_graph["p1"] = {"pair_key": "p1", "wallet": pub_sol, "vip_handle": "technologically", "hits": 2}
+        ih.pre_dexpaid_graph["d1"] = {"key": "d1", "wallet": vip_sol, "label": "technologically", "hits": 2}
+
+        purged = ih.purge_public_insiders(fomo_dir=fomo_dir, pinned_vips={"technologically"})
+        self.assertGreaterEqual(purged, 4)
+        self.assertNotIn(pub_sol, ih.insiders)
+        self.assertNotIn(vip_sol, ih.insiders)
+        self.assertIn(anon_sol, ih.insiders)
+        self.assertNotIn(hop_child, ih.funding_hops)
+        self.assertIsNone(ih.is_tracked_insider(pub_sol))
+        self.assertIsNotNone(ih.is_tracked_insider(anon_sol))
+        self.assertIn(anon_sol, ih.get_promoted_wallets("solana"))
+        self.assertNotIn(pub_sol, ih.get_promoted_wallets("solana"))
+
+        # All writers block public traders while allowing anonymous wallets
+        ih.observe_non_vip_buy(chain="solana", ca="Mint1111111111111111111111111111111111111111", wallet=pub_sol, handle="jotagezin")
+        self.assertFalse(ih._recent_non_vip_buys)
+        self.assertIsNone(ih.observe_runner_win(chain="solana", ca="M1", symbol="T", wallet=pub_sol, entry_mcap=20_000, peak_mult=5.0))
+        self.assertEqual(ih.record_dexpaid_event(chain="solana", ca="M2", symbol="T2", pre_buyers=[("jotagezin", pub_sol)]), [])
+        self.assertEqual(ih.record_dev_launch_buyers(chain="solana", creator_wallet="Dev111", ca="M3", symbol="T3", early_buyers=[pub_sol]), [])
+
+        # 2. CALLOUTS evaluate_trigger strictly allows only thesis + fresh pinned VIP solo
+        eng = CalloutsEngine()
+        eng.pinned_vips = {"vipx"}
+        ca_t = "0x5555555555555555555555555555555555555555"
+        eng.recent_buys[("base", ca_t)] = {"w1": {"ts": time.time(), "buy_usd": 500.0}, "w2": {"ts": time.time(), "buy_usd": 600.0}}
+        self.assertFalse(eng.evaluate_trigger(chain="base", ca=ca_t, handle="w2", alert_type="buy", usd_val=600.0, liq_usd=20_000.0, is_muted=False, trader_class="core")[0])
+        self.assertFalse(eng.evaluate_trigger(chain="base", ca=ca_t, handle="w2", alert_type="buy", usd_val=600.0, liq_usd=20_000.0, is_muted=False, is_confirmed_insider=True)[0])
+        self.assertFalse(eng.evaluate_trigger(chain="base", ca=ca_t, handle="vipx", alert_type="buy", usd_val=600.0, liq_usd=20_000.0, is_muted=False, already_alerted_in_main_feed=True)[0])
+        ok_v, snd_v, r_v, _ = eng.evaluate_trigger(chain="base", ca=ca_t, handle="vipx", alert_type="buy", usd_val=600.0, liq_usd=20_000.0, is_muted=False, already_alerted_in_main_feed=False)
+        self.assertTrue(ok_v and snd_v and r_v == "pinned_vip_solo")
+        ok_th, _, r_th, _ = eng.evaluate_trigger(chain="base", ca=ca_t, handle="w2", alert_type="thesis", usd_val=0.0, liq_usd=20_000.0, is_muted=False, thesis_text="Solid product, early liquidity and real team shipping daily")
+        self.assertTrue(ok_th and r_th == "thesis")
+
+        # 3. 1-line CT degen replies: ADDED (silent), SOLD HALF (silent), OUT (loud <=4h, silent >4h), JEETED (no blockquote)
+        sent_calls: list[tuple[str, bool]] = []
+
+        async def _capture_send(_client, _cfg, text, **_kw):
+            sent_calls.append((str(text), bool(_kw.get("disable_notification", False))))
+            return 900
+
+        with tempfile.TemporaryDirectory() as td:
+            from fomo_tracker import ElysiumFomoRadar
+            radar = ElysiumFomoRadar(Path(td) / "fomo.json")
+            sol_mint = "DeGen11111111111111111111111111111111111111"
+            sol_w = "Wal1111111111111111111111111111111111111111"
+            radar.register_alert_for_exit_tracking(
+                token_address=sol_mint, symbol="DGN", entry_mcap=50_000.0,
+                targets=[("-1001", 301, 1142)], buyer_wallet=sol_w, handle="Shadow Wal11..1111",
+                chain="solana", setup="insider_onchain", source="solana", lead="Shadow Wal11..1111", is_solo_entry=True,
+            )
+            rec = radar.tracked_alerts[sol_mint.lower()]
+            rec["alerted_at_ts"] = time.time() - 600.0
+            cfg = SimpleNamespace(enable_fomo_radar=True, telegram_chat_id="-1001")
+            stats = SimpleNamespace(paused=False)
+
+            with patch.object(bot_main, "request_json_safe", AsyncMock(return_value={"pairs": []})), patch.object(
+                bot_main, "send_telegram_message", side_effect=_capture_send
+            ):
+                # ADDED is 1-line silent
+                added = asyncio.run(
+                    bot_main._maybe_send_backstage_insider_add(
+                        None, cfg, radar, rec, chain="solana", ca=sol_mint, wallet=sol_w,
+                        label="Shadow Wal11..1111", usd_val=500.0, cur_mcap=75_000.0, is_proven=True,
+                    )
+                )
+                self.assertTrue(added)
+                self.assertIn("ADDED", sent_calls[-1][0])
+                self.assertIn("gmgn.ai/sol/token/", sent_calls[-1][0])
+                self.assertNotIn("<blockquote>", sent_calls[-1][0])
+                self.assertTrue(sent_calls[-1][1])
+
+                # SOLD HALF is 1-line silent
+                asyncio.run(
+                    bot_main._handle_solana_ws_event(
+                        None, cfg, radar, stats,
+                        {"chain": "solana", "alert_type": "sell", "trader": "Shadow Wal11..1111",
+                         "token_address": sol_mint, "usd_value": 400.0, "wallet": sol_w,
+                         "sold_pct": 50.0, "remaining_pct": 50.0, "source": "helius_ws"},
+                    )
+                )
+                self.assertIn("SOLD HALF", sent_calls[-1][0])
+                self.assertNotIn("<blockquote>", sent_calls[-1][0])
+                self.assertTrue(sent_calls[-1][1])
+
+                # Fresh OUT (<=4h) is loud; stale OUT (>4h) is silent
+                asyncio.run(
+                    bot_main._handle_solana_ws_event(
+                        None, cfg, radar, stats,
+                        {"chain": "solana", "alert_type": "sell", "trader": "Shadow Wal11..1111",
+                         "token_address": sol_mint, "usd_value": 600.0, "wallet": sol_w, "source": "helius_ws"},
+                    )
+                )
+                self.assertIn("OUT", sent_calls[-1][0])
+                self.assertNotIn("<blockquote>", sent_calls[-1][0])
+                self.assertFalse(sent_calls[-1][1])
+
+                # Stale >4h card OUT is silent
+                sol_m2 = "DeGen22222222222222222222222222222222222222"
+                radar.register_alert_for_exit_tracking(
+                    token_address=sol_m2, symbol="OLD", entry_mcap=50_000.0,
+                    targets=[("-1001", 302, 1142)], buyer_wallet=sol_w, handle="Shadow Wal11..1111",
+                    chain="solana", setup="insider_onchain", source="solana", lead="Shadow Wal11..1111", is_solo_entry=True,
+                )
+                radar.tracked_alerts[sol_m2.lower()]["alerted_at_ts"] = time.time() - 5 * 3600.0
+                asyncio.run(
+                    bot_main._handle_solana_ws_event(
+                        None, cfg, radar, stats,
+                        {"chain": "solana", "alert_type": "sell", "trader": "Shadow Wal11..1111",
+                         "token_address": sol_m2, "usd_value": 600.0, "wallet": sol_w, "source": "helius_ws"},
+                    )
+                )
+                self.assertIn("OUT", sent_calls[-1][0])
+                self.assertTrue(sent_calls[-1][1])
+
+                # MOVED OUT (stealth transfer) is 1-line
+                sol_m3 = "DeGen33333333333333333333333333333333333333"
+                radar.register_alert_for_exit_tracking(
+                    token_address=sol_m3, symbol="XFR", entry_mcap=50_000.0,
+                    targets=[("-1001", 303, 1142)], buyer_wallet=sol_w, handle="Shadow Wal11..1111",
+                    chain="solana", setup="insider_onchain", source="solana", lead="Shadow Wal11..1111", is_solo_entry=True,
+                )
+                radar.tracked_alerts[sol_m3.lower()]["alerted_at_ts"] = time.time() - 300.0
+                asyncio.run(
+                    bot_main._handle_solana_ws_event(
+                        None, cfg, radar, stats,
+                        {"chain": "solana", "alert_type": "sell", "trader": "Shadow Wal11..1111",
+                         "token_address": sol_m3, "usd_value": 0.0, "wallet": sol_w,
+                         "transfer_out": True, "moved_pct": 85.0, "source": "helius_ws"},
+                    )
+                )
+                self.assertIn("MOVED OUT", sent_calls[-1][0])
+                self.assertNotIn("<blockquote>", sent_calls[-1][0])
+
+                # JEETED in CalloutsEngine is 1-line with GMGN link
+                gui = SimpleNamespace(group_chat_id="-1001", topics={"callouts": 1144})
+                eng.active_callouts[("base", ca_t)] = {
+                    "msg_id": 77, "chat_id": "-1001", "symbol": "JT", "chain": "base", "ca": ca_t,
+                    "entry_mcap": 50_000.0, "peak_mcap": 50_000.0, "entry_ts": time.time() - 300.0,
+                    "lead_handle": "vipx", "lead_display": "vipx", "buyers": {"vipx"},
+                }
+                eng.recent_buys[("base", ca_t)] = {
+                    "vipx": {"handle": "vipx", "buy_usd": 1000.0, "sold_usd": 0.0, "ts": time.time() - 300.0, "mcap": 50_000.0, "had_thesis": False, "wallet": ""}
+                }
+                asyncio.run(
+                    eng.process_event(
+                        client=None, cfg=cfg, group_ui=gui, fomo_dir=None, trader_stats=None, alpha_hunter=None,
+                        send_photo_fn=AsyncMock(), send_text_fn=_capture_send,
+                        chain="base", ca=ca_t, symbol="JT", handle="vipx", alert_type="sell",
+                        usd_val=900.0, mcap_val=45_000.0,
+                    )
+                )
+                self.assertIn("JEETED", sent_calls[-1][0])
+                self.assertIn("gmgn.ai/base/token/", sent_calls[-1][0])
+                self.assertNotIn("<blockquote>", sent_calls[-1][0])
+                self.assertFalse(sent_calls[-1][1])
 
 
 if __name__ == "__main__":

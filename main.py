@@ -1713,12 +1713,12 @@ async def _maybe_send_backstage_insider_add(
     hop_parent: str = "",
     is_proven: bool = False,
 ) -> bool:
-    """Loud 1-2 line backstage reply when a proven insider / lead / funding hop adds to an alerted coin."""
+    """Silent 1-line CT degen reply when a proven insider / lead / funding hop adds to an alerted coin."""
     if not isinstance(rec, dict) or not rec.get("targets"):
         return False
     now_ts = time.time()
     alerted_ts = float(rec.get("alerted_at_ts") or now_ts)
-    if (now_ts - alerted_ts) > 6 * 3600.0:
+    if (now_ts - alerted_ts) > 3 * 3600.0:
         return False
     min_usd = 350.0 if chain == "solana" else 500.0
     if usd_val < min_usd:
@@ -1730,10 +1730,10 @@ async def _maybe_send_backstage_insider_add(
     is_lead_or_init = bool((lead_low and lbl_low == lead_low) or (lbl_low and lbl_low in init_buyers))
     if not (is_hop or is_proven or is_lead_or_init):
         return False
-    if int(rec.get("backstage_add_count") or 0) >= 3:
+    if int(rec.get("backstage_add_count") or 0) >= 2:
         return False
     last_add_ts = float(rec.get("backstage_add_last_ts") or 0.0)
-    if last_add_ts > 0.0 and (now_ts - last_add_ts) < 600.0:
+    if last_add_ts > 0.0 and (now_ts - last_add_ts) < 1200.0:
         return False
     seen_wallets = rec.setdefault("backstage_add_wallets", set())
     dedup_id = w_low or lbl_low
@@ -1747,22 +1747,21 @@ async def _maybe_send_backstage_insider_add(
     rec["backstage_add_count"] = int(rec.get("backstage_add_count") or 0) + 1
     sym_raw = str(rec.get("symbol") or "TOKEN")
     sym_esc = html.escape(sym_raw)
+    gmgn_a = html.escape(format_gmgn_token_url(chain, ca), quote=True)
+    sym_a = f'<a href="{gmgn_a}"><b>${sym_esc}</b></a>'
     entry_mc = float(rec.get("entry_mcap") or 0.0)
     delta_s, _ = _format_mc_delta(cur_mcap, entry_mc)
     mult_s = f" (<b>{delta_s}</b>)" if delta_s else ""
     if wallet and (label.startswith("Shadow ") or label.startswith("🕵️ ") or label.startswith("Insider_")):
-        actor_html = f'<a href="{html.escape(explorer_address_url(chain, wallet), quote=True)}"><b>{html.escape(label)}</b></a>'
+        lbl_disp = label.replace("🕵️", "").strip() or label
+        actor_html = f'<a href="{html.escape(explorer_address_url(chain, wallet), quote=True)}"><b>{html.escape(lbl_disp)}</b></a>'
     else:
         actor_html = _buyer_links(label, chain=chain, wallet=wallet, bold=True)
+    mc_bit = f" · <code>MC {format_usd(cur_mcap)}</code>{mult_s}" if cur_mcap > 0.0 else ""
     if is_hop:
-        parent_bit = f" from <code>{html.escape(hop_parent[:6])}..{html.escape(hop_parent[-4:])}</code>" if len(hop_parent) >= 10 else ""
-        head = f"🔀 <b>FUNDING HOP IN · ${sym_esc}</b>  <code>+{format_usd(usd_val)}</code>"
-        detail = f"{actor_html}{parent_bit} bought tracked coin"
+        txt = f"🔀 <b>FRESH WALLET IN · {sym_a}</b>  <code>+{format_usd(usd_val)}</code> · {actor_html}{mc_bit}"
     else:
-        head = f"🟢 <b>INSIDER ADD · ${sym_esc}</b>  <code>+{format_usd(usd_val)}</code>"
-        detail = f"{actor_html} added to position"
-    mc_line = f"<b>MC</b> <code>{format_usd(cur_mcap)}</code>{mult_s}" if cur_mcap > 0.0 else ""
-    txt = f"{head}\n<blockquote>{detail}" + (f"\n{mc_line}" if mc_line else "") + "</blockquote>"
+        txt = f"🟢 <b>ADDED · {sym_a}</b>  <code>+{format_usd(usd_val)}</code> · {actor_html}{mc_bit}"
     fomo_radar.save_state()
     for t_chat, t_reply_id, t_thread_id in _reply_targets_for(fomo_radar, ca, rec.get("targets")):
         await send_telegram_message(
@@ -1772,9 +1771,9 @@ async def _maybe_send_backstage_insider_add(
             chat_id=t_chat,
             reply_to_message_id=t_reply_id,
             message_thread_id=t_thread_id,
-            disable_notification=False,
+            disable_notification=True,
         )
-    logger.info("🟢 Backstage %s (%s): $%s +%s by %s", "FUNDING HOP IN" if is_hop else "INSIDER ADD", chain, sym_raw, format_usd(usd_val), label)
+    logger.info("🟢 %s (%s): $%s +%s by %s", "FRESH WALLET IN" if is_hop else "ADDED", chain, sym_raw, format_usd(usd_val), label)
     return True
 
 
@@ -4622,7 +4621,6 @@ async def process_fomo_radar_milestones(
 
     state_dirty = False
     single_fallback_budget = 12
-    cluster_checks_left = 2
     now_ts_ms = time.time()
     for chunk, raw_pairs in zip(chunks, chunk_results):
         pairs = raw_pairs if isinstance(raw_pairs, list) else []
@@ -4665,89 +4663,6 @@ async def process_fomo_radar_milestones(
                     liq_usd=liq_usd,
                     source=str(rec.get("source") or ""),
                 )
-            if not is_mev_spike:
-                _BACKSTAGE_RADAR.record_mcap_sample(ca, cur_mcap, now_ts_ms)
-                pool_addr_ms = str(rec.get("pool_address") or best_pair.get("pairAddress") or "").strip()
-                age_min_ms = (now_ts_ms - float(rec.get("alerted_at_ts") or now_ts_ms)) / 60.0
-                sym_ms_raw = str(rec.get("symbol") or (best_pair.get("baseToken") or {}).get("symbol") or "TOKEN")
-                if pool_addr_ms and age_min_ms <= 720.0 and liq_usd >= 8_000.0:
-                    last_ex_bs = max(float(rec.get("last_exit_push_ts") or 0.0), float(rec.get("mass_exit_alerted_at") or 0.0))
-                    if last_ex_bs <= 0.0 or (now_ts_ms - last_ex_bs) > 90.0:
-                        sharp_mv = _BACKSTAGE_RADAR.detect_sharp_move(ca, cur_mcap, entry_mcap, now_ts_ms)
-                        if sharp_mv is not None:
-                            tr_mv = await fetch_pool_trades_cached(client, chain_id, pool_addr_ms, ttl_sec=30.0, min_usd=100.0)
-                            verdict_mv = _BACKSTAGE_RADAR.analyze_candle_trades(
-                                tr_mv,
-                                sharp_mv["kind"],
-                                known_smart=_build_known_smart_map(rec),
-                                creator_wallet=str(rec.get("raw_creator_wallet") or rec.get("creator_wallet") or ""),
-                                now_ts=now_ts_ms,
-                            )
-                            if verdict_mv is not None:
-                                _BACKSTAGE_RADAR.mark_anatomy_sent(ca, now_ts_ms)
-                                verdict_mv["pct"] = sharp_mv["pct"]
-                                verdict_mv["ref_mcap"] = sharp_mv["ref_mcap"]
-                                verdict_mv["window_min"] = sharp_mv["window_min"]
-                                bs_html = format_backstage_reply_html(
-                                    verdict_mv["verdict"], sym_ms_raw, chain_id, raw_ca, cur_mcap, entry_mcap, verdict_mv
-                                )
-                                for t_chat, t_reply_id, t_thread_id in _reply_targets_for(fomo_radar, ca, rec.get("targets")):
-                                    await send_telegram_message(
-                                        client,
-                                        cfg,
-                                        bs_html,
-                                        chat_id=t_chat,
-                                        reply_to_message_id=t_reply_id,
-                                        message_thread_id=t_thread_id,
-                                        disable_notification=False,
-                                    )
-                                logger.info("🔎 Backstage %s (%s): $%s (%.1f%%)", verdict_mv["verdict"], chain_id, sym_ms_raw, float(sharp_mv["pct"]))
-                if (
-                    pool_addr_ms
-                    and cluster_checks_left > 0
-                    and age_min_ms <= 240.0
-                    and liq_usd >= 10_000.0
-                    and (now_ts_ms - float(_BACKSTAGE_RADAR.cluster_last_check_ts.get(ca) or 0.0)) >= 240.0
-                    and (now_ts_ms - float(_BACKSTAGE_RADAR.cluster_last_alert_ts.get(ca) or 0.0)) >= 1800.0
-                ):
-                    cluster_checks_left -= 1
-                    excl_w = {str(w).lower() for w in (rec.get("buyers_wallets") or {}).keys()}
-                    cw_excl = str(rec.get("raw_creator_wallet") or rec.get("creator_wallet") or "").strip().lower()
-                    if cw_excl:
-                        excl_w.add(cw_excl)
-                    bs_ih = getattr(_CALLOUTS, "insider_hunter", None) if _CALLOUTS is not None else None
-                    known_f = (
-                        bs_ih.get_known_insider_funders(chain_id)
-                        if (bs_ih is not None and hasattr(bs_ih, "get_known_insider_funders"))
-                        else set()
-                    )
-                    evm_rpc_cl = str((EVM_WSS_CHAINS.get(chain_id) or {}).get("http_url") or "")
-                    cl_res = await _BACKSTAGE_RADAR.check_midchart_cluster(
-                        client,
-                        chain_id,
-                        raw_ca,
-                        pool_addr_ms,
-                        exclude_wallets=excl_w,
-                        known_insider_funders=known_f,
-                        helius_api_key=cfg.helius_api_key if chain_id == "solana" else "",
-                        evm_rpc_url=evm_rpc_cl,
-                        now_ts=now_ts_ms,
-                    )
-                    if cl_res is not None:
-                        cl_html = format_backstage_reply_html(
-                            cl_res["kind"], sym_ms_raw, chain_id, raw_ca, cur_mcap, entry_mcap, cl_res
-                        )
-                        for t_chat, t_reply_id, t_thread_id in _reply_targets_for(fomo_radar, ca, rec.get("targets")):
-                            await send_telegram_message(
-                                client,
-                                cfg,
-                                cl_html,
-                                chat_id=t_chat,
-                                reply_to_message_id=t_reply_id,
-                                message_thread_id=t_thread_id,
-                                disable_notification=False,
-                            )
-                        logger.info("🔀 Backstage %s (%s): $%s (%d wallets)", cl_res["kind"], chain_id, sym_ms_raw, len(cl_res.get("wallets") or []))
 
             # Живое 60с обновление кнопки MC ([$250K ×2.7]) при движении >= 15%
             last_btn_mc = float(rec.get("last_btn_mcap") or entry_mcap)
@@ -6308,14 +6223,18 @@ async def _handle_solana_ws_event(
             if not matched_buyer:
                 return
             now_ts = time.time()
+            card_age_s = now_ts - float(rec.get("alerted_at_ts") or now_ts)
+            gmgn_sol_u = html.escape(format_gmgn_token_url("solana", mint), quote=True)
             sold_pct_raw = ev.get("sold_pct")
             sold_pct_ev = float(sold_pct_raw) if sold_pct_raw is not None else None
             rem_pct_raw = ev.get("remaining_pct")
             rem_pct_ev = float(rem_pct_raw) if rem_pct_raw is not None else max(0.0, 100.0 - float(sold_pct_ev or 100.0))
             if not is_xfer_out and sold_pct_ev is not None and 30.0 <= sold_pct_ev < 70.0 and usd_val >= 250.0:
+                if card_age_s > 3 * 3600.0:
+                    return
                 trim_key = ev_w_sell_low or h_low
                 trim_map = rec.setdefault("lead_trim_ts", {})
-                if (now_ts - float(trim_map.get(trim_key) or 0.0)) >= 600.0:
+                if (now_ts - float(trim_map.get(trim_key) or 0.0)) >= 1200.0:
                     trim_map[trim_key] = now_ts
                     cur_mc_tr = 0.0
                     tdata_tr = await request_json_safe(client, "GET", DEX_TOKENS_URL.format(address=mint), timeout=6.0, max_retries=0)
@@ -6327,17 +6246,15 @@ async def _handle_solana_ws_event(
                     sym_tr = html.escape(str(rec.get("symbol") or sym_hint))
                     delta_tr, _ = _format_mc_delta(cur_mc_tr, float(rec.get("entry_mcap") or 0.0))
                     mult_tr = f" (<b>{delta_tr}</b>)" if delta_tr else ""
-                    sol_url_tr = html.escape(f"https://solscan.io/token/{mint}", quote=True)
+                    lbl_tr_h = handle.replace("🕵️", "").strip() or handle
                     seller_tr = (
-                        f'<a href="{html.escape(explorer_address_url("solana", str(ev.get("wallet") or "")), quote=True)}"><b>{html.escape(handle)}</b></a>'
+                        f'<a href="{html.escape(explorer_address_url("solana", str(ev.get("wallet") or "")), quote=True)}"><b>{html.escape(lbl_tr_h)}</b></a>'
                         if (handle.startswith("Shadow ") or handle.startswith("🕵️ ")) and ev.get("wallet")
                         else _buyer_links(handle, chain="solana", wallet=str(ev.get("wallet") or ""), bold=True)
                     )
-                    mc_row_tr = f'<b>MC</b> <code>{format_usd(cur_mc_tr)}</code>{mult_tr} · <a href="{sol_url_tr}">Solscan</a>' if cur_mc_tr > 0 else f'<a href="{sol_url_tr}">Solscan</a>'
-                    trim_txt = (
-                        f"🟠 <b>LEAD TRIM · ${sym_tr}</b>  <code>-{sold_pct_ev:.0f}% (-{format_usd(usd_val)}) · Left {rem_pct_ev:.0f}%</code>\n"
-                        f"<blockquote>{seller_tr} trimmed position\n{mc_row_tr}</blockquote>"
-                    )
+                    trim_lbl = "SOLD HALF" if 40.0 <= sold_pct_ev <= 60.0 else f"SOLD {sold_pct_ev:.0f}%"
+                    mc_bit_tr = f" · <code>MC {format_usd(cur_mc_tr)}</code>{mult_tr}" if cur_mc_tr > 0 else ""
+                    trim_txt = f'🟠 <b>{trim_lbl} · <a href="{gmgn_sol_u}">${sym_tr}</a></b>  <code>-{format_usd(usd_val)} · {rem_pct_ev:.0f}% left</code> · {seller_tr}{mc_bit_tr}'
                     rec["last_exit_push_ts"] = now_ts
                     fomo_radar.save_state()
                     for t_chat, t_reply_id, t_thread_id in _reply_targets_for(fomo_radar, mint, rec.get("targets")):
@@ -6348,9 +6265,9 @@ async def _handle_solana_ws_event(
                             chat_id=t_chat,
                             reply_to_message_id=t_reply_id,
                             message_thread_id=t_thread_id,
-                            disable_notification=False,
+                            disable_notification=True,
                         )
-                    logger.info("🟠 Solana LEAD TRIM: %s -> $%s (-%.0f%%, left %.0f%%)", handle, rec.get("symbol") or sym_hint, sold_pct_ev, rem_pct_ev)
+                    logger.info("🟠 Solana %s: %s -> $%s (-%.0f%%, left %.0f%%)", trim_lbl, handle, rec.get("symbol") or sym_hint, sold_pct_ev, rem_pct_ev)
                 return
             exited_set = rec.setdefault("exited_handles", set())
             if h_low in exited_set:
@@ -6392,7 +6309,7 @@ async def _handle_solana_ws_event(
                     _mark_learning_lead_exit("solana", mint)
                     if (
                         str(rec.get("setup") or "") == "insider_onchain"
-                        and (now_ts - float(rec.get("alerted_at_ts") or now_ts)) <= 600.0
+                        and card_age_s <= 600.0
                         and ev_w_sell_low
                     ):
                         pruned_fe = False
@@ -6400,6 +6317,9 @@ async def _handle_solana_ws_event(
                             pruned_fe = bool(_ALPHA_HUNTER.record_shadow_signal_outcome(ev_w_sell_low, fast_exit=True))
                         if pruned_fe and _CALLOUTS is not None and hasattr(_CALLOUTS, "insider_hunter"):
                             _CALLOUTS.insider_hunter.prune_wallet(ev_w_sell_low, reason="fast_flip")
+                    if card_age_s > 12 * 3600.0:
+                        fomo_radar.save_state()
+                        return
                     cur_mc_le = 0.0
                     tdata_le = await request_json_safe(client, "GET", DEX_TOKENS_URL.format(address=mint), timeout=6.0, max_retries=0)
                     pairs_le = (tdata_le or {}).get("pairs") if isinstance(tdata_le, dict) else None
@@ -6411,33 +6331,22 @@ async def _handle_solana_ws_event(
                     entry_mc_le = float(rec.get("entry_mcap") or 0.0)
                     delta_le, _ = _format_mc_delta(cur_mc_le, entry_mc_le)
                     mult_le = f" (<b>{delta_le}</b>)" if delta_le else ""
-                    sol_url_le = html.escape(f"https://solscan.io/token/{mint}", quote=True)
-                    mc_row_le = (
-                        f'<b>MC</b> <code>{format_usd(cur_mc_le)}</code>{mult_le} · <a href="{sol_url_le}">Solscan</a>'
-                        if cur_mc_le > 0
-                        else f'<a href="{sol_url_le}">Solscan</a>'
-                    )
+                    mc_bit_le = f" · <code>MC {format_usd(cur_mc_le)}</code>{mult_le}" if cur_mc_le > 0 else ""
+                    lbl_le_h = handle.replace("🕵️", "").strip() or handle
                     seller_disp = (
-                        f'<a href="{html.escape(explorer_address_url("solana", str(ev.get("wallet") or "")), quote=True)}"><b>{html.escape(handle)}</b></a>'
+                        f'<a href="{html.escape(explorer_address_url("solana", str(ev.get("wallet") or "")), quote=True)}"><b>{html.escape(lbl_le_h)}</b></a>'
                         if (handle.startswith("Shadow ") or handle.startswith("🕵️ ")) and ev.get("wallet")
                         else _buyer_links(handle, chain="solana", wallet=str(ev.get("wallet") or ""), bold=True)
                     )
-                    badge_le = f"-{moved_pct_ev:.0f}% XFER" if is_xfer_out else f"-{format_usd(usd_val)}"
-                    action_le = (
-                        f"moved ~{moved_pct_ev:.0f}% to another wallet (possible stealth sell)"
-                        if is_xfer_out
-                        else "exited solo lead position"
-                    )
-                    lead_hdr_le = f"🚨 <b>STEALTH EXIT · ${sym_le}</b>" if is_xfer_out else f"🚪 <b>LEAD EXIT · ${sym_le}</b>"
-                    lead_txt = (
-                        f"{lead_hdr_le}  <code>{badge_le}</code>\n"
-                        f"<blockquote>"
-                        f"{seller_disp} {action_le}\n"
-                        f"{mc_row_le}"
-                        f"</blockquote>"
-                    )
+                    if is_xfer_out:
+                        badge_le = f"-{moved_pct_ev:.0f}% xfer"
+                        lead_txt = f'🚨 <b>MOVED OUT · <a href="{gmgn_sol_u}">${sym_le}</a></b>  <code>{badge_le}</code> · {seller_disp}{mc_bit_le}'
+                    else:
+                        badge_le = f"-{format_usd(usd_val)}"
+                        lead_txt = f'🚪 <b>OUT · <a href="{gmgn_sol_u}">${sym_le}</a></b>  <code>{badge_le}</code> · {seller_disp}{mc_bit_le}'
                     rec["last_exit_push_ts"] = now_ts
                     fomo_radar.save_state()
+                    quiet_sol_ex = card_age_s > 4 * 3600.0
                     for t_chat, t_reply_id, t_thread_id in _reply_targets_for(fomo_radar, mint, rec.get("targets")):
                         await send_telegram_message(
                             client,
@@ -6446,14 +6355,17 @@ async def _handle_solana_ws_event(
                             chat_id=t_chat,
                             reply_to_message_id=t_reply_id,
                             message_thread_id=t_thread_id,
-                            disable_notification=False,
+                            disable_notification=quiet_sol_ex,
                         )
-                    logger.info("🚪 Solana LEAD EXIT: %s -> $%s (%s)", handle, rec.get("symbol") or sym_hint, badge_le)
+                    logger.info("🚪 Solana %s: %s -> $%s (%s)", "MOVED OUT" if is_xfer_out else "OUT", handle, rec.get("symbol") or sym_hint, badge_le)
                     return
                 fomo_radar.save_state()
                 logger.debug("🔇 Solana single exit suppressed: @%s -> $%s ($%.0f)", handle, rec.get("symbol") or sym_hint, usd_val)
                 return
 
+            if card_age_s > 12 * 3600.0:
+                fomo_radar.save_state()
+                return
             cur_mc_val = 0.0
             tdata_s = await request_json_safe(client, "GET", DEX_TOKENS_URL.format(address=mint), timeout=6.0, max_retries=0)
             pairs_s = (tdata_s or {}).get("pairs") if isinstance(tdata_s, dict) else None
@@ -6466,13 +6378,7 @@ async def _handle_solana_ws_event(
             entry_mc_s = float(rec.get("entry_mcap") or 0.0)
             delta_s, _ = _format_mc_delta(cur_mc_val, entry_mc_s)
             mult_s = f" (<b>{delta_s}</b>)" if delta_s else ""
-            total_b_s = max(len(init_buyers), len(buyers_map), len(exited_set), 1)
-            sol_url = html.escape(f"https://solscan.io/token/{mint}", quote=True)
-            mc_row = (
-                f'<b>MC</b> <code>{format_usd(cur_mc_val)}</code>{mult_s} · <a href="{sol_url}">Solscan</a>'
-                if cur_mc_val > 0
-                else f'<a href="{sol_url}">Solscan</a>'
-            )
+            mc_bit_m = f" · <code>MC {format_usd(cur_mc_val)}</code>{mult_s}" if cur_mc_val > 0 else ""
 
             rec["mass_exit_alerted_at"] = now_ts
             wave_by_h: dict[str, float] = {}
@@ -6489,16 +6395,10 @@ async def _handle_solana_ws_event(
                 shown_cnt = len(ex_list)
             ex_parts = [f"{_buyer_links(h, chain='solana', bold=False)} {format_usd(float(u))}" for h, u in ex_list]
             sum_ex_u = sum(float(u) for _, u in ex_list)
-            exit_txt = (
-                f"{_ui_emoji('alert')} <b>MASS EXIT · ${sym_esc}</b>  "
-                f"<code>{_ru_whales(shown_cnt)} · -{format_usd(sum_ex_u)}</code>\n"
-                f"<blockquote>"
-                f"{' · '.join(ex_parts)} · <b>Exited</b> <code>{len(exited_set)}/{total_b_s}</code>\n"
-                f"{mc_row}"
-                f"</blockquote>"
-            )
+            exit_txt = f'🚨 <b>WHALES OUT · <a href="{gmgn_sol_u}">${sym_esc}</a></b>  <code>{shown_cnt} out · -{format_usd(sum_ex_u)}</code> · {" · ".join(ex_parts)}{mc_bit_m}'
 
             fomo_radar.save_state()
+            quiet_sol_m = card_age_s > 4 * 3600.0
             for t_chat, t_reply_id, t_thread_id in _reply_targets_for(fomo_radar, mint, rec.get("targets")):
                 await send_telegram_message(
                     client,
@@ -6507,9 +6407,9 @@ async def _handle_solana_ws_event(
                     chat_id=t_chat,
                     reply_to_message_id=t_reply_id,
                     message_thread_id=t_thread_id,
-                    disable_notification=False,
+                    disable_notification=quiet_sol_m,
                 )
-            logger.info("🚪 Solana MASS EXIT: @%s -> $%s ($%.0f)", handle, rec.get("symbol") or sym_hint, usd_val)
+            logger.info("🚪 Solana WHALES OUT: @%s -> $%s ($%.0f)", handle, rec.get("symbol") or sym_hint, usd_val)
         return
 
     # ── SOLANA BUY (GOD CONFLUENCE / EARLY VIP & COMBO / SECOND WAVE) ────────
@@ -6686,10 +6586,7 @@ async def _handle_solana_ws_event(
             and not conv["is_dust"]
         ):
             cur_tier = buyer_tiers.get(handle, "normal")
-            if sol_insider_rec is not None and usd_val >= 400.0 and 15_000.0 <= mcap_val <= 1_000_000.0 and liq_usd >= 8_000.0:
-                sol_ms = 1
-                trigger_kind = "insider_solo"
-            elif is_pinned_vip_sol and usd_val >= 600.0 and 20_000.0 <= mcap_val <= 1_000_000.0 and liq_usd >= 10_000.0:
+            if is_pinned_vip_sol and _CALLOUTS is None and usd_val >= 600.0 and 20_000.0 <= mcap_val <= 1_000_000.0 and liq_usd >= 10_000.0:
                 sol_ms = 1
                 trigger_kind = "ultra_solo"
             elif in_entry_range and cur_tier == "ultra" and usd_val >= 300.0:
@@ -6751,6 +6648,13 @@ async def _handle_solana_ws_event(
                 chain="solana",
             )
             return
+
+        # v7.2: Avoid duplicating a fresh CALLOUTS card (unless upgraded to GOD/PRE-PUMP or 3+ whales)
+        if not has_card and _CALLOUTS is not None:
+            co_ac_sol = (getattr(_CALLOUTS, "active_callouts", None) or {}).get(("solana", t_key))
+            if isinstance(co_ac_sol, dict) and (now_ts - float(co_ac_sol.get("entry_ts") or 0.0)) <= 4 * 3600.0:
+                if trigger_kind not in ("god", "pre_pump") and combo_count < 3:
+                    return
 
         # Upgrade existing card (CLEAN MIGRATION / ULTRA SOLO) to GOD CONFLUENCE reply
         if trigger_kind == "god" and 1 in sent_milestones and has_card and tracked_sol is not None:
@@ -7000,24 +6904,19 @@ async def _handle_solana_ws_event(
         tags = cap_header_tags("SOL", raw_sol_tags, max_extra=2)
 
         if trigger_kind == "pre_mig_degen":
-            title_line = f"⚡ <b>EARLY LAUNCH · ${symbol}</b>  <i>{' · '.join(tags)}</i>"
+            title_line = f"⚡ <b>FRESH LAUNCH · ${symbol}</b>  <i>{' · '.join(tags)}</i>"
         elif trigger_kind == "pre_pump":
-            title_line = f"⚡ <b>PRE-PUMP READY · ${symbol}</b>  <i>{' · '.join(tags)}</i>"
+            title_line = f"⚡ <b>PRE-PUMP · ${symbol}</b>  <i>{' · '.join(tags)}</i>"
         elif trigger_kind == "god":
             title_line = f"🔥 <b>GOD SIGNAL · ${symbol}</b>  <i>{' · '.join(tags)}</i>"
-        elif trigger_kind == "insider_solo":
-            title_line = f"🕵️ <b>INSIDER ENTRY · ${symbol}</b>  <i>{' · '.join(tags)}</i>"
         elif trigger_kind == "ultra_solo":
-            title_line = f"👑 <b>VIP ENTRY · ${symbol}</b>  <i>{' · '.join(tags)}</i>"
+            title_line = f"👑 <b>VIP · ${symbol}</b>  <i>{' · '.join(tags)}</i>"
         elif trigger_kind == "whale_solo":
-            title_line = f"🐳 <b>WHALE ENTRY · ${symbol}</b>  <i>{' · '.join(tags)}</i>"
+            title_line = f"🐳 <b>WHALE · ${symbol}</b>  <i>{' · '.join(tags)}</i>"
         elif trigger_kind == "vip2":
-            title_line = f"{_ui_emoji('vip')} <b>VIP CONFLUENCE · ${symbol}</b>  <i>{' · '.join(tags)} · {speed_lbl}</i>"
-        elif trigger_kind == "early2":
-            title_line = f"{_ui_emoji('combo')} <b>EARLY CONFLUENCE · ${symbol}</b>  <i>{' · '.join(tags)} · {speed_lbl}</i>"
+            title_line = f"{_ui_emoji('vip')} <b>{len(vip_buyers)} VIPS · ${symbol}</b>  <i>{' · '.join(tags)} · {speed_lbl}</i>"
         else:
-            combo_title = "FAST CONFLUENCE" if elapsed_s <= 300.0 else "CONFLUENCE"
-            title_line = f"{_ui_emoji('combo')} <b>{combo_title} · ${symbol}</b>  <i>{' · '.join(tags)} · {speed_lbl}</i>"
+            title_line = f"{_ui_emoji('combo')} <b>{max(2, combo_count)} WHALES · ${symbol}</b>  <i>{' · '.join(tags)} · {speed_lbl}</i>"
 
         lead_ico = "👑" if buyer_tiers.get(handle) in ("ultra", "ultra_boot") else _ui_emoji("user")
         sol_lead_w = str(ev.get("wallet") or (prof or {}).get("solana") or "")
@@ -7119,10 +7018,8 @@ async def _handle_solana_ws_event(
             ) and (
                 trigger_kind == "god"
                 or (trigger_kind == "pre_pump" and sol_pc_final["score"] >= 80)
-                or combo_count >= 3
-                or alpha_sc >= 74
+                or (combo_count >= 3 and total_combo_u >= 1_500.0)
                 or (is_pinned_vip_sol and usd_val >= 2_500.0)
-                or (sol_insider_rec is not None and usd_val >= 500.0)
                 or len(shadow_hits) >= 2
                 or sol_w_dev is not None
             )
@@ -7480,14 +7377,18 @@ async def _handle_multichain_evm_ws_event(
             if not matched_mc_buyer:
                 return
             now_ts = time.time()
+            card_age_mc = now_ts - float(rec.get("alerted_at_ts") or now_ts)
+            gmgn_mc_u = html.escape(format_gmgn_token_url(chain, ca), quote=True)
             sold_pct_mc_raw = ev.get("sold_pct")
             sold_pct_mc = float(sold_pct_mc_raw) if (bool(ev.get("has_balance")) and sold_pct_mc_raw is not None) else None
             rem_pct_mc_raw = ev.get("remaining_pct")
             rem_pct_mc = float(rem_pct_mc_raw) if rem_pct_mc_raw is not None else max(0.0, 100.0 - float(sold_pct_mc or 100.0))
             if not is_xfer_out_mc and sold_pct_mc is not None and 30.0 <= sold_pct_mc < 70.0 and usd_val >= 350.0:
+                if card_age_mc > 3 * 3600.0:
+                    return
                 trim_key_mc = ev_w_mc_low or h_low
                 trim_map_mc = rec.setdefault("lead_trim_ts", {})
-                if (now_ts - float(trim_map_mc.get(trim_key_mc) or 0.0)) >= 600.0:
+                if (now_ts - float(trim_map_mc.get(trim_key_mc) or 0.0)) >= 1200.0:
                     trim_map_mc[trim_key_mc] = now_ts
                     cur_mc_tr = 0.0
                     tdata_tr = await request_json_safe(client, "GET", DEX_TOKENS_URL.format(address=ca), timeout=6.0, max_retries=0)
@@ -7499,13 +7400,10 @@ async def _handle_multichain_evm_ws_event(
                     sym_tr = html.escape(str(rec.get("symbol") or sym_hint))
                     delta_tr, _ = _format_mc_delta(cur_mc_tr, float(rec.get("entry_mcap") or 0.0))
                     mult_tr = f" (<b>{delta_tr}</b>)" if delta_tr else ""
-                    exp_lbl_tr, exp_tpl_tr = _MULTICHAIN_EXPLORERS[chain]
-                    exp_url_tr = html.escape(exp_tpl_tr.format(ca=ca), quote=True)
-                    mc_row_tr = f'<b>MC</b> <code>{format_usd(cur_mc_tr)}</code>{mult_tr} · <a href="{exp_url_tr}">{exp_lbl_tr}</a>' if cur_mc_tr > 0 else f'<a href="{exp_url_tr}">{exp_lbl_tr}</a>'
-                    trim_txt_mc = (
-                        f"🟠 <b>LEAD TRIM · ${sym_tr}</b>  <code>-{sold_pct_mc:.0f}% (-{format_usd(usd_val)}) · Left {rem_pct_mc:.0f}%</code>\n"
-                        f"<blockquote>{_buyer_links(handle, chain=chain, wallet=ev_w_mc_low, bold=True)} trimmed position\n{mc_row_tr}</blockquote>"
-                    )
+                    trim_lbl_mc = "SOLD HALF" if 40.0 <= sold_pct_mc <= 60.0 else f"SOLD {sold_pct_mc:.0f}%"
+                    mc_bit_tr_mc = f" · <code>MC {format_usd(cur_mc_tr)}</code>{mult_tr}" if cur_mc_tr > 0 else ""
+                    seller_tr_mc = _buyer_links(handle, chain=chain, wallet=ev_w_mc_low, bold=True)
+                    trim_txt_mc = f'🟠 <b>{trim_lbl_mc} · <a href="{gmgn_mc_u}">${sym_tr}</a></b>  <code>-{format_usd(usd_val)} · {rem_pct_mc:.0f}% left</code> · {seller_tr_mc}{mc_bit_tr_mc}'
                     rec["last_exit_push_ts"] = now_ts
                     fomo_radar.save_state()
                     for t_chat, t_reply_id, t_thread_id in _reply_targets_for(fomo_radar, ca, rec.get("targets")):
@@ -7516,9 +7414,9 @@ async def _handle_multichain_evm_ws_event(
                             chat_id=t_chat,
                             reply_to_message_id=t_reply_id,
                             message_thread_id=t_thread_id,
-                            disable_notification=False,
+                            disable_notification=True,
                         )
-                    logger.info("🟠 Multichain LEAD TRIM (%s): @%s -> $%s (-%.0f%%)", chain, handle, rec.get("symbol") or sym_hint, sold_pct_mc)
+                    logger.info("🟠 Multichain %s (%s): @%s -> $%s (-%.0f%%)", trim_lbl_mc, chain, handle, rec.get("symbol") or sym_hint, sold_pct_mc)
                 return
             exited_set = rec.setdefault("exited_handles", set())
             if h_low in exited_set:
@@ -7558,6 +7456,9 @@ async def _handle_multichain_evm_ws_event(
                         fomo_radar.lead_exit_alerted_set = le_set_m
                     le_set_m.add(ca)
                     _mark_learning_lead_exit(chain, ca)
+                    if card_age_mc > 12 * 3600.0:
+                        fomo_radar.save_state()
+                        return
                     cur_mc_le = 0.0
                     tdata_le = await request_json_safe(client, "GET", DEX_TOKENS_URL.format(address=ca), timeout=6.0, max_retries=0)
                     pairs_le = (tdata_le or {}).get("pairs") if isinstance(tdata_le, dict) else None
@@ -7569,35 +7470,14 @@ async def _handle_multichain_evm_ws_event(
                     entry_mc_le = float(rec.get("entry_mcap") or 0.0)
                     delta_le, _ = _format_mc_delta(cur_mc_le, entry_mc_le)
                     mult_le = f" (<b>{delta_le}</b>)" if delta_le else ""
-                    exp_lbl_le, exp_tpl_le = _MULTICHAIN_EXPLORERS[chain]
-                    exp_url_le = html.escape(exp_tpl_le.format(ca=ca), quote=True)
-                    mc_row_le = (
-                        f'<b>MC</b> <code>{format_usd(cur_mc_le)}</code>{mult_le} · <a href="{exp_url_le}">{exp_lbl_le}</a>'
-                        if cur_mc_le > 0
-                        else f'<a href="{exp_url_le}">{exp_lbl_le}</a>'
-                    )
+                    mc_bit_le_mc = f" · <code>MC {format_usd(cur_mc_le)}</code>{mult_le}" if cur_mc_le > 0 else ""
+                    seller_mc_le = _buyer_links(handle, chain=chain, wallet=ev_w_mc_low, bold=True)
                     if is_xfer_out_mc:
-                        dest_html = (
-                            f' to <a href="{html.escape(explorer_address_url(chain, dest_w_mc), quote=True)}"><code>{html.escape(dest_w_mc[:6])}..{html.escape(dest_w_mc[-4:])}</code></a>'
-                            if len(dest_w_mc) >= 10
-                            else " to another wallet"
-                        )
-                        lead_mc_txt = (
-                            f"🚨 <b>STEALTH EXIT · ${sym_le}</b>  <code>-{moved_pct_mc:.0f}% XFER</code>\n"
-                            f"<blockquote>"
-                            f"{_buyer_links(handle, chain=chain, wallet=ev_w_mc_low, bold=True)} moved ~{moved_pct_mc:.0f}%{dest_html}\n"
-                            f"{mc_row_le}"
-                            f"</blockquote>"
-                        )
+                        lead_mc_txt = f'🚨 <b>MOVED OUT · <a href="{gmgn_mc_u}">${sym_le}</a></b>  <code>-{moved_pct_mc:.0f}% xfer</code> · {seller_mc_le}{mc_bit_le_mc}'
                     else:
-                        lead_mc_txt = (
-                            f"🚪 <b>LEAD EXIT · ${sym_le}</b>  <code>-{format_usd(usd_val)}</code>\n"
-                            f"<blockquote>"
-                            f"{_buyer_links(handle, chain=chain, wallet=ev_w_mc_low, bold=True)} exited solo lead position\n"
-                            f"{mc_row_le}"
-                            f"</blockquote>"
-                        )
+                        lead_mc_txt = f'🚪 <b>OUT · <a href="{gmgn_mc_u}">${sym_le}</a></b>  <code>-{format_usd(usd_val)}</code> · {seller_mc_le}{mc_bit_le_mc}'
                     fomo_radar.save_state()
+                    quiet_mc_ex = card_age_mc > 4 * 3600.0
                     for t_chat, t_reply_id, t_thread_id in _reply_targets_for(fomo_radar, ca, rec.get("targets")):
                         await send_telegram_message(
                             client,
@@ -7606,13 +7486,16 @@ async def _handle_multichain_evm_ws_event(
                             chat_id=t_chat,
                             reply_to_message_id=t_reply_id,
                             message_thread_id=t_thread_id,
-                            disable_notification=False,
+                            disable_notification=quiet_mc_ex,
                         )
-                    logger.info("%s Multichain (%s): @%s -> $%s", "🚨 STEALTH EXIT" if is_xfer_out_mc else "🚪 LEAD EXIT", chain, handle, rec.get("symbol") or sym_hint)
+                    logger.info("%s Multichain (%s): @%s -> $%s", "🚨 MOVED OUT" if is_xfer_out_mc else "🚪 OUT", chain, handle, rec.get("symbol") or sym_hint)
                     return
                 fomo_radar.save_state()
                 return
 
+            if card_age_mc > 12 * 3600.0:
+                fomo_radar.save_state()
+                return
             cur_mc_val = 0.0
             tdata_s = await request_json_safe(client, "GET", DEX_TOKENS_URL.format(address=ca), timeout=6.0, max_retries=0)
             pairs_s = (tdata_s or {}).get("pairs") if isinstance(tdata_s, dict) else None
@@ -7625,14 +7508,7 @@ async def _handle_multichain_evm_ws_event(
             entry_mc_s = float(rec.get("entry_mcap") or 0.0)
             delta_s, _ = _format_mc_delta(cur_mc_val, entry_mc_s)
             mult_s = f" (<b>{delta_s}</b>)" if delta_s else ""
-            total_b_s = max(len(init_buyers), len(buyers_map), len(exited_set), 1)
-            exp_label, exp_tpl = _MULTICHAIN_EXPLORERS[chain]
-            exp_url = html.escape(exp_tpl.format(ca=ca), quote=True)
-            mc_row = (
-                f'<b>MC</b> <code>{format_usd(cur_mc_val)}</code>{mult_s} · <a href="{exp_url}">{exp_label}</a>'
-                if cur_mc_val > 0
-                else f'<a href="{exp_url}">{exp_label}</a>'
-            )
+            mc_bit_m_mc = f" · <code>MC {format_usd(cur_mc_val)}</code>{mult_s}" if cur_mc_val > 0 else ""
 
             rec["mass_exit_alerted_at"] = now_ts
             wave_by_h: dict[str, float] = {}
@@ -7649,15 +7525,9 @@ async def _handle_multichain_evm_ws_event(
                 shown_cnt = len(ex_list)
             ex_parts = [f"{_buyer_links(h, chain=chain, bold=False)} {format_usd(float(u))}" for h, u in ex_list]
             sum_ex_u = sum(float(u) for _, u in ex_list)
-            exit_txt = (
-                f"{_ui_emoji('alert')} <b>MASS EXIT · ${sym_esc}</b>  "
-                f"<code>{_ru_whales(shown_cnt)} · -{format_usd(sum_ex_u)}</code>\n"
-                f"<blockquote>"
-                f"{' · '.join(ex_parts)} · <b>Exited</b> <code>{len(exited_set)}/{total_b_s}</code>\n"
-                f"{mc_row}"
-                f"</blockquote>"
-            )
+            exit_txt = f'🚨 <b>WHALES OUT · <a href="{gmgn_mc_u}">${sym_esc}</a></b>  <code>{shown_cnt} out · -{format_usd(sum_ex_u)}</code> · {" · ".join(ex_parts)}{mc_bit_m_mc}'
             fomo_radar.save_state()
+            quiet_mc_m = card_age_mc > 4 * 3600.0
             for t_chat, t_reply_id, t_thread_id in _reply_targets_for(fomo_radar, ca, rec.get("targets")):
                 await send_telegram_message(
                     client,
@@ -7666,9 +7536,9 @@ async def _handle_multichain_evm_ws_event(
                     chat_id=t_chat,
                     reply_to_message_id=t_reply_id,
                     message_thread_id=t_thread_id,
-                    disable_notification=False,
+                    disable_notification=quiet_mc_m,
                 )
-            logger.info("🚪 Multichain MASS EXIT (%s): @%s -> $%s ($%.0f)", chain, handle, rec.get("symbol") or sym_hint, usd_val)
+            logger.info("🚪 Multichain WHALES OUT (%s): @%s -> $%s ($%.0f)", chain, handle, rec.get("symbol") or sym_hint, usd_val)
         return
 
     # ── ВЕТКА 3: BUY (Zero-Spam Alpha Sniper: Early $15K–$600K / Midcap $600K–$3M) ─
@@ -7796,10 +7666,7 @@ async def _handle_multichain_evm_ws_event(
         elif mc_sideways_pre and not sent_milestones and mcap_val <= 5_000_000.0 and usd_val >= 6_000.0:
             mc_ms = 2 if combo_count >= 2 else 1
             trigger_kind = "sideways_whale"
-        elif is_insider_mc and not sent_milestones and mcap_val <= 1_000_000.0 and usd_val >= 400.0:
-            mc_ms = 2 if combo_count >= 2 else 1
-            trigger_kind = "insider_solo"
-        elif is_pinned_vip_mc and not sent_milestones and mcap_val <= 1_500_000.0 and usd_val >= 800.0:
+        elif is_pinned_vip_mc and _CALLOUTS is None and not sent_milestones and mcap_val <= 1_500_000.0 and usd_val >= 800.0:
             mc_ms = 2 if combo_count >= 2 else 1
             trigger_kind = "ultra_solo"
         elif mcap_val < 30_000.0:
@@ -7859,6 +7726,13 @@ async def _handle_multichain_evm_ws_event(
 
         if mc_ms is None:
             return
+
+        # v7.2: Avoid duplicating a fresh CALLOUTS card (unless upgraded to PRE-PUMP or 3+ whales)
+        if not has_card and _CALLOUTS is not None:
+            co_ac_mc = (getattr(_CALLOUTS, "active_callouts", None) or {}).get((chain, ca))
+            if isinstance(co_ac_mc, dict) and (now_ts - float(co_ac_mc.get("entry_ts") or 0.0)) <= 4 * 3600.0:
+                if trigger_kind != "pre_pump" and combo_count < 3:
+                    return
 
         if has_card and tracked_rec is not None:
             if await _send_scale_in_reply(
@@ -8028,20 +7902,17 @@ async def _handle_multichain_evm_ws_event(
         tags = cap_header_tags(chain_tag, raw_mc_tags, max_extra=2)
 
         if trigger_kind == "micro_cap":
-            title_line = f"⚡ <b>EARLY MICRO-CAP · ${symbol}</b>  <i>{' · '.join(tags)}</i>"
+            title_line = f"⚡ <b>MICRO-CAP · ${symbol}</b>  <i>{' · '.join(tags)}</i>"
         elif trigger_kind == "pre_pump":
-            title_line = f"⚡ <b>PRE-PUMP READY · ${symbol}</b>  <i>{' · '.join(tags)}</i>"
+            title_line = f"⚡ <b>PRE-PUMP · ${symbol}</b>  <i>{' · '.join(tags)}</i>"
         elif trigger_kind == "sideways_whale":
-            title_line = f"💎 <b>SIDEWAYS + WHALE · ${symbol}</b>  <i>{' · '.join(tags)}</i>"
-        elif trigger_kind == "insider_solo":
-            title_line = f"🕵️ <b>INSIDER ENTRY · ${symbol}</b>  <i>{' · '.join(tags)}</i>"
+            title_line = f"💎 <b>WHALE DIP · ${symbol}</b>  <i>{' · '.join(tags)}</i>"
         elif trigger_kind == "ultra_solo":
-            title_line = f"👑 <b>VIP ENTRY · ${symbol}</b>  <i>{' · '.join(tags)}</i>"
+            title_line = f"👑 <b>VIP · ${symbol}</b>  <i>{' · '.join(tags)}</i>"
         elif trigger_kind == "whale_solo":
-            title_line = f"🐳 <b>WHALE ENTRY · ${symbol}</b>  <i>{' · '.join(tags)}</i>"
+            title_line = f"🐳 <b>WHALE · ${symbol}</b>  <i>{' · '.join(tags)}</i>"
         else:
-            combo_title = "FAST CONFLUENCE" if elapsed_s <= 300.0 else "CONFLUENCE"
-            title_line = f"{_ui_emoji('combo')} <b>{combo_title} · ${symbol}</b>  <i>{' · '.join(tags)} · {speed_lbl}</i>"
+            title_line = f"{_ui_emoji('combo')} <b>{max(2, combo_count)} WHALES · ${symbol}</b>  <i>{' · '.join(tags)} · {speed_lbl}</i>"
 
         lead_ico = "🕵️" if is_insider_mc else ("👑" if (buyer_tiers.get(handle) in ("ultra", "ultra_boot") or is_pinned_vip_mc) else _ui_emoji("user"))
         lead_avg_b = _TRADER_STATS.format_badge(handle, chain_id=chain) if _TRADER_STATS is not None else ""
@@ -8234,10 +8105,8 @@ async def _handle_multichain_evm_ws_event(
                 alpha_score=alpha_mc,
             ) and (
                 (trigger_kind == "pre_pump" and mc_pc_final["score"] >= 80)
-                or combo_count >= 3
-                or alpha_mc >= 74
+                or (combo_count >= 3 and total_combo_u >= 1_500.0)
                 or (is_pinned_vip_mc and usd_val >= 3_000.0)
-                or (is_insider_mc and usd_val >= 500.0)
                 or mc_w_dev is not None
             )
             if evm_apex:
@@ -8574,8 +8443,6 @@ async def _handle_solana_shadow_ws_buy(
             "thesis_text": "",
             "source": "helius_ws",
         }
-        if _CALLOUTS is not None:
-            _spawn_bg(_dispatch_callout_ws_event(client, cfg, fomo_radar, hel_ev))
         await _handle_solana_ws_event(
             client,
             cfg,
@@ -8583,6 +8450,8 @@ async def _handle_solana_shadow_ws_buy(
             stats,
             hel_ev,
         )
+        if _CALLOUTS is not None:
+            _spawn_bg(_dispatch_callout_ws_event(client, cfg, fomo_radar, hel_ev))
         return
 
     wallet_pk = str(ev.get("wallet") or "").strip()
@@ -8878,14 +8747,15 @@ async def _handle_solana_shadow_ws_buy(
         if is_paid_sh:
             raw_sh_tags.append("💎 DEX PAID")
         tags = cap_header_tags("SOL", raw_sh_tags, max_extra=2)
-        title_line = f"🕵️ <b>INSIDER ENTRY · ${html.escape(sym_raw)}</b>  <i>{' · '.join(tags)}</i>"
+        title_line = f"🕵️ <b>INSIDER · ${html.escape(sym_raw)}</b>  <i>{' · '.join(tags)}</i>"
         w_url = html.escape(explorer_address_url("solana", wallet_pk), quote=True)
+        sh_disp = sh_label.replace("🕵️", "").strip() or sh_label
         badge_s = f" <i>({html.escape(sh_badge)})</i>" if (sh_badge and sh_badge != "Candidate (1 win)") else (
             " <i>(2+ Cluster)</i>" if len(shadow_buyers) >= 2 else ""
         )
         track_s = _ALPHA_HUNTER.format_shadow_track_record(wallet_pk) if _ALPHA_HUNTER is not None else ""
         track_html = f" · <i>{html.escape(track_s)}</i>" if track_s else ""
-        sub_line = f'🕵️ <a href="{w_url}"><b>{html.escape(sh_label)}</b></a>{badge_s}{track_html} · <b>~{format_usd(usd_est)}</b>'
+        sub_line = f'🕵️ <a href="{w_url}"><b>{html.escape(sh_disp)}</b></a>{badge_s}{track_html} · <b>~{format_usd(usd_est)}</b>'
         sh_targets = await _send_solana_alert_card(
             client,
             cfg,
@@ -9554,16 +9424,15 @@ async def process_solana_dev_dumps(
             sym_raw = str(rec.get("symbol") or "TOKEN")
             if _ALPHA_HUNTER is not None:
                 _ALPHA_HUNTER.record_rugger_dev(raw_cw, raw_mint, sym_raw, reason=f"DEV DUMP -{dropped_pct:.0f}%")
-            dev_url = html.escape(explorer_address_url("solana", raw_cw), quote=True)
-            sol_tok_url = html.escape(f"https://solscan.io/token/{raw_mint}", quote=True)
+            gmgn_dev_u = html.escape(format_gmgn_token_url("solana", raw_mint), quote=True)
             msg_txt = (
-                f"{_ui_emoji('alert')} <b>DEV DUMP · ${html.escape(sym_raw)}</b>  "
-                f"<code>-{dropped_pct:.1f}% · ~{format_usd(dumped_usd)}</code>\n"
-                f"<blockquote>"
-                f'<b>Dev</b> <a href="{dev_url}">{raw_cw[:5]}..{raw_cw[-4:]}</a> · <b>Left</b> <code>{cur_pct:.1f}%</code>\n'
-                f'<b>MC</b> <code>~{format_usd(ref_mc)}</code> · <a href="{sol_tok_url}">Solscan</a>'
-                f"</blockquote>"
+                f'🚨 <b>DEV DUMP · <a href="{gmgn_dev_u}">${html.escape(sym_raw)}</a></b>  '
+                f'<code>-{dropped_pct:.1f}% (~{format_usd(dumped_usd)}) · {cur_pct:.1f}% left</code> · '
+                f'<code>MC ~{format_usd(ref_mc)}</code>'
             )
+            dev_card_age = now_ts - float(rec.get("alerted_at_ts") or now_ts)
+            if dev_card_age > 12 * 3600.0:
+                continue
             for t_chat, t_reply_id, t_thread_id in _reply_targets_for(fomo_radar, raw_mint, rec.get("targets")):
                 await send_telegram_message(
                     client,
@@ -9572,7 +9441,7 @@ async def process_solana_dev_dumps(
                     chat_id=t_chat,
                     reply_to_message_id=t_reply_id,
                     message_thread_id=t_thread_id,
-                    disable_notification=False,
+                    disable_notification=(dev_card_age > 4 * 3600.0),
                 )
             logger.info("🚨 SOL DEV DUMP: $%s дев %s -%.1f%%", sym_raw, raw_cw[:8], dropped_pct)
     if dirty:
@@ -9611,6 +9480,11 @@ async def _dispatch_callout_ws_event(
         bp: dict[str, Any] | None = None
         candlestick_png: bytes | None = None
         pair_key_co = (ch, ca.lower())
+        if alert_type == "buy" and pair_key_co not in (getattr(_CALLOUTS, "active_callouts", None) or {}):
+            is_cc_co, _ = _is_recent_copycat_ticker(fomo_radar, ch, ca, sym_h)
+            if is_cc_co:
+                logger.info("🛡 CALLOUTS blocked copycat ticker $%s (%s)", sym_h, ca[:8])
+                return
         has_prior_co_buyer = bool(_CALLOUTS.recent_buys.get(pair_key_co))
         if alert_type == "thesis" or handle.lower() in _CALLOUTS.pinned_vips or usd_val >= 800.0 or has_prior_co_buyer:
             tdata = await fetch_dex_token_cached(client, ca, ttl_sec=20.0, timeout=7.0, max_retries=1)
@@ -9691,9 +9565,9 @@ async def _dispatch_callout_ws_event(
                     cfg,
                     source="CROWD TOP",
                     dedup_key=f"ct:{ca.lower()}",
-                    title=f"🚨 ${html.escape(str(res.get('symbol') or sym_h))} · EXIT-LIQ WARNING",
+                    title=f"🚨 ${html.escape(str(res.get('symbol') or sym_h))} · TOP SIGNAL",
                     body_lines=[
-                        f"<b>{int(res.get('late_count') or 2)} late KOLs</b> piled in within 60m",
+                        f"<b>{int(res.get('late_count') or 2)} late KOLs ape'd</b> in 60m",
                         f"<b>Entry</b> <code>{format_usd(res.get('entry_mcap') or 0)}</code> → <b>Late</b> <code>{format_usd(res.get('avg_late_mcap') or 0)}</code>{m_lbl}",
                     ],
                     ca=ca,
@@ -9721,12 +9595,8 @@ async def _dispatch_callout_ws_event(
             )
         if isinstance(res, dict) and res.get("action") == "card" and res.get("msg_id"):
             r_reason = str(res.get("reason") or "")
-            if r_reason in ("vip_thesis", "insider_entry") or (r_reason == "consensus" and int(res.get("co_cnt") or 0) >= 3):
-                apex_co_lbl = (
-                    "VIP THESIS"
-                    if r_reason == "vip_thesis"
-                    else ("INSIDER ENTRY" if r_reason == "insider_entry" else "3+ WHALE CONSENSUS")
-                )
+            if r_reason == "vip_thesis":
+                apex_co_lbl = "VIP THESIS"
                 lead_co_html = _buyer_links(handle, chain=ch, wallet=wallet, bold=True)
                 co_pc_ax = (bp.get("priceChange") or {}) if isinstance(bp, dict) else {}
                 co_apex_lines = [
@@ -9838,15 +9708,16 @@ async def handle_fomo_ws_event(
             return
         _bump_telemetry("fomo_ws", f"{str(ev.get('chain') or 'elysium').lower()}:{str(ev.get('alert_type') or 'other').lower()}")
 
-        if _CALLOUTS is not None:
-            _spawn_bg(_dispatch_callout_ws_event(client, cfg, fomo_radar, ev))
-
         ev_chain = str(ev.get("chain") or "elysium").lower()
         if ev_chain == "solana":
             await _handle_solana_ws_event(client, cfg, fomo_radar, stats, ev)
+            if _CALLOUTS is not None:
+                _spawn_bg(_dispatch_callout_ws_event(client, cfg, fomo_radar, ev))
             return
         if ev_chain in ("base", "ethereum", "bsc"):
             await _handle_multichain_evm_ws_event(client, cfg, fomo_radar, stats, ev)
+            if _CALLOUTS is not None:
+                _spawn_bg(_dispatch_callout_ws_event(client, cfg, fomo_radar, ev))
             return
         if "elysium" not in cfg.chains:
             return
@@ -10721,6 +10592,10 @@ async def main() -> None:
         if _CLOUD_BRIDGE is not None and _CLOUD_BRIDGE.is_enabled:
             logger.info("☁️ Cloudflare Edge + D1 Bridge активен (%s) — Webhook-очередь включена", _CLOUD_BRIDGE.base_url)
             await _CLOUD_BRIDGE.sync_edge_mutes_into_local(client, fomo_radar, _GROUP_UI, callouts_engine=_CALLOUTS, macro_radars=_MACRO_RADARS, watchdog_state=_WATCHDOG_PERSIST, on_learning_ledger=_merge_learning_ledger, on_apex_seen=_merge_apex_seen)
+            if _CALLOUTS is not None and _FOMO_DIR is not None and hasattr(_CALLOUTS, "insider_hunter"):
+                purged_n = _CALLOUTS.insider_hunter.purge_public_insiders(fomo_dir=_FOMO_DIR, pinned_vips=_CALLOUTS.pinned_vips)
+                if purged_n:
+                    logger.info("🧹 Purged %d public FOMO traders from PrivateInsiderHunter", purged_n)
             restored_tr = _restore_missing_tracked_alerts_from_edge(fomo_radar, _CLOUD_BRIDGE.last_recent_cards)
             if restored_tr:
                 logger.info("♻️ Restored %d active tracked_alerts from Edge ledger + alert_cards", restored_tr)
@@ -10842,9 +10717,9 @@ async def main() -> None:
             if event_id and not fomo_radar.mark_ws_event_seen(event_id):
                 return
             _bump_telemetry("evm_wss_ev", f"{str(ev.get('chain') or '').lower()}:{str(ev.get('alert_type') or '').lower()}")
+            await _handle_multichain_evm_ws_event(client, cfg, fomo_radar, stats, ev)
             if _CALLOUTS is not None:
                 _spawn_bg(_dispatch_callout_ws_event(client, cfg, fomo_radar, ev))
-            await _handle_multichain_evm_ws_event(client, cfg, fomo_radar, stats, ev)
 
         tg_task = asyncio.create_task(
             telegram_commands_loop(client, cfg, stats, stop_event)
