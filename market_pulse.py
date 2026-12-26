@@ -11,7 +11,7 @@ from typing import Any, Awaitable, Callable
 import httpx
 
 from chart_renderer import render_market_pulse_png
-from formatting_ui import _trim_caption_html, format_gmgn_token_url
+from formatting_ui import _trim_caption_html, format_gmgn_token_url, is_sane_mcap_for_liq
 
 logger = logging.getLogger("dexscreener-bot")
 
@@ -494,10 +494,15 @@ def select_bot_top_signals(
                 return
         entry_mc = float(rec.get("entry_mcap") or rec.get("alert_mcap") or 0.0)
         peak_mc = float(rec.get("alert_peak_mcap") or rec.get("peak_mcap") or 0.0)
+        entry_liq = float(rec.get("entry_liq") or 0.0)
         pm = max(float(rec.get("peak_mult") or 0.0), float(rec.get("max_mult") or 0.0))
         if pm <= 0.0 and entry_mc > 0.0 and peak_mc > 0.0:
             pm = peak_mc / entry_mc
         last_liq = float(rec.get("last_liq") or rec.get("liq_usd") or 0.0)
+        if peak_mc > 0.0 and last_liq > 0.0 and not is_sane_mcap_for_liq(peak_mc, last_liq):
+            return
+        if from_ledger and str(rec.get("source") or "").lower() == "callouts" and entry_liq <= 0.0 and pm >= 5.0:
+            return
         if "cur_mcap" in rec or "last_mcap" in rec:
             cur_mcap = float(rec.get("cur_mcap") or rec.get("last_mcap") or 0.0)
         else:

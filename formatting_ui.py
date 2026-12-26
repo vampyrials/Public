@@ -873,6 +873,64 @@ def _trim_caption_html(text: str, limit: int = 1000) -> str:
     return html.escape(trimmed + "…")
 
 
+def is_sane_mcap_for_liq(mcap: float, liq_usd: float) -> bool:
+    """Rejects non-finite, >$5B, or physically implausible MC/Liq glitch ticks."""
+    try:
+        mc = float(mcap or 0.0)
+        liq = float(liq_usd or 0.0)
+    except (TypeError, ValueError):
+        return False
+    if not math.isfinite(mc) or mc <= 0.0 or mc > 5_000_000_000.0:
+        return False
+    if not math.isfinite(liq):
+        return False
+    if liq > 0.0:
+        if liq < 100_000.0 and (mc / liq) > 100.0:
+            return False
+        if (mc / liq) > 250.0:
+            return False
+    return True
+
+
+def confirm_peak_mcap_tick(
+    rec: dict[str, Any],
+    cur_mcap: float,
+    entry_mcap: float,
+    liq_usd: float,
+    *,
+    min_liq: float = 3_000.0,
+    jump_ratio: float = 2.5,
+) -> tuple[bool, float]:
+    """2-tick confirmation for big MC jumps (>jump_ratio) to kill 1-tick DexScreener spikes."""
+    try:
+        cur = float(cur_mcap or 0.0)
+        ent = float(entry_mcap or 0.0)
+        liq = float(liq_usd or 0.0)
+    except (TypeError, ValueError):
+        rec["pending_spike_mcap"] = 0.0
+        return False, 0.0
+    if cur <= 0.0 or ent <= 0.0 or liq < min_liq or not is_sane_mcap_for_liq(cur, liq):
+        rec["pending_spike_mcap"] = 0.0
+        return False, 0.0
+    anchor = max(
+        float(rec.get("confirmed_mcap") or 0.0),
+        float(rec.get("peak_mcap") or 0.0),
+        ent,
+    )
+    if cur <= anchor * jump_ratio:
+        rec["confirmed_mcap"] = cur
+        rec["pending_spike_mcap"] = 0.0
+        return True, cur
+    pending = float(rec.get("pending_spike_mcap") or 0.0)
+    if pending > 0.0 and cur >= pending * 0.70:
+        confirmed = min(pending, cur)
+        rec["confirmed_mcap"] = confirmed
+        rec["pending_spike_mcap"] = 0.0
+        return True, confirmed
+    rec["pending_spike_mcap"] = cur
+    return False, 0.0
+
+
 def _is_sane_pair_mcap(pair: dict[str, Any]) -> bool:
     """Rejects DexScreener pools with glitched $5B+ / inflated MC-to-liquidity ratios."""
     try:
@@ -880,11 +938,9 @@ def _is_sane_pair_mcap(pair: dict[str, Any]) -> bool:
         liq = float((pair.get("liquidity") or {}).get("usd") or 0.0)
     except (TypeError, ValueError):
         return False
-    if not math.isfinite(mc) or mc > 5_000_000_000.0:
-        return False
-    if mc > 0.0 and liq > 0.0 and (mc / liq) > 2000.0:
-        return False
-    return True
+    if mc <= 0.0:
+        return math.isfinite(mc)
+    return is_sane_mcap_for_liq(mc, liq)
 
 
 def select_best_pair(pairs: list[dict[str, Any]], chain_id: str, token_address: str) -> dict[str, Any] | None:

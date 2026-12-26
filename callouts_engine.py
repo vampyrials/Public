@@ -25,6 +25,7 @@ from formatting_ui import (
     _trim_caption_html,
     build_metrics_blockquote,
     cap_header_tags,
+    confirm_peak_mcap_tick,
     crossed_x_milestones,
     detect_onchain_catalyst,
     extract_buys_sells,
@@ -32,8 +33,11 @@ from formatting_ui import (
     extract_risk_flags,
     format_buyer_links_html,
     format_fomo_token_url,
+    format_gmgn_token_url,
     format_socials_inline,
     format_thesis_quote_block,
+    is_sane_mcap_for_liq,
+    select_best_pair,
 )
 
 logger = logging.getLogger("dexscreener-bot")
@@ -1794,6 +1798,7 @@ class CalloutsEngine:
         trader_class: str = "normal",
         already_alerted_in_main_feed: bool = False,
         is_confirmed_insider: bool = False,
+        has_active_callout: bool = False,
     ) -> tuple[bool, bool, str, int]:
         """
         Insider scoring & anti-spam filter: returns (should_fire, sound_on, trigger_reason, co_buyers_count).
@@ -1825,9 +1830,12 @@ class CalloutsEngine:
                     return (False, False, "", co_cnt)
             return (True, is_vip, "vip_thesis" if is_vip else "thesis", max(1, co_cnt))
         if alert_type == "buy":
-            # Dead-LP shield (skip unless high-conviction VIP buy >= $1,500)
-            if liq_usd > 0.0 and liq_usd < 8_000.0 and not (is_vip and usd_val >= 1_500.0):
-                return (False, False, "", co_cnt)
+            # Fail-closed Dead-LP shield for NEW callout cards (zero-LP/pre-bond entries distort EV!)
+            if not has_active_callout:
+                if liq_usd <= 0.0:
+                    return (False, False, "", co_cnt)
+                if liq_usd < 8_000.0 and not (is_vip and usd_val >= 1_500.0 and liq_usd >= 5_000.0):
+                    return (False, False, "", co_cnt)
             if is_confirmed_insider and usd_val >= 300.0:
                 return (True, True, "insider_entry", max(1, co_cnt))
             if is_vip:
@@ -1846,7 +1854,7 @@ class CalloutsEngine:
             if co_cnt >= 2:
                 return (True, True, "consensus", co_cnt)
             # High-conviction Core/Insider solo buy when clean LP >= $10K (keeps Callouts alive during FOMO WS downtime)
-            if trader_class == "core" and usd_val >= 1_500.0 and (liq_usd <= 0.0 or liq_usd >= 10_000.0):
+            if trader_class == "core" and usd_val >= 1_500.0 and liq_usd >= 10_000.0:
                 return (True, False, "core_whale", max(1, co_cnt))
         return (False, False, "", co_cnt)
 
@@ -2251,6 +2259,7 @@ class CalloutsEngine:
             trader_class=trader_class,
             already_alerted_in_main_feed=(already_alerted_in_main_feed and not has_active_callout_card),
             is_confirmed_insider=is_confirmed_insider,
+            has_active_callout=has_active_callout_card,
         )
         if not should_fire or not group_ui or not getattr(group_ui, "group_chat_id", ""):
             return None
@@ -2992,16 +3001,12 @@ class CalloutsEngine:
                 matching = all_pairs_by_ca.get((ch, ca.lower())) or []
                 if not matching:
                     continue
-                matching.sort(key=lambda p: float((p.get("liquidity") or {}).get("usd") or 0.0), reverse=True)
-                bp = matching[0]
-                cur_mc = float(bp.get("marketCap") or bp.get("fdv") or 0.0)
-                liq_u = float((bp.get("liquidity") or {}).get("usd") or rec.get("liq_usd") or 0.0)
-                vol_h1_u = float((bp.get("volume") or {}).get("h1") or 0.0)
-                if cur_mc <= 0.0 or cur_mc > 50_000_000_000.0:
+                bp = select_best_pair(matching, ch, ca)
+                if not bp:
                     continue
-                # Anti-MEV / thin-LP glitch guard: ignore 1-tick spikes >4x on thin liq/vol or >50x
-                prev_ref_mc = max(float(rec.get("cur_mcap") or 0.0), em)
-                if ((cur_mc / em) > 50.0 or (cur_mc / prev_ref_mc) > 4.0) and (liq_u < 15_000.0 or vol_h1_u < 5_000.0):
+                cur_mc = float(bp.get("marketCap") or bp.get("fdv") or 0.0)
+                liq_u = float((bp.get("liquidity") or {}).get("usd") or 0.0)
+                if cur_mc <= 0.0 or not is_sane_mcap_for_liq(cur_mc, liq_u):
                     continue
                 has_unpriced_active_pair = any(
                     (_txns_cnt(p, "h1") >= 10 or _txns_cnt(p, "m5") >= 3)
@@ -3014,49 +3019,55 @@ class CalloutsEngine:
                 rec["bp_is_dead_side_pool"] = bp_is_dead_side_pool
                 if not bp_is_dead_side_pool and liq_u > 0.0:
                     rec["liq_usd"] = liq_u
-                mult = cur_mc / em
                 age_min = (now - float(rec.get("entry_ts") or now)) / 60.0
                 rec["cur_mcap"] = cur_mc
-                rec["peak_mcap"] = max(float(rec.get("peak_mcap") or 0.0), cur_mc)
-                peak_mc = float(rec["peak_mcap"])
+                ok_peak, confirmed_mc = confirm_peak_mcap_tick(rec, cur_mc, em, liq_u, min_liq=3_000.0)
+                if ok_peak and confirmed_mc > float(rec.get("peak_mcap") or 0.0):
+                    rec["peak_mcap"] = confirmed_mc
+                peak_mc = float(rec.get("peak_mcap") or em)
                 peak_mult = peak_mc / max(em, 1.0)
+                mult = cur_mc / em
                 target_chat = str(rec.get("chat_id") or group_ui.group_chat_id)
-                lead_raw = str(rec.get("lead_display") or rec.get("lead_handle") or "trader")
-                lead_w = str(rec.get("lead_wallet") or "")
-                lead_lnk = _buyer_links_html(lead_raw, fomo_dir=fomo_dir, wallet=lead_w, chain=ch, bold_handle=False)
                 sym_disp = html.escape(str(rec.get("symbol") or "TOKEN"))
+                g_url = html.escape(format_gmgn_token_url(ch, ca), quote=True)
 
                 # Silent unbounded 1-line outcome milestone replies (2, 5, 10, 20, 50, 100, 200, ...)
-                ms_rep = rec.setdefault("milestone_replies", set())
-                if isinstance(ms_rep, list):
-                    ms_rep = set(int(x) for x in ms_rep if str(x).isdigit())
-                    rec["milestone_replies"] = ms_rep
-                top_m, ms_ladder = crossed_x_milestones(mult, ms_rep)
-                if top_m is not None:
-                    for cm in ms_ladder:
-                        if cm <= top_m:
-                            ms_rep.add(cm)
-                    ms_ico = "🔥" if top_m >= 5 else "🚀"
-                    ms_txt = (
-                        f"{ms_ico} <b>${sym_disp} · ×{mult:.1f}</b>  "
-                        f"<code>{_fmt_usd(em)} → {_fmt_usd(cur_mc)}</code> · Liq <code>{_fmt_usd(liq_u)}</code>"
-                    )
-                    try:
-                        await client.post(
-                            f"https://api.telegram.org/bot{token}/sendMessage",
-                            json={
-                                "chat_id": target_chat,
-                                "message_thread_id": self._target_thread_id(group_ui),
-                                "reply_to_message_id": int(rec["msg_id"]),
-                                "text": ms_txt,
-                                "parse_mode": "HTML",
-                                "disable_web_page_preview": True,
-                                "disable_notification": True,
-                            },
-                            timeout=8.0,
-                        )
-                    except Exception:
-                        pass
+                if ok_peak and confirmed_mc > 0.0:
+                    conf_mult = confirmed_mc / em
+                    is_crashing_from_ath = bool(peak_mc > 0.0 and confirmed_mc < peak_mc * 0.80)
+                    ms_rep = rec.setdefault("milestone_replies", set())
+                    if isinstance(ms_rep, list):
+                        ms_rep = set(int(x) for x in ms_rep if str(x).isdigit())
+                        rec["milestone_replies"] = ms_rep
+                    top_m, ms_ladder = crossed_x_milestones(conf_mult, ms_rep)
+                    if top_m is not None:
+                        for cm in ms_ladder:
+                            if cm <= top_m:
+                                ms_rep.add(cm)
+                        if not is_crashing_from_ath:
+                            ms_ico = "🔥" if top_m >= 5 else "🚀"
+                            ms_txt = (
+                                f'{ms_ico} <a href="{g_url}"><b>${sym_disp}</b></a> · ×{conf_mult:.1f}  '
+                                f'<code>{_fmt_usd(em)} → {_fmt_usd(confirmed_mc)}</code> · Liq <code>{_fmt_usd(liq_u)}</code>'
+                            )
+                            try:
+                                mr = await client.post(
+                                    f"https://api.telegram.org/bot{token}/sendMessage",
+                                    json={
+                                        "chat_id": target_chat,
+                                        "message_thread_id": self._target_thread_id(group_ui),
+                                        "reply_to_message_id": int(rec["msg_id"]),
+                                        "text": ms_txt,
+                                        "parse_mode": "HTML",
+                                        "disable_web_page_preview": True,
+                                        "disable_notification": True,
+                                    },
+                                    timeout=8.0,
+                                )
+                                if getattr(mr, "status_code", 200) != 200 or not (mr.json() or {}).get("ok", True):
+                                    logger.warning("CALLOUTS milestone sendMessage non-ok (%s): %s", sym_disp, getattr(mr, "status_code", "?"))
+                            except Exception as exc_m:
+                                logger.warning("CALLOUTS milestone sendMessage error (%s): %s", sym_disp, _redact_err(exc_m, token))
 
                 # Silent RUG / -75% or LP DRAINED 1-line reply (never flag flat +0% low-liq / dead side pools)
                 entry_liq = float(rec.get("entry_liq") or 0.0)
@@ -3079,12 +3090,12 @@ class CalloutsEngine:
                     rug_pct = int(round((mult - 1.0) * 100.0))
                     rug_lbl = "RUG / -75%" if is_price_rug else "LP DRAINED"
                     rug_txt = (
-                        f"💀 <b>{rug_lbl} · ${sym_disp}</b>  "
-                        f"<code>{_fmt_usd(em)} → {_fmt_usd(cur_mc)}</code> (<code>{rug_pct:+d}%</code>) · "
-                        f"Liq <code>{_fmt_usd(liq_u)}</code>"
+                        f'💀 <b>{rug_lbl}</b> · <a href="{g_url}"><b>${sym_disp}</b></a>  '
+                        f'<code>{_fmt_usd(em)} → {_fmt_usd(cur_mc)}</code> (<code>{rug_pct:+d}%</code>) · '
+                        f'Liq <code>{_fmt_usd(liq_u)}</code>'
                     )
                     try:
-                        await client.post(
+                        rr = await client.post(
                             f"https://api.telegram.org/bot{token}/sendMessage",
                             json={
                                 "chat_id": target_chat,
@@ -3097,8 +3108,10 @@ class CalloutsEngine:
                             },
                             timeout=8.0,
                         )
-                    except Exception:
-                        pass
+                        if getattr(rr, "status_code", 200) != 200 or not (rr.json() or {}).get("ok", True):
+                            logger.warning("CALLOUTS rug sendMessage non-ok (%s): %s", sym_disp, getattr(rr, "status_code", "?"))
+                    except Exception as exc_r:
+                        logger.warning("CALLOUTS rug sendMessage error (%s): %s", sym_disp, _redact_err(exc_r, token))
 
                 marks = rec.setdefault("reprice_marks", set())
                 last_m = float(rec.get("last_reprice_mult") or 1.0)

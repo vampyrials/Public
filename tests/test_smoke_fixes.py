@@ -1614,8 +1614,8 @@ class TestSmokeAndRegressions(unittest.TestCase):
         self.assertEqual(eng.active_callouts[("base", ca_gl)]["peak_mcap"], 50_000.0)  # glitch blocked!
         texts = [m["text"] for m in posted_msgs]
         self.assertTrue(all(m.get("disable_notification") is True for m in posted_msgs))
-        self.assertTrue(any("$WIN · ×2.2" in t and "<blockquote>" not in t for t in texts))
-        self.assertTrue(any("RUG / -75% · $DEAD" in t for t in texts))
+        self.assertTrue(any("$WIN</b></a> · ×2.2" in t and "gmgn.ai/base/token/" in t and "<blockquote>" not in t for t in texts))
+        self.assertTrue(any("RUG / -75%</b> · <a href=\"https://gmgn.ai/base/token/" in t and "$DEAD" in t for t in texts))
 
         # 5. Unified Obsidian PNG facelifts render cleanly
         q_png = render_callout_quote_card(
@@ -2482,7 +2482,8 @@ class TestSmokeAndRegressions(unittest.TestCase):
         self.assertEqual(eng.active_callouts[("base", ca)]["peak_mcap"], 250_000.0)
         ms_msgs = [p[1].get("text", "") for p in reprice_posts if p[0].endswith("/sendMessage")]
         self.assertEqual(len(ms_msgs), 1)
-        self.assertIn("$RATTLE · ×2.7", ms_msgs[0])
+        self.assertIn("$RATTLE</b></a> · ×2.7", ms_msgs[0])
+        self.assertIn(f"https://gmgn.ai/base/token/{ca}", ms_msgs[0])
         self.assertNotIn("<blockquote>", ms_msgs[0])
 
     def test_learning_ledger_and_snapshot_aggregator(self) -> None:
@@ -3828,9 +3829,11 @@ class TestSmokeAndRegressions(unittest.TestCase):
             ts_eng.active_trades[f"bsc:{ca_unalerted}"]["entries"]["bgwhale"]["entry_ts"] = now_ts - 25 * 3600.0
 
             asyncio.run(ts_eng.evaluate_active_trades(_BatchTruncClient(), force=True))
-            # Alerted runner at 30h MUST stay open (72h window) and capture $330K (x15) via single-CA fallback!
+            # v7.1: 1st tick seeing 15x jump ($22K -> $330K) stages pending_spike_mcap; 2nd consecutive tick confirms!
             self.assertIn(f"bsc:{ca_runner}", ts_eng.active_trades)
             tr_r = ts_eng.active_trades[f"bsc:{ca_runner}"]
+            self.assertAlmostEqual(float(tr_r["pending_spike_mcap"]), 330_000.0)
+            asyncio.run(ts_eng.evaluate_active_trades(_BatchTruncClient(), force=True))
             self.assertFalse(tr_r.get("alert_finalized"))
             self.assertEqual(int(tr_r.get("miss_count") or 0), 0)
             self.assertAlmostEqual(float(tr_r["alert_peak_mcap"]), 330_000.0)
@@ -3895,7 +3898,7 @@ class TestSmokeAndRegressions(unittest.TestCase):
                 web_intel._DEX_TOKEN_CACHE.clear()
                 asyncio.run(bot_main.process_fomo_radar_milestones(None, fake_cfg, radar, fake_stats))
             self.assertNotIn(20, radar.x_milestones_sent[ca_runner])
-            # Bump runner to 450K (x20.5) -> crosses 20x with 1-line reply (no blockquote, no Take initial out)
+            # Bump runner to 450K (x20.5) -> tick 1 confirms $330K (15x), tick 2 confirms $450K (20.5x)!
             async def _fake_req_20x(_cl: Any, _m: str, url: str, **_kw: Any) -> Any:
                 data = (await _BatchTruncClient().get(url)).json()
                 for p in data.get("pairs") or []:
@@ -3908,8 +3911,12 @@ class TestSmokeAndRegressions(unittest.TestCase):
                 web_intel._DEX_TOKEN_CACHE.clear()
                 bot_main._LAST_MILESTONE_CHECK_MONO = 0.0
                 asyncio.run(bot_main.process_fomo_radar_milestones(None, fake_cfg, radar, fake_stats))
+                self.assertNotIn(20, radar.x_milestones_sent[ca_runner])  # confirmed $330K (15x), not 20x yet
+                web_intel._DEX_TOKEN_CACHE.clear()
+                bot_main._LAST_MILESTONE_CHECK_MONO = 0.0
+                asyncio.run(bot_main.process_fomo_radar_milestones(None, fake_cfg, radar, fake_stats))
             self.assertIn(20, radar.x_milestones_sent[ca_runner])
-            self.assertTrue(any("×20.5" in m and "<blockquote>" not in m and "Take initial out" not in m for m in sent_msgs), f"Expected 1-line x20.5 reply, got {sent_msgs}")
+            self.assertTrue(any("×20.5" in m and "gmgn.ai/bsc/token/" in m and "<blockquote>" not in m and "Take initial out" not in m for m in sent_msgs), f"Expected 1-line confirmed x20.5 reply, got {sent_msgs}")
             led = bot_main._LEARNING_LEDGER[f"bsc:{ca_runner}"]
             self.assertAlmostEqual(float(led["peak_mcap"]), 450_000.0)
             self.assertEqual(led["outcome"], "win_5x")
@@ -5261,8 +5268,8 @@ class TestSmokeAndRegressions(unittest.TestCase):
         self.assertFalse(any("$Town" in t for t in texts))
         self.assertFalse(any("$FLAT" in t for t in texts))
         self.assertTrue(eng.active_callouts[("solana", ca_town.lower())]["bp_is_dead_side_pool"])
-        self.assertTrue(any("LP DRAINED · $DRAIN" in t for t in texts))
-        self.assertTrue(any("RUG / -75% · $RUGP" in t for t in texts))
+        self.assertTrue(any("LP DRAINED</b> · <a href=\"https://gmgn.ai/sol/token/" in t and "$DRAIN" in t for t in texts))
+        self.assertTrue(any("RUG / -75%</b> · <a href=\"https://gmgn.ai/sol/token/" in t and "$RUGP" in t for t in texts))
 
         # 4. _update_learning_outcome: flat low-liq stays open; real price rug and LP drain become rug
         old_ledger = dict(bot_main._LEARNING_LEDGER)
@@ -5704,6 +5711,147 @@ class TestSmokeAndRegressions(unittest.TestCase):
         for sample in (bq_clean, bq_warn, mp_html, dig_html):
             self.assertIsNone(re.search(r"\[[SAB]\]", sample))
             self.assertIsNone(re.search(r"\bSNIPER?\b", sample, re.IGNORECASE))
+
+    def test_v71_accounting_integrity_anti_glitch_2tick_zero_lp_and_obsidian_audit(self) -> None:
+        import subprocess
+        from callouts_engine import CalloutsEngine
+        from formatting_ui import confirm_peak_mcap_tick, is_sane_mcap_for_liq
+        import main as bot_main
+        from tools.pull_learning_snapshot import _ledger_anomaly_reason, aggregate_setup_ev, build_scoreboard_md
+
+        # 1. is_sane_mcap_for_liq kills $BAT-style $12.1M on $21.8K LP, allows real $GOAT/$REVERIE
+        self.assertFalse(is_sane_mcap_for_liq(12_104_538.0, 21_830.0))
+        self.assertFalse(is_sane_mcap_for_liq(6_000_000_000.0, 100_000_000.0))
+        self.assertTrue(is_sane_mcap_for_liq(413_359.0, 31_509.0))
+        self.assertTrue(is_sane_mcap_for_liq(112_649.0, 21_953.0))
+
+        # 2. 2-tick confirmation rejects 1-tick spikes and reverts cleanly
+        rec_t: dict[str, Any] = {"peak_mcap": 100_000.0}
+        self.assertEqual(confirm_peak_mcap_tick(rec_t, 500_000.0, 100_000.0, 40_000.0), (False, 0.0))
+        self.assertEqual(rec_t["pending_spike_mcap"], 500_000.0)
+        # Reverts to normal on tick 2 -> pending cleared, no spike committed
+        self.assertEqual(confirm_peak_mcap_tick(rec_t, 106_000.0, 100_000.0, 40_000.0), (True, 106_000.0))
+        self.assertEqual(rec_t["pending_spike_mcap"], 0.0)
+        # Sustained jump on 2 consecutive ticks commits conservative min(pending, cur)
+        self.assertEqual(confirm_peak_mcap_tick(rec_t, 500_000.0, 100_000.0, 40_000.0), (False, 0.0))
+        self.assertEqual(confirm_peak_mcap_tick(rec_t, 480_000.0, 100_000.0, 40_000.0), (True, 480_000.0))
+
+        # 3. CalloutsEngine.evaluate_trigger blocks NEW zero-LP cards (fail-closed) while allowing updates
+        eng = CalloutsEngine()
+        eng.pinned_vips = {"vip1"}
+        sol_ca = "FLweqpDc9sFvPTksDo5kcotVfSvBovADH4bGQGFHpump"
+        self.assertFalse(eng.evaluate_trigger(chain="solana", ca=sol_ca, handle="vip1", alert_type="buy", usd_val=500.0, liq_usd=0.0, is_muted=False, mcap_usd=11_960.0)[0])
+        self.assertFalse(eng.evaluate_trigger(chain="solana", ca=sol_ca, handle="core1", alert_type="buy", usd_val=2_500.0, liq_usd=0.0, is_muted=False, trader_class="core")[0])
+        self.assertTrue(eng.evaluate_trigger(chain="solana", ca=sol_ca, handle="vip1", alert_type="buy", usd_val=1_000.0, liq_usd=0.0, is_muted=False, has_active_callout=True)[0])
+
+        # 4. CalloutsEngine.reprice_active_callouts blocks $BAT $12.1M glitch and includes GMGN link on valid milestone
+        now_t = time.time()
+        ca_bat = "3gSHjSYxeWdEJmyFqwkab24jLKAFUimkK5QLbHW7W5WD"
+        ca_rev = "EGaDffs3h9HhDGAftGhJ1J36uEzA7CMcG7RL9jVa3Mud"
+        eng.active_callouts = {
+            ("solana", ca_bat.lower()): {
+                "msg_id": 1628, "chat_id": "-1001", "symbol": "BAT", "chain": "solana", "ca": ca_bat,
+                "entry_mcap": 67_230.0, "peak_mcap": 67_230.0, "entry_liq": 25_000.0, "liq_usd": 21_830.0,
+                "entry_ts": now_t - 900.0, "lead_handle": "bystevenr", "lead_display": "bystevenr",
+                "last_reprice_mult": 1.0, "reprice_marks": set(), "milestone_replies": set(), "rug_notified": False,
+            },
+            ("solana", ca_rev.lower()): {
+                "msg_id": 1665, "chat_id": "-1001", "symbol": "REVERIE", "chain": "solana", "ca": ca_rev,
+                "entry_mcap": 26_858.0, "peak_mcap": 26_858.0, "entry_liq": 10_163.0, "liq_usd": 21_953.0,
+                "entry_ts": now_t - 900.0, "lead_handle": "bystevenr", "lead_display": "bystevenr",
+                "last_reprice_mult": 1.0, "reprice_marks": set(), "milestone_replies": set(), "rug_notified": False,
+            },
+        }
+        posted_msgs: list[str] = []
+
+        async def _fake_get(url: str, **_kw):
+            return types.SimpleNamespace(
+                status_code=200,
+                json=lambda: {
+                    "pairs": [
+                        {"chainId": "solana", "baseToken": {"address": ca_bat}, "marketCap": 12_104_538.0, "liquidity": {"usd": 21_830.0}, "volume": {"h1": 20_000.0}},
+                        {"chainId": "solana", "baseToken": {"address": ca_rev}, "marketCap": 60_000.0, "liquidity": {"usd": 21_953.0}, "volume": {"h1": 25_000.0}},
+                    ]
+                },
+            )
+
+        async def _fake_post(url: str, json: dict[str, Any] | None = None, **_kw):
+            if "/sendMessage" in url and json:
+                posted_msgs.append(json["text"])
+            return types.SimpleNamespace(status_code=200, json=lambda: {"ok": True})
+
+        asyncio.run(eng.reprice_active_callouts(
+            client=types.SimpleNamespace(get=_fake_get, post=_fake_post),
+            cfg=SimpleNamespace(telegram_bot_token="tok"),
+            group_ui=SimpleNamespace(group_chat_id="-1001", topics={"callouts": 1144}),
+        ))
+        self.assertEqual(eng.active_callouts[("solana", ca_bat.lower())]["peak_mcap"], 67_230.0)
+        self.assertFalse(any("$BAT" in t for t in posted_msgs))
+        self.assertTrue(any(f"https://gmgn.ai/sol/token/{ca_rev}" in t and "$REVERIE" in t for t in posted_msgs))
+
+        # 5. Per-branch ledger keys prevent callouts from overwriting/blocking main feed
+        old_ledger = dict(bot_main._LEARNING_LEDGER)
+        try:
+            bot_main._LEARNING_LEDGER.clear()
+            bot_main._record_learning_alert(chain="solana", ca=sol_ca, symbol="Scanny", source="callouts", setup="pinned_vip_solo", entry_mcap=11_960.0, liq_usd=0.0, msg_id=1688, thread_id=1144)
+            bot_main._record_learning_alert(chain="solana", ca=sol_ca, symbol="Scanny", source="solana", setup="god", entry_mcap=53_140.0, liq_usd=14_300.0, msg_id=1691, thread_id=1142)
+            self.assertIn(f"solana:{sol_ca.lower()}", bot_main._LEARNING_LEDGER)
+            self.assertIn(f"callouts:solana:{sol_ca.lower()}", bot_main._LEARNING_LEDGER)
+            self.assertEqual(bot_main._LEARNING_LEDGER[f"solana:{sol_ca.lower()}"]["entry_mcap"], 53_140.0)
+            self.assertEqual(bot_main._LEARNING_LEDGER[f"solana:{sol_ca.lower()}"]["msg_id"], 1691)
+            self.assertEqual(bot_main._LEARNING_LEDGER[f"callouts:solana:{sol_ca.lower()}"]["msg_id"], 1688)
+            bot_main._update_learning_outcome("solana", sol_ca, cur_mcap=12_104_538.0, peak_mcap=12_104_538.0, liq_usd=21_830.0, source="solana")
+            self.assertEqual(bot_main._LEARNING_LEDGER[f"solana:{sol_ca.lower()}"]["peak_mcap"], 53_140.0)
+        finally:
+            bot_main._LEARNING_LEDGER.clear()
+            bot_main._LEARNING_LEDGER.update(old_ledger)
+
+        # 6. Obsidian pull_learning_snapshot excludes anomalies from Setup EV and renders GMGN links + #msg_id
+        sample_ledger = {
+            f"solana:{ca_bat.lower()}": {
+                "ts": now_t, "chain": "solana", "ca": ca_bat, "symbol": "BAT", "source": "callouts",
+                "setup": "pinned_vip_solo", "entry_mcap": 67_230.0, "peak_mcap": 12_104_538.0, "cur_mcap": 94_272.0,
+                "max_mult": 180.05, "entry_liq": 0.0, "liq_usd": 21_830.0, "msg_id": 1628, "outcome": "win_5x",
+            },
+            f"callouts:solana:{sol_ca.lower()}": {
+                "ts": now_t, "chain": "solana", "ca": sol_ca, "symbol": "Scanny", "source": "callouts",
+                "setup": "pinned_vip_solo", "entry_mcap": 11_960.0, "peak_mcap": 164_201.0, "cur_mcap": 110_000.0,
+                "max_mult": 13.73, "entry_liq": 0.0, "liq_usd": 22_300.0, "msg_id": 1688, "outcome": "win_5x",
+            },
+            f"solana:{ca_rev.lower()}": {
+                "ts": now_t, "chain": "solana", "ca": ca_rev, "symbol": "REVERIE", "source": "callouts",
+                "setup": "pinned_vip_solo", "entry_mcap": 26_858.0, "peak_mcap": 112_649.0, "cur_mcap": 81_477.0,
+                "max_mult": 4.19, "entry_liq": 10_163.0, "liq_usd": 21_953.0, "msg_id": 1665, "outcome": "win_2x",
+            },
+        }
+        self.assertIn("glitch peak/liq", _ledger_anomaly_reason(sample_ledger[f"solana:{ca_bat.lower()}"]))
+        self.assertEqual(_ledger_anomaly_reason(sample_ledger[f"callouts:solana:{sol_ca.lower()}"]), "pre-bond zero-LP entry")
+        self.assertEqual(_ledger_anomaly_reason(sample_ledger[f"solana:{ca_rev.lower()}"]), "")
+        ev_rows = aggregate_setup_ev(sample_ledger)
+        self.assertEqual(len(ev_rows), 1)
+        self.assertEqual(ev_rows[0]["count"], 1)
+        self.assertAlmostEqual(ev_rows[0]["avg_mult"], 4.19, places=2)
+        sb_md = build_scoreboard_md(now_iso="2026-12-26", ledger=sample_ledger, setup_rows=ev_rows, learning_7d={})
+        self.assertIn("Отброшенные аномалии", sb_md)
+        self.assertIn("`#1665`", sb_md)
+        self.assertIn(f"https://gmgn.ai/sol/token/{ca_rev}", sb_md)
+
+        # 7. Cloudflare Worker JS mergeLearningLedger blocks resurrecting $12.1M peak on $21K LP
+        js_path = Path(__file__).resolve().parent.parent / "cloudflare-worker" / "src" / "index.js"
+        node_check = (
+            "const fs = require('fs'); const vm = require('vm');\n"
+            "const src = fs.readFileSync(process.argv[1], 'utf8').replace(/export default[\\s\\S]*$/, '');\n"
+            "const ctx = { TextEncoder, JSON, String, Number, Array, Object, Math, Date, console };\n"
+            "vm.createContext(ctx); vm.runInContext(src, ctx);\n"
+            "const ex = { 'solana:bat': { entry_mcap: 67230, peak_mcap: 12104538, liq_usd: 21830, max_mult: 180.05, msg_id: 1628 } };\n"
+            "const inc = { 'solana:bat': { entry_mcap: 67230, peak_mcap: 179728, liq_usd: 21830, max_mult: 2.67 } };\n"
+            "const merged = ctx.mergeLearningLedger(ex, inc);\n"
+            "if (merged['solana:bat'].peak_mcap !== 179728 || merged['solana:bat'].max_mult !== 2.67 || merged['solana:bat'].msg_id !== 1628) process.exit(2);\n"
+            "console.log('worker-v71-ok');\n"
+        )
+        proc = subprocess.run(["node", "-e", node_check, str(js_path)], capture_output=True, text=True, check=False)
+        self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
+        self.assertIn("worker-v71-ok", proc.stdout)
 
 
 if __name__ == "__main__":

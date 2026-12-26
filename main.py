@@ -76,6 +76,8 @@ from formatting_ui import (
     format_buyer_links_html,
     format_fomo_token_url,
     format_gmgn_token_url,
+    is_sane_mcap_for_liq,
+    confirm_peak_mcap_tick,
     extract_risk_flags,
     crossed_x_milestones,
     cap_header_tags,
@@ -4644,22 +4646,26 @@ async def process_fomo_radar_milestones(
             liq_usd = float((best_pair.get("liquidity") or {}).get("usd") or 0.0)
             cur_mcap = float(best_pair.get("marketCap") or best_pair.get("fdv") or 0.0)
             entry_mcap = float(rec.get("entry_mcap") or 0.0)
-            if cur_mcap <= 0 or entry_mcap <= 0:
+            if cur_mcap <= 0 or entry_mcap <= 0 or not is_sane_mcap_for_liq(cur_mcap, liq_usd):
                 continue
 
-            # Обновляем пик капы (ATH) с защитой от 1-тиковых MEV-глитчей на пустом объёме (не режем живые микрокапы $8K-$15K LP с объёмом!)
-            vol_h1_pk = float((best_pair.get("volume") or {}).get("h1") or 0.0)
-            prev_pk = float(rec.get("peak_mcap") or entry_mcap)
-            is_mev_spike = (cur_mcap / max(prev_pk, entry_mcap, 1.0)) > 4.0 and (
-                liq_usd < 7_500.0
-                or vol_h1_pk < 2_500.0
-                or (liq_usd < 15_000.0 and vol_h1_pk < 8_000.0)
-            )
-            if liq_usd >= 3000.0 and not is_mev_spike and cur_mcap > float(rec.get("peak_mcap") or 0.0):
-                rec["peak_mcap"] = cur_mcap
+            # 2-tick spike confirmation + MC/Liq sanity guard (eliminates 1-tick DexScreener phantom spikes!)
+            ok_peak, confirmed_mc = confirm_peak_mcap_tick(rec, cur_mcap, entry_mcap, liq_usd, min_liq=3_000.0)
+            is_mev_spike = not ok_peak and liq_usd >= 3_000.0
+            if ok_peak and confirmed_mc > float(rec.get("peak_mcap") or 0.0):
+                rec["peak_mcap"] = confirmed_mc
                 state_dirty = True
+            if ok_peak or liq_usd < 3_000.0:
+                eff_mc_l = confirmed_mc if ok_peak else cur_mcap
+                _update_learning_outcome(
+                    chain_id,
+                    raw_ca,
+                    eff_mc_l,
+                    peak_mcap=float(rec.get("peak_mcap") or eff_mc_l),
+                    liq_usd=liq_usd,
+                    source=str(rec.get("source") or ""),
+                )
             if not is_mev_spike:
-                _update_learning_outcome(chain_id, raw_ca, cur_mcap, peak_mcap=float(rec.get("peak_mcap") or cur_mcap), liq_usd=liq_usd)
                 _BACKSTAGE_RADAR.record_mcap_sample(ca, cur_mcap, now_ts_ms)
                 pool_addr_ms = str(rec.get("pool_address") or best_pair.get("pairAddress") or "").strip()
                 age_min_ms = (now_ts_ms - float(rec.get("alerted_at_ts") or now_ts_ms)) / 60.0
@@ -4856,12 +4862,12 @@ async def process_fomo_radar_milestones(
                             if upd_mk:
                                 await edit_telegram_reply_markup(client, cfg, t_chat, t_msg_id, upd_mk)
 
-            # 2. Unbounded 1-line X milestone replies (2, 5, 10, 20, 50, 100, 200, 500, 1000...)
-            if liq_usd < 3000.0:
+            # 2. Unbounded 1-line X milestone replies (2, 5, 10, 20, 50, 100, 200, 500, 1000...) — strictly 2-tick confirmed!
+            if liq_usd < 3000.0 or not ok_peak or confirmed_mc <= 0.0:
                 continue
-            mult = cur_mcap / entry_mcap
-            peak_mc_ms = max(float(rec.get("peak_mcap") or 0.0), cur_mcap)
-            is_crashing_from_ath = bool(peak_mc_ms > 0.0 and cur_mcap < peak_mc_ms * 0.80)
+            mult = confirmed_mc / entry_mcap
+            peak_mc_ms = max(float(rec.get("peak_mcap") or 0.0), confirmed_mc)
+            is_crashing_from_ath = bool(peak_mc_ms > 0.0 and confirmed_mc < peak_mc_ms * 0.80)
             sent_set = fomo_radar.x_milestones_sent.setdefault(ca, set())
             top_m, ladder = crossed_x_milestones(mult, sent_set)
             if top_m is not None:
@@ -4877,9 +4883,10 @@ async def process_fomo_radar_milestones(
                 sym_raw = str(rec.get("symbol") or (best_pair.get("baseToken") or {}).get("symbol") or "TOKEN")
                 sym = html.escape(sym_raw)
                 ico = "🔥" if top_m >= 5 else "🚀"
+                g_url_ms = html.escape(format_gmgn_token_url(chain_id, raw_ca), quote=True)
                 msg_text = (
-                    f"{ico} <b>${sym} · ×{mult:.1f}</b>  "
-                    f"<code>{format_usd(entry_mcap)} → {format_usd(cur_mcap)}</code> · Liq <code>{format_usd(liq_usd)}</code>"
+                    f'{ico} <a href="{g_url_ms}"><b>${sym}</b></a> · ×{mult:.1f}  '
+                    f'<code>{format_usd(entry_mcap)} → {format_usd(confirmed_mc)}</code> · Liq <code>{format_usd(liq_usd)}</code>'
                 )
                 for t_chat, t_reply_id, t_thread_id in _reply_targets_for(fomo_radar, ca, rec.get("targets")):
                     await send_telegram_message(
@@ -5052,17 +5059,40 @@ def _record_learning_alert(
     whales: int = 1,
     lead: str = "",
     lead_wallet: str = "",
+    msg_id: int = 0,
+    thread_id: int | None = None,
 ) -> None:
     ch = str(chain or "").strip().lower()
     ca_l = str(ca or "").strip().lower()
+    src = str(source or "").strip().lower()
     em = float(entry_mcap or 0.0)
     if not ch or not ca_l or em <= 0.0:
         return
-    key = f"{ch}:{ca_l}"
+    base_key = f"{ch}:{ca_l}"
+    co_key = f"callouts:{ch}:{ca_l}"
     now = time.time()
+    prev_base = _LEARNING_LEDGER.get(base_key)
+    if src == "callouts":
+        if isinstance(prev_base, dict) and str(prev_base.get("source") or "").lower() != "callouts":
+            key = co_key
+        else:
+            key = base_key
+    else:
+        if isinstance(prev_base, dict) and str(prev_base.get("source") or "").lower() == "callouts":
+            if co_key not in _LEARNING_LEDGER:
+                _LEARNING_LEDGER[co_key] = prev_base
+            _LEARNING_LEDGER.pop(base_key, None)
+        key = base_key
+
     prev = _LEARNING_LEDGER.get(key)
-    if isinstance(prev, dict) and (now - float(prev.get("ts") or 0.0)) < 24 * 3600.0:
+    if isinstance(prev, dict) and str(prev.get("source") or "").lower() == src and (now - float(prev.get("ts") or 0.0)) < 24 * 3600.0:
         prev["whales"] = max(int(prev.get("whales") or 1), int(whales or 1))
+        if int(msg_id or 0) > 0 and int(prev.get("msg_id") or 0) <= 0:
+            prev["msg_id"] = int(msg_id)
+        if thread_id and int(prev.get("thread_id") or 0) <= 0:
+            prev["thread_id"] = int(thread_id)
+        if float(liq_usd or 0.0) > 0.0 and float(prev.get("entry_liq") or 0.0) <= 0.0:
+            prev["entry_liq"] = round(float(liq_usd), 2)
         prev["updated_ts"] = now
         return
     _LEARNING_LEDGER[key] = {
@@ -5072,7 +5102,7 @@ def _record_learning_alert(
         "chain": ch,
         "ca": ca,
         "symbol": str(symbol or "TOKEN").strip().lstrip("$")[:24],
-        "source": str(source or "").strip().lower(),
+        "source": src,
         "setup": str(setup or "").strip().lower(),
         "entry_mcap": round(em, 2),
         "min_mcap": round(em, 2),
@@ -5087,6 +5117,8 @@ def _record_learning_alert(
         "whales": max(1, int(whales or 1)),
         "lead": str(lead or "").strip().lstrip("@")[:32],
         "lead_wallet": str(lead_wallet or "").strip(),
+        "msg_id": int(msg_id or 0),
+        "thread_id": int(thread_id) if thread_id else 0,
         "lead_exited": False,
         "dumped_after_peak": False,
         "shadow_penalized": False,
@@ -5157,13 +5189,33 @@ def _update_learning_outcome(
     cur_mcap: float,
     peak_mcap: float = 0.0,
     liq_usd: float = 0.0,
+    source: str = "",
 ) -> None:
-    key = f"{str(chain or '').strip().lower()}:{str(ca or '').strip().lower()}"
-    rec = _LEARNING_LEDGER.get(key)
+    ch_l = str(chain or "").strip().lower()
+    ca_l = str(ca or "").strip().lower()
+    src_l = str(source or "").strip().lower()
+    base_key = f"{ch_l}:{ca_l}"
+    co_key = f"callouts:{ch_l}:{ca_l}"
+    if src_l == "callouts":
+        cand_co = _LEARNING_LEDGER.get(co_key)
+        if isinstance(cand_co, dict):
+            rec = cand_co
+        else:
+            cand_b = _LEARNING_LEDGER.get(base_key)
+            rec = cand_b if (isinstance(cand_b, dict) and str(cand_b.get("source") or "").lower() == "callouts") else None
+    elif src_l in ("solana", "multichain", "elysium"):
+        cand_b = _LEARNING_LEDGER.get(base_key)
+        rec = cand_b if (isinstance(cand_b, dict) and str(cand_b.get("source") or "").lower() != "callouts") else None
+    else:
+        rec = _LEARNING_LEDGER.get(base_key)
     if not isinstance(rec, dict):
         return
     em = float(rec.get("entry_mcap") or 0.0)
-    if em <= 0.0 or float(cur_mcap or 0.0) <= 0.0:
+    cm = float(cur_mcap or 0.0)
+    liq_f = float(liq_usd or 0.0)
+    if em <= 0.0 or cm <= 0.0:
+        return
+    if liq_f > 0.0 and not is_sane_mcap_for_liq(cm, liq_f):
         return
     now = time.time()
     alert_ts = float(rec.get("ts") or now)
@@ -5171,9 +5223,13 @@ def _update_learning_outcome(
     # Freeze final outcome window after 72h so delayed 2-3d pumps are captured without drifting forever
     if elapsed_s > 72 * 3600.0:
         return
-    cm = float(cur_mcap)
     prev_peak = float(rec.get("peak_mcap") or em)
-    pm = max(prev_peak, float(peak_mcap or 0.0), cm)
+    if liq_f > 0.0 and not is_sane_mcap_for_liq(prev_peak, liq_f):
+        prev_peak = em
+    cand_peak = float(peak_mcap or 0.0)
+    if cand_peak > 0.0 and liq_f > 0.0 and not is_sane_mcap_for_liq(cand_peak, liq_f):
+        cand_peak = 0.0
+    pm = max(prev_peak, cand_peak, cm)
     mm = pm / em
     prev_min = float(rec.get("min_mcap") or em)
     rec["min_mcap"] = round(min(prev_min, cm) if prev_min > 0.0 else cm, 2)
@@ -5241,12 +5297,24 @@ def _merge_learning_ledger(cloud_data: dict[str, Any]) -> None:
         if cur is None:
             _LEARNING_LEDGER[str(k)] = dict(v)
         else:
-            cur["peak_mcap"] = max(float(cur.get("peak_mcap") or 0.0), float(v.get("peak_mcap") or 0.0))
             em = float(cur.get("entry_mcap") or v.get("entry_mcap") or 1.0)
-            cur["max_mult"] = round(
-                max(float(cur.get("max_mult") or 0.0), float(v.get("max_mult") or 0.0), float(cur["peak_mcap"]) / max(em, 1.0)),
-                2,
-            )
+            eff_liq = max(float(cur.get("liq_usd") or 0.0), float(v.get("liq_usd") or 0.0))
+            cur_pk = float(cur.get("peak_mcap") or 0.0)
+            inc_pk = float(v.get("peak_mcap") or 0.0)
+            sane_cands = [em]
+            for pk_c in (cur_pk, inc_pk):
+                if pk_c > 0.0 and (eff_liq <= 0.0 or is_sane_mcap_for_liq(pk_c, eff_liq)):
+                    sane_cands.append(pk_c)
+            if v.get("sanitized_peak") and inc_pk > 0.0:
+                best_pk = inc_pk
+            else:
+                best_pk = max(sane_cands)
+            cur["peak_mcap"] = round(best_pk, 2)
+            cur["max_mult"] = round(best_pk / max(em, 1.0), 2)
+            if int(cur.get("msg_id") or 0) <= 0 and int(v.get("msg_id") or 0) > 0:
+                cur["msg_id"] = int(v["msg_id"])
+            if int(cur.get("thread_id") or 0) <= 0 and int(v.get("thread_id") or 0) > 0:
+                cur["thread_id"] = int(v["thread_id"])
             c_min = float(cur.get("min_mcap") or 0.0)
             v_min = float(v.get("min_mcap") or 0.0)
             if c_min > 0.0 and v_min > 0.0:
@@ -6201,6 +6269,8 @@ async def _handle_solana_ws_event(
                     liq_usd=liq_th,
                     whales=1,
                     lead=handle,
+                    msg_id=int(targets_th[0][1]),
+                    thread_id=targets_th[0][2],
                 )
                 logger.info("💬 Solana THESIS карточка: @%s -> $%s (MC %s)", handle, sym_th_raw, format_usd(mcap_th_val))
         return
@@ -7035,6 +7105,8 @@ async def _handle_solana_ws_event(
                 whales=max(combo_count, 1),
                 lead=handle,
                 lead_wallet=sol_lead_w,
+                msg_id=int(targets[0][1]),
+                thread_id=targets[0][2],
             )
             logger.info("🔥 Solana %s: $%s (MC %s, Liq %s, Top10 %.1f%%, Bundle %.1f%%)", trigger_kind.upper(), sym_raw, format_usd(mcap_val), format_usd(liq_usd), float(snap.get("people_top10_pct") or 0.0), float(bundle.get("pct") or 0.0))
             sol_apex = snap_ok_sol and _passes_apex_volume_gate(
@@ -7361,6 +7433,8 @@ async def _handle_multichain_evm_ws_event(
                     liq_usd=liq_usd,
                     whales=1,
                     lead=handle,
+                    msg_id=int(targets[0][1]),
+                    thread_id=targets[0][2],
                 )
                 if _TRADER_STATS is not None and mcap_val > 0:
                     _TRADER_STATS.mark_alerted(chain, ca, sym_raw, mcap_val, alert_liq=liq_usd)
@@ -8148,6 +8222,8 @@ async def _handle_multichain_evm_ws_event(
                 whales=max(combo_count, 1),
                 lead=handle,
                 lead_wallet=mc_lead_w,
+                msg_id=int(targets[0][1]),
+                thread_id=targets[0][2],
             )
             evm_apex = mc_sec_ok and _passes_apex_volume_gate(
                 best_pair,
@@ -8849,6 +8925,8 @@ async def _handle_solana_shadow_ws_buy(
                 whales=max(1, len(shadow_buyers)),
                 lead=sh_label,
                 lead_wallet=wallet_pk,
+                msg_id=int(sh_targets[0][1]),
+                thread_id=sh_targets[0][2],
             )
         if sh_targets and _passes_apex_volume_gate(
             best_pair,
@@ -9088,6 +9166,8 @@ async def _handle_solana_winner_dev_launch(
                 alpha_score=75,
                 whales=1,
                 lead=f"Dev ${prev_symbol or dev_wallet[:6]}",
+                msg_id=int(targets[0][1]),
+                thread_id=targets[0][2],
             )
             logger.info(
                 "🏆 Solana PROVEN DEV launch: %s (%s) -> $%s (MC %s, buy %.2f SOL)",
@@ -9418,6 +9498,8 @@ async def _evaluate_solana_migration(
                     liq_usd=liq_usd,
                     whales=max(1, len(shadow_hits)),
                     lead=f"{dex_lbl} {mig_track}",
+                    msg_id=int(targets[0][1]),
+                    thread_id=targets[0][2],
                 )
                 logger.info("🚀 CLEAN MIGRATION: $%s (MC %s, Liq %s, Top10 %.1f%%)", sym_raw, format_usd(mcap_val), format_usd(liq_usd), float(snap.get("people_top10_pct") or 0.0))
     except asyncio.CancelledError:
@@ -9677,6 +9759,8 @@ async def _dispatch_callout_ws_event(
                 liq_usd=liq_v,
                 whales=max(int(res.get("co_cnt") or 1), 1),
                 lead=handle,
+                msg_id=int(res["msg_id"]),
+                thread_id=res.get("thread_id"),
             )
             cid_s = str(res["chat_id"])
             mid_i = int(res["msg_id"])
@@ -10252,12 +10336,16 @@ async def _maintenance_loop(
                             _cm_c = float(_crec.get("cur_mcap") or 0.0)
                             if _cm_c > 0.0:
                                 _liq_c = 0.0 if _crec.get("bp_is_dead_side_pool") else float(_crec.get("liq_usd") or 0.0)
+                                _pk_c = float(_crec.get("peak_mcap") or _cm_c)
+                                if _liq_c > 0.0 and not is_sane_mcap_for_liq(_pk_c, _liq_c):
+                                    _pk_c = _cm_c
                                 _update_learning_outcome(
                                     str(_crec.get("chain") or ""),
                                     str(_crec.get("ca") or _ca_k),
                                     _cm_c,
-                                    peak_mcap=float(_crec.get("peak_mcap") or _cm_c),
+                                    peak_mcap=_pk_c,
                                     liq_usd=_liq_c,
+                                    source="callouts",
                                 )
                     except Exception as exc:
                         logger.debug("Ошибка CALLOUTS maintenance: %s", _redact_secrets(exc))

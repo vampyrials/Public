@@ -266,6 +266,18 @@ function isHotKvKey(key) {
   const k = String(key || "");
   return HOT_KV_EXACT.has(k) || k.startsWith("digest_msg:");
 }
+function isSaneMcapForLiq(mcRaw, liqRaw) {
+  const mc = Number(mcRaw || 0);
+  const liq = Number(liqRaw || 0);
+  if (!Number.isFinite(mc) || mc <= 0 || mc > 5e9) return false;
+  if (!Number.isFinite(liq)) return false;
+  if (liq > 0) {
+    if (liq < 100000 && (mc / liq) > 100) return false;
+    if ((mc / liq) > 250) return false;
+  }
+  return true;
+}
+
 function mergeLearningLedger(existingLedger, incomingLedger) {
   const out = {};
   const take = (src) => {
@@ -279,7 +291,20 @@ function mergeLearningLedger(existingLedger, incomingLedger) {
         continue;
       }
       const merged = Object.assign({}, cur, v);
-      const peak = Math.max(Number(cur.peak_mcap || 0), Number(v.peak_mcap || 0), Number(merged.peak_mcap || 0));
+      const em = Number(merged.entry_mcap || cur.entry_mcap || v.entry_mcap || 0);
+      const effLiq = Math.max(Number(v.liq_usd || 0), Number(cur.liq_usd || 0));
+      const curPk = Number(cur.peak_mcap || 0);
+      const inPk = Number(v.peak_mcap || 0);
+      let peak = em > 0 ? em : 0;
+      if (v.sanitized_peak && inPk > 0 && (effLiq <= 0 || isSaneMcapForLiq(inPk, effLiq))) {
+        peak = inPk;
+      } else {
+        for (const cand of [curPk, inPk]) {
+          if (cand > peak && (effLiq <= 0 || isSaneMcapForLiq(cand, effLiq))) {
+            peak = cand;
+          }
+        }
+      }
       merged.peak_mcap = peak;
       const cMin = Number(cur.min_mcap || 0);
       const vMin = Number(v.min_mcap || 0);
@@ -287,15 +312,12 @@ function mergeLearningLedger(existingLedger, incomingLedger) {
       else if (cMin > 0 || vMin > 0) merged.min_mcap = Math.max(cMin, vMin);
       if (Number(cur.mc_5m || 0) > 0 && Number(v.mc_5m || 0) <= 0) merged.mc_5m = Number(cur.mc_5m);
       if (Number(cur.mc_15m || 0) > 0 && Number(v.mc_15m || 0) <= 0) merged.mc_15m = Number(cur.mc_15m);
+      if (Number(cur.entry_liq || 0) > 0 && Number(v.entry_liq || 0) <= 0) merged.entry_liq = Number(cur.entry_liq);
+      if (Number(cur.msg_id || 0) > 0 && Number(v.msg_id || 0) <= 0) merged.msg_id = Number(cur.msg_id);
+      if (Number(cur.thread_id || 0) > 0 && Number(v.thread_id || 0) <= 0) merged.thread_id = Number(cur.thread_id);
       if (cur.lead_exited || v.lead_exited) merged.lead_exited = true;
-      const em = Number(merged.entry_mcap || cur.entry_mcap || v.entry_mcap || 0);
       const multFromPeak = em > 0 ? Math.round((peak / em) * 100) / 100 : 0;
-      merged.max_mult = Math.max(
-        Number(cur.max_mult || 0),
-        Number(v.max_mult || 0),
-        Number(merged.max_mult || 0),
-        multFromPeak
-      );
+      merged.max_mult = multFromPeak;
       out[key] = merged;
     }
   };

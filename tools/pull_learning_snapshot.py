@@ -155,23 +155,56 @@ def _ledger_path_rich(rec: dict[str, Any]) -> str:
     return " · ".join(parts)
 
 
+def _ledger_anomaly_reason(rec: dict[str, Any]) -> str:
+    """Flags physically impossible peaks or zero-LP pre-bond distortions so they never pollute Setup EV."""
+    if not isinstance(rec, dict):
+        return ""
+    peak = float(rec.get("peak_mcap") or 0.0)
+    em = float(rec.get("entry_mcap") or 0.0)
+    liq = float(rec.get("liq_usd") or 0.0)
+    eliq = float(rec.get("entry_liq") or 0.0)
+    mm = float(rec.get("max_mult") or 1.0)
+    if peak > 0.0 and liq > 0.0:
+        ratio = peak / liq
+        if (liq < 100_000.0 and ratio > 100.0) or ratio > 250.0:
+            return f"glitch peak/liq {ratio:.0f}x"
+    if str(rec.get("source") or "").strip().lower() == "callouts" and eliq <= 0.0 and 0.0 < em < 15_000.0 and mm >= 5.0:
+        return "pre-bond zero-LP entry"
+    return ""
+
+
+def _gmgn_ticker_link(rec: dict[str, Any]) -> str:
+    sym = str(rec.get("symbol") or "TOKEN").strip().lstrip("$")
+    ca = str(rec.get("ca") or "").strip()
+    ch = str(rec.get("chain") or "").strip().lower()
+    slug = {"solana": "sol", "sol": "sol", "base": "base", "bsc": "bsc", "bnb": "bsc", "ethereum": "eth", "eth": "eth"}.get(ch, "")
+    if ca and slug:
+        return f"[${sym}](https://gmgn.ai/{slug}/token/{ca})"
+    return f"`${sym}`"
+
+
 def _ledger_dump_after_peak_lines(ledger: dict[str, Any]) -> list[str]:
     rows: list[dict[str, Any]] = []
     for rec in (ledger or {}).values():
-        if isinstance(rec, dict) and rec.get("entry_mcap") and _ledger_path_label(rec) == "слив после пика":
+        if (
+            isinstance(rec, dict)
+            and rec.get("entry_mcap")
+            and not _ledger_anomaly_reason(rec)
+            and _ledger_path_label(rec) == "слив после пика"
+        ):
             rows.append(rec)
     rows.sort(key=lambda x: float(x.get("ts") or 0.0), reverse=True)
     if not rows:
         return ["- Сейчас нет карточек, где пик был ≥2x, а текущая капа уже ниже половины ATH."]
     lines = [
-        "| Тикер | Сетап | Entry MC | ATH MC | Сейчас | Max × | Исход |",
-        "|---|---|---:|---:|---:|---:|---|",
+        "| Тикер | Ветка | Сетап | Entry MC | ATH MC | Сейчас | Max × | Исход |",
+        "|---|---|---|---:|---:|---:|---:|---|",
     ]
     for rec in rows:
         lines.append(
-            f"| `${rec.get('symbol')}` | `{rec.get('setup')}` | {_fmt_usd(rec.get('entry_mcap'))} | "
-            f"{_fmt_usd(rec.get('peak_mcap'))} | {_fmt_usd(rec.get('cur_mcap'))} | "
-            f"×{float(rec.get('max_mult') or 1.0):.2f} | `{rec.get('outcome')}` |"
+            f"| {_gmgn_ticker_link(rec)} | `{rec.get('source') or '—'}` | `{rec.get('setup')}` | "
+            f"{_fmt_usd(rec.get('entry_mcap'))} | {_fmt_usd(rec.get('peak_mcap'))} | "
+            f"{_fmt_usd(rec.get('cur_mcap'))} | ×{float(rec.get('max_mult') or 1.0):.2f} | `{rec.get('outcome')}` |"
         )
     return lines
 
@@ -204,6 +237,8 @@ def aggregate_setup_ev(ledger: dict[str, Any]) -> list[dict[str, Any]]:
     buckets: dict[tuple[str, str, str], list[dict[str, Any]]] = defaultdict(list)
     for rec in (ledger or {}).values():
         if not isinstance(rec, dict) or not rec.get("entry_mcap"):
+            continue
+        if _ledger_anomaly_reason(rec):
             continue
         key = (
             str(rec.get("source") or "unknown"),
@@ -265,10 +300,10 @@ def build_verdicts_lines(
     rep_map = private_state.get("trader_rep_summary") if isinstance(private_state.get("trader_rep_summary"), dict) else {}
     pinned_set = {str(x).lower() for x in (private_state.get("pinned_vips") or [])}
 
-    # Combine ledger + D1 rep_summary for trader verdicts
+    # Combine clean ledger + D1 rep_summary for trader verdicts
     ledger_by_trader: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for rec in (ledger or {}).values():
-        if isinstance(rec, dict) and rec.get("lead"):
+        if isinstance(rec, dict) and rec.get("lead") and not _ledger_anomaly_reason(rec):
             lead_l = str(rec["lead"]).strip().lstrip("@").lower()
             if lead_l:
                 ledger_by_trader[lead_l].append(rec)
@@ -351,6 +386,12 @@ def build_scoreboard_md(
     learning_7d: dict[str, Any],
     private_state: dict[str, Any] | None = None,
 ) -> str:
+    anomalies = [
+        (rec, _ledger_anomaly_reason(rec))
+        for rec in ledger.values()
+        if isinstance(rec, dict) and _ledger_anomaly_reason(rec)
+    ]
+    valid_count = max(0, len(ledger) - len(anomalies))
     lines: list[str] = [
         "---",
         "tags: [hex-oracle, scoreboard, ev, auto-generated]",
@@ -360,7 +401,7 @@ def build_scoreboard_md(
         "# 01 📊 Статистика сетапов (Live EV)",
         "",
         f"> Автоматически рассчитано скриптом `tools/pull_learning_snapshot.py` из приватного Cloudflare Edge KV/D1 (**0 LLM-выдумок**).  ",
-        f"> Обновлено: `{now_iso}` · Отслеживаемых сигналов в ledger: **{len(ledger)}**",
+        f"> Обновлено: `{now_iso}` · Отслеживаемых сигналов в ledger: **{len(ledger)}** (валидных: **{valid_count}**, отброшено аномалий: **{len(anomalies)}**)",
         "",
         "Навигация: [[00 🏠 Главная]] · [[🕸 Связи/🕸 Карта связей]] · [[🧭 Стратегия/00 🧭 Навигатор стратегии]] · [[02 🧪 Обновления]] · [[04 ❌ Баги]]",
         "",
@@ -395,18 +436,38 @@ def build_scoreboard_md(
     lines.append("")
     recent = sorted(ledger.values(), key=lambda x: float(x.get("ts") or 0.0), reverse=True)[:20]
     if recent:
-        lines.append("| Время UTC | Сеть | Тикер | Сетап | Киты | Entry MC | ATH MC | Сейчас | Max × | Исход | Путь |")
-        lines.append("|---|---|---|---|---:|---:|---:|---:|---:|---|---|")
+        lines.append("| Время UTC | Ветка | Сеть | Тикер | Карточка | Entry MC | ATH MC | Сейчас | Max × | Исход | Путь |")
+        lines.append("|---|---|---|---|---|---:|---:|---:|---:|---|---|")
         for it in recent:
             t_str = datetime.fromtimestamp(float(it.get("ts") or 0.0), tz=timezone.utc).strftime("%m-%d %H:%M")
+            mid_v = int(it.get("msg_id") or 0)
+            card_s = f"`#{mid_v}`" if mid_v > 0 else "—"
+            anom_r = _ledger_anomaly_reason(it)
+            path_s = f"⚠️ {anom_r}" if anom_r else _ledger_path_rich(it)
             lines.append(
-                f"| `{t_str}` | `{it.get('chain')}` | `${it.get('symbol')}` | `{it.get('setup')}` | "
-                f"{int(it.get('whales') or 1)} | {_fmt_usd(it.get('entry_mcap'))} | {_fmt_usd(it.get('peak_mcap'))} | "
+                f"| `{t_str}` | `{it.get('source') or '—'}` | `{it.get('chain')}` | {_gmgn_ticker_link(it)} | "
+                f"{card_s} | {_fmt_usd(it.get('entry_mcap'))} | {_fmt_usd(it.get('peak_mcap'))} | "
                 f"{_fmt_usd(it.get('cur_mcap'))} | ×{float(it.get('max_mult') or 1.0):.2f} | `{it.get('outcome')}` | "
-                f"{_ledger_path_rich(it)} |"
+                f"{path_s} |"
             )
     else:
         lines.append("_Пусто._")
+
+    if anomalies:
+        lines.append("")
+        lines.append("## ⚠️ Отброшенные аномалии (не входят в EV)")
+        lines.append("")
+        lines.append("| Время UTC | Ветка | Сеть | Тикер | Карточка | Entry MC | ATH MC | Liq | Max × | Причина |")
+        lines.append("|---|---|---|---|---|---:|---:|---:|---:|---|")
+        for rec_a, reason_a in sorted(anomalies, key=lambda x: float(x[0].get("ts") or 0.0), reverse=True):
+            t_a = datetime.fromtimestamp(float(rec_a.get("ts") or 0.0), tz=timezone.utc).strftime("%m-%d %H:%M")
+            mid_a = int(rec_a.get("msg_id") or 0)
+            card_a = f"`#{mid_a}`" if mid_a > 0 else "—"
+            lines.append(
+                f"| `{t_a}` | `{rec_a.get('source') or '—'}` | `{rec_a.get('chain')}` | {_gmgn_ticker_link(rec_a)} | "
+                f"{card_a} | {_fmt_usd(rec_a.get('entry_mcap'))} | {_fmt_usd(rec_a.get('peak_mcap'))} | "
+                f"{_fmt_usd(rec_a.get('liq_usd'))} | ×{float(rec_a.get('max_mult') or 1.0):.2f} | `{reason_a}` |"
+            )
 
     lines.append("")
     lines.append("## Пик был, сейчас слив")

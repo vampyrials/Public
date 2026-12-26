@@ -13,6 +13,8 @@ from typing import Any
 
 import httpx
 
+from formatting_ui import confirm_peak_mcap_tick, is_sane_mcap_for_liq
+
 logger = logging.getLogger("dexscreener-bot")
 
 try:
@@ -643,7 +645,7 @@ class TraderStatsEngine:
                 chain_l = str(p.get("chainId") or "").lower()
                 liq = _safe_positive_float((p.get("liquidity") or {}).get("usd"))
                 mc = _safe_positive_float(p.get("marketCap") or p.get("fdv"))
-                if mc > MAX_VALID_MCAP_USD or (mc > 0.0 and liq > 0.0 and (mc / liq) > 2000.0):
+                if mc > 0.0 and not is_sane_mcap_for_liq(mc, liq):
                     continue
                 ck = (chain_l, base_addr)
                 if liq > live_best.get(ck, (-1.0, 0.0))[0]:
@@ -712,16 +714,24 @@ class TraderStatsEngine:
                         trade["alert_mcap"] = self._resolve_trade_entry_mcap(trade, now_ts) or now_mc
                     if _safe_positive_float(trade.get("entry_mcap")) <= 0.0:
                         trade["entry_mcap"] = _safe_positive_float(trade.get("alert_mcap")) or now_mc
-                    # Новый пик капы засчитываем строго при ликвидности >= $2K
-                    if now_liq >= PEAK_MIN_LIQ_USD:
-                        trade["peak_mcap"] = max(float(trade.get("peak_mcap") or 0.0), now_mc)
+                    # 2-tick confirmed peak updates (kills 1-tick spikes in REPORT and trader winrates)
+                    ref_em = (
+                        _safe_positive_float(trade.get("entry_mcap"))
+                        or _safe_positive_float(trade.get("alert_mcap"))
+                        or now_mc
+                    )
+                    ok_pk, conf_mc = confirm_peak_mcap_tick(
+                        trade, now_mc, ref_em, now_liq, min_liq=PEAK_MIN_LIQ_USD
+                    )
+                    if ok_pk and conf_mc > 0.0:
+                        trade["peak_mcap"] = max(float(trade.get("peak_mcap") or 0.0), conf_mc)
                         if trade.get("alerted") and not trade.get("alert_finalized"):
                             base_ap = float(trade.get("alert_peak_mcap") or trade.get("alert_mcap") or 0.0)
-                            trade["alert_peak_mcap"] = max(base_ap, now_mc)
+                            trade["alert_peak_mcap"] = max(base_ap, conf_mc)
                         for entry in (trade.get("entries") or {}).values():
                             if not entry.get("finalized"):
                                 cur_ep = float(entry.get("peak_mcap") or entry.get("entry_mcap") or 0.0)
-                                entry["peak_mcap"] = max(cur_ep, now_mc)
+                                entry["peak_mcap"] = max(cur_ep, conf_mc)
             elif addr in single_checked_addrs and trade.get("checked_once"):
                 trade["miss_count"] = int(trade.get("miss_count") or 0) + 1
                 if int(trade["miss_count"]) >= 3:
