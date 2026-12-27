@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from dotenv import load_dotenv
 
-logger = logging.getLogger("dexscreener-bot")
+logger = logging.getLogger("hex-oracle")
 
 # Загружаем переменные из .env, если файл существует
 load_dotenv()
@@ -72,15 +72,18 @@ class Config:
     max_runtime_minutes: float
     enable_launch_check: bool
 
-    # FOMO Smart-Money Integration
+    # Local Smart-Money Directory & On-Chain Radars (zero FOMO API dependency)
     fomo_kols_file: Path
     trader_stats_file: Path
     group_config_file: Path
     fomo_state_file: Path
     alpha_wallets_file: Path
-    fomo_api_key: str
     enable_fomo_radar: bool
     min_fomo_buy_usd: float
+
+    @property
+    def enable_onchain_radar(self) -> bool:
+        return bool(self.enable_fomo_radar)
 
     # Cloudflare Edge + D1 Cloud Bridge (optional 24/7 webhook & web terminal)
     cloud_bridge_url: str = ""
@@ -171,8 +174,10 @@ class Config:
             group_config_file=group_path,
             fomo_state_file=fomo_state_path,
             alpha_wallets_file=alpha_path,
-            fomo_api_key=os.getenv("FOMO_API_KEY", "").strip(),
-            enable_fomo_radar=_get_bool("ENABLE_FOMO_RADAR", True),
+            enable_fomo_radar=_get_bool(
+                "ENABLE_ONCHAIN_RADAR",
+                _get_bool("ENABLE_FOMO_RADAR", True),
+            ),
             min_fomo_buy_usd=max(0.0, _get_float("MIN_FOMO_BUY_USD", 1000.0)),
             cloud_bridge_url=os.getenv("CLOUD_BRIDGE_URL", "").strip().rstrip("/"),
             cloud_bridge_secret=os.getenv("CLOUD_BRIDGE_SECRET", "").strip(),

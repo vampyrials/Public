@@ -19,7 +19,7 @@ from fomo_tracker import (
     is_ignored_token,
 )
 
-logger = logging.getLogger("dexscreener-bot")
+logger = logging.getLogger("hex-oracle")
 
 ELYSIUM_EXPLORER_API = "https://elysium.kinetiq.xyz/explorer/api"
 ELYSIUM_RPC_URL = "https://rpc.elysium.kinetiq.xyz"
@@ -317,7 +317,12 @@ class AlphaHunter:
         except Exception as exc:
             logger.warning("Не удалось прочитать %s: %s", self.state_path, exc)
 
-    def save(self) -> None:
+    def save(self, force: bool = False) -> None:
+        now_m = time.monotonic()
+        last_m = float(getattr(self, "_last_save_mono", 0.0))
+        if not force and last_m > 0.0 and (now_m - last_m) < 4.0:
+            self._dirty = True
+            return
         try:
             now_ts = time.time()
             # Ограничиваем размеры, чтобы JSON оставался лёгким на GitHub; rejected_bot вытесняем первыми!
@@ -450,8 +455,14 @@ class AlphaHunter:
             }
             tmp.write_text(json.dumps(payload, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
             tmp.replace(self.state_path)
+            self._last_save_mono = time.monotonic()
+            self._dirty = False
         except Exception as exc:
             logger.debug("Ошибка сохранения %s: %s", self.state_path, exc)
+
+    def flush_if_dirty(self) -> None:
+        if getattr(self, "_dirty", False):
+            self.save(force=True)
 
     def shadow_wallet_set(self) -> set[str]:
         return set(self.shadow_wallets.keys())
@@ -1135,24 +1146,37 @@ class AlphaHunter:
         symbol: str,
         peak_mcap: float,
         peak_mult: float,
+        *,
+        cur_mcap: float = 0.0,
+        liq_usd: float = 0.0,
+        is_rug: bool = False,
     ) -> bool:
-        """Запоминает проверенного дева-победителя по любой сети (Elysium / Solana / BSC / Base / ETH)."""
+        """
+        Records a genuinely proven winner deployer (Item #5 — blocks microcap/rug self-buy devs):
+        Requires peak_mcap >= $500K AND peak_mult >= 3.0x AND not rugged AND survival (cur >= $150K & >= 30% peak).
+        """
         ch = str(chain or "").strip().lower()
         cw_raw = str(creator_wallet or "").strip()
         ca_raw = str(token_address or "").strip()
         cw = cw_raw.lower()
         ca = ca_raw.lower()
-        if not cw or not ca or cw in self.rugger_devs:
+        if not cw or not ca or cw in self.rugger_devs or is_rug:
             return False
         if is_ignored_token(ca_raw, symbol):
             return False
         now_ts = int(time.time())
         pm = round(float(peak_mult or 0.0), 2)
         pk = round(float(peak_mcap or 0.0), 1)
+        cm = float(cur_mcap or 0.0)
+        lq = float(liq_usd or 0.0)
+        if cm > 0.0 and cm < max(150_000.0, pk * 0.30):
+            return False
+        if lq > 0.0 and lq < 30_000.0:
+            return False
         if ch == "solana":
             if not _SOL_B58_RE.match(cw_raw) or cw in _SOL_IGNORED_DEV_ADDRS:
                 return False
-            if pm < 2.5 and pk < 400_000.0:
+            if pk < 500_000.0 or pm < 3.0:
                 return False
             prev = self.sol_winner_devs.get(cw)
             if prev and pk <= float(prev.get("peak_mcap") or 0.0) and pm <= float(prev.get("peak_mult") or 0.0):
@@ -1167,7 +1191,7 @@ class AlphaHunter:
                 "added_at": now_ts,
             }
             self.save()
-            logger.info("🏆 Новый SOL WINNER DEV: %s ($%s ×%.1f)", cw_raw[:10], symbol, pm)
+            logger.info("🏆 Новый SOL WINNER DEV: %s ($%s $%.0fK ×%.1f)", cw_raw[:10], symbol, pk / 1000.0, pm)
             return True
         if ch in ("base", "bsc", "ethereum"):
             if (
@@ -1179,7 +1203,7 @@ class AlphaHunter:
                 or cw in self.known_factories
             ):
                 return False
-            if pm < 2.0 and pk < 800_000.0:
+            if pk < 500_000.0 or pm < 3.0:
                 return False
             prev = self.evm_winner_devs.get(cw)
             if prev and pk <= float(prev.get("peak_mcap") or 0.0) and pm <= float(prev.get("peak_mult") or 0.0):
@@ -1639,11 +1663,11 @@ class AlphaHunter:
             now_ts = time.time()
             fomo_sol_set = set(fomo_dir.by_solana.keys()) if (fomo_dir is not None and getattr(fomo_dir, "by_solana", None)) else set()
             early_owners, detected_creator, rpc_ok = await extract_solana_early_winner_details(client, clean_mint, helius_api_key, fomo_sol_set)
+            if not rpc_ok:
+                return 0
             eff_creator = creator_wallet or detected_creator
             if eff_creator:
                 self.record_winner_dev("solana", eff_creator, clean_mint, symbol, peak_mcap, peak_mult)
-            if not rpc_ok:
-                return 0
             self.sol_analyzed_winners[m_key] = now_ts
             for owner_pk in early_owners:
                 w_low = owner_pk.lower()
@@ -2265,6 +2289,7 @@ async def clean_json_databases(
                 if not is_ignored_token(str(k))
             }
             out_aw = {
+                **raw_aw,
                 "winner_devs": clean_devs,
                 "sol_winner_devs": raw_aw.get("sol_winner_devs") or {},
                 "evm_winner_devs": raw_aw.get("evm_winner_devs") or {},
@@ -2276,7 +2301,10 @@ async def clean_json_databases(
                 "alerted_dev_deploys": raw_aw.get("alerted_dev_deploys") or {},
                 "sol_early_candidates": raw_aw.get("sol_early_candidates") or {},
                 "sol_shadow_wallets": raw_aw.get("sol_shadow_wallets") or {},
+                "sol_shadow_stats": raw_aw.get("sol_shadow_stats") or {},
                 "sol_analyzed_winners": raw_aw.get("sol_analyzed_winners") or {},
+                "evm_early_candidates": raw_aw.get("evm_early_candidates") or {},
+                "evm_analyzed_winners": raw_aw.get("evm_analyzed_winners") or {},
                 "saved_at": int(time.time()),
             }
             report["alpha_wallets"] = {

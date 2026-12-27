@@ -15,7 +15,7 @@ import httpx
 
 from formatting_ui import format_fomo_token_url
 
-logger = logging.getLogger("dexscreener-bot")
+logger = logging.getLogger("hex-oracle")
 
 _BOT_TOKEN_RE = re.compile(r"bot\d+:[A-Za-z0-9_-]+")
 
@@ -76,9 +76,13 @@ def _copy_preset_emojis() -> dict[str, dict[str, str]]:
 
 def _redact_bot_token(text: str, bot_token: str = "") -> str:
     out = _BOT_TOKEN_RE.sub("bot<REDACTED>", str(text or ""))
-    if bot_token:
+    if bot_token and len(bot_token) >= 4:
         out = out.replace(bot_token, "<REDACTED>")
-    return out
+    try:
+        from web_intel import _redact_secrets
+        return _redact_secrets(out)
+    except Exception:
+        return out
 
 
 class GroupUIConfig:
@@ -195,7 +199,7 @@ class GroupUIConfig:
     async def sync_to_github(self, client: httpx.AsyncClient) -> bool:
         """Мгновенно сохраняет group_config.json в GitHub с защитой от гонок (Lock + retry на 409)."""
         token = (os.getenv("GH_PAT") or os.getenv("GITHUB_TOKEN") or "").strip()
-        repo = os.getenv("GITHUB_REPOSITORY", "vampyrials/Public").strip()
+        repo = os.getenv("GITHUB_REPOSITORY", "vampyrials/hex-oracle").strip()
         if not token or not repo or not self.path.exists():
             return False
         if self._sync_lock is None:
@@ -258,14 +262,13 @@ class GroupUIConfig:
         self.save()
 
     def fomo_token_url(self, chain_id: str, address: str) -> str:
-        return format_fomo_token_url(chain_id, address, self.fomo_ref)
+        from formatting_ui import format_gmgn_token_url
+        return format_gmgn_token_url(chain_id, address)
 
     def fomo_profile_url(self, handle: str) -> str:
-        clean_h = handle.strip().lstrip("@")
-        url = f"https://fomo.family/profile/{quote(clean_h, safe='')}"
-        if self.fomo_ref:
-            url += f"?r={quote(self.fomo_ref, safe='')}"
-        return url
+        # Item #1: NEVER fabricate fomo.family or x.com profile URLs!
+        _ = handle
+        return ""
 
     async def setup_forum_topics(
         self,

@@ -10,10 +10,14 @@ from typing import Any, Awaitable, Callable
 import httpx
 import websockets
 
-from fomo_tracker import DEX_SWAP_TOPICS, _parse_hex_uint, is_ignored_token
-from fomo_ws import MULTICHAIN_IGNORED_SYMBOLS
+from fomo_tracker import (
+    DEX_SWAP_TOPICS,
+    MULTICHAIN_IGNORED_SYMBOLS,
+    _parse_hex_uint,
+    is_ignored_token,
+)
 
-logger = logging.getLogger("dexscreener-bot")
+logger = logging.getLogger("hex-oracle")
 
 ERC20_TRANSFER_TOPIC = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"
 WETH_DEPOSIT_TOPIC = "0xe1fffcc4923d04b559f4d29a8bfc6cda04eb5b0d3c460751c2402c5c5cc9109c"
@@ -591,8 +595,11 @@ async def run_evm_chain_wss_loop(
         async with sem:
             rcpt = await _evm_rpc_post(client, http_url, "eth_getTransactionReceipt", [tx_hash], timeout=6.0)
             if not isinstance(rcpt, dict):
-                # PublicNode HTTP load-balancer can lag 200-800ms behind realtime WSS block logs
-                await asyncio.sleep(0.8)
+                # PublicNode HTTP load-balancer can lag briefly behind realtime WSS block logs
+                await asyncio.sleep(0.25)
+                rcpt = await _evm_rpc_post(client, http_url, "eth_getTransactionReceipt", [tx_hash], timeout=6.0)
+            if not isinstance(rcpt, dict):
+                await asyncio.sleep(0.5)
                 rcpt = await _evm_rpc_post(client, http_url, "eth_getTransactionReceipt", [tx_hash], timeout=6.0)
             if not isinstance(rcpt, dict):
                 if on_drop is not None:

@@ -14,7 +14,7 @@ import websockets
 
 from fomo_tracker import check_solana_rugcheck
 
-logger = logging.getLogger("dexscreener-bot")
+logger = logging.getLogger("hex-oracle")
 
 HELIUS_RPC_BASE = "https://mainnet.helius-rpc.com/"
 HELIUS_WS_BASE = "wss://mainnet.helius-rpc.com/"
@@ -342,6 +342,8 @@ async def fetch_solana_deep_snapshot(
         "danger_risks": [],
         "lp_locked_pct": None,
         "has_toxic_ext": False,
+        "rugcheck_ok": False,
+        "helius_ok": False,
         "toxic_reason": "",
         "top_people_holders": [],
         "insider_holders": set(),
@@ -372,7 +374,7 @@ async def fetch_solana_deep_snapshot(
     rc, hl_batch1 = await asyncio.gather(rc_task, helius_mint_largest_task)
 
     if isinstance(rc, dict) and rc.get("ok"):
-        snap["ok"] = True
+        snap["rugcheck_ok"] = True
         snap["creator"] = str(rc.get("creator") or "").strip()
         snap["mint_active"] = bool(rc.get("mint_active"))
         snap["freeze_active"] = bool(rc.get("freeze_active"))
@@ -408,7 +410,8 @@ async def fetch_solana_deep_snapshot(
     total_supply_raw = _safe_int(mint_info.get("supply"), 0)
     decimals = _safe_int(mint_info.get("decimals"), 6)
     if total_supply_raw > 0:
-        snap["ok"] = True
+        snap["helius_ok"] = True
+        snap["ok"] = bool(snap.get("rugcheck_ok") and snap.get("helius_ok"))
         snap["total_supply_raw"] = total_supply_raw
         snap["decimals"] = decimals
         mint_auth = mint_info.get("mintAuthority")
@@ -765,8 +768,10 @@ async def detect_solana_bundles(
     """
     res: dict[str, Any] = {
         "checked": False,
+        "funder_checked": False,
         "pct": 0.0,
         "wallets": 0,
+        "same_slot_buyers": 0,
         "reasons": [],
         "fresh_pct": 0.0,
         "fresh_wallets": 0,
@@ -779,15 +784,15 @@ async def detect_solana_bundles(
     people = [
         h
         for h in (snap.get("top_people_holders") or [])
-        if isinstance(h, dict) and float(h.get("pct") or 0.0) >= 0.5
+        if isinstance(h, dict) and float(h.get("pct") or 0.0) >= 0.3
     ]
     if not people:
         return res
 
-    # Исключаем известных FOMO-китов из подозрения на бандл
+    # Exclude known FOMO whales from bundle suspicion
     fomo_owners_set = {str(o) for o in (snap.get("fomo_holder_owners") or set()) if o}
     non_fomo_people = [h for h in people if str(h.get("owner") or "") not in fomo_owners_set]
-    top10 = non_fomo_people[:10]
+    top20 = non_fomo_people[:20]
     creator = str(snap.get("creator") or "").strip()
     bundled_owners: set[str] = {
         str(h.get("owner") or "")
@@ -826,33 +831,46 @@ async def detect_solana_bundles(
     fresh_owners: set[str] = set()
     early_owners: set[str] = set()
 
-    if helius_api_key and top10 and can_spend_helius(len(top10) * 2):
+    if helius_api_key and top20 and can_spend_helius(len(top20) * 2):
         batch_reqs: list[dict[str, Any]] = []
         req_meta: list[tuple[str, str]] = []  # (kind: "ata"|"wallet", owner)
         idx_id = 1
-        for h in top10:
+        for h in top20:
             owner_pk = str(h.get("owner") or "").strip()
             ata_pk = str(h.get("ata") or "").strip()
             if ata_pk:
                 batch_reqs.append(
-                    {"jsonrpc": "2.0", "id": idx_id, "method": "getSignaturesForAddress", "params": [ata_pk, {"limit": 10}]}
+                    {"jsonrpc": "2.0", "id": idx_id, "method": "getSignaturesForAddress", "params": [ata_pk, {"limit": 40}]}
                 )
                 req_meta.append(("ata", owner_pk))
                 idx_id += 1
             if owner_pk:
                 batch_reqs.append(
-                    {"jsonrpc": "2.0", "id": idx_id, "method": "getSignaturesForAddress", "params": [owner_pk, {"limit": 10}]}
+                    {"jsonrpc": "2.0", "id": idx_id, "method": "getSignaturesForAddress", "params": [owner_pk, {"limit": 40}]}
                 )
                 req_meta.append(("wallet", owner_pk))
                 idx_id += 1
 
-        batch_resp = await _helius_rpc_batch_chunked(client, helius_api_key, batch_reqs, chunk_size=8, timeout=7.0)
+        # Item #18: Parallelize Helius RPC chunks concurrently (Sem 3) instead of serial sleeps!
+        chunks_b = [batch_reqs[i : i + 10] for i in range(0, len(batch_reqs), 10)]
+        sem_b = asyncio.Semaphore(3)
+
+        async def _run_chunk(ck: list[dict[str, Any]]) -> list[Any]:
+            async with sem_b:
+                r_ck = await _helius_rpc_post(client, helius_api_key, ck, timeout=4.5)
+                return r_ck if isinstance(r_ck, list) else []
+
+        chunk_results = await asyncio.gather(*(_run_chunk(ck) for ck in chunks_b), return_exceptions=True)
+        batch_resp: list[Any] = []
+        for cr in chunk_results:
+            if isinstance(cr, list):
+                batch_resp.extend(cr)
         buy_slots: dict[str, int] = {}
         buy_times: dict[str, int] = {}
         funding_sigs: list[tuple[str, str]] = []  # (sig, owner_pk)
         now_ts = time.time()
 
-        if isinstance(batch_resp, list) and batch_resp:
+        if batch_resp:
             res["checked"] = True
             by_id = {int(it.get("id") or 0): (it.get("result") or []) for it in batch_resp if isinstance(it, dict)}
             for pos, (kind, owner_pk) in enumerate(req_meta, 1):
@@ -863,7 +881,7 @@ async def detect_solana_bundles(
                 if not isinstance(oldest, dict):
                     continue
                 if kind == "ata":
-                    if len(sigs) < 10:
+                    if len(sigs) < 40:
                         slot_v = _safe_int(oldest.get("slot"), 0)
                         bt_v = _safe_int(oldest.get("blockTime"), 0)
                         if slot_v > 0:
@@ -874,15 +892,16 @@ async def detect_solana_bundles(
                     bt_old = _safe_int(oldest.get("blockTime"), 0)
                     if 1 <= len(sigs) <= 6 and bt_old > 0 and (now_ts - bt_old) <= 72 * 3600.0:
                         fresh_owners.add(owner_pk)
-                    if 1 <= len(sigs) < 10 and len(funding_sigs) < 8:
+                    if 1 <= len(sigs) < 40 and len(funding_sigs) < 12:
                         sig_s = str(oldest.get("signature") or "").strip()
                         if sig_s:
                             funding_sigs.append((sig_s, owner_pk))
 
-        # 1. Same-slot near launch (<=3 slots from earliest observed launch slot)
+        # 1. Same-slot near launch (<=2 slots from earliest observed launch slot)
         if len(buy_slots) >= 2:
             min_slot = min(buy_slots.values())
-            same_slot_set = {o1 for o1, s1 in buy_slots.items() if (s1 - min_slot) <= 3}
+            same_slot_set = {o1 for o1, s1 in buy_slots.items() if (s1 - min_slot) <= 2}
+            res["same_slot_buyers"] = len(same_slot_set)
             if len(same_slot_set) >= 2:
                 bundled_owners.update(same_slot_set)
                 if "same slot" not in reasons:
@@ -909,9 +928,10 @@ async def detect_solana_bundles(
                 rv = await client.post(
                     f"{HELIUS_V0_TX_URL}?api-key={helius_api_key.strip()}",
                     json={"transactions": [s for s, _ in funding_sigs]},
-                    timeout=7.0,
+                    timeout=4.0,
                 )
                 if rv.status_code == 200:
+                    res["funder_checked"] = True
                     txs_v0 = rv.json()
                     if not isinstance(txs_v0, list):
                         txs_v0 = []

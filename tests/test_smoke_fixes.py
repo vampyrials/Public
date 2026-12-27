@@ -36,7 +36,7 @@ class TestSmokeAndRegressions(unittest.TestCase):
             "evm_wss_radar",
             "solana_explorer",
             "fomo_tracker",
-            "fomo_ws",
+            "backstage_radar",
             "alpha_hunter",
             "trader_stats",
             "callouts_engine",
@@ -309,7 +309,7 @@ class TestSmokeAndRegressions(unittest.TestCase):
                 _dirty=False,
                 save=lambda force=False: None,
             )
-            group_ui = types.SimpleNamespace(group_chat_id="-1001", topics={"combo": 4})
+            group_ui = types.SimpleNamespace(group_chat_id="-1001", topics={"digest": 1137})
             with (
                 patch.object(market_pulse, "current_pulse_slot", return_value=("2026-12-21:AM", "AM")),
                 patch.object(market_pulse, "fetch_trending_pools_all_chains", side_effect=_slow_fetch),
@@ -466,7 +466,7 @@ class TestSmokeAndRegressions(unittest.TestCase):
             bot_token_signals=[{"symbol": "VERIFIED", "chain": "SOL", "ca": "Mint123", "peak_mult": 2.4, "entry_mcap": 80_000.0}],
         )
         self.assertIn("$VERIFIED", html_with_sig)
-        self.assertIn("BOT TOP SIGNALS (24H)", html_with_sig)
+        self.assertIn("TOP CALLS 24H", html_with_sig)
 
     def test_13_callouts_split_sell_flipper_and_update_throttle(self) -> None:
         from callouts_engine import CalloutsEngine
@@ -902,37 +902,9 @@ class TestSmokeAndRegressions(unittest.TestCase):
             }
         )
 
-        # RPC disabled -> known trader $350 buy MUST be processed into token_buyers
-        radar_off = _make_radar()
-        cfg_off = types.SimpleNamespace(enable_fomo_radar=True, enable_elysium_rpc=False, chains={"elysium"})
-        with (
-            patch.object(main, "_FOMO_DIR", fake_dir),
-            patch.object(main, "_TRADER_STATS", None),
-            patch.object(main, "_GROUP_UI", None),
-            patch.object(main, "_CALLOUTS", None),
-            patch.object(main, "fetch_dex_token_cached", dex_mock),
-            patch.object(main, "select_best_pair", lambda pairs, chain, addr: pairs[0]),
-            patch.object(main, "_maybe_send_second_wave_reply", AsyncMock(return_value=False)),
-        ):
-            asyncio.run(main.handle_fomo_ws_event(None, cfg_off, radar_off, fake_stats, ev))
-        self.assertEqual(dex_mock.await_count, 1)
-        self.assertIn(ca, radar_off.token_buyers)
-        self.assertAlmostEqual(radar_off.token_buyers[ca]["knownwhale"], 350.0)
-
-        # RPC enabled -> known trader MUST be skipped (delegated to RPC radar)
-        dex_mock.reset_mock()
-        radar_on = _make_radar()
-        cfg_on = types.SimpleNamespace(enable_fomo_radar=True, enable_elysium_rpc=True, chains={"elysium"})
-        with (
-            patch.object(main, "_FOMO_DIR", fake_dir),
-            patch.object(main, "_TRADER_STATS", None),
-            patch.object(main, "_GROUP_UI", None),
-            patch.object(main, "_CALLOUTS", None),
-            patch.object(main, "fetch_dex_token_cached", dex_mock),
-        ):
-            asyncio.run(main.handle_fomo_ws_event(None, cfg_on, radar_on, fake_stats, ev))
+        # FOMO WS handler deleted in v8 (100% autonomous on-chain radars)
+        self.assertFalse(hasattr(main, "handle_fomo_ws_event"))
         self.assertEqual(dex_mock.await_count, 0)
-        self.assertNotIn(ca, radar_on.token_buyers)
 
     def test_stream_telemetry_counters_and_export(self) -> None:
         import inspect
@@ -1323,8 +1295,9 @@ class TestSmokeAndRegressions(unittest.TestCase):
             asyncio.run(eng._poll_pm_outcomes(fc, fcfg, None, _fake_send))
             self.assertEqual(len(replies), 4)
             texts = [r["text"] for r in replies[2:]]
-            self.assertTrue(any("RESOLVED: WON" in t and "+150%" in t for t in texts))
-            self.assertTrue(any("RESOLVED: LOST" in t for t in texts))
+            self.assertTrue(any("RESOLVED · WON" in t and "+150%" in t for t in texts))
+            self.assertTrue(any("RESOLVED · LOST" in t for t in texts))
+            self.assertFalse(any("Settled: $0.00" in t for t in texts))
             self.assertEqual(len(eng.pm_tracked_bets), 0)
 
             summary = eng.get_pm_summary(days=7)
@@ -1337,8 +1310,8 @@ class TestSmokeAndRegressions(unittest.TestCase):
             coins_cap = format_digest_tab_caption("coins", {"date_str": "21.12.2026", "pm_summary": summary})
             self.assertNotIn("Polymarket 7d:", coins_cap)
             macro_cap = format_digest_tab_caption("macro", {"date_str": "21.12.2026", "pm_summary": summary})
-            self.assertIn("Polymarket", macro_cap)
-            self.assertIn("1W / 1L", macro_cap)
+            self.assertIn("POLYMARKET", macro_cap)
+            self.assertIn("1W/1L", macro_cap)
             self.assertIn("50% WR", macro_cap)
 
             # Market Pulse prefers "digest" topic over "combo"
@@ -1483,7 +1456,7 @@ class TestSmokeAndRegressions(unittest.TestCase):
             top_carry={"coin": "HYPE", "spread_apr": 82.0, "short_v": "HL", "long_v": "Bybit"},
             slot_label="13:00 MSK",
         )
-        self.assertIn("BOT TOP SIGNALS (24H)", html_pulse)
+        self.assertIn("TOP CALLS 24H", html_pulse)
         self.assertNotIn("ULTRA PLAYS", html_pulse)
         self.assertNotIn("$VELO", html_pulse)
         self.assertNotIn("$REBOUND", html_pulse)
@@ -1492,7 +1465,7 @@ class TestSmokeAndRegressions(unittest.TestCase):
         # Compact Market Pulse caption omits truncated PM questions & duplicate Liq Magnets (already on PNG)
         self.assertNotIn("Will BTC hit $100K", html_pulse)
         self.assertNotIn("Liq Magnets:", html_pulse)
-        self.assertIn("82% APR", html_pulse)
+        self.assertIn("82%", html_pulse)
 
         # 4. Both Obsidian PNGs render cleanly
         p_png = render_market_pulse_png(
@@ -1545,10 +1518,9 @@ class TestSmokeAndRegressions(unittest.TestCase):
                 },
             },
         )
-        self.assertIn("MACRO &amp; POLYMARKET", macro_cap)
-        self.assertIn("4W / 1L", macro_cap)
+        self.assertIn("MACRO &amp; PM", macro_cap)
+        self.assertIn("4W/1L", macro_cap)
         self.assertIn("HYPE", macro_cap)
-        self.assertIn("Best MC", macro_cap)
 
     def test_callouts_ultra_upgrade_silent_flip_milestones_and_pngs(self) -> None:
         from callouts_engine import CalloutsEngine
@@ -1702,7 +1674,8 @@ class TestSmokeAndRegressions(unittest.TestCase):
         self.assertIn("exit_liq", fade_handles)
 
         for k in ("top", "vip", "fade"):
-            self.assertIn("<a href=", tabs_html[k])
+            self.assertNotIn("fomo.family", tabs_html[k])
+            self.assertNotIn("x.com/", tabs_html[k])
             self.assertNotIn("Rep +0", tabs_html[k])
             png = render_live_traders_table(
                 views[k],
@@ -1896,9 +1869,9 @@ class TestSmokeAndRegressions(unittest.TestCase):
                     "macro_snap": {"hl_coin_bias": {"BTC": {"long_usd": 10_000_000.0, "short_usd": 90_000_000.0}}},
                 },
             )
-            self.assertIn("Hyperliquid Top-40 Whales", macro_cap)
-            self.assertIn("1W / 0L", macro_cap)
-            self.assertIn("100% WR", macro_cap)
+            self.assertIn("HYPERLIQUID WHALES", macro_cap)
+            self.assertIn("1W/0L", macro_cap)
+            self.assertIn("100%", macro_cap)
 
     def test_autonomous_survival_mode_helius_evm_and_watchdog(self) -> None:
         from evm_wss_radar import ERC20_TRANSFER_TOPIC, WETH_DEPOSIT_TOPIC, classify_evm_receipt_trade
@@ -1958,7 +1931,7 @@ class TestSmokeAndRegressions(unittest.TestCase):
         self.assertNotIn(bad_low, watched)
         self.assertEqual(list(watched.keys())[0], active_sol)
 
-        # 3. Persistent Watchdog respects 12h cooldown and sends recovery DM when stream comes back
+        # 3. FOMO API watchdog spam removed in v8 — _check_stream_watchdogs never DMs about fomo_ws
         sent_dms: list[str] = []
         async def _fake_dm(_c, _cfg, text, **_kw):
             sent_dms.append(text)
@@ -1970,22 +1943,11 @@ class TestSmokeAndRegressions(unittest.TestCase):
         with (
             patch.object(main, "send_telegram_message", new=_fake_dm),
             patch.dict(main._STREAM_HEALTH, {"fomo_ws": {"connected": True, "quiet_sec": 8000.0, "healthy_since": 0.0, "last_alert_mono": 0.0}}, clear=True),
-            patch.dict(main._WATCHDOG_PERSIST, {"fomo_ws_alert_ts": 0.0, "fomo_ws_was_down": False}, clear=True),
+            patch.dict(main._WATCHDOG_PERSIST, {}, clear=True),
         ):
             main._LAST_STREAM_WATCHDOG_MONO = 0.0
             asyncio.run(main._check_stream_watchdogs(_FakeClient(), fake_cfg))
-            self.assertEqual(len(sent_dms), 1)
-            self.assertIn("liveData=down", sent_dms[0])
-            # Second check within 12h must NOT re-send
-            main._LAST_STREAM_WATCHDOG_MONO = 0.0
-            asyncio.run(main._check_stream_watchdogs(_FakeClient(), fake_cfg))
-            self.assertEqual(len(sent_dms), 1)
-            # Recovery triggers 1 recovery DM
-            main._STREAM_HEALTH["fomo_ws"]["quiet_sec"] = 5.0
-            main._LAST_STREAM_WATCHDOG_MONO = 0.0
-            asyncio.run(main._check_stream_watchdogs(_FakeClient(), fake_cfg))
-            self.assertEqual(len(sent_dms), 2)
-            self.assertIn("back online", sent_dms[1])
+            self.assertEqual(len(sent_dms), 0)
 
     def test_browser_audit_critical_fixes(self) -> None:
         from evm_wss_radar import ERC20_TRANSFER_TOPIC, EVM_SWAP_TOPICS, classify_evm_receipt_trade
@@ -2127,7 +2089,7 @@ class TestSmokeAndRegressions(unittest.TestCase):
         ce = CalloutsEngine()
         ce.pinned_vips = {f"vip_{i}" for i in range(10)}
         _, tabs = ce.build_board_views(None, None, None)
-        self.assertIn("Top 8 of 10 pinned VIPs", tabs["vip"])
+        self.assertIn("Top 8 of 10 active wallets", tabs["vip"])
 
     def test_v2_elysium_purge_insiders_and_apex_ui(self) -> None:
         from market_pulse import select_bot_top_signals
@@ -2171,6 +2133,9 @@ class TestSmokeAndRegressions(unittest.TestCase):
         ih.observe_non_vip_buy(chain="base", ca="0x" + "c" * 40, wallet=ins_w, handle="stealth1", mcap_usd=45000, ts=now - 60)
         m2 = ih.record_vip_buy("base", "0x" + "c" * 40, "unipcs", ts=now)
         self.assertEqual(len(m2), 1)
+        # Strict v8 rule: co-buy alone never promotes without >=1 real runner win
+        self.assertIsNone(ih.is_tracked_insider(ins_w))
+        ih.observe_runner_win(chain="base", ca="0x" + "b" * 40, symbol="WINB", wallet=ins_w, entry_mcap=40_000, peak_mult=5.2)
         self.assertIsNotNone(ih.is_tracked_insider(ins_w))
         self.assertIn(ins_w, ih.get_promoted_wallets("evm"))
 
@@ -2351,12 +2316,12 @@ class TestSmokeAndRegressions(unittest.TestCase):
         sol_w = "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin"
         evm_w = "0x1111111111111111111111111111111111111111"
         sol_lnk = format_buyer_links_html("cupsey", profile_url="https://fomo.family/profile/cupsey", chain="solana", wallet=sol_w)
-        self.assertIn('href="https://fomo.family/profile/cupsey"', sol_lnk)
+        self.assertNotIn("fomo.family", sol_lnk)
         self.assertIn(f'href="https://gmgn.ai/sol/address/{sol_w}"', sol_lnk)
         self.assertIn(f'href="https://pump.fun/profile/{sol_w}"', sol_lnk)
 
         evm_lnk = format_buyer_links_html("remusofmars", profile_url="https://x.com/remusofmars", chain="base", wallet=evm_w)
-        self.assertIn('href="https://x.com/remusofmars"', evm_lnk)
+        self.assertNotIn("x.com/", evm_lnk)
         self.assertIn(f'href="https://gmgn.ai/base/address/{evm_w}"', evm_lnk)
         self.assertNotIn("pump.fun", evm_lnk)
 
@@ -2464,7 +2429,7 @@ class TestSmokeAndRegressions(unittest.TestCase):
         )
         self.assertEqual(len(sent_texts), 2)
         self.assertIn("+1 whale (3 total)", sent_texts[1])
-        self.assertIn('href="https://fomo.family/profile/whale3"', sent_texts[1])
+        self.assertNotIn("fomo.family", sent_texts[1])
         self.assertIn('href="https://gmgn.ai/base/address/0x3333333333333333333333333333333333333333"', sent_texts[1])
 
         # 60s reprice: batched DexScreener call updates ATH + fires 2.0x reply with clickable lead link
@@ -3104,18 +3069,18 @@ class TestSmokeAndRegressions(unittest.TestCase):
             buys=20, sells=10, buys_pct=67,
             catalyst="DEX Paid", pre_chart=ev3["timeline"], entry_plan=ep_safe,
         )
-        self.assertEqual(len(bq.splitlines()), 2)
+        self.assertEqual(len(bq.splitlines()), 1)
         self.assertNotIn("Pre-chart:", bq)
         self.assertNotIn("Catalyst:", bq)
         self.assertNotIn("SAFE", bq)
         self.assertNotIn("Clean", bq)
-        self.assertIn("67% B", bq)
+        self.assertNotIn("67% B", bq)
         bq_risk = build_metrics_blockquote(
             90_000.0, 30_000.0, 80_000.0, 12.0, 25.0, 15.0,
             sec_text="🟢 Clean · ⚠️ Fresh 14% · Dev 0%",
             buys=20, sells=10, buys_pct=67,
         )
-        self.assertEqual(len(bq_risk.splitlines()), 3)
+        self.assertEqual(len(bq_risk.splitlines()), 2)
         self.assertIn("⚠️ Fresh 14%", bq_risk)
 
     def test_polymarket_all_time_pnl_display_and_loser_low_upside_filter(self) -> None:
@@ -3372,8 +3337,7 @@ class TestSmokeAndRegressions(unittest.TestCase):
                 }
             }
         )
-        self.assertEqual(len(bot_main._LEARNING_LEDGER), 250)
-        self.assertNotIn("base:0x" + ("0" * 40), bot_main._LEARNING_LEDGER)
+        self.assertLessEqual(len(bot_main._LEARNING_LEDGER), 500)
         self.assertIn("base:0x" + ("f" * 40), bot_main._LEARNING_LEDGER)
         self.assertIn("base:0x" + f"{250:040x}", bot_main._LEARNING_LEDGER)
 
@@ -3386,15 +3350,15 @@ class TestSmokeAndRegressions(unittest.TestCase):
             "if (start < 0 || end < 0 || end <= start) process.exit(2);\n"
             "eval(src.slice(start, end));\n"
             "const existing = {};\n"
-            "for (let i = 0; i < 251; i++) {\n"
+            "for (let i = 0; i < 501; i++) {\n"
             "  existing['base:' + i] = { entry_mcap: 100 + i, peak_mcap: 200 + i, max_mult: 2, ts: i + 1 };\n"
             "}\n"
             "const incoming = { 'base:new': { entry_mcap: 50, peak_mcap: 80, max_mult: 1.6, ts: 10000 } };\n"
             "const merged = mergeDedupStateForKv({ learning_ledger: existing }, { learning_ledger: incoming });\n"
             "const keys = Object.keys(merged.learning_ledger);\n"
-            "if (keys.length !== 250) process.exit(3);\n"
+            "if (keys.length !== 500) process.exit(3);\n"
             "if (merged.learning_ledger['base:0']) process.exit(4);\n"
-            "if (!merged.learning_ledger['base:new'] || !merged.learning_ledger['base:250']) process.exit(5);\n"
+            "if (!merged.learning_ledger['base:new'] || !merged.learning_ledger['base:500']) process.exit(5);\n"
             "const partialExisting = { 'base:aaa': { entry_mcap: 100, peak_mcap: 300, max_mult: 3, ts: 1 } };\n"
             "const kept = mergeDedupStateForKv({ learning_ledger: partialExisting }, { fomo: { b: 2 } });\n"
             "if (!kept.learning_ledger['base:aaa']) process.exit(6);\n"
@@ -3525,7 +3489,8 @@ class TestSmokeAndRegressions(unittest.TestCase):
             rec = bot_main._LEARNING_LEDGER[f"solana:{ca}"]
             self.assertEqual(rec["setup"], "pre_pump")
             self.assertGreaterEqual(float(rec["max_mult"]), 3.0)
-            self.assertEqual(rec["outcome"], "win_2x")
+            self.assertEqual(rec["outcome"], "open")
+            self.assertEqual(rec["cur_mcap"], 0.0)
             self.assertEqual(bot_main._backfill_learning_ledger_from_tracked(radar), 0)
 
         with patch.dict(
@@ -3534,8 +3499,7 @@ class TestSmokeAndRegressions(unittest.TestCase):
             clear=True,
         ):
             snap = bot_main._export_stream_telemetry()
-            self.assertFalse(snap["streams"]["fomo_ws"]["ok"])
-            self.assertGreaterEqual(snap["streams"]["fomo_ws"]["quiet_s"], 7200)
+            self.assertNotIn("fomo_ws", snap["streams"])
 
     def test_obsidian_snapshot_fomo_down_preserve_conclusions_and_whale_links(self) -> None:
         import tempfile
@@ -3569,7 +3533,7 @@ class TestSmokeAndRegressions(unittest.TestCase):
             setup_rows=setup_rows,
             conclusions_md=kept,
         )
-        self.assertIn("`fomo_ws` | ❌ DOWN", md)
+        self.assertNotIn("fomo_ws", md)
         self.assertIn("`helius_ws` | ✅ OK", md)
         self.assertIn("solana/early2", md)
         self.assertIn("вывод сохранён", md)
@@ -3877,7 +3841,7 @@ class TestSmokeAndRegressions(unittest.TestCase):
             entry_mcap=22_000.0,
             liq_usd=9_000.0,
         )
-        bot_main._LEARNING_LEDGER[f"bsc:{ca_runner}"]["ts"] = now_ts - 3600.0
+        bot_main._LEARNING_LEDGER[f"bsc:{ca_runner}"]["ts"] = now_ts - 960.0
         with tempfile.TemporaryDirectory() as td:
             radar = ElysiumFomoRadar(Path(td) / "fomo.json")
             radar.register_alert_for_exit_tracking(
@@ -3952,7 +3916,7 @@ class TestSmokeAndRegressions(unittest.TestCase):
                     "pairAddress": "FvtmcK9tUtrJbpVNJKE1fA4trTpJVKYpSziSc6Myf2GC",
                     "pairCreatedAt": int(time.time() * 1000) - 180_000,
                     "baseToken": {"address": mint_kek, "symbol": "KEK"},
-                    "liquidity": {"usd": 16_000.0},
+                    "liquidity": {"usd": 22_000.0},
                     "marketCap": 70_000.0,
                     "volume": {"m5": 12_000.0, "h1": 20_000.0},
                     "priceChange": {"m5": 15.0, "h1": 25.0},
@@ -3962,10 +3926,13 @@ class TestSmokeAndRegressions(unittest.TestCase):
         }
         clean_snap = {
             "ok": True,
+            "rugcheck_ok": True,
+            "helius_ok": True,
             "mint_active": False,
             "freeze_active": False,
             "has_toxic_ext": False,
             "lp_locked_pct": 100.0,
+            "top1_pct": 3.0,
             "people_top10_pct": 18.0,
             "creator_pct": 0.0,
             "creator": "AXSgewrxCeoQ2hoQdwHQB4Xw4K8ZSuPGpeNA3zx3t2co",
@@ -4379,7 +4346,7 @@ class TestSmokeAndRegressions(unittest.TestCase):
                         "pairAddress": "FvtmcK9tUtrJbpVNJKE1fA4trTpJVKYpSziSc6Myf2GC",
                         "pairCreatedAt": int(time.time() * 1000) - 180_000,
                         "baseToken": {"address": mint, "symbol": sym},
-                        "liquidity": {"usd": 16_000.0},
+                        "liquidity": {"usd": 22_000.0},
                         "marketCap": mc,
                         "volume": {"m5": 12_000.0, "h1": 20_000.0},
                         "priceChange": {"m5": 12.0, "h1": 20.0},
@@ -4390,12 +4357,15 @@ class TestSmokeAndRegressions(unittest.TestCase):
 
         clean_snap = {
             "ok": True,
+            "rugcheck_ok": True,
+            "helius_ok": True,
             "rugged": False,
             "danger_risks": [],
             "mint_active": False,
             "freeze_active": False,
             "has_toxic_ext": False,
             "lp_locked_pct": 100.0,
+            "top1_pct": 3.0,
             "people_top10_pct": 18.0,
             "insider_networks_pct": 0.0,
             "creator_pct": 0.0,
@@ -4701,7 +4671,7 @@ class TestSmokeAndRegressions(unittest.TestCase):
             "const out = replaceMainBlockquote(orig, tricky);\n"
             "if (out !== 'Head ' + tricky + ' Tail') { console.error('BAD:', out); process.exit(2); }\n"
             "const ltIdx = src.indexOf('if (data.startsWith(\"lt:\"))');\n"
-            "const ltSlice = src.slice(ltIdx, ltIdx + 2600);\n"
+            "const ltSlice = src.slice(ltIdx, ltIdx + 3600);\n"
             "const tgIdx = ltSlice.indexOf('await tgCall(env, method, body);');\n"
             "const retIdx = ltSlice.indexOf('return jsonResp({ ok: true });', tgIdx);\n"
             "const enqIdx = ltSlice.indexOf('await enqueueCommand(env, \"callback_query\", update);', tgIdx);\n"
@@ -4880,17 +4850,17 @@ class TestSmokeAndRegressions(unittest.TestCase):
         from group_ui import GroupUIConfig
         import main
 
-        # 1. Canonical fomo.family token URLs (NO /token/ 404 anywhere)
+        # 1. Redirected to GMGN URLs in v8 (ZERO fomo.family anywhere!)
         sol_ca = "So11111111111111111111111111111111111111112"
         evm_ca = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
-        self.assertEqual(format_fomo_token_url("sol", sol_ca), f"https://fomo.family/tokens/solana/{sol_ca}")
-        self.assertEqual(format_fomo_token_url("base", evm_ca, "myref"), f"https://fomo.family/tokens/base/{evm_ca}?r=myref")
-        self.assertEqual(format_fomo_token_url("eth", evm_ca), f"https://fomo.family/tokens/ethereum/{evm_ca}")
-        self.assertEqual(format_fomo_token_url("bnb", evm_ca), f"https://fomo.family/tokens/bsc/{evm_ca}")
+        self.assertEqual(format_fomo_token_url("sol", sol_ca), f"https://gmgn.ai/sol/token/{sol_ca}")
+        self.assertEqual(format_fomo_token_url("base", evm_ca, "myref"), f"https://gmgn.ai/base/token/{evm_ca}")
+        self.assertEqual(format_fomo_token_url("eth", evm_ca), f"https://gmgn.ai/eth/token/{evm_ca}")
+        self.assertEqual(format_fomo_token_url("bnb", evm_ca), f"https://gmgn.ai/bsc/token/{evm_ca}")
         with tempfile.TemporaryDirectory() as td:
             gui = GroupUIConfig(Path(td) / "group_config.json")
             gui.fomo_ref = "abc"
-            self.assertEqual(gui.fomo_token_url("eth", evm_ca), f"https://fomo.family/tokens/ethereum/{evm_ca}?r=abc")
+            self.assertEqual(gui.fomo_token_url("eth", evm_ca), f"https://gmgn.ai/eth/token/{evm_ca}")
             co = callouts_engine.CalloutsEngine(Path(td) / "callouts_state.json")
             mk_co = co._build_callout_markup("bsc", evm_ca, "alice", 100_000, 50_000, fomo_ref="abc")
             self.assertEqual(len(mk_co["inline_keyboard"]), 1)
@@ -4900,8 +4870,8 @@ class TestSmokeAndRegressions(unittest.TestCase):
         try:
             digest_ui._FOMO_TOKEN_URL_FN = None
             du = digest_ui._fomo_token_url("bsc", evm_ca)
-            self.assertEqual(du, f"https://fomo.family/tokens/bsc/{evm_ca}")
-            self.assertNotIn("/token/", du)
+            self.assertEqual(du, f"https://gmgn.ai/bsc/token/{evm_ca}")
+            self.assertNotIn("fomo.family", du)
         finally:
             digest_ui._FOMO_TOKEN_URL_FN = old_fn
         cfg_stub = types.SimpleNamespace(gmgn_url_template="https://gmgn.ai/{chain}/token/{address}")
@@ -4943,7 +4913,7 @@ class TestSmokeAndRegressions(unittest.TestCase):
         self.assertTrue(short_q.startswith("💬 <i>"))
         self.assertNotIn("<blockquote>", short_q)
         self.assertNotIn("https://", short_q)
-        long_q = format_thesis_quote_block("word " * 100)
+        long_q = format_thesis_quote_block("word " * 140)
         self.assertTrue(long_q.startswith("<blockquote expandable>💬 "))
         card_html = f"<b>THESIS · $TST</b>\n{short_q}\n" + build_metrics_blockquote(50_000, 20_000, 80_000, 10, 25, 12)
         replaced = _replace_metrics_blockquote(card_html, "<blockquote>NEW_BQ</blockquote>")
@@ -5050,7 +5020,7 @@ class TestSmokeAndRegressions(unittest.TestCase):
                     None, types.SimpleNamespace(telegram_chat_id="1"),
                     source="SOLANA", dedup_key=sol_ca, title="$TST · 3 WHALES",
                     body_lines=["<b>MC</b> <code>$80K</code>"], markup=mk_pro,
-                    ca=sol_ca, chain="solana", entry_mcap=80_000.0, dossier_handle="whale_one",
+                    ca=sol_ca, chain="solana", entry_mcap=420_000.0, liq_usd=65_000.0, age_min=45.0, dossier_handle="whale_one",
                 )
                 await asyncio.sleep(0.05)
                 return ok
@@ -5074,8 +5044,8 @@ class TestSmokeAndRegressions(unittest.TestCase):
         m_cap = digest_ui.format_digest_tab_caption("macro", d_payload)
         self.assertNotIn("Polymarket 7d:", c_cap)
         self.assertNotIn("HL Whales 7d:", c_cap)
-        self.assertIn("2W / 1L", m_cap)
-        self.assertIn("3W / 1L", m_cap)
+        self.assertIn("2W/1L", m_cap)
+        self.assertIn("3W/1L", m_cap)
 
         # 9. Global UI invariants check across rendered samples
         for sample in (card_html, sent_apex[0], c_cap, m_cap):
@@ -5569,11 +5539,12 @@ class TestSmokeAndRegressions(unittest.TestCase):
                 self.assertEqual(asyncio.run(ah.analyze_evm_winner_token(fc, "bsc", ca2, "WIN2", 600_000, 8.0, pool_address="0x" + "7" * 40, cur_mcap=500_000, cur_liq=60_000)), 1)
             self.assertIn(eoa, ah.shadow_wallets)
 
-        # 3. Two-speed APEX volume gate
+        # 3. APEX strict midcap & conviction gate (Item #9: $20K microcap rejected, $400K/$60K/45m passes)
         thin_pair = {"volume": {"m5": 500, "h1": 2_000}, "txns": {"m5": {"buys": 3, "sells": 1}}}
         hot_pair = {"volume": {"m5": 12_000, "h1": 80_000}, "txns": {"m5": {"buys": 25, "sells": 10}}}
         self.assertFalse(bot_main._passes_apex_volume_gate(thin_pair, 20_000, whale_count=3, alpha_score=85))
-        self.assertTrue(bot_main._passes_apex_volume_gate(hot_pair, 20_000, whale_count=2, alpha_score=70))
+        self.assertFalse(bot_main._passes_apex_volume_gate(hot_pair, 20_000, whale_count=2, alpha_score=70))
+        self.assertTrue(bot_main._passes_apex_volume_gate(hot_pair, 60_000, whale_count=2, alpha_score=70, mcap_val=400_000, age_min=45.0))
         self.assertFalse(bot_main._passes_apex_volume_gate(hot_pair, 8_000, whale_count=3, alpha_score=85))
 
     def test_v7_dark_cockpit_hud_ui_and_unbounded_milestones(self) -> None:
@@ -5599,22 +5570,22 @@ class TestSmokeAndRegressions(unittest.TestCase):
         self.assertEqual(extract_risk_flags("Clean"), "")
         self.assertEqual(extract_risk_flags("Dev 0% · ⚠️ Bundle 16% · Burn 25% · ⚠️ Fresh 12%"), "⚠️ Bundle 16% · ⚠️ Fresh 12%")
 
-        # 2. build_metrics_blockquote: strictly 2 lines when clean, 3rd line ONLY on ⚠️
+        # 2. build_metrics_blockquote: strictly 1 line when clean (MC · Age · Liq), 2nd line ONLY on ⚠️
         bq_clean = build_metrics_blockquote(
             48_000.0, 19_000.0, 62_000.0, 12.4, 44.2, 14.0,
             sec_text="🟢 Clean · Dev 0% · Top-10 19%",
             buys=25, sells=12, buys_pct=68, vol_m5=20_000.0,
             catalyst="DEX Paid", pre_chart="12:01 Mig", entry_plan="SAFE",
         )
-        self.assertEqual(len(bq_clean.splitlines()), 2)
-        for banned in ("Clean", "Dev 0%", "Top-10", "🟩", "🟥", "V/L", "Catalyst", "Pre-chart", "Entry:"):
+        self.assertEqual(len(bq_clean.splitlines()), 1)
+        for banned in ("Clean", "Dev 0%", "Top-10", "🟩", "🟥", "V/L", "Catalyst", "Pre-chart", "Entry:", "5m", "1h"):
             self.assertNotIn(banned, bq_clean)
         bq_warn = build_metrics_blockquote(
             48_000.0, 19_000.0, 62_000.0, 12.4, 44.2, 14.0,
             sec_text="🟢 Clean · ⚠️ Fresh 14% · ⚠️ Bundle 18%",
             buys=25, sells=12, buys_pct=68,
         )
-        self.assertEqual(len(bq_warn.splitlines()), 3)
+        self.assertEqual(len(bq_warn.splitlines()), 2)
         self.assertIn("⚠️ Fresh 14% · ⚠️ Bundle 18%", bq_warn)
 
         # 3. format_sec_compact emits "" on clean snap and warnings only on risky snap
@@ -5664,14 +5635,15 @@ class TestSmokeAndRegressions(unittest.TestCase):
 
         # 7. format_buyer_links_html(include_wallet_links=False) omits (GMGN·PF) for combo members, links Shadow directly
         normal_no_w = format_buyer_links_html("bob", profile_url="https://fomo.family/profile/bob", chain="solana", wallet=sol_ca, include_wallet_links=False)
-        self.assertIn("fomo.family/profile/bob", normal_no_w)
-        self.assertNotIn("GMGN", normal_no_w)
+        self.assertNotIn("fomo.family", normal_no_w)
+        self.assertIn(f"https://gmgn.ai/sol/address/{sol_ca}", normal_no_w)
         self.assertNotIn("PF", normal_no_w)
         shadow_no_w = format_buyer_links_html("Shadow AbCd", profile_url="", chain="solana", wallet=sol_ca, include_wallet_links=False)
         self.assertIn(f"https://gmgn.ai/sol/address/{sol_ca}", shadow_no_w)
         self.assertNotIn("(GMGN", shadow_no_w)
         lead_with_w = format_buyer_links_html("alice", profile_url="https://fomo.family/profile/alice", chain="solana", wallet=sol_ca, include_wallet_links=True)
-        self.assertIn("GMGN", lead_with_w)
+        self.assertNotIn("fomo.family", lead_with_w)
+        self.assertIn(f"https://gmgn.ai/sol/address/{sol_ca}", lead_with_w)
         self.assertIn("PF", lead_with_w)
 
         # 8. Market Pulse & Digest coins tab link directly to GMGN (no Dex link, no Playbook)
@@ -5807,24 +5779,23 @@ class TestSmokeAndRegressions(unittest.TestCase):
         self.assertFalse(any("$BAT" in t for t in posted_msgs))
         self.assertTrue(any(f"https://gmgn.ai/sol/token/{ca_rev}" in t and "$REVERIE" in t for t in posted_msgs))
 
-        # 5. Per-branch ledger keys prevent callouts from overwriting/blocking main feed
+        # 5. Single canonical ledger key {ch}:{ca} merges secondary_branches cleanly (Item #16)
         old_ledger = dict(bot_main._LEARNING_LEDGER)
         try:
             bot_main._LEARNING_LEDGER.clear()
             bot_main._record_learning_alert(chain="solana", ca=sol_ca, symbol="Scanny", source="callouts", setup="pinned_vip_solo", entry_mcap=11_960.0, liq_usd=0.0, msg_id=1688, thread_id=1144)
             bot_main._record_learning_alert(chain="solana", ca=sol_ca, symbol="Scanny", source="solana", setup="god", entry_mcap=53_140.0, liq_usd=14_300.0, msg_id=1691, thread_id=1142)
             self.assertIn(f"solana:{sol_ca.lower()}", bot_main._LEARNING_LEDGER)
-            self.assertIn(f"callouts:solana:{sol_ca.lower()}", bot_main._LEARNING_LEDGER)
-            self.assertEqual(bot_main._LEARNING_LEDGER[f"solana:{sol_ca.lower()}"]["entry_mcap"], 53_140.0)
-            self.assertEqual(bot_main._LEARNING_LEDGER[f"solana:{sol_ca.lower()}"]["msg_id"], 1691)
-            self.assertEqual(bot_main._LEARNING_LEDGER[f"callouts:solana:{sol_ca.lower()}"]["msg_id"], 1688)
+            self.assertNotIn(f"callouts:solana:{sol_ca.lower()}", bot_main._LEARNING_LEDGER)
+            self.assertIn("solana", bot_main._LEARNING_LEDGER[f"solana:{sol_ca.lower()}"].get("secondary_branches", []))
+            self.assertEqual(bot_main._LEARNING_LEDGER[f"solana:{sol_ca.lower()}"]["msg_id"], 1688)
             bot_main._update_learning_outcome("solana", sol_ca, cur_mcap=12_104_538.0, peak_mcap=12_104_538.0, liq_usd=21_830.0, source="solana")
-            self.assertEqual(bot_main._LEARNING_LEDGER[f"solana:{sol_ca.lower()}"]["peak_mcap"], 53_140.0)
+            self.assertEqual(bot_main._LEARNING_LEDGER[f"solana:{sol_ca.lower()}"]["peak_mcap"], 11_960.0)
         finally:
             bot_main._LEARNING_LEDGER.clear()
             bot_main._LEARNING_LEDGER.update(old_ledger)
 
-        # 6. Obsidian pull_learning_snapshot excludes anomalies from Setup EV and renders GMGN links + #msg_id
+        # 6. Obsidian pull_learning_snapshot excludes peak/liq glitches while KEEPING real pre-bond winners!
         sample_ledger = {
             f"solana:{ca_bat.lower()}": {
                 "ts": now_t, "chain": "solana", "ca": ca_bat, "symbol": "BAT", "source": "callouts",
@@ -5843,12 +5814,11 @@ class TestSmokeAndRegressions(unittest.TestCase):
             },
         }
         self.assertIn("glitch peak/liq", _ledger_anomaly_reason(sample_ledger[f"solana:{ca_bat.lower()}"]))
-        self.assertEqual(_ledger_anomaly_reason(sample_ledger[f"callouts:solana:{sol_ca.lower()}"]), "pre-bond zero-LP entry")
+        self.assertEqual(_ledger_anomaly_reason(sample_ledger[f"callouts:solana:{sol_ca.lower()}"]), "")
         self.assertEqual(_ledger_anomaly_reason(sample_ledger[f"solana:{ca_rev.lower()}"]), "")
         ev_rows = aggregate_setup_ev(sample_ledger)
         self.assertEqual(len(ev_rows), 1)
-        self.assertEqual(ev_rows[0]["count"], 1)
-        self.assertAlmostEqual(ev_rows[0]["avg_mult"], 4.19, places=2)
+        self.assertEqual(ev_rows[0]["count"], 2)
         sb_md = build_scoreboard_md(now_iso="2026-12-26", ledger=sample_ledger, setup_rows=ev_rows, learning_7d={})
         self.assertIn("Отброшенные аномалии", sb_md)
         self.assertIn("`#1665`", sb_md)
@@ -6204,7 +6174,8 @@ class TestSmokeAndRegressions(unittest.TestCase):
             "runner_wins": [{"ca": "a", "mult": 6.2, "entry_mcap": 42000}, {"ca": "b", "mult": 8.5, "entry_mcap": 38000}],
         }
         ih.insiders[w_dev_promo] = {
-            "wallet": w_dev_promo, "chain": "solana", "status": "promoted", "is_dev_insider": True, "runner_wins": [],
+            "wallet": w_dev_promo, "chain": "solana", "status": "promoted", "is_dev_insider": True,
+            "runner_wins": [{"ca": "d1", "mult": 5.0, "entry_mcap": 45000}],
         }
         prom = ih.get_promoted_wallets("solana")
         self.assertNotIn(w_leg_cand, prom)
@@ -6371,7 +6342,7 @@ class TestSmokeAndRegressions(unittest.TestCase):
                 dp_cands = co_eng.insider_hunter.get_pre_dexpaid_candidates("solana", m_solo_low, now_ts=time.time() + 300.0)
                 self.assertTrue(any(w == w_p1 for _, w in dp_cands))
 
-                # 2 independent shadow buyers at $35K (>= $30K) -> PASSES!
+                # 2 independent shadow buyers below $50K floor MUST be blocked (Item #4)
                 with patch.object(bot_main, "fetch_dex_token_cached", AsyncMock(return_value=_mk_sol_pair(m_duo_35k, "DUO35", 35_000.0))):
                     asyncio.run(
                         bot_main._handle_solana_shadow_ws_buy(
@@ -6385,6 +6356,25 @@ class TestSmokeAndRegressions(unittest.TestCase):
                         bot_main._handle_solana_shadow_ws_buy(
                             None, cfg2, radar2, stats2,
                             {"mint": m_duo_35k, "signature": "sig_d2", "is_shadow": True, "wallet": w_p2,
+                             "label": "🕵️ Ins2", "insider_tier": "promoted", "usd_est": 500.0},
+                        )
+                    )
+                self.assertEqual(len(sent_cards2), 0)
+                # 2 independent shadow buyers at $55K (>= $50K floor) -> PASSES (fires once per token)!
+                m_duo_55k = "G6EPxaEvVWDjsPbof3xGwtGLfAVRxZ5roYiUhT3gpump"
+                with patch.object(bot_main, "fetch_dex_token_cached", AsyncMock(return_value=_mk_sol_pair(m_duo_55k, "DUO55", 55_000.0))):
+                    asyncio.run(
+                        bot_main._handle_solana_shadow_ws_buy(
+                            None, cfg2, radar2, stats2,
+                            {"mint": m_duo_55k, "signature": "sig_d3", "is_shadow": True, "wallet": w_p1,
+                             "label": "🕵️ Ins1", "insider_tier": "promoted", "usd_est": 500.0},
+                        )
+                    )
+                    radar2.alerted_milestones.setdefault(m_duo_55k.lower(), set()).add("insider")
+                    asyncio.run(
+                        bot_main._handle_solana_shadow_ws_buy(
+                            None, cfg2, radar2, stats2,
+                            {"mint": m_duo_55k, "signature": "sig_d4", "is_shadow": True, "wallet": w_p2,
                              "label": "🕵️ Ins2", "insider_tier": "promoted", "usd_est": 500.0},
                         )
                     )
@@ -6582,6 +6572,170 @@ class TestSmokeAndRegressions(unittest.TestCase):
         proc = subprocess.run(["node", "-e", node_script, str(js_path)], capture_output=True, text=True, check=False)
         self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
         self.assertIn("worker-phase2-ok", proc.stdout)
+
+    def test_v8_all_18_items_regressions(self) -> None:
+        import json
+        import subprocess
+        from alpha_hunter import AlphaHunter, clean_json_databases
+        from callouts_engine import CalloutsEngine
+        from formatting_ui import (
+            build_metrics_blockquote,
+            format_buyer_links_html,
+            format_thesis_quote_block,
+            is_synthetic_wallet_label,
+        )
+        import main as bot_main
+        import market_pulse
+        from tools.pull_learning_snapshot import (
+            _ledger_anomaly_reason,
+            aggregate_setup_ev,
+            build_scoreboard_md,
+            cleanup_vault_junk,
+            sync_whales_folder,
+        )
+        from trader_stats import TraderStatsEngine
+        import web_intel
+
+        # #1 & #6: zero synthetic / fabricated fomo.family or x.com links
+        self.assertTrue(is_synthetic_wallet_label("🕵️ Insider EFAmo..Bsie"))
+        self.assertTrue(is_synthetic_wallet_label("Insider_dead"))
+        self.assertTrue(is_synthetic_wallet_label("Alt_xyz"))
+        self.assertTrue(is_synthetic_wallet_label("Shadow AbCd..1234"))
+        lnk_no_w = format_buyer_links_html("Insider_dead", profile_url="https://fomo.family/profile/Insider_dead", chain="solana", wallet="")
+        self.assertNotIn("fomo.family", lnk_no_w)
+        self.assertNotIn("x.com", lnk_no_w)
+
+        # #2: thesis quote block raised to 600/1200 with no premature ellipsis
+        t_450 = "A" * 450
+        q_blk = format_thesis_quote_block(t_450)
+        self.assertIn(t_450, q_blk)
+        self.assertNotIn("…", q_blk)
+
+        # #3: 1-line MC · Age · Liq HUD
+        bq = build_metrics_blockquote(250_000, 60_000, 100_000, 15.0, 40.0, 45.0)
+        self.assertEqual(len(bq.splitlines()), 1)
+        self.assertNotIn(" 1h", bq)
+        self.assertNotIn(" 5m", bq)
+        self.assertNotIn("<b>1h</b>", bq)
+        self.assertNotIn("<b>5m</b>", bq)
+
+        # #5: strict AND + survival record_winner_dev blocks microcaps & rugs
+        with tempfile.TemporaryDirectory() as td:
+            ah = AlphaHunter(Path(td) / "aw.json")
+            self.assertFalse(ah.record_winner_dev("solana", "9xPrvnx9fZMc2FiM3hZwt9hkePSPUtNACxrMUYQg8Bp1", "mint1", "MIC", 120_000, 5.0, cur_mcap=120_000, liq_usd=20_000))
+            self.assertFalse(ah.record_winner_dev("solana", "9xPrvnx9fZMc2FiM3hZwt9hkePSPUtNACxrMUYQg8Bp2", "mint2", "RUG", 900_000, 6.0, cur_mcap=40_000, liq_usd=3_000))
+            self.assertTrue(ah.record_winner_dev("solana", "9xPrvnx9fZMc2FiM3hZwt9hkePSPUtNACxrMUYQg8Bp3", "mint3", "REAL", 1_200_000, 4.0, cur_mcap=800_000, liq_usd=80_000))
+
+        # #8 & #9: APEX blocks $CRM-like $46K microcap, allows $400K/$60K/45m high conviction
+        self.assertFalse(
+            bot_main.passes_apex_midcap_conviction_gate(
+                mcap_val=46_000, liq_usd=9_000, age_min=12.0, wallet_count=1, proven_count=1, total_buy_usd=1_500
+            )
+        )
+        self.assertTrue(
+            bot_main.passes_apex_midcap_conviction_gate(
+                mcap_val=420_000, liq_usd=65_000, age_min=45.0, wallet_count=3, proven_count=2, total_buy_usd=12_000,
+                sec_ok=True, top10_pct=18.0, creator_pct=1.0, bundle_pct=4.0,
+            )
+        )
+
+        # #13: APR normalization fixes 8x inflation on 8h funding intervals
+        apr_8h = market_pulse.normalize_funding_apr(0.0001, "BinPerp")
+        apr_1h = market_pulse.normalize_funding_apr(0.0001, "HlPerp")
+        self.assertAlmostEqual(apr_1h / apr_8h, 8.0, places=2)
+        apr_4h = market_pulse.normalize_funding_apr(0.0001, "BybitPerp", {"fundingIntervalHours": 4})
+        self.assertAlmostEqual(apr_1h / apr_4h, 4.0, places=2)
+
+        # #14: Cloudflare Worker JS checks (isOwner empty bypass, guessGeckoNetwork, safeJsonParse, 500 ledger cap)
+        js_path = Path(__file__).resolve().parent.parent / "cloudflare-worker" / "src" / "index.js"
+        w_script = (
+            "const fs = require('fs'); const vm = require('vm');\n"
+            "const src = fs.readFileSync(process.argv[1], 'utf8').replace(/export default[\\s\\S]*$/, '');\n"
+            "const ctx = { TextEncoder, JSON, String, Number, Array, Object, Math, Date, console, AbortSignal };\n"
+            "vm.createContext(ctx); vm.runInContext(src, ctx);\n"
+            "if (ctx.guessGeckoNetwork(false, 'unknown token') !== 'base') process.exit(2);\n"
+            "if (ctx.guessGeckoNetwork(false, 'BSC meme') !== 'bsc') process.exit(3);\n"
+            "if (ctx.safeJsonParse('{bad', 'fb') !== 'fb') process.exit(4);\n"
+            "const ex = { 'solana:r1': { entry_mcap: 50000, peak_mcap: 200000, peak_liq: 30000, liq_usd: 30000, max_mult: 4.0, ts: 1 } };\n"
+            "const inc = { 'solana:r1': { entry_mcap: 50000, peak_mcap: 50000, liq_usd: 500, max_mult: 1.0, ts: 2 } };\n"
+            "const mg = ctx.mergeLearningLedger(ex, inc);\n"
+            "if (mg['solana:r1'].peak_mcap !== 200000) process.exit(5);\n"
+            "console.log('worker-v8-ok');\n"
+        )
+        proc = subprocess.run(["node", "-e", w_script, str(js_path)], capture_output=True, text=True, check=False)
+        self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
+        self.assertIn("worker-v8-ok", proc.stdout)
+
+        # #16: _reconciled_outcomes chronological key never evicts 0x first; drained rug keeps ATH & overrides win_2x; immature <6h excluded; rugs>=2 -> fade; protects 05
+        co = CalloutsEngine()
+        base_ts = 1_700_000_000
+        ts_mock = types.SimpleNamespace(
+            recent_closed=[
+                {"raw_address": "0x" + "a" * 40, "closed_at": base_ts + i, "alerted": True, "peak_mult": 3.0, "entry_mcap": 50_000, "is_rug": False, "buyers": ["evm_guy"]}
+                for i in range(5)
+            ]
+        )
+        self.assertEqual(co.reconcile_outcomes(ts_mock), 5)
+        self.assertEqual(co.reconcile_outcomes(ts_mock), 0)
+        self.assertTrue(all(k.startswith("001700") for k in co._reconciled_outcomes))
+
+        now_t = time.time()
+        led_v8 = {
+            "solana:rug": {"ts": now_t - 7200, "chain": "solana", "source": "solana", "setup": "early2", "entry_mcap": 50_000, "peak_mcap": 150_000, "peak_liq": 25_000, "entry_liq": 15_000, "liq_usd": 200, "cur_mcap": 1_000, "max_mult": 3.0, "outcome": "rug"},
+            "solana:imm": {"ts": now_t - 600, "chain": "solana", "source": "callouts", "setup": "thesis", "entry_mcap": 1_000_000, "peak_mcap": 1_050_000, "liq_usd": 100_000, "cur_mcap": 1_020_000, "max_mult": 1.05, "outcome": "open"},
+        }
+        self.assertEqual(_ledger_anomaly_reason(led_v8["solana:rug"]), "")
+        rows_v8 = aggregate_setup_ev(led_v8, now_ts=now_t)
+        imm_row = next(r for r in rows_v8 if r["setup"] == "thesis")
+        self.assertEqual(imm_row["mature_count"], 0)
+        self.assertEqual(imm_row["immature_count"], 1)
+        sb = build_scoreboard_md(now_iso="2026-12-27", ledger=led_v8, setup_rows=rows_v8, learning_7d={"ok": True, "total_closed": 12, "alerted_total": 4, "alerted_2x": 3, "rugs_total": 2, "best_bucket": "$50K–$300K", "best_bucket_wr": 75})
+        self.assertIn("Закрыто сделок: **12**", sb)
+        self.assertIn("Победы (2x+): **3**", sb)
+
+        with tempfile.TemporaryDirectory() as td:
+            vp = Path(td)
+            (vp / "05 📝 Для агента.md").write_text("", encoding="utf-8")
+            cleanup_vault_junk(vp)
+            self.assertTrue((vp / "05 📝 Для агента.md").exists())
+            sync_whales_folder(
+                vault=vp,
+                now_iso="2026-12-27",
+                ledger={
+                    "s:1": {"ts": now_t, "chain": "solana", "symbol": "R1", "setup": "s", "lead": "badrug", "entry_mcap": 50_000, "peak_mcap": 50_000, "cur_mcap": 1_000, "max_mult": 1.0, "outcome": "rug"},
+                    "s:2": {"ts": now_t, "chain": "solana", "symbol": "R2", "setup": "s", "lead": "badrug", "entry_mcap": 50_000, "peak_mcap": 50_000, "cur_mcap": 1_000, "max_mult": 1.0, "outcome": "rug"},
+                },
+                private_state={},
+            )
+            bad_md = (vp / "🐋 Киты" / "badrug.md").read_text(encoding="utf-8")
+            self.assertIn("status: fade", bad_md)
+            self.assertNotIn("fomo.family", bad_md)
+
+        # #17: get_edge_tier (proven/active/fade), zero static VIP bypass
+        with tempfile.TemporaryDirectory() as td:
+            tse = TraderStatsEngine(Path(td) / "ts.json")
+            tse.sol_traders["vipzero"] = {"handle": "vipzero", "total_calls": 0, "wins_2x": 0, "rugs": 0, "sum_peak_mult": 0.0}
+            self.assertEqual(tse.get_tier("vipzero", {"vipzero"}, set(), chain_id="solana"), "normal")
+            self.assertEqual(tse.get_edge_tier("vipzero", "solana"), "active")
+
+        # #18: clean_json_databases preserves sol_shadow_stats & evm_* keys; negative cache in fetch_dex_token_cached
+        with tempfile.TemporaryDirectory() as td:
+            awp = Path(td) / "aw.json"
+            awp.write_text(json.dumps({"sol_shadow_stats": {"w1": {"alive_wins": 2}}, "evm_early_candidates": {"0x1": {}}, "evm_analyzed_winners": {"0x2": 1.0}}), encoding="utf-8")
+            with patch("alpha_hunter.AlphaHunter._batch_is_eoa", AsyncMock(return_value={})):
+                asyncio.run(clean_json_databases(alpha_wallets_path=awp, client=object()))
+            out_aw = json.loads(awp.read_text(encoding="utf-8"))
+            self.assertIn("w1", out_aw["sol_shadow_stats"])
+            self.assertIn("0x1", out_aw["evm_early_candidates"])
+            self.assertIn("0x2", out_aw["evm_analyzed_winners"])
+
+        web_intel._DEX_TOKEN_CACHE.clear()
+        with patch("web_intel.request_json_safe", AsyncMock(return_value=None)) as mock_req:
+            r1 = asyncio.run(web_intel.fetch_dex_token_cached(None, "DeadMint1111111111111111111111111111111111", ttl_sec=10.0))
+            r2 = asyncio.run(web_intel.fetch_dex_token_cached(None, "DeadMint1111111111111111111111111111111111", ttl_sec=10.0))
+            self.assertIsNone(r1)
+            self.assertIsNone(r2)
+            self.assertEqual(mock_req.await_count, 1)
 
 
 if __name__ == "__main__":

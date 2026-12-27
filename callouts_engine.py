@@ -40,7 +40,7 @@ from formatting_ui import (
     select_best_pair,
 )
 
-logger = logging.getLogger("dexscreener-bot")
+logger = logging.getLogger("hex-oracle")
 
 _BOT_TOKEN_RE = re.compile(r"bot\d+:[A-Za-z0-9_-]+")
 _KEY_QS_RE = re.compile(r"([?&](?:key|api_key|api-key|apikey|token)=)[^&\s'\"]+", re.IGNORECASE)
@@ -57,7 +57,7 @@ def _redact_err(exc: Any, secret: str = "") -> str:
     s = _BEARER_RE.sub(r"\1<REDACTED>", s)
     if secret and len(secret) >= 6:
         s = s.replace(secret, "<REDACTED>")
-    for env_k in ("TELEGRAM_BOT_TOKEN", "PUMP_API_KEY", "FOMO_API_KEY", "HELIUS_API_KEY", "CLOUD_BRIDGE_SECRET"):
+    for env_k in ("TELEGRAM_BOT_TOKEN", "PUMP_API_KEY", "HELIUS_API_KEY", "CLOUD_BRIDGE_SECRET", "PUBLICNODE_TOKEN", "OPENAI_API_KEY", "GH_PAT", "GITHUB_TOKEN"):
         val = os.getenv(env_k, "").strip()
         if len(val) >= 8 and val in s:
             s = s.replace(val, "<REDACTED>")
@@ -185,18 +185,17 @@ def _is_synthetic_handle(h_low: str) -> bool:
 
 
 def _profile_url(handle: str, fomo_dir: Any = None, wallet: str = "", chain: str = "") -> str:
-    h = str(handle or "").strip().lstrip("@")
-    if h and fomo_dir is not None:
-        prof = getattr(fomo_dir, "by_handle", {}).get(h.lower())
-        if isinstance(prof, dict) and prof.get("userId"):
-            return f"https://fomo.family/profile/{h}"
-        if prof:
-            return f"https://x.com/{h}"
-    if chain == "solana" and wallet and not wallet.startswith("0x"):
-        return f"https://pump.fun/profile/{wallet}"
-    if h and not h.startswith(("0x", "SOL:")):
-        return f"https://x.com/{h}"
-    return f"https://solscan.io/account/{wallet}" if (chain == "solana" and wallet) else "https://gmgn.ai/"
+    """Item #1: Zero fabricated FOMO or guessed X links. Returns real GMGN/PF wallet URL only when verified."""
+    w = _resolve_buyer_wallet(handle, fomo_dir=fomo_dir, wallet=wallet, chain=chain)
+    ch_l = str(chain or "").strip().lower()
+    if not w:
+        return ""
+    if ch_l in ("sol", "solana") and not w.startswith("0x") and len(w) >= 32:
+        return f"https://gmgn.ai/sol/address/{w}"
+    slug = {"base": "base", "bsc": "bsc", "bnb": "bsc", "eth": "eth", "ethereum": "eth"}.get(ch_l, "")
+    if slug and w.lower().startswith("0x") and len(w) == 42:
+        return f"https://gmgn.ai/{slug}/address/{w}"
+    return ""
 
 
 def _resolve_buyer_wallet(handle: str, fomo_dir: Any = None, wallet: str = "", chain: str = "") -> str:
@@ -566,22 +565,25 @@ class PrivateInsiderHunter:
 
     @classmethod
     def _qualifies_as_promoted(cls, rec: dict[str, Any]) -> bool:
+        """
+        Item #4: Strict insider qualification — Pre-DexPaid hits alone NEVER auto-promote
+        a wallet (only real >=2 non-legacy runners or verified VIP-alt/dev-graph/shadow wins!).
+        """
         if not isinstance(rec, dict) or rec.get("status") == "pruned":
             return False
         real_wins = cls._real_runner_wins(rec)
         has_verified_graph = bool(
             rec.get("is_confirmed_alt")
-            or rec.get("is_dev_insider")
-            or rec.get("is_dexpaid_insider")
+            or (rec.get("is_dev_insider") and str(rec.get("status") or "").strip().lower() == "promoted")
             or rec.get("cluster_promoted")
             or int(rec.get("co_buy_hits") or 0) >= 2
             or len(rec.get("shadow_alert_wins") or []) >= 2
         )
-        if has_verified_graph:
+        if has_verified_graph and (len(real_wins) >= 1 or rec.get("is_confirmed_alt")):
             return True
-        if rec.get("status") == "promoted":
-            return len(real_wins) > 0
-        return len(real_wins) >= 2
+        if len(real_wins) >= 2:
+            return True
+        return False
 
     def is_tracked_insider(self, wallet: str) -> dict[str, Any] | None:
         """Returns insider record if wallet is a confirmed alt, promoted insider, or 2+ pre-VIP front-runner."""
@@ -673,10 +675,8 @@ class PrivateInsiderHunter:
             if rec.get("is_confirmed_alt"):
                 mv = str(rec.get("matched_vip") or "").strip().lstrip("@")
                 return (True, f"Alt @{mv}" if mv else "Confirmed Alt")
-            if rec.get("is_dev_insider"):
+            if rec.get("is_dev_insider") and str(rec.get("status") or "").strip().lower() == "promoted":
                 return (True, "Dev Circle")
-            if rec.get("is_dexpaid_insider"):
-                return (True, "Pre-DexPaid")
             rw = self._real_runner_wins(rec)
             if self._qualifies_as_promoted(rec):
                 return (True, f"{max(2, len(rw))}x Runner Insider")
@@ -1073,16 +1073,17 @@ class PrivateInsiderHunter:
                         "is_confirmed_alt": False,
                         "is_dev_insider": False,
                         "is_dexpaid_insider": True,
-                        "status": "promoted",
+                        "status": "candidate",
                         "notified_at": 0,
                         "updated_at": now,
                     }
                     self.insiders[w_clean] = rec
                 rec["is_dexpaid_insider"] = True
-                rec["status"] = "promoted"
-                rec["conviction_score"] = round(float(rec.get("conviction_score") or 0.0) + 5.0, 2)
+                # Item #4: Pre-DexPaid hits stay 'candidate' watchlist metadata ONLY — never auto-promote!
+                if rec.get("status") not in ("promoted", "pruned"):
+                    rec["status"] = "candidate"
+                rec["conviction_score"] = round(float(rec.get("conviction_score") or 0.0) + 1.0, 2)
                 rec["updated_at"] = now
-                # Privacy invariant: NEVER mirror private D1 insiders into public alpha_wallets.json!
                 if int(rec.get("notified_at") or 0) == 0:
                     rec["notified_at"] = now
                     newly_confirmed.append(dict(rec))
@@ -1095,7 +1096,7 @@ class PrivateInsiderHunter:
         ca: str,
         wallet: str,
         handle: str = "",
-        source: str = "fomo_ws",
+        source: str = "onchain",
         mcap_usd: float = 0.0,
         pinned_vips: set[str] | None = None,
         vip_wallets: set[str] | None = None,
@@ -1169,10 +1170,11 @@ class PrivateInsiderHunter:
                 g["hits"] = len(g["tokens"])
                 g["last_seen"] = int(now)
                 whales_set.add(vh)
+                rec["co_buy_whales"] = sorted(whales_set)[:20]
+                rec["updated_at"] = int(now)
+                self.dirty = True
 
         # Keep post-VIP buys strictly out of automatic promotion unless funder matches a VIP
-        if not matches:
-            return None
         return None
 
     def observe_runner_win(
@@ -1753,11 +1755,10 @@ class CalloutsEngine:
         self._dirty_rep = True
 
     def is_auto_kicked(self, handle: str) -> bool:
+        # Item #17: zero immunity for pinned_vips — performance rules apply equally to everyone.
         h = _norm_handle(handle)
-        if h in self.pinned_vips:
-            return False
         info = self.get_rep_info(h)
-        return int(info.get("rep_sum") or 0) <= -4 or int(info.get("flipper_cnt") or 0) >= 3
+        return int(info.get("rep_sum") or 0) <= -4 or int(info.get("flipper_cnt") or 0) >= 2
 
     async def ensure_topic(self, client: httpx.AsyncClient, cfg: Any, group_ui: Any) -> int | None:
         if not group_ui or not getattr(group_ui, "group_chat_id", ""):
@@ -2005,11 +2006,11 @@ class CalloutsEngine:
         if alert_type == "thesis" and thesis_text.strip():
             if _is_low_effort_callout_thesis(thesis_text, is_vip=is_vip):
                 return (False, False, "", co_cnt)
-            if not is_vip:
-                if liq_usd > 0.0 and liq_usd < 10_000.0:
-                    return (False, False, "", co_cnt)
-                if mcap_usd > 10_000_000.0 and usd_val < 2_500.0:
-                    return (False, False, "", co_cnt)
+            # Item #17: zero liq bypass for pinned_vips — enforce liquidity floor for ALL theses!
+            if liq_usd <= 0.0 or liq_usd < 15_000.0:
+                return (False, False, "", co_cnt)
+            if mcap_usd > 10_000_000.0 and usd_val < 2_500.0:
+                return (False, False, "", co_cnt)
             return (True, is_vip, "vip_thesis" if is_vip else "thesis", max(1, co_cnt))
         if alert_type == "buy":
             # Fail-closed Dead-LP shield for NEW callout cards (zero-LP/pre-bond entries distort EV!)
@@ -2227,15 +2228,23 @@ class CalloutsEngine:
         vip_wallets_set = set(self._vip_wallet_to_handle(fomo_dir).keys())
         if alert_type in ("buy", "thesis") and h_low in self.pinned_vips:
             pre_matches = self.insider_hunter.record_vip_buy(ch, ca_norm, h_low, wallet, ts=now)
-            for cand in pre_matches[:4]:
-                await self.insider_hunter.maybe_trace_and_promote(
-                    client,
-                    wallet=str(cand["wallet"]),
-                    helius_api_key=getattr(cfg, "helius_api_key", ""),
-                    alpha_hunter=alpha_hunter,
-                    vip_wallet_to_handle=self._vip_wallet_to_handle(fomo_dir),
-                    on_owner_notify=lambda rec: self._notify_owner_private_insider(client, cfg, rec),
-                )
+            # Item #18 P0: run Helius funder tracing in background so VIP alerts NEVER block 5-30s!
+            if pre_matches:
+                vip_w_map_bg = self._vip_wallet_to_handle(fomo_dir)
+                helius_key_bg = getattr(cfg, "helius_api_key", "")
+                for cand in pre_matches[:4]:
+                    cand_w = str(cand["wallet"])
+                    _bg_t = asyncio.create_task(
+                        self.insider_hunter.maybe_trace_and_promote(
+                            client,
+                            wallet=cand_w,
+                            helius_api_key=helius_key_bg,
+                            alpha_hunter=alpha_hunter,
+                            vip_wallet_to_handle=vip_w_map_bg,
+                            on_owner_notify=None,
+                        )
+                    )
+                    _bg_t.add_done_callback(lambda _t: None)
         elif alert_type == "buy" and wallet:
             self.insider_hunter.observe_non_vip_buy(
                 chain=ch,
@@ -2513,9 +2522,6 @@ class CalloutsEngine:
             return {"action": "update", "reason": reason}
 
         # First callout card for (chain, ca)
-        if is_pump and not self.pump.has_official_key:
-            await self.pump.probe_public_coin(client, ca_norm)
-
         rep_info = self.get_rep_info(h_clean)
         rep_v = int(rep_info.get("rep_sum") or 0)
         flips_cnt = int(rep_info.get("flipper_cnt") or 0)
@@ -2673,7 +2679,8 @@ class CalloutsEngine:
                 fallback_bq.append(f"<code>{html.escape(fb_risk)}</code>")
             cap_lines.append("<blockquote>" + "\n".join(fallback_bq) + "</blockquote>")
         cap_lines.append(f"<code>{html.escape(ca_norm)}</code>")
-        caption = _trim_caption_html("\n".join(cap_lines), limit=1000)
+        is_photo_sent = photo_bytes is not None
+        caption = _trim_caption_html("\n".join(cap_lines), limit=(1000 if is_photo_sent else 3800))
 
         markup = self._build_callout_markup(
             ch,
@@ -2684,7 +2691,6 @@ class CalloutsEngine:
             tx_hash=tx_hash,
             fomo_ref=str(getattr(group_ui, "fomo_ref", "") or ""),
         )
-        is_photo_sent = photo_bytes is not None
         if is_photo_sent:
             msg_id = await send_photo_fn(
                 client,
@@ -2767,64 +2773,35 @@ class CalloutsEngine:
         return None
 
     async def _notify_owner_private_insider(self, client: httpx.AsyncClient, cfg: Any, rec: dict[str, Any]) -> None:
-        owner_id = str(getattr(cfg, "telegram_chat_id", "") or "").strip()
-        token = str(getattr(cfg, "telegram_bot_token", "") or "").strip()
-        if not owner_id or not token:
-            return
-        is_alt = bool(rec.get("is_confirmed_alt"))
-        is_dev_ins = bool(rec.get("is_dev_insider"))
-        is_dp_ins = bool(rec.get("is_dexpaid_insider"))
-        if is_dev_ins:
-            title = "🕵️ <b>DEV INSIDER DETECTED</b>"
-        elif is_alt:
-            title = "🕵️ <b>CONFIRMED VIP ALT</b>"
-        elif is_dp_ins:
-            title = "💎 <b>PRE-DEXPAID INSIDER</b>"
-        else:
-            title = "💎 <b>NEW CONVICTION INSIDER</b>"
-        ch = str(rec.get("chain") or "solana").upper()
-        w = str(rec.get("wallet") or "")
-        lines = [title, f"Chain: <b>{html.escape(ch)}</b> · Score: <b>{float(rec.get('conviction_score') or 0.0):.1f}</b>"]
-        if rec.get("matched_dev"):
-            lines.append(f"Repeat early buyer for dev: <code>{html.escape(str(rec['matched_dev'])[:10])}…</code>")
-        if rec.get("matched_vip"):
-            lines.append(f"Shared funder with: <b>@{html.escape(str(rec['matched_vip']))}</b>")
-        if int(rec.get("pre_vip_hits") or 0) > 0:
-            lines.append(f"Pre-VIP front-runs (2-15m): <b>{int(rec['pre_vip_hits'])}</b>")
-        if int(rec.get("co_buy_hits") or 0) > 0:
-            lines.append(f"Co-buy hits: <b>{int(rec['co_buy_hits'])}</b> ({html.escape(', '.join(rec.get('co_buy_whales') or []))})")
-        wins = rec.get("runner_wins") or []
-        if wins:
-            lines.append(f"Early runners: <b>{len(wins)}</b> (latest ${html.escape(str(wins[-1].get('symbol') or ''))} ×{float(wins[-1].get('mult') or 0):.1f})")
-        lines.append(f"<code>{html.escape(w)}</code>")
-        lines.append("<i>Auto-added to shadow tracking. Private DM only.</i>")
-        markup = {"inline_keyboard": [[{"text": "📥 CSV", "callback_data": "pcsv:now"}]]}
-        try:
-            await client.post(
-                f"https://api.telegram.org/bot{token}/sendMessage",
-                json={
-                    "chat_id": owner_id,
-                    "text": "\n".join(lines),
-                    "parse_mode": "HTML",
-                    "disable_web_page_preview": True,
-                    "reply_markup": markup,
-                },
-                timeout=10.0,
-            )
-        except Exception as exc:
-            logger.debug("Owner private insider DM error: %s", _redact_err(exc, token))
+        # Item #7: Owner DM pre-dexpaid / insider spam & broken CSV button retired in v8.
+        # All insider graph data is still recorded silently in D1/KV for Obsidian.
+        _ = (client, cfg, rec)
+        return
 
     def reconcile_outcomes(self, trader_stats: Any) -> int:
         if trader_stats is None:
             return 0
         applied = 0
-        for cl in (getattr(trader_stats, "recent_closed", None) or [])[-40:]:
-            if not isinstance(cl, dict):
-                continue
+        # Process alerted outcomes cleanly and dedupe by chronological key (fixes 0x ASCII eviction bug!)
+        seen_ca_alerted: set[str] = set()
+        recent_list = [x for x in (getattr(trader_stats, "recent_closed", None) or [])[-80:] if isinstance(x, dict)]
+        for cl in recent_list:
+            if cl.get("alerted") is True:
+                c_ca = _norm_ca(cl.get("raw_address") or cl.get("token_address") or "").lower()
+                if c_ca:
+                    seen_ca_alerted.add(c_ca)
+        for cl in recent_list:
             ca = _norm_ca(cl.get("raw_address") or cl.get("token_address") or "")
             closed_at = int(cl.get("closed_at") or 0)
-            okey = f"{ca.lower()}:{closed_at}"
-            if not ca or okey in self._reconciled_outcomes:
+            if not ca or closed_at <= 0:
+                continue
+            ca_l = ca.lower()
+            # Never double-count unalerted tail record when alerted record exists for the same CA
+            if cl.get("alerted") is False and ca_l in seen_ca_alerted:
+                continue
+            okey = f"{closed_at:012d}:{ca_l}"
+            legacy_key = f"{ca_l}:{closed_at}"
+            if okey in self._reconciled_outcomes or legacy_key in self._reconciled_outcomes:
                 continue
             self._reconciled_outcomes.add(okey)
             pm = float(cl.get("peak_mult") or 0.0)
@@ -2841,13 +2818,15 @@ class CalloutsEngine:
                 delta, reason = 1, "win_2x"
             else:
                 continue
+            seen_b: set[str] = set()
             for b in buyers:
                 h = _norm_handle(b)
-                if h:
+                if h and h not in seen_b:
+                    seen_b.add(h)
                     self._record_rep_delta(h, delta, reason)
                     applied += 1
-        if len(self._reconciled_outcomes) > 500:
-            self._reconciled_outcomes = set(list(self._reconciled_outcomes)[-250:])
+        if len(self._reconciled_outcomes) > 400:
+            self._reconciled_outcomes = set(sorted(self._reconciled_outcomes)[-400:])
         return applied
 
     def build_board_views(self, fomo_dir: Any, trader_stats: Any, alpha_hunter: Any) -> tuple[dict[str, list[dict[str, Any]]], dict[str, str]]:
@@ -3041,36 +3020,40 @@ class CalloutsEngine:
         total_tracked = max(len(by_handle_dir), len(agg))
 
         def _fmt_cap(title: str, subtitle: str, items: list[dict[str, Any]]) -> str:
-            lines = [f"<b>HEX // 00 · LIVE TRADERS</b>  <i>{title}</i>", f"<i>{subtitle}</i>"]
+            lines = [f"<b>HEX // ORACLE · LIVE TRADERS</b>  <i>{title}</i>", f"<i>{subtitle}</i>"]
             if items:
                 links: list[str] = []
                 for it in items[:8]:
                     h_disp = str(it.get("handle") or "").strip().lstrip("@")
-                    url = _profile_url(h_disp, fomo_dir=fomo_dir)
-                    links.append(f'<a href="{html.escape(url, quote=True)}">@{html.escape(h_disp)}</a>')
-                lines.append("Profiles: " + " · ".join(links))
+                    it_ch = str(it.get("chain") or "solana").lower()
+                    url = _profile_url(h_disp, fomo_dir=fomo_dir, chain=it_ch)
+                    if url:
+                        links.append(f'<a href="{html.escape(url, quote=True)}">@{html.escape(h_disp)}</a>')
+                    else:
+                        links.append(f"@{html.escape(h_disp)}")
+                lines.append("Wallets: " + " · ".join(links))
             else:
                 lines.append("<i>Empty for now — auto-tracking live flow</i>")
             return "\n".join(lines)
 
         tabs_html = {
             "top": _fmt_cap(
-                "Top Traders",
-                f"Ranked by verified 2x win rate & avg peak ({len(top_rows)} qualified · {total_tracked} tracked)",
+                "Proven",
+                f"Earned 2x+ win rate & low rugs ({len(top_rows)} qualified · {total_tracked} tracked)",
                 top_rows,
             ),
             "vip": _fmt_cap(
-                "Pinned VIP",
+                "Active",
                 (
-                    f"Top 8 of {len(vip_rows)} pinned VIPs ranked by 7d PnL & tracked bot avg"
+                    f"Top 8 of {len(vip_rows)} active wallets ranked by bot avg & 7d PnL"
                     if len(vip_rows) > 8
-                    else f"{len(vip_rows)} pinned VIPs ranked by 7d PnL & tracked bot avg"
+                    else f"{len(vip_rows)} active wallets ranked by bot avg & 7d PnL"
                 ),
                 vip_rows,
             ),
             "fade": _fmt_cap(
-                "Fade / Toxic",
-                f"Caught flippers, high-rug & 0-win exit liquidity ({len(fade_rows)} flagged)",
+                "Fade",
+                f"Flippers, high-rug & 0-win exit liquidity ({len(fade_rows)} flagged)",
                 fade_rows,
             ),
         }
@@ -3103,51 +3086,62 @@ class CalloutsEngine:
             ],
             key=lambda kv: float(kv[1].get("entry_ts") or 0.0),
             reverse=True,
-        )[:15]
+        )[:60]
         if not candidates:
             return 0
 
-        # Batch DexScreener requests (up to 5 token addresses per call)
+        # Parallelize 5-CA DexScreener batch lookups (Sem 4 — removes old [:15] cap & serial loop)
         all_pairs_by_ca: dict[tuple[str, str], list[dict[str, Any]]] = {}
         chunks = [candidates[i : i + 5] for i in range(0, len(candidates), 5)]
-        for chunk in chunks:
-            csv_addrs = ",".join(str(rec.get("ca") or "") for _, rec in chunk if rec.get("ca"))
-            if not csv_addrs:
-                continue
-            try:
-                r = await client.get(f"https://api.dexscreener.com/latest/dex/tokens/{csv_addrs}", timeout=6.0)
-                if r.status_code != 200:
-                    continue
-                pairs = (r.json() or {}).get("pairs") or []
-                for p in pairs:
-                    if not isinstance(p, dict):
-                        continue
-                    pch = str(p.get("chainId") or "").lower()
-                    pca = str((p.get("baseToken") or {}).get("address") or "").lower()
-                    if pch and pca:
-                        all_pairs_by_ca.setdefault((pch, pca), []).append(p)
-            except Exception as exc:
-                logger.debug("CALLOUTS batch reprice fetch error: %s", _redact_err(exc, token))
+        ds_sem = asyncio.Semaphore(4)
 
-        # Fallback single-token lookup only for CAs missing from batch response
-        for _, rec in candidates:
-            ca_m = str(rec.get("ca") or "")
-            ch_m = str(rec.get("chain") or "solana")
-            if not ca_m or (ch_m, ca_m.lower()) in all_pairs_by_ca:
-                continue
-            try:
-                r1 = await client.get(f"https://api.dexscreener.com/latest/dex/tokens/{ca_m}", timeout=6.0)
-                if r1.status_code != 200:
-                    continue
-                for p in (r1.json() or {}).get("pairs") or []:
-                    if not isinstance(p, dict):
-                        continue
+        async def _fetch_chunk(chunk_items: list[tuple[Any, dict[str, Any]]]) -> list[dict[str, Any]]:
+            csv_addrs = ",".join(str(rec.get("ca") or "") for _, rec in chunk_items if rec.get("ca"))
+            if not csv_addrs:
+                return []
+            async with ds_sem:
+                try:
+                    r = await client.get(f"https://api.dexscreener.com/latest/dex/tokens/{csv_addrs}", timeout=6.0)
+                    if r.status_code != 200:
+                        return []
+                    return [p for p in ((r.json() or {}).get("pairs") or []) if isinstance(p, dict)]
+                except Exception as exc:
+                    logger.debug("CALLOUTS batch reprice fetch error: %s", _redact_err(exc, token))
+                    return []
+
+        chunk_results = await asyncio.gather(*(_fetch_chunk(ch_it) for ch_it in chunks))
+        for pairs in chunk_results:
+            for p in pairs:
+                pch = str(p.get("chainId") or "").lower()
+                pca = str((p.get("baseToken") or {}).get("address") or "").lower()
+                if pch and pca:
+                    all_pairs_by_ca.setdefault((pch, pca), []).append(p)
+
+        # Fallback single-token lookup only for CAs missing from batch response (parallelized)
+        missing_cands = [
+            rec for _, rec in candidates
+            if rec.get("ca") and (str(rec.get("chain") or "solana"), str(rec.get("ca") or "").lower()) not in all_pairs_by_ca
+        ]
+
+        async def _fetch_single(rec_m: dict[str, Any]) -> list[dict[str, Any]]:
+            ca_m = str(rec_m.get("ca") or "")
+            async with ds_sem:
+                try:
+                    r1 = await client.get(f"https://api.dexscreener.com/latest/dex/tokens/{ca_m}", timeout=6.0)
+                    if r1.status_code != 200:
+                        return []
+                    return [p for p in ((r1.json() or {}).get("pairs") or []) if isinstance(p, dict)]
+                except Exception:
+                    return []
+
+        if missing_cands:
+            miss_results = await asyncio.gather(*(_fetch_single(rm) for rm in missing_cands))
+            for pairs in miss_results:
+                for p in pairs:
                     pch = str(p.get("chainId") or "").lower()
                     pca = str((p.get("baseToken") or {}).get("address") or "").lower()
                     if pch and pca:
                         all_pairs_by_ca.setdefault((pch, pca), []).append(p)
-            except Exception:
-                pass
 
         def _txns_cnt(pair_obj: dict[str, Any], tf: str) -> int:
             t_obj = (pair_obj.get("txns") or {}).get(tf) or {}
@@ -3410,7 +3404,7 @@ class CalloutsEngine:
             kpi_mid_label=mid_lbl,
             kpi_mid_value=mid_val,
         )
-        specs = [("top", "Top Traders"), ("vip", "Pinned VIP"), ("fade", "Fade / Toxic")]
+        specs = [("top", "Proven"), ("vip", "Active"), ("fade", "Fade")]
         row1: list[dict[str, Any]] = []
         for k, lbl in specs:
             b: dict[str, Any] = {"text": lbl, "callback_data": f"lt:{k}"}
@@ -3578,7 +3572,7 @@ class CalloutsEngine:
         return {
             "active_callouts": active_out,
             "crowd_top_alerted": ct_out,
-            "reconciled_outcomes": sorted(self._reconciled_outcomes)[-250:],
+            "reconciled_outcomes": sorted(self._reconciled_outcomes)[-400:],
         }
 
     def merge_dedup_state(self, data: dict[str, Any]) -> None:
@@ -3650,8 +3644,8 @@ class CalloutsEngine:
                 s_ok = str(ok_item or "").strip()
                 if s_ok:
                     self._reconciled_outcomes.add(s_ok)
-            if len(self._reconciled_outcomes) > 500:
-                self._reconciled_outcomes = set(sorted(self._reconciled_outcomes)[-250:])
+            if len(self._reconciled_outcomes) > 400:
+                self._reconciled_outcomes = set(sorted(self._reconciled_outcomes)[-400:])
 
     async def maintenance_tick(
         self,
@@ -3667,6 +3661,23 @@ class CalloutsEngine:
         send_doc_fn: Callable[..., Awaitable[int | None]],
     ) -> None:
         self.reconcile_outcomes(trader_stats)
+
+        # Item #14: keep in-memory caches strictly bounded across multi-day shifts
+        if len(self._exposed_flippers) > 500:
+            self._exposed_flippers = set(list(self._exposed_flippers)[-300:])
+        if len(self._crowd_top_alerted) > 400:
+            ct_sorted = sorted(self._crowd_top_alerted.items(), key=lambda kv: float(kv[1] or 0.0), reverse=True)[:250]
+            self._crowd_top_alerted = dict(ct_sorted)
+        if len(self._dossiers_cache) > 300:
+            self._dossiers_cache = dict(list(self._dossiers_cache.items())[-200:])
+        if len(self._hold_samples) > 400:
+            self._hold_samples = dict(list(self._hold_samples.items())[-250:])
+        if len(self.insider_hunter._traced_wallets) > 800:
+            self.insider_hunter._traced_wallets = set(list(self.insider_hunter._traced_wallets)[-500:])
+        if len(self.insider_hunter._hop_parent_ts) > 400:
+            self.insider_hunter._hop_parent_ts = dict(list(self.insider_hunter._hop_parent_ts.items())[-250:])
+        if len(self.insider_hunter._disperser_parents) > 400:
+            self.insider_hunter._disperser_parents = set(list(self.insider_hunter._disperser_parents)[-250:])
 
         now_m = time.monotonic()
         if (now_m - self._last_reprice_mono) >= self.REPRICE_INTERVAL_SEC:
@@ -3697,10 +3708,4 @@ class CalloutsEngine:
                 if ok:
                     self.insider_hunter.dirty = False
                     self._dirty_rep = False
-
-        now_ts = time.time()
-        if (
-            self.insider_hunter.insiders
-            and (now_ts - self.insider_hunter.last_csv_sent_ts) >= self.insider_hunter.WEEKLY_CSV_INTERVAL_SEC
-        ):
-            await self.send_private_csv_to_owner(client, cfg, send_doc_fn, cloud_bridge=cloud_bridge)
+        # Item #7: Automatic weekly CSV DM retired in v8 (view full insider graph in Obsidian).

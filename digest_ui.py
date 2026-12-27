@@ -5,7 +5,7 @@ import html
 from typing import Any, Callable
 
 from alpha_hunter import AlphaHunter
-from formatting_ui import _trim_caption_html, format_fomo_token_url, format_gmgn_token_url, format_usd
+from formatting_ui import _trim_caption_html, format_gmgn_token_url, format_usd
 
 _EMOJI_FN: Callable[[str], str] | None = None
 _FOMO_TOKEN_URL_FN: Callable[[str, str], str] | None = None
@@ -30,15 +30,25 @@ def _ui_emoji(slot: str) -> str:
 
 
 def _fomo_token_url(chain_id: str, address: str) -> str:
-    if _FOMO_TOKEN_URL_FN is not None:
-        return _FOMO_TOKEN_URL_FN(chain_id, address)
-    return format_fomo_token_url(chain_id, address)
+    return format_gmgn_token_url(chain_id, address)
 
 
 def _fomo_profile_url(handle: str) -> str:
-    if _FOMO_PROFILE_URL_FN is not None:
-        return _FOMO_PROFILE_URL_FN(handle)
-    return f"https://fomo.family/profile/{handle.lstrip('@')}"
+    # Item #1: Zero fabricated fomo.family or guessed x.com links
+    _ = handle
+    return ""
+
+
+def _trader_label_html(handle: str, wallet: str = "", chain: str = "") -> str:
+    h_clean = str(handle or "").strip().lstrip("@")
+    h_lbl = (h_clean[:14] + "…") if len(h_clean) > 15 else h_clean
+    w = str(wallet or "").strip()
+    ch = str(chain or "").strip().lower()
+    if w:
+        slug = {"sol": "sol", "solana": "sol", "base": "base", "bsc": "bsc", "bnb": "bsc", "eth": "eth", "ethereum": "eth"}.get(ch, "")
+        if slug and ((slug == "sol" and not w.startswith("0x") and len(w) >= 32) or (slug != "sol" and w.lower().startswith("0x") and len(w) == 42)):
+            return f'<a href="{html.escape(f"https://gmgn.ai/{slug}/address/{w}", quote=True)}"><b>@{html.escape(h_lbl)}</b></a>'
+    return f"<b>@{html.escape(h_lbl)}</b>"
 
 
 def format_digest_tab_caption(
@@ -46,7 +56,8 @@ def format_digest_tab_caption(
     digest: dict[str, Any],
     alpha_hunter: AlphaHunter | None = None,
 ) -> str:
-    """Компактная объединённая HTML-подпись отчёта по ВСЕМ сетям (EVM + Elysium + Solana)."""
+    """Clean X-style HTML caption across active chains (SOL · BASE · BSC · ETH — zero Elysium, zero FOMO links)."""
+    _ = alpha_hunter
     date_str = html.escape(str(digest.get("date_str") or datetime.now(timezone.utc).strftime("%d.%m.%Y")))
     total = int(digest.get("total_tokens") or 0)
     green = int(digest.get("green_count") or 0)
@@ -54,68 +65,89 @@ def format_digest_tab_caption(
     avg_peak = float(digest.get("avg_peak_mult") or 0.0)
 
     def _short_ch(ch_raw: str) -> str:
-        c = str(ch_raw or "elysium").lower()
-        return {"ethereum": "ETH", "eth": "ETH", "bsc": "BSC", "bnb": "BSC", "base": "BASE", "solana": "SOL", "sol": "SOL", "elysium": "ELYS"}.get(c, c.upper()[:4])
+        c = str(ch_raw or "solana").lower()
+        return {"ethereum": "ETH", "eth": "ETH", "bsc": "BSC", "bnb": "BSC", "base": "BASE", "solana": "SOL", "sol": "SOL"}.get(c, c.upper()[:4])
 
     if tab == "traders":
         lines = [
-            f"{_ui_emoji('vip')} <b>REPORT · TRADERS ({date_str})</b>",
+            f"<b>HEX // ORACLE · TRADERS ({date_str})</b>",
             "",
         ]
         multi_d = digest.get("multichain") if isinstance(digest.get("multichain"), dict) else None
         evm_snipers = (multi_d.get("top_snipers") or [])[:5] if multi_d else (digest.get("top_snipers") or [])[:5]
         if evm_snipers:
-            bq: list[str] = ["<b>🌐 EVM (Base · BSC · ETH):</b>"]
+            bq: list[str] = ["<b>EVM (Base · BSC · ETH)</b>"]
             for i, t in enumerate(evm_snipers, 1):
                 h = str(t.get("handle") or "")
-                h_lbl = (h[:12] + "…") if len(h) > 13 else h
-                p_url = html.escape(_fomo_profile_url(h), quote=True)
                 rugs_t = int(t.get("rugs") or 0)
-                rug_s = f" ({rugs_t}r)" if rugs_t else ""
+                rug_s = f" · {rugs_t}r" if rugs_t else ""
                 bq.append(
-                    f'{i}. <a href="{p_url}"><b>@{html.escape(h_lbl)}</b></a> · '
-                    f'<code>×{float(t.get("avg_mult") or 0.0):.1f}</code> · '
-                    f'{int(t.get("n") or 0)} calls{rug_s}'
+                    f"{i}. {_trader_label_html(h, str(t.get('wallet') or ''), str(t.get('chain_id') or 'base'))} · "
+                    f"<code>×{float(t.get('avg_mult') or 0.0):.1f}</code> · "
+                    f"{int(t.get('n') or 0)}c{rug_s}"
                 )
             lines.append("<blockquote>" + "\n".join(bq) + "</blockquote>")
         else:
-            lines.append("<blockquote><i>Not enough closed trades for ranking yet.</i></blockquote>")
+            lines.append("<blockquote><i>Building sample for EVM ranking.</i></blockquote>")
 
         muted = (multi_d.get("auto_muted") or [])[:3] if multi_d else (digest.get("auto_muted") or [])[:3]
         if muted:
-            m_str = ", ".join(f'@{html.escape(str(t.get("handle") or ""))}' for t in muted)
-            lines.append(f"{_ui_emoji('mute')} <b>Auto-Mute EVM:</b> {m_str}")
+            m_str = ", ".join(f"@{html.escape(str(t.get('handle') or ''))}" for t in muted)
+            lines.append(f"<b>Fade EVM:</b> {m_str}")
 
         sol_d = digest.get("solana") if isinstance(digest.get("solana"), dict) else None
-        sol_snipers = (sol_d.get("top_snipers") or [])[:3] if sol_d else []
-        sol_muted = (sol_d.get("auto_muted") or [])[:2] if sol_d else []
+        sol_snipers = (sol_d.get("top_snipers") or [])[:5] if sol_d else []
+        sol_muted = (sol_d.get("auto_muted") or [])[:3] if sol_d else []
         if sol_snipers:
             lines.append("")
-            lines.append("<b>🟢 Solana:</b>")
+            sbq: list[str] = ["<b>SOLANA</b>"]
             for i, t in enumerate(sol_snipers, 1):
                 h = str(t.get("handle") or "")
-                h_lbl = (h[:12] + "…") if len(h) > 13 else h
-                p_url = html.escape(_fomo_profile_url(h), quote=True)
                 rugs_t = int(t.get("rugs") or 0)
-                rug_s = f" ({rugs_t}r)" if rugs_t else ""
-                lines.append(
-                    f'{i}. <a href="{p_url}"><b>@{html.escape(h_lbl)}</b></a> · '
-                    f'<code>×{float(t.get("avg_mult") or 0.0):.1f}</code> · '
-                    f'{int(t.get("n") or 0)} calls{rug_s}'
+                rug_s = f" · {rugs_t}r" if rugs_t else ""
+                sbq.append(
+                    f"{i}. {_trader_label_html(h, str(t.get('wallet') or ''), 'solana')} · "
+                    f"<code>×{float(t.get('avg_mult') or 0.0):.1f}</code> · "
+                    f"{int(t.get('n') or 0)}c{rug_s}"
                 )
+            lines.append("<blockquote>" + "\n".join(sbq) + "</blockquote>")
         if sol_muted:
-            sm_str = ", ".join(f'@{html.escape(str(t.get("handle") or ""))}' for t in sol_muted)
-            lines.append(f"{_ui_emoji('mute')} <b>Auto-Mute SOL:</b> {sm_str}")
+            sm_str = ", ".join(f"@{html.escape(str(t.get('handle') or ''))}" for t in sol_muted)
+            lines.append(f"<b>Fade SOL:</b> {sm_str}")
         return _trim_caption_html("\n".join(lines), limit=1000)
 
     if tab == "macro":
         macro_s = digest.get("macro_snap") if isinstance(digest.get("macro_snap"), dict) else {}
         pm_sum = digest.get("pm_summary") if isinstance(digest.get("pm_summary"), dict) else {}
         lines = [
-            f"🌐 <b>REPORT · MACRO &amp; POLYMARKET ({date_str})</b>",
+            f"<b>HEX // ORACLE · MACRO &amp; PM ({date_str})</b>",
             "",
         ]
-        # 1. Hyperliquid Top-25 Whales
+        live_m = macro_s.get("live_macro") if isinstance(macro_s.get("live_macro"), dict) else {}
+        lm_lines: list[str] = []
+        majors = live_m.get("majors") if isinstance(live_m.get("majors"), dict) else {}
+        for coin in ("BTC", "ETH", "SOL"):
+            md = majors.get(coin)
+            if not isinstance(md, dict) or float(md.get("mark_px") or 0.0) <= 0.0:
+                continue
+            px = float(md["mark_px"])
+            px_s = f"${px:,.0f}" if px >= 1000 else f"${px:,.2f}"
+            chg = float(md.get("chg_24h") or 0.0)
+            oi_v = float(md.get("oi_usd") or 0.0)
+            oi_bit = f" · OI <code>{format_usd(oi_v)}</code>" if oi_v > 0 else ""
+            lm_lines.append(f"<b>{coin}</b> <code>{px_s}</code> (<code>{chg:+.1f}%</code>){oi_bit}")
+        meta_bits: list[str] = []
+        if float(live_m.get("btc_d") or 0.0) > 0:
+            meta_bits.append(f"BTC.D <code>{float(live_m['btc_d']):.1f}%</code>")
+        if float(live_m.get("eth_d") or 0.0) > 0:
+            meta_bits.append(f"ETH.D <code>{float(live_m['eth_d']):.1f}%</code>")
+        if live_m.get("fng_value") is not None:
+            meta_bits.append(f"F&amp;G <code>{int(live_m['fng_value'])} {html.escape(str(live_m.get('fng_label') or ''))}</code>")
+        if meta_bits:
+            lm_lines.append(" · ".join(meta_bits))
+        if lm_lines:
+            lines.append("<blockquote><b>MARKET</b>\n" + "\n".join(lm_lines) + "</blockquote>")
+
         hl_bias = macro_s.get("hl_coin_bias") if isinstance(macro_s.get("hl_coin_bias"), dict) else {}
         hl_lines: list[str] = []
         for coin in ("BTC", "ETH", "SOL"):
@@ -128,42 +160,28 @@ def format_digest_tab_caption(
             if tot <= 0.0:
                 continue
             dom_s = f"{int(round(lu / tot * 100))}% L" if lu >= su else f"{int(round(su / tot * 100))}% S"
-            hl_lines.append(f"• <b>{coin}:</b> <code>{dom_s}</code> · <code>{format_usd(tot)}</code>")
-        mags = macro_s.get("hl_liq_magnets") if isinstance(macro_s.get("hl_liq_magnets"), list) else []
-        if mags and isinstance(mags[0], dict):
-            m0 = mags[0]
-            px_s = f"${float(m0.get('liq_px') or 0.0):,.0f}" if float(m0.get("liq_px") or 0.0) >= 100 else f"${float(m0.get('liq_px') or 0.0):.2f}"
-            hl_lines.append(
-                f"🧲 <b>Magnet:</b> {html.escape(str(m0.get('coin') or ''))} {format_usd(float(m0.get('notional') or 0.0))} "
-                f"{str(m0.get('side') or '').lower()}s @ <code>{px_s}</code>"
-            )
-        carry = macro_s.get("top_carry") if isinstance(macro_s.get("top_carry"), dict) else None
-        if carry and float(carry.get("spread_apr") or 0.0) >= 20.0:
-            hl_lines.append(
-                f"⚡ <b>Carry:</b> ${html.escape(str(carry.get('coin') or ''))} "
-                f"<code>{float(carry.get('spread_apr') or 0.0):.0f}% APR</code> "
-                f"({html.escape(str(carry.get('short_v') or ''))}/{html.escape(str(carry.get('long_v') or ''))})"
-            )
+            hl_lines.append(f"<b>{coin}:</b> <code>{dom_s}</code> · <code>{format_usd(tot)}</code>")
+        carries = macro_s.get("top_carries") if isinstance(macro_s.get("top_carries"), list) else []
+        if not carries and isinstance(macro_s.get("top_carry"), dict):
+            carries = [macro_s["top_carry"]]
+        for c in carries[:3]:
+            if isinstance(c, dict) and float(c.get("spread_apr") or 0.0) >= 15.0:
+                hl_lines.append(
+                    f"Carry <b>${html.escape(str(c.get('coin') or ''))}</b> "
+                    f"<code>{float(c.get('spread_apr') or 0.0):.0f}% APR</code> "
+                    f"({html.escape(str(c.get('short_v') or ''))}/{html.escape(str(c.get('long_v') or ''))})"
+                )
         if hl_lines:
             hl_sum = digest.get("hl_summary") if isinstance(digest.get("hl_summary"), dict) else None
             if hl_sum:
                 hw = int(hl_sum.get("wins") or 0)
                 hl_l = int(hl_sum.get("losses") or 0)
                 ho = int(hl_sum.get("open") or 0)
-                hnet = float(hl_sum.get("net_pnl_usd") or 0.0)
                 if (hw + hl_l) > 0:
                     hwr = int(round(100.0 * hw / (hw + hl_l)))
-                    ns = "+" if hnet >= 0 else "-"
-                    hl_lines.append(
-                        f"<b>7d Record:</b> <code>{hw}W / {hl_l}L</code> ({hwr}% WR · {ns}{format_usd(abs(hnet))}) · <code>{ho}</code> live"
-                    )
-                elif ho > 0:
-                    hl_lines.append(f"<b>Live Tracked:</b> <code>{ho}</code> whale trades")
-            lines.append("<blockquote><b>Hyperliquid Top-40 Whales</b>\n" + "\n".join(hl_lines) + "</blockquote>")
-        else:
-            lines.append("<blockquote><b>Hyperliquid:</b> <i>No snapshot cached yet.</i></blockquote>")
+                    hl_lines.append(f"7d: <code>{hw}W/{hl_l}L</code> ({hwr}%) · {ho} live")
+            lines.append("<blockquote><b>HYPERLIQUID WHALES</b>\n" + "\n".join(hl_lines) + "</blockquote>")
 
-        # 2. Polymarket 7d Tracker
         pm_w = int(pm_sum.get("wins") or 0)
         pm_l = int(pm_sum.get("losses") or 0)
         pm_o = int(pm_sum.get("open") or 0)
@@ -171,8 +189,8 @@ def format_digest_tab_caption(
         pm_lines: list[str] = []
         if (pm_w + pm_l) > 0:
             pm_wr = int(round(100.0 * pm_w / (pm_w + pm_l)))
-            pm_lines.append(f"<b>7d Record:</b> <code>{pm_w}W / {pm_l}L</code> ({pm_wr}% WR · avg <code>{pm_avg:+.0f}%</code>)")
-        pm_lines.append(f"<b>Open Tracked:</b> <code>{pm_o}</code> bets")
+            pm_lines.append(f"7d: <code>{pm_w}W/{pm_l}L</code> ({pm_wr}% WR · avg <code>{pm_avg:+.0f}%</code>)")
+        pm_lines.append(f"Open: <code>{pm_o}</code> bets")
         open_bets = macro_s.get("pm_open_bets") if isinstance(macro_s.get("pm_open_bets"), list) else []
         for b in open_bets[:3]:
             if not isinstance(b, dict):
@@ -181,50 +199,28 @@ def format_digest_tab_caption(
             bo = html.escape(str(b.get("outcome") or "YES").upper()[:6])
             be = int(round(float(b.get("entry_px") or 0.5) * 100.0))
             pm_lines.append(f"• {bt} · <code>{bo} {be}¢</code>")
-        lines.append("")
-        lines.append("<blockquote><b>🎯 Polymarket</b>\n" + "\n".join(pm_lines) + "</blockquote>")
-
-        # 3. Brutal Edge Advisor (D1 7d)
-        learn = digest.get("learning_7d") if isinstance(digest.get("learning_7d"), dict) else None
-        if learn and isinstance(learn.get("buckets"), dict):
-            scored_b = []
-            for bk, bval in learn["buckets"].items():
-                if not isinstance(bval, dict):
-                    continue
-                bn = int(bval.get("n") or 0)
-                bw = int(bval.get("w2") or 0)
-                if bn >= 5:
-                    scored_b.append((bw / bn, bn, bw, str(bk)))
-            if scored_b:
-                scored_b.sort(reverse=True)
-                best = scored_b[0]
-                worst = scored_b[-1]
-                edge_msg = f"Best MC <b>{html.escape(best[3])}</b> ({int(round(best[0]*100))}% 2x, {best[2]}/{best[1]})"
-                if worst[3] != best[3]:
-                    edge_msg += f" · Avoid <b>{html.escape(worst[3])}</b> ({int(round(worst[0]*100))}%)"
-                lines.append("")
-                lines.append(f"🧠 <b>7d Edge:</b> {edge_msg}")
+        lines.append("<blockquote><b>POLYMARKET</b>\n" + "\n".join(pm_lines) + "</blockquote>")
         return _trim_caption_html("\n".join(lines), limit=1000)
 
-    # tab == "coins" (default) — unified report across ALL chains
+    # tab == "coins" (default) — ALL top calls for 24h (up to caption budget)
     bq_lines = [
-        f"<b>All Chains 24h:</b> <code>{total} calls</code> · <b>Win/Rug:</b> <code>{green}/{rugs}</code>",
-        f"<b>Avg Peak:</b> <code>×{avg_peak:.1f}</code>" if total else "<b>Avg Peak:</b> <code>—</code>",
+        f"<b>24h Calls:</b> <code>{total}</code> · <b>Win/Rug:</b> <code>{green}/{rugs}</code> · <b>Avg Peak:</b> <code>×{avg_peak:.1f}</code>"
+        if total
+        else "<b>24h Calls:</b> <code>0</code>"
     ]
     lines = [
-        f"{_ui_emoji('combo')} <b>HEX // 00 REPORT · {date_str}</b>",
-        "",
+        f"<b>HEX // ORACLE · REPORT {date_str}</b>",
         "<blockquote>" + "\n".join(bq_lines) + "</blockquote>",
     ]
     runners = [
         item
         for item in (digest.get("top_runners") or [])
         if str(item.get("chain_id") or item.get("chain") or "").lower() not in ("elysium", "ely", "")
-    ][:6]
+    ][:15]
     if runners:
         for i, item in enumerate(runners, 1):
             sym = html.escape(str(item.get("symbol") or "TOKEN")[:12])
-            ch = str(item.get("chain_id") or "elysium").lower()
+            ch = str(item.get("chain_id") or "solana").lower()
             ch_lbl = _short_ch(ch)
             addr = str(item.get("raw_address") or item.get("token_address") or "")
             pm = float(item.get("peak_mult") or 0.0)
@@ -233,7 +229,7 @@ def format_digest_tab_caption(
             lm = float(item.get("last_mcap") or 0.0)
             is_rug = bool(item.get("is_rug"))
             end_mc = lm if (is_rug and lm > 0) else pk
-            rug_tag = " ⚠️rug" if is_rug else ""
+            rug_tag = " rug" if is_rug else ""
             g_url = html.escape(format_gmgn_token_url(ch, addr), quote=True)
             lines.append(
                 f'{i}. <a href="{g_url}"><b>${sym}</b></a> <i>{ch_lbl}</i> <code>×{pm:.1f}</code> '
@@ -242,41 +238,13 @@ def format_digest_tab_caption(
     else:
         lines.append("<i>No signals in the last 24h.</i>")
 
-    # Compact per-branch breakdown
     multi_d = digest.get("multichain") if isinstance(digest.get("multichain"), dict) else None
     sol_d = digest.get("solana") if isinstance(digest.get("solana"), dict) else None
-    breakdown_lines: list[str] = []
-    if multi_d and int(multi_d.get("total_tokens") or 0) > 0:
-        breakdown_lines.append(
-            f"🌐 <b>EVM:</b> <code>{int(multi_d.get('total_tokens') or 0)} calls</code> · "
-            f"<code>{int(multi_d.get('green_count') or 0)}/{int(multi_d.get('rugs') or 0)}</code> · "
-            f"peak <code>×{float(multi_d.get('avg_peak_mult') or 0.0):.1f}</code>"
-        )
+    bits_br: list[str] = []
     if sol_d and int(sol_d.get("total_tokens") or 0) > 0:
-        breakdown_lines.append(
-            f"🟢 <b>SOL:</b> <code>{int(sol_d.get('total_tokens') or 0)} calls</code> · "
-            f"<code>{int(sol_d.get('green_count') or 0)}/{int(sol_d.get('rugs') or 0)}</code> · "
-            f"peak <code>×{float(sol_d.get('avg_peak_mult') or 0.0):.1f}</code>"
-        )
-    if breakdown_lines:
-        lines.append("")
-        lines.extend(breakdown_lines)
-
-    # Daily Brutal Edge Advisor (7d D1 learning summary) — HL & Polymarket live strictly in Macro & PM tab
-    learn = digest.get("learning_7d") if isinstance(digest.get("learning_7d"), dict) else None
-    if learn and int(learn.get("alerted_total") or 0) >= 3:
-        al_tot = int(learn.get("alerted_total") or 0)
-        al_2x = int(learn.get("alerted_2x") or 0)
-        al_wr = int(round(100.0 * al_2x / max(al_tot, 1)))
-        b_bk = str(learn.get("best_bucket") or "")
-        b_wr = int(learn.get("best_bucket_wr") or 0)
-        r_devs = int(learn.get("rugger_devs_count") or 0)
-        bits: list[str] = [f"2x+ <b>{al_2x}/{al_tot} ({al_wr}%)</b>"]
-        if b_bk:
-            bits.append(f"best <code>{html.escape(b_bk)}</code> ({b_wr}%)")
-        if r_devs > 0:
-            bits.append(f"ruggers <code>{r_devs}</code>")
-        lines.append("")
-        lines.append(f"🧠 <b>7d Edge:</b> " + " · ".join(bits))
-
+        bits_br.append(f"SOL <code>{int(sol_d['total_tokens'])}</code> ({int(sol_d.get('green_count') or 0)}/{int(sol_d.get('rugs') or 0)})")
+    if multi_d and int(multi_d.get("total_tokens") or 0) > 0:
+        bits_br.append(f"EVM <code>{int(multi_d['total_tokens'])}</code> ({int(multi_d.get('green_count') or 0)}/{int(multi_d.get('rugs') or 0)})")
+    if bits_br:
+        lines.append(" · ".join(bits_br))
     return _trim_caption_html("\n".join(lines), limit=1000)

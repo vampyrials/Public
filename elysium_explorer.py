@@ -19,7 +19,7 @@ from fomo_tracker import (
     check_elysium_v4_lp_trap,
 )
 
-logger = logging.getLogger("dexscreener-bot")
+logger = logging.getLogger("hex-oracle")
 
 ELYSIUM_EXPLORER_API = "https://elysium.kinetiq.xyz/explorer/api"
 V4_POOL_MANAGER = "0xe2e105d3f7209a9da11f83ccf3e7398a753823f1"

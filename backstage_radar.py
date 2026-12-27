@@ -10,7 +10,7 @@ import weakref
 
 import httpx
 
-logger = logging.getLogger("dexscreener-bot")
+logger = logging.getLogger("hex-oracle")
 
 _GT_NET_MAP: dict[str, str] = {
     "solana": "solana",

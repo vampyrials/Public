@@ -8,7 +8,7 @@ from typing import Any
 
 import httpx
 
-logger = logging.getLogger("dexscreener-bot")
+logger = logging.getLogger("hex-oracle")
 
 
 class CloudBridge:
@@ -28,7 +28,6 @@ class CloudBridge:
         self._known_cloud_muted_tokens: set[str] = set()
         self._known_cloud_muted_traders: set[str] = set()
         self._state_bootstrapped: bool = False
-        self._slice_hashes: dict[str, str] = {}
         self._kv_key_hashes: dict[str, str] = {}
         self._row_hashes: dict[str, dict[str, str]] = {}
         self._dedup_bootstrapped: bool = False
@@ -155,6 +154,9 @@ class CloudBridge:
                 if isinstance(data, dict) and data.get("kv_synced"):
                     for kk, dg_k in pending_kv_hashes.items():
                         self._kv_key_hashes[kk] = dg_k
+                        if len(self._kv_key_hashes) > 200:
+                            for old_hk in list(self._kv_key_hashes.keys())[:50]:
+                                self._kv_key_hashes.pop(old_hk, None)
                 if isinstance(data, dict) and data.get("quota_exceeded"):
                     self._quota_backoff_until = time.monotonic() + 600.0
                     logger.info("CloudBridge D1 daily write cap reached — backing off 10m")
@@ -169,6 +171,9 @@ class CloudBridge:
                     for kk, dg_k in pending_kv_hashes.items():
                         if kk in (payload.get("kv") or {}):
                             self._kv_key_hashes[kk] = dg_k
+                        if len(self._kv_key_hashes) > 200:
+                            for old_hk in list(self._kv_key_hashes.keys())[:50]:
+                                self._kv_key_hashes.pop(old_hk, None)
                 if heartbeat is not None:
                     self.last_sync_mono = time.monotonic()
                 return True
@@ -371,13 +376,8 @@ class CloudBridge:
             if callouts_engine is not None and isinstance(cloud_ds.get("callouts"), dict) and hasattr(callouts_engine, "merge_dedup_state"):
                 callouts_engine.merge_dedup_state(cloud_ds["callouts"])
             if watchdog_state is not None and isinstance(cloud_ds.get("watchdog"), dict):
-                wd = cloud_ds["watchdog"]
-                watchdog_state["fomo_ws_alert_ts"] = max(
-                    float(watchdog_state.get("fomo_ws_alert_ts") or 0.0),
-                    float(wd.get("fomo_ws_alert_ts") or 0.0),
-                )
-                if wd.get("fomo_ws_was_down") is True:
-                    watchdog_state["fomo_ws_was_down"] = True
+                # Legacy FOMO watchdog keys intentionally ignored (FOMO API removed in v8)
+                pass
             # Merge only when the cloud payload actually carries a ledger; a missing key must not wipe local memory.
             if callable(on_learning_ledger) and isinstance(cloud_ds.get("learning_ledger"), dict):
                 try:

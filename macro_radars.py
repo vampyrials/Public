@@ -14,7 +14,7 @@ from urllib.parse import quote
 
 import httpx
 
-logger = logging.getLogger("dexscreener-bot")
+logger = logging.getLogger("hex-oracle")
 
 HL_TOPIC_SLOT = "hyperliquid"
 HL_TOPIC_TITLE = "📈 HYPERLIQUID"
@@ -1564,18 +1564,7 @@ class MacroRadarsEngine:
         for whale, st in results:
             addr = whale["addr"]
             if not st:
-                fallback_pos = self.hl_whale_positions.get(addr) or {}
-                for coin, cur in fallback_pos.items():
-                    ntl = float(cur.get("notional") or 0.0)
-                    if ntl < HL_BIAS_MIN_POS_USD:
-                        continue
-                    b = new_bias.setdefault(coin, {"long_n": 0, "long_usd": 0.0, "short_n": 0, "short_usd": 0.0})
-                    if cur.get("side") == "LONG":
-                        b["long_n"] += 1
-                        b["long_usd"] = round(b["long_usd"] + ntl, 2)
-                    else:
-                        b["short_n"] += 1
-                        b["short_usd"] = round(b["short_usd"] + ntl, 2)
+                # Item #13: Never blend stale disk positions into fresh HL bias on HTTP error.
                 continue
 
             try:
@@ -2853,6 +2842,37 @@ class MacroRadarsEngine:
             return
 
         sorted_trades = sorted(agg.values(), key=lambda x: x["usd"], reverse=True)
+        # Item #18: prefetch PM wallet intel in parallel (Sem 5) instead of serial awaits
+        prefetch_targets: list[tuple[tuple[str, str, str], dict[str, Any]]] = []
+        for it_p in sorted_trades:
+            if len(prefetch_targets) >= 15:
+                break
+            w_p = it_p["wallet"]
+            c_p = it_p["cond_id"]
+            s_p = it_p["side"]
+            if float(it_p["usd"]) < PM_FRESH_INSIDER_MIN_USD or not it_p["event_slug"]:
+                continue
+            if self._on_cooldown(f"pm_whale:{w_p}:{c_p}:{s_p}", PM_COOLDOWN_SEC, now):
+                continue
+            sh_p = self.pm_leaderboard.get(w_p)
+            if s_p == "SELL" and (sh_p is None or float(it_p["usd"]) < PM_SHARK_SELL_MIN_USD):
+                continue
+            if (sh_p is None) or (float(it_p["usd"]) >= PM_SHARK_MIN_USD):
+                prefetch_targets.append(((w_p, c_p, it_p["outcome"]), it_p))
+        intel_cache: dict[tuple[str, str, str], dict[str, Any]] = {}
+        if prefetch_targets:
+            pm_sem = asyncio.Semaphore(5)
+
+            async def _fetch_intel_p(pk_i: tuple[str, str, str]) -> tuple[tuple[str, str, str], dict[str, Any]]:
+                async with pm_sem:
+                    res_i = await self._fetch_pm_wallet_intel(client, pk_i[0], pk_i[1], pk_i[2], now)
+                    return pk_i, res_i
+
+            intel_res = await asyncio.gather(*(_fetch_intel_p(pk) for pk, _ in prefetch_targets), return_exceptions=True)
+            for item_r in intel_res:
+                if isinstance(item_r, tuple) and isinstance(item_r[1], dict):
+                    intel_cache[item_r[0]] = item_r[1]
+
         intel_lookups = 0
         alerts_sent = 0
 
@@ -2896,7 +2916,11 @@ class MacroRadarsEngine:
             need_intel = (shark is None) or (total_usd >= PM_SHARK_MIN_USD)
             if need_intel and intel_lookups < 15:
                 intel_lookups += 1
-                intel = await self._fetch_pm_wallet_intel(client, wallet, cond_id, outcome, now)
+                ik = (wallet, cond_id, outcome)
+                if ik in intel_cache:
+                    intel = intel_cache[ik]
+                else:
+                    intel = await self._fetch_pm_wallet_intel(client, wallet, cond_id, outcome, now)
 
             # Reject market makers & two-sided hedgers completely (never track in clusters either!)
             if intel.get("is_mm"):
@@ -3002,15 +3026,11 @@ class MacroRadarsEngine:
             safe_trader = html.escape(trader_name[:32])
             safe_out = html.escape(out_label)
 
-            # Enrich in parallel (all $0 free v2 endpoints, graceful fail-open)
-            trend_res, holders_line, clob_det, meta = await asyncio.gather(
-                self._fetch_pm_24h_trend(client, item["token_id"], avg_px, invert_for_no=is_no_bet),
-                self._fetch_pm_holders_skew(client, cond_id, yes_prob),
+            # Item #11 + #18: Dropped 2 unused 5s HTTP calls (_fetch_pm_24h_trend, _fetch_pm_holders_skew)
+            clob_det, meta = await asyncio.gather(
                 _fetch_clob_details(client, item["token_id"], outcome_label=out_label),
                 self._fetch_pm_market_meta_fallback(client, cond_id),
             )
-            trend_line = str((trend_res or {}).get("line") or "")
-            trend_delta = int((trend_res or {}).get("delta_pct") or 0)
             raw_end_w = (meta or {}).get("endDate")
             if raw_end_w:
                 try:
@@ -3372,12 +3392,8 @@ class MacroRadarsEngine:
 
             clob_ids = _parse_json_list(m.get("clobTokenIds"))
             tid0 = str(clob_ids[0]) if clob_ids else ""
-            trend_res, holders_line, clob_det = await asyncio.gather(
-                self._fetch_pm_24h_trend(client, tid0, p0, invert_for_no=False),
-                self._fetch_pm_holders_skew(client, cond_id_m, p0),
-                _fetch_clob_details(client, tid0, outcome_label=out_lbl),
-            )
-            trend_line = str((trend_res or {}).get("line") or "")
+            # Item #11 + #18: Dropped 2 unused 5s HTTP calls (_fetch_pm_24h_trend, _fetch_pm_holders_skew)
+            clob_det = await _fetch_clob_details(client, tid0, outcome_label=out_lbl)
             tot_book = float((clob_det or {}).get("total_usd") or 0.0)
             spread_c = float((clob_det or {}).get("spread_c") or 0.0)
             thin_warn = (0.0 < tot_book < 1_000.0) or (spread_c >= 6.0)
@@ -3633,10 +3649,18 @@ class MacroRadarsEngine:
             uma_resolved = str(m.get("umaResolutionStatus") or "").strip().lower() == "resolved"
             actually_resolved = is_closed or uma_resolved
             if actually_resolved:
+                # Item #11: Close voided 50/50 markets immediately instead of re-polling for 90 days
+                if 0.45 <= cur_px <= 0.55:
+                    self.pm_resolved_keys[bk] = round(now, 1)
+                    self.pm_tracked_bets.pop(bk, None)
+                    self._dirty = True
+                    continue
                 if cur_px >= 0.95 or cur_px <= 0.05:
                     won = cur_px >= 0.50
                     roi_pct = ((1.0 / entry_px) - 1.0) * 100.0 if won else -100.0
                     pnl_usd = usd * ((1.0 / entry_px) - 1.0) if won else -usd
+                    bet_title_esc = html.escape(str(bet.get("title") or "")[:90])
+                    bet_out_esc = html.escape(str(bet.get("outcome") or "").upper()[:12])
                     self.pm_outcomes.append(
                         {
                             "ts": round(now, 1),
@@ -3648,27 +3672,29 @@ class MacroRadarsEngine:
                         }
                     )
                     self.pm_outcomes = self.pm_outcomes[-300:]
-                    if won:
-                        profit_bit = f" (+{_fmt_usd(pnl_usd)} profit)" if usd > 0.0 else ""
-                        bet_bit = f" · Bet: {_fmt_usd(usd)}" if usd > 0.0 else ""
-                        txt = (
-                            f"✅ <b>RESOLVED: WON · +{roi_pct:.0f}%</b>{profit_bit}\n"
-                            f"<blockquote><b>Entry:</b> {entry_c}¢ → <b>Settled:</b> $1.00 ({mult:.2f}x){bet_bit}</blockquote>"
+                    is_zero_shift = (str(bet.get("kind") or "") == "shift" and usd <= 0.0)
+                    if not is_zero_shift:
+                        if won:
+                            profit_bit = f" (+{_fmt_usd(pnl_usd)})" if usd > 0.0 else ""
+                            bet_bit = f" · Size {_fmt_usd(usd)}" if usd > 0.0 else ""
+                            txt = (
+                                f"<b>RESOLVED · WON +{roi_pct:.0f}%</b>{profit_bit}\n"
+                                f"<blockquote><b>{bet_out_esc}</b> @ <code>{entry_c}¢</code> ({mult:.2f}×){bet_bit}\n{bet_title_esc}</blockquote>"
+                            )
+                        else:
+                            loss_bit = f" (-{_fmt_usd(usd)})" if usd > 0.0 else ""
+                            txt = (
+                                f"<b>RESOLVED · LOST</b>{loss_bit}\n"
+                                f"<blockquote><b>{bet_out_esc}</b> @ <code>{entry_c}¢</code>\n{bet_title_esc}</blockquote>"
+                            )
+                        await send_fn(
+                            client,
+                            cfg,
+                            PM_TOPIC_SLOT,
+                            txt,
+                            reply_to_message_id=msg_id,
+                            disable_notification=True,
                         )
-                    else:
-                        loss_bit = f" (-{_fmt_usd(usd)})" if usd > 0.0 else ""
-                        txt = (
-                            f"❌ <b>RESOLVED: LOST</b>{loss_bit}\n"
-                            f"<blockquote><b>Entry:</b> {entry_c}¢ → <b>Settled:</b> $0.00</blockquote>"
-                        )
-                    await send_fn(
-                        client,
-                        cfg,
-                        PM_TOPIC_SLOT,
-                        txt,
-                        reply_to_message_id=msg_id,
-                        disable_notification=True,
-                    )
                     self.pm_resolved_keys[bk] = round(now, 1)
                     self.pm_tracked_bets.pop(bk, None)
                     self._dirty = True

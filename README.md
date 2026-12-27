@@ -1,49 +1,38 @@
-# DexScreener Paid Profile Screener (Elysium & Multi-chain)
+# HEX // ORACLE
 
-Асинхронный Python-скринер свежих токенов с оплаченным профилем на **DexScreener** для сети **Elysium** (и любых других сетей), с глубоким AI-риск-аудитом и удалённым управлением из Telegram.
+Real-time multi-chain on-chain alpha terminal for **Solana**, **EVM (Base / BSC / Ethereum)**, **Hyperliquid** & **Polymarket**.
 
----
-
-## Что умеет v2.0
-
-1. **Бесконечный AI-каскад без упора в лимиты:**
-   - Основная модель: **`gemini-3-flash-preview`** (глубокий reasoning-анализ).
-   - Авто-резерв: **`gemini-3.5-flash-lite`** (высокоскоростной безлимитный фоллбэк — если основная модель словит `429` или перегрузку `503`, бот без паузы отвечает через резервную).
-2. **Умная пред-аналитика для ИИ:**
-   - **Анти-LARP проверка:** скачивает сайт и проверяет, есть ли на нём реальный контракт (`CA`) или тикер токена (ловит скамеров, прикрепляющих чужие сайты/новости).
-   - **Возраст домена (ICANN RDAP):** бесплатно вычисляет точную дату регистрации домена (подсвечивает домены-однодневки).
-   - **Детектор Wash-Trading:** считает `Vol 1h / Liq`, средний чек сделки, `Liq / MCap`, затухание 5-минутного объёма и флаг `CTO`.
-3. **Управление прямо с телефона в Telegram:**
-   - `/status` — аптайм, живой ли бот, какая модель сработала последней, статистика;
-   - `/chains` — посмотреть или сменить сети на лету (`/chains elysium,solana,base`);
-   - `/ai` — включить/выключить AI-аудит;
-   - `/pause` и `/resume` — поставить алерты на паузу и вернуть обратно.
+- **100% Autonomous On-Chain Radars** (zero FOMO API dependency):
+  - **Solana:** Helius WebSocket + PumpPortal migrations + fail-closed RugCheck & bundle/same-slot scanner + strict proven-dev survival tracker (`dev_buy_sol <= 12`).
+  - **EVM (Base / BSC / ETH):** PublicNode WebSocket (`eth_subscribe` logs) + GoPlus fail-closed security + stealth transfer / exit tracking.
+  - **Hyperliquid:** Top whale leaderboard bias, `±3%` real liquidation bands, normalized multi-venue funding carries (`fundingIntervalHours` aware).
+  - **Polymarket:** Fresh insiders, shark exits, whale clusters (noise/voided 50/50 filtered).
+- **APEX Midcap Conviction Gate:** strictly midcaps & high conviction (`MC >= $300K`, `Liq >= $50K`, `Liq/MC >= 8%`, `Age >= 30m`).
+- **Performance-Earned Classes:** `Proven` / `Active` / `Fade` (no static VIP bypass or `ultra_boot` inflation).
+- **X Terminal Dark UI:** 2× supersampled (`LANCZOS`) Rick/BasedBot-style thick candlesticks, Market Pulse (DefiLlama Chain Rotation + live macro), Daily Digest (all 24h top calls), Live Traders board.
+- **Cloudflare Edge Accelerator:** instant Telegram callbacks, KV/D1 state sync, private Obsidian Brain (`tools/pull_learning_snapshot.py`).
 
 ---
 
-## Как запустить 24/7 за $0 (при выключенном ПК)
+## Local Dev & Verification
 
-### Вариант А: GitHub Actions (100% бесплатно и безлимитно в Public-репозитории, без банковских карт)
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+cp .env.example .env  # fill secrets locally — NEVER commit .env
 
-В публичных репозиториях GitHub даёт **бесконечные бесплатные минуты** для GitHub Actions, а секреты (`Secrets`) надёжно зашифрованы и никому не видны!
+python -m py_compile *.py tools/*.py
+python -m unittest discover -s tests -v
+node --check cloudflare-worker/src/index.js
+```
 
-1. Создай новый **Public** репозиторий на https://github.com/new (например `dex-bot`).
-2. Залей туда эту папку (файл `.gitignore` уже настроен так, чтобы твой локальный `.env` туда **не попал**):
-   ```bash
-   cd /Users/zero/.gemini/antigravity/scratch/dexscreener-elysium-bot
-   git init
-   git add .
-   git commit -m "Initial commit"
-   git branch -M main
-   git remote add origin https://github.com/<ТВОЙ_НИК>/<ИМЯ_РЕПО>.git
-   git push -u origin main
-   ```
-3. Зайди в репозитории в **Settings → Secrets and variables → Actions → New repository secret** и добавь 3 секрета:
-   - `TELEGRAM_BOT_TOKEN`
-   - `TELEGRAM_CHAT_ID`
-   - `OPENAI_API_KEY`
-4. Зайди во вкладку **Actions** → выбери **24-7 DexScreener Bot (Unlimited Free)** → нажми **Run workflow**.
-   Бот будет крутиться по 5.5 часов, сохранять `seen_tokens.json` и сам перезапускать следующую смену бесконечно 24/7!
+## 24/7 Cloud Runner (GitHub Actions)
 
-### Вариант Б: Koyeb / Render Free Tier + UptimeRobot (Docker)
-В проекте уже готов `Dockerfile` и встроенный HTTP health-check сервер на порту `8000` (`PORT=8000`). Достаточно подключить репозиторий к бесплатному Web Service на Koyeb или Render и добавить ссылку в бесплатный UptimeRobot (пинг раз в 5 минут).
+Workflow: `.github/workflows/bot.yml` (`HEX // ORACLE 24-7 Scanner`, `concurrency.group: hex-oracle-singleton`).
+Required repository secrets: `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `OPENAI_API_KEY`, `HELIUS_API_KEY`, `CLOUD_BRIDGE_URL`, `CLOUD_BRIDGE_SECRET` (optional: `PUBLICNODE_TOKEN`, `PUMP_API_KEY`, `GH_PAT`).
+
+## Architecture Note
+
+Repo target: `vampyrials/hex-oracle` (renamed from legacy `dexscreener-elysium-bot` / `vampyrials/Public`).
+Private analytics and post-mortem vault live strictly outside git in `~/Documents/HEX-Oracle-Brain`.

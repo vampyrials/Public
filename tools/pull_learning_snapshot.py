@@ -156,20 +156,22 @@ def _ledger_path_rich(rec: dict[str, Any]) -> str:
 
 
 def _ledger_anomaly_reason(rec: dict[str, Any]) -> str:
-    """Flags physically impossible peaks or zero-LP pre-bond distortions so they never pollute Setup EV."""
+    """Flags physically impossible peaks (using max peak_liq/entry_liq/liq_usd — never discards drained rugs!)."""
     if not isinstance(rec, dict):
         return ""
     peak = float(rec.get("peak_mcap") or 0.0)
     em = float(rec.get("entry_mcap") or 0.0)
-    liq = float(rec.get("liq_usd") or 0.0)
-    eliq = float(rec.get("entry_liq") or 0.0)
-    mm = float(rec.get("max_mult") or 1.0)
-    if peak > 0.0 and liq > 0.0:
-        ratio = peak / liq
-        if (liq < 100_000.0 and ratio > 100.0) or ratio > 250.0:
+    if em <= 0.0 or peak > 5_000_000_000.0:
+        return "invalid mcap"
+    ref_liq = max(
+        float(rec.get("peak_liq") or 0.0),
+        float(rec.get("entry_liq") or 0.0),
+        float(rec.get("liq_usd") or 0.0),
+    )
+    if peak > 0.0 and ref_liq > 0.0:
+        ratio = peak / ref_liq
+        if (ref_liq < 100_000.0 and ratio > 100.0) or ratio > 250.0:
             return f"glitch peak/liq {ratio:.0f}x"
-    if str(rec.get("source") or "").strip().lower() == "callouts" and eliq <= 0.0 and 0.0 < em < 15_000.0 and mm >= 5.0:
-        return "pre-bond zero-LP entry"
     return ""
 
 
@@ -183,6 +185,24 @@ def _gmgn_ticker_link(rec: dict[str, Any]) -> str:
     return f"`${sym}`"
 
 
+def _is_win_for_record(rec: dict[str, Any]) -> bool:
+    """Microcaps require 2x+; high-MC / thesis calls (>= $500K or setup='thesis') count +35% as a win."""
+    mm = float(rec.get("max_mult") or 1.0)
+    em = float(rec.get("entry_mcap") or 0.0)
+    setup = str(rec.get("setup") or "").strip().lower()
+    if setup == "thesis" or em >= 500_000.0:
+        return mm >= 1.35
+    return mm >= 2.0
+
+
+def _is_immature_open(rec: dict[str, Any], now_ts: float) -> bool:
+    """Open signals younger than 6h are excluded from WR denominator & auto-cut verdicts."""
+    if str(rec.get("outcome") or "").strip().lower() != "open":
+        return False
+    ts = float(rec.get("ts") or 0.0)
+    return ts > 0.0 and (now_ts - ts) < 6 * 3600.0
+
+
 def _ledger_dump_after_peak_lines(ledger: dict[str, Any]) -> list[str]:
     rows: list[dict[str, Any]] = []
     for rec in (ledger or {}).values():
@@ -190,7 +210,11 @@ def _ledger_dump_after_peak_lines(ledger: dict[str, Any]) -> list[str]:
             isinstance(rec, dict)
             and rec.get("entry_mcap")
             and not _ledger_anomaly_reason(rec)
-            and _ledger_path_label(rec) == "слив после пика"
+            and (
+                str(rec.get("outcome") or "") == "dumped_after_peak"
+                or _ledger_path_label(rec) == "слив после пика"
+                or (float(rec.get("max_mult") or 1.0) >= 2.0 and str(rec.get("outcome") or "") == "rug")
+            )
         ):
             rows.append(rec)
     rows.sort(key=lambda x: float(x.get("ts") or 0.0), reverse=True)
@@ -233,7 +257,8 @@ def fetch_edge_data(base_url: str, secret: str) -> tuple[dict[str, Any], dict[st
     return state, learning_7d, private_state
 
 
-def aggregate_setup_ev(ledger: dict[str, Any]) -> list[dict[str, Any]]:
+def aggregate_setup_ev(ledger: dict[str, Any], now_ts: float | None = None) -> list[dict[str, Any]]:
+    cur_ts = float(now_ts if now_ts is not None else datetime.now(timezone.utc).timestamp())
     buckets: dict[tuple[str, str, str], list[dict[str, Any]]] = defaultdict(list)
     for rec in (ledger or {}).values():
         if not isinstance(rec, dict) or not rec.get("entry_mcap"):
@@ -250,22 +275,27 @@ def aggregate_setup_ev(ledger: dict[str, Any]) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     for (src, setup, chain), items in buckets.items():
         n = len(items)
-        wins_2x = sum(1 for x in items if float(x.get("max_mult") or 1.0) >= 2.0)
+        immature = sum(1 for x in items if _is_immature_open(x, cur_ts))
+        mature_items = [x for x in items if not _is_immature_open(x, cur_ts)]
+        denom = len(mature_items) if mature_items else 0
+        wins_2x = sum(1 for x in items if _is_win_for_record(x))
         wins_5x = sum(1 for x in items if float(x.get("max_mult") or 1.0) >= 5.0)
         alive = sum(1 for x in items if _is_hold_alive(x))
         rugs = sum(1 for x in items if str(x.get("outcome") or "") == "rug")
         mults = [float(x.get("max_mult") or 1.0) for x in items]
         avg_m = sum(mults) / max(n, 1)
         med_m = statistics.median(mults) if mults else 1.0
-        wr_pct = (wins_2x / max(n, 1)) * 100.0
-        hold_wr_pct = (alive / max(n, 1)) * 100.0
-        rug_pct = (rugs / max(n, 1)) * 100.0
+        wr_pct = (wins_2x / denom * 100.0) if denom > 0 else 0.0
+        hold_wr_pct = (alive / denom * 100.0) if denom > 0 else 0.0
+        rug_pct = (rugs / denom * 100.0) if denom > 0 else 0.0
         rows.append(
             {
                 "source": src,
                 "setup": setup,
                 "chain": chain,
                 "count": n,
+                "mature_count": denom,
+                "immature_count": immature,
                 "wins_2x": wins_2x,
                 "wins_5x": wins_5x,
                 "alive": alive,
@@ -290,11 +320,11 @@ def build_verdicts_lines(
     """Deterministic (0% AI) auto-verdicts: what prints money vs what to mute/cut."""
     boost_setups = [
         r for r in setup_rows
-        if r["count"] >= 5 and (r["wr_pct"] >= 45.0 or r["avg_mult"] >= 3.0) and r["rug_pct"] <= 25.0
+        if r.get("mature_count", r["count"]) >= 5 and (r["wr_pct"] >= 45.0 or r["avg_mult"] >= 3.0) and r["rug_pct"] <= 25.0
     ]
     cut_setups = [
         r for r in setup_rows
-        if r["count"] >= 5 and (r["wr_pct"] < 15.0 or r["rug_pct"] >= 40.0)
+        if r.get("mature_count", r["count"]) >= 5 and (r["wr_pct"] < 15.0 or r["rug_pct"] >= 40.0)
     ]
 
     rep_map = private_state.get("trader_rep_summary") if isinstance(private_state.get("trader_rep_summary"), dict) else {}
@@ -308,8 +338,8 @@ def build_verdicts_lines(
             if lead_l:
                 ledger_by_trader[lead_l].append(rec)
 
-    top_traders: list[str] = []
-    mute_traders: list[str] = []
+    top_scored: list[tuple[tuple[int, int], str]] = []
+    mute_scored: list[tuple[tuple[int, int, int], str]] = []
     all_handles = sorted(set(rep_map.keys()) | set(ledger_by_trader.keys()))
     for h in all_handles:
         rep = rep_map.get(h) if isinstance(rep_map.get(h), dict) else {}
@@ -318,15 +348,20 @@ def build_verdicts_lines(
         ev_cnt = int(rep.get("events_cnt") or 0)
         l_items = ledger_by_trader.get(h) or []
         l_n = len(l_items)
-        l_wins = sum(1 for x in l_items if float(x.get("max_mult") or 1.0) >= 2.0)
+        l_wins = sum(1 for x in l_items if _is_win_for_record(x))
         l_rugs = sum(1 for x in l_items if str(x.get("outcome") or "") == "rug")
         fn = _safe_filename(h)
         star = " ★" if h in pinned_set else ""
-        whale_link = f"[[🐋 Киты/{fn}|@{h}]]"
+        disp_lbl = h if _looks_like_wallet_label(h) else f"@{h}"
+        whale_link = f"[[🐋 Киты/{fn}|{disp_lbl}]]"
         if (l_wins >= 2 and l_rugs == 0) or (rep_sum >= 3 and flips == 0 and ev_cnt >= 2):
-            top_traders.append(f"{whale_link}{star} (rep `{rep_sum:+d}`, 2x+: `{l_wins}/{l_n}`)")
+            top_scored.append(((l_wins, rep_sum), f"{whale_link}{star} (rep `{rep_sum:+d}`, 2x+: `{l_wins}/{l_n}`)"))
         elif flips >= 2 or rep_sum <= -3 or (l_n >= 4 and l_wins == 0) or l_rugs >= 2:
-            mute_traders.append(f"{whale_link}{star} (rep `{rep_sum:+d}`, flips: `{flips}`, rugs: `{l_rugs}`)")
+            mute_scored.append(((l_rugs, flips, -rep_sum), f"{whale_link}{star} (rep `{rep_sum:+d}`, flips: `{flips}`, rugs: `{l_rugs}`)"))
+    top_scored.sort(key=lambda x: x[0], reverse=True)
+    mute_scored.sort(key=lambda x: x[0], reverse=True)
+    top_traders = [s for _, s in top_scored]
+    mute_traders = [s for _, s in mute_scored]
 
     hops = [h for h in (private_state.get("funding_hops") or []) if isinstance(h, dict)]
     hop_wallets_low = _collect_hop_wallets_low(hops)
@@ -476,13 +511,22 @@ def build_scoreboard_md(
     lines.append("")
     lines.extend(_ledger_dump_after_peak_lines(ledger))
 
-    if learning_7d and learning_7d.get("ok") and int(learning_7d.get("total") or 0) > 0:
+    d1_total = int(learning_7d.get("total_closed") or learning_7d.get("total") or 0) if learning_7d else 0
+    if learning_7d and learning_7d.get("ok") and d1_total > 0:
+        d1_al = int(learning_7d.get("alerted_total") or 0)
+        d1_w = int(learning_7d.get("alerted_2x") or learning_7d.get("wins") or 0)
+        d1_rugs = int(learning_7d.get("rugs_total") or learning_7d.get("rugs") or 0)
         lines.append("")
         lines.append("## D1 Trade Outcomes (7 дней)")
         lines.append("")
-        lines.append(f"- Закрыто сделок: **{int(learning_7d.get('total') or 0)}**")
-        lines.append(f"- Победы (2x+): **{int(learning_7d.get('wins') or 0)}** · Раги: **{int(learning_7d.get('rugs') or 0)}**")
-        if learning_7d.get("avg_mult"):
+        lines.append(f"- Закрыто сделок: **{d1_total}** (алертов: **{d1_al}**)")
+        lines.append(f"- Победы (2x+): **{d1_w}** · Раги: **{d1_rugs}**")
+        if learning_7d.get("best_bucket"):
+            lines.append(
+                f"- Лучший диапазон: `{learning_7d.get('best_bucket')}` "
+                f"(**{int(learning_7d.get('best_bucket_wr') or 0)}%** WR)"
+            )
+        elif learning_7d.get("avg_mult"):
             lines.append(f"- Средний пик: **×{float(learning_7d.get('avg_mult') or 0.0):.2f}**")
 
     lines.append("")
@@ -494,15 +538,11 @@ _DAILY_CONCLUSIONS_PLACEHOLDER = (
     "- _Заполняется агентом Antigravity после разбора цифр выше. "
     "Любая правка кода — только после автотестов и подтверждения пользователя._"
 )
-_FOMO_STALE_QUIET_SEC = 3600
 
 
 def _stream_status_label(stream_name: str, stream_rec: dict[str, Any]) -> str:
-    quiet_s = int(stream_rec.get("quiet_s") or 0)
-    marked_ok = bool(stream_rec.get("ok"))
-    if str(stream_name) == "fomo_ws" and quiet_s >= _FOMO_STALE_QUIET_SEC:
-        return "❌ DOWN"
-    return "✅ OK" if marked_ok else "❌ DOWN"
+    _ = stream_name
+    return "✅ OK" if bool(stream_rec.get("ok")) else "❌ DOWN"
 
 
 def preserved_daily_conclusions(existing_md: str) -> str:
@@ -547,11 +587,11 @@ def build_daily_audit_md(
     ]
     if streams:
         for sname, srec in sorted(streams.items()):
+            if str(sname) == "fomo_ws":
+                continue
             rec = srec if isinstance(srec, dict) else {}
             ok_s = _stream_status_label(str(sname), rec)
             err_s = str(rec.get("err") or "—").replace("|", "/")
-            if str(sname) == "fomo_ws" and int(rec.get("quiet_s") or 0) >= _FOMO_STALE_QUIET_SEC and err_s == "—":
-                err_s = "тишина дольше 1ч"
             lines.append(f"| `{sname}` | {ok_s} | {int(rec.get('quiet_s') or 0)} | `{err_s}` |")
     else:
         lines.append("| — | _нет данных_ | 0 | — |")
@@ -559,7 +599,7 @@ def build_daily_audit_md(
     lines.append("")
     lines.append("## 2. Воронка событий и отсевов (Telemetry)")
     lines.append("")
-    for bucket in ("helius_ws", "evm_wss_raw", "evm_wss_ev", "evm_wss_drop", "fomo_ws", "alerts_sent"):
+    for bucket in ("helius_ws", "evm_wss_raw", "evm_wss_ev", "evm_wss_drop", "alerts_sent"):
         bmap = counts.get(bucket)
         if isinstance(bmap, dict) and bmap:
             items_s = ", ".join(f"`{k}={v}`" for k, v in sorted(bmap.items()))
@@ -609,22 +649,27 @@ def _looks_like_wallet_label(name: str) -> bool:
     s = str(name or "").strip()
     if not s:
         return False
-    if " " in s or ".." in s:
+    if " " in s or ".." in s or "🕵" in s or "🏆" in s:
         return True
     low = s.lower()
-    return low.startswith(("shadow", "dev ", "devhop"))
+    return low.startswith(("shadow", "insider", "alt_", "alt:", "hop", "donor:", "dev ", "devhop", "dev_ins:"))
 
 
-def _whale_profile_line(disp: str) -> str:
+def _whale_profile_line(disp: str, wallet: str = "", chain: str = "solana") -> str:
+    w = str(wallet or "").strip()
+    if w:
+        ch_l = str(chain or "solana").strip().lower()
+        slug = {"solana": "sol", "sol": "sol", "base": "base", "bsc": "bsc", "bnb": "bsc", "ethereum": "eth", "eth": "eth"}.get(ch_l, "sol")
+        return f"- **Профиль:** [GMGN](https://gmgn.ai/{slug}/address/{w})"
     if _looks_like_wallet_label(disp):
-        return "- **Профиль:** ончейн-метка, публичного FOMO/X handle нет"
-    return f"- **Профиль:** [FOMO](https://fomo.family/profile/{disp}) · [X](https://x.com/{disp})"
+        return "- **Профиль:** ончейн-метка (без публичной ссылки)"
+    return "- **Профиль:** публичный адрес кошелька не привязан"
 
 
 def cleanup_vault_junk(vault: Path) -> int:
     removed = 0
     for p in vault.glob("*.md"):
-        if p.name[:2] in {"00", "01", "02", "03", "04"}:
+        if p.name[:2] in {"00", "01", "02", "03", "04", "05"}:
             continue
         try:
             if p.stat().st_size == 0:
@@ -657,12 +702,22 @@ def sync_whales_folder(
     pinned_set = {str(x).strip().lower() for x in (pstate.get("pinned_vips") or []) if str(x).strip()}
 
     by_whale: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    wallet_to_key: dict[str, str] = {}
     for rec in (ledger or {}).values():
-        if not isinstance(rec, dict):
+        if not isinstance(rec, dict) or _ledger_anomaly_reason(rec):
             continue
         lead = str(rec.get("lead") or "").strip().lstrip("@")
-        if lead:
-            by_whale[lead.lower()].append(rec)
+        lw = str(rec.get("lead_wallet") or "").strip()
+        if not lead:
+            continue
+        lk = lead.lower()
+        if lw and _looks_like_wallet_label(lead):
+            lw_low = lw.lower()
+            if lw_low in wallet_to_key:
+                lk = wallet_to_key[lw_low]
+            else:
+                wallet_to_key[lw_low] = lk
+        by_whale[lk].append(rec)
 
     ranked_keys = sorted(
         set(by_whale.keys()) | set(rep_map.keys()) | pinned_set,
@@ -711,17 +766,21 @@ def sync_whales_folder(
         flips = int(rep.get("flipper_cnt") or 0)
         is_vip = h_low in pinned_set
         chains = sorted({str(x.get("chain") or "") for x in items if x.get("chain")})
-        if flips >= 2 or rep_sum <= -3 or (n >= 4 and wins_2x == 0):
+        if flips >= 2 or rep_sum <= -3 or (n >= 4 and wins_2x == 0) or rugs >= 2:
             status = "fade"
         elif is_vip or (wins_2x >= 2 and rugs == 0) or rep_sum >= 3:
             status = "core"
         else:
             status = "watching"
 
+        disp_yaml = disp.replace('"', "'")
+        title_name = disp if _looks_like_wallet_label(disp) else f"@{disp}"
+        lead_wallet_val = next((str(x.get("lead_wallet") or "").strip() for x in items if x.get("lead_wallet")), "")
+        lead_chain_val = chains[0] if chains else "solana"
         md_lines = [
             "---",
             "tags: [hex-oracle, whale, auto-generated]",
-            f"handle: {disp}",
+            f'handle: "{disp_yaml}"',
             f"pinned: {'true' if is_vip else 'false'}",
             f"status: {status}",
             f"signals: {max(n, rep_ev)}",
@@ -735,11 +794,11 @@ def sync_whales_folder(
             f"updated: {now_iso}",
             "---",
             "",
-            f"# 🐋 @{disp}{' ★ VIP' if is_vip else ''}",
+            f"# 🐋 {title_name}{' ★ VIP' if is_vip else ''}",
             "",
             f"- **Статус:** `{status}` · **Rep:** `{rep_sum:+d}` (событий: `{rep_ev}`, флипов: `{flips}`)",
             f"- **Ledger EV:** сигналов **{n}** · **WR 2x+:** **{wr:.0f}%** · **Avg ATH:** **×{avg_m:.2f}** · **Раги:** **{rugs}**",
-            _whale_profile_line(disp),
+            _whale_profile_line(disp, wallet=lead_wallet_val, chain=lead_chain_val),
             "- Навигация: [[🐋 Обзор китов]] · [[🕸 Связи/🕸 Карта связей]] · [[01 📊 Статистика]] · [[00 🏠 Главная]]",
             "",
         ]
@@ -834,13 +893,24 @@ def _collect_hop_wallets_low(hops: list[dict[str, Any]]) -> set[str]:
     return out
 
 
+def _is_legacy_4x_win(w: Any) -> bool:
+    if not isinstance(w, dict):
+        return True
+    try:
+        mult = float(w.get("mult") or w.get("peak_mult") or 0.0)
+        entry = float(w.get("entry_mcap") or w.get("entry_mc") or 0.0)
+    except (TypeError, ValueError):
+        return True
+    return abs(mult - 4.0) < 0.015 and (abs(entry) <= 500.0 or abs(entry - 50_000.0) <= 500.0)
+
+
 def _is_proven_insider(r: dict[str, Any], hop_wallets_low: set[str]) -> bool:
     status = str(r.get("status") or "").strip().lower()
     if status == "pruned":
         return False
     w_low = str(r.get("wallet") or "").strip().lower()
-    wins = r.get("runner_wins")
-    wins_cnt = len(wins) if isinstance(wins, list) else 0
+    wins = [w for w in (r.get("runner_wins") or []) if isinstance(w, dict) and not _is_legacy_4x_win(w)]
+    wins_cnt = len(wins)
     return (
         status == "promoted"
         or bool(r.get("is_confirmed_alt"))
@@ -1038,16 +1108,21 @@ def sync_connections_graph(
         )
         written_nodes += 1
 
-    # 3. Dev Circles (grouped by creator_wallet; standalone Дев_*.md only for proven devs)
+    # 3. Dev Circles (grouped by lowercase creator_wallet so case variants never split/overwrite!)
     by_dev: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    dev_canon: dict[str, str] = {}
     for g in dev_graph:
-        by_dev[str(g["creator_wallet"])].append(g)
+        cw_raw = str(g["creator_wallet"]).strip()
+        cw_low = cw_raw.lower()
+        dev_canon.setdefault(cw_low, cw_raw)
+        by_dev[cw_low].append(g)
     ranked_devs = sorted(
         by_dev.items(),
         key=lambda kv: (sum(1 for x in kv[1] if int(x.get("hits") or 0) >= 2), len(kv[1])),
         reverse=True,
     )
-    for dev_addr, entries in ranked_devs:
+    for dev_low, entries in ranked_devs:
+        dev_addr = dev_canon.get(dev_low, dev_low)
         if not _is_proven_dev(dev_addr, entries, hop_wallets_low, hop_dev_keys):
             continue
         ch = str(entries[0].get("chain") or "solana")
@@ -1115,7 +1190,7 @@ def sync_connections_graph(
         "# 🕸 Карта связей (Инсайдеры · Funding Hops · Dev-круги)",
         "",
         f"> Автоматически синхронизируется из приватного Cloudflare D1 (**0% ИИ**). Обновлено: `{now_iso}`  ",
-        "> В **Graph View** (`Ctrl+G`) попадают только **доказанные** инсайдеры, активные Funding Hops и повторные девы (кандидаты с 1 ракетой остаются в таблице наблюдения без спама нодами).",
+        "> В **Graph View** (`Cmd+G`) попадают только **доказанные** инсайдеры, активные Funding Hops и повторные девы (кандидаты с 1 ракетой остаются в таблице наблюдения без спама нодами).",
         "",
         "Навигация: [[00 🏠 Главная]] · [[01 📊 Статистика]] · [[🐋 Киты/🐋 Обзор китов]] · [[🧭 Стратегия/02 🔭 Архитектура зрения и ончейн-контроля]]",
         "",

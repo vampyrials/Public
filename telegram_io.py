@@ -15,7 +15,7 @@ from config import Config
 from formatting_ui import _parse_retry_after, _trim_caption_html, _visible_html_len
 from web_intel import _redact_secrets, request_json_safe
 
-logger = logging.getLogger("dexscreener-bot")
+logger = logging.getLogger("hex-oracle")
 
 _ALERT_HTML_CACHE: dict[tuple[str, int], str] = {}
 _ALERT_RENDERED_TEXT_CACHE: dict[tuple[str, int], str] = {}

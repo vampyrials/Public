@@ -15,7 +15,7 @@ import httpx
 
 from formatting_ui import confirm_peak_mcap_tick, is_sane_mcap_for_liq
 
-logger = logging.getLogger("dexscreener-bot")
+logger = logging.getLogger("hex-oracle")
 
 try:
     from fomo_tracker import is_ignored_token as _is_ignored_token_ext
@@ -831,7 +831,7 @@ class TraderStatsEngine:
                         base_mc,
                         _safe_positive_float(trade.get("peak_mcap")),
                     )
-                    pmult = round(min(peak_mc / base_mc, 100.0), 2) if base_mc > 0.0 else 0.0
+                    pmult = round(peak_mc / base_mc, 2) if base_mc > 0.0 else 0.0
                     is_tail_rug = self._is_rug_or_dump(
                         base_mc, peak_mc, last_mcap, now_liq, checked=checked_once
                     )
@@ -982,34 +982,59 @@ class TraderStatsEngine:
 
         return _store("normal")
 
-    def get_tier(
+    def get_edge_tier(
         self,
         handle: str,
-        static_vips: set[str],
-        static_muted: set[str],
-        chain_id: str = "elysium",
-        fomo_profile: dict[str, Any] | None = None,
+        chain_id: str = "solana",
+        *,
+        flips: int = 0,
+        is_manual_muted: bool = False,
     ) -> str:
         """
-        Динамически определяет статус трейдера с учётом свежей формы (последние 5–6 сделок):
-        - 'ultra' (только Solana): >= 8 сд., WR 2x+ >= 45%, avg >= 3.0x, раги <= 10% (без холодной серии),
-          либо стартовый бутстрап (userId + pnl_7d >= $15K + pnl_30d >= $75K) до набора 8 сделок;
-        - 'vip': WR 2x+ >= 30% (8+ сд., раги <= 25%), ИЛИ ранний снайпер WR >= 40% (5+ сд., раги <= 20%),
-                 ИЛИ высокий средний пик avg >= 2.8x (6+ сд., 0 рагов), ИЛИ горячая серия (3+/5 иксов, 0 рагов);
-        - 'muted': 0 побед 2x+ на 7+ сделках ИЛИ WR 2x+ <= 15% на 10+ сделках (exit-liquidity авто-мут);
-        - 'normal': обычный кит из базы.
+        Unified 3-tier performance system (Item #17 — replaces ultra_boot / VIP / Whale labels):
+        - 'fade': manually muted, flips >= 2, (calls >= 3 and rug_rate >= 35%), rugs >= 3,
+                  (calls >= 6 and wins_2x == 0), or (calls >= 10 and wr2 <= 15%).
+        - 'proven': calls >= 5, not cold, wr2 >= 35%, avg_mult >= 2.2x, rug_rate <= 20%, flips < 2.
+        - 'active': everyone else (never triggers solo microcap gambles).
         """
-        c_low = str(chain_id or "").lower()
-        is_sol = c_low == "solana"
-        is_multi_evm = c_low in ("base", "ethereum", "bsc")
-        is_ultra_chain = is_sol or is_multi_evm
+        if is_manual_muted or int(flips or 0) >= 2:
+            return "fade"
+        c_low = str(chain_id or "solana").lower()
         h = handle.strip().lower().lstrip("@")
+        rec = self._resolve_combined_rec(h, c_low)
+        if not rec:
+            return "active"
+        n = int(rec.get("total_calls") or 0)
+        w2 = int(rec.get("wins_2x") or 0)
+        rugs = int(rec.get("rugs") or 0)
+        if n <= 0:
+            return "active"
+        wr2 = w2 / n
+        rug_rate = rugs / n
+        avg_mult = float(rec.get("sum_peak_mult") or 0.0) / n
+        if (
+            rugs >= 3
+            or (n >= 3 and rug_rate >= 0.35)
+            or (n >= 6 and w2 == 0)
+            or (n >= AUTO_MUTE_MIN_CALLS and wr2 <= AUTO_MUTE_MAX_WR2)
+        ):
+            return "fade"
+        if n >= 5 and wr2 >= 0.35 and avg_mult >= 2.0 and rug_rate <= 0.20:
+            recent = [x for x in (rec.get("recent") or []) if isinstance(x, list) and len(x) >= 2]
+            is_cold = False
+            if len(recent) >= 6:
+                last6 = recent[-6:]
+                if sum(1 for x in last6 if float(x[0]) >= 2.0 and int(x[1]) == 0) == 0 or sum(1 for x in last6 if int(x[1]) == 1) >= 3:
+                    is_cold = True
+            if not is_cold:
+                return "proven"
+        return "active"
+
+    def _resolve_combined_rec(self, h_low: str, c_low: str) -> dict[str, Any] | None:
         traders_map = self._traders_map_for(c_low)
-        eff_vips = set() if is_ultra_chain else static_vips
-        eff_muted = set() if is_ultra_chain else static_muted
-        rec = traders_map.get(h)
+        rec = traders_map.get(h_low)
         n = int((rec or {}).get("total_calls") or 0)
-        if is_multi_evm and n < 5:
+        if c_low in ("base", "ethereum", "bsc") and n < 5:
             agg_calls = 0
             agg_w2 = 0
             agg_w3 = 0
@@ -1017,7 +1042,7 @@ class TraderStatsEngine:
             agg_sum_m = 0.0
             agg_recent: list[Any] = []
             for ch_k in ("base", "ethereum", "bsc"):
-                r_ch = (self.evm_chain_traders.get(ch_k) or {}).get(h)
+                r_ch = (self.evm_chain_traders.get(ch_k) or {}).get(h_low)
                 if isinstance(r_ch, dict):
                     agg_calls += int(r_ch.get("total_calls") or 0)
                     agg_w2 += int(r_ch.get("wins_2x") or 0)
@@ -1026,7 +1051,7 @@ class TraderStatsEngine:
                     agg_sum_m += float(r_ch.get("sum_peak_mult") or 0.0)
                     agg_recent.extend(x for x in (r_ch.get("recent") or []) if isinstance(x, list) and len(x) >= 2)
             if agg_calls > n:
-                rec = {
+                return {
                     "total_calls": agg_calls,
                     "wins_2x": agg_w2,
                     "wins_3x": agg_w3,
@@ -1034,84 +1059,73 @@ class TraderStatsEngine:
                     "sum_peak_mult": agg_sum_m,
                     "recent": agg_recent[-10:],
                 }
-                n = agg_calls
-        rugs = int((rec or {}).get("rugs") or 0)
+        return rec if isinstance(rec, dict) else None
 
-        if rec and n >= 5:
-            w2 = int(rec.get("wins_2x", 0))
-            wr2 = w2 / n
-            rug_rate = rugs / n
-            avg_mult = float(rec.get("sum_peak_mult") or 0.0) / n
-
-            recent = [x for x in (rec.get("recent") or []) if isinstance(x, list) and len(x) >= 2]
-            is_cold = False
-            if len(recent) >= 6:
-                last6 = recent[-6:]
-                l6_wins = sum(1 for x in last6 if float(x[0]) >= 2.0 and int(x[1]) == 0)
-                l6_rugs = sum(1 for x in last6 if int(x[1]) == 1)
-                if l6_wins == 0 or l6_rugs >= 3:
-                    is_cold = True
-
-            is_hot = False
-            if len(recent) >= 5:
-                last5 = recent[-5:]
-                l5_wins = sum(1 for x in last5 if float(x[0]) >= 2.0 and int(x[1]) == 0)
-                l5_rugs = sum(1 for x in last5 if int(x[1]) == 1)
-                if l5_wins >= 3 and l5_rugs == 0:
-                    is_hot = True
-
-            if (n >= AUTO_MUTE_ZERO_WINS_CALLS and w2 == 0) or (n >= AUTO_MUTE_MIN_CALLS and wr2 <= AUTO_MUTE_MAX_WR2):
-                return "muted"
-
-            if is_ultra_chain:
-                if n >= AUTO_ULTRA_MIN_CALLS:
-                    if (
-                        not is_cold
-                        and wr2 >= AUTO_ULTRA_MIN_WR2
-                        and avg_mult >= AUTO_ULTRA_MIN_AVG_MULT
-                        and rug_rate <= AUTO_ULTRA_MAX_RUG_RATE
-                    ):
-                        return "ultra"
-                elif (
-                    self._qualifies_bootstrap_ultra(fomo_profile)
-                    and not is_cold
-                    and rug_rate <= 0.15
-                    and wr2 >= 0.35
-                ):
-                    return "ultra_boot"
-
-            vip_qual = (
-                is_hot
-                or (n >= AUTO_VIP_MIN_CALLS and wr2 >= AUTO_VIP_MIN_WR2 and rug_rate <= AUTO_VIP_MAX_RUG_RATE)
-                or (n >= AUTO_VIP_FAST_MIN_CALLS and wr2 >= AUTO_VIP_FAST_MIN_WR2 and rug_rate <= AUTO_VIP_FAST_MAX_RUG_RATE)
-                or (n >= AUTO_VIP_MULT_MIN_CALLS and avg_mult >= AUTO_VIP_MULT_MIN_AVG and rugs == 0)
-            )
-            if vip_qual and not is_cold:
-                return "vip"
-            if h in eff_vips and not is_cold and n < 10 and wr2 >= 0.25 and rug_rate <= AUTO_VIP_MAX_RUG_RATE:
-                return "vip"
-            if h in eff_muted and wr2 < 0.25:
-                return "muted"
-            return "normal"
-
-        if is_ultra_chain and self._qualifies_bootstrap_ultra(fomo_profile) and rugs == 0:
-            return "ultra_boot"
-        if h in eff_vips:
+    def get_tier(
+        self,
+        handle: str,
+        static_vips: set[str],
+        static_muted: set[str],
+        chain_id: str = "solana",
+        fomo_profile: dict[str, Any] | None = None,
+    ) -> str:
+        """
+        Backward-compatible performance tier (Item #17):
+        - ZERO ultra_boot (0-call FOMO leaderboard elevation deleted!).
+        - ZERO static VIP bypass (real tracked stats rule equally for everyone!).
+        - Returns 'muted' (fade), 'ultra' (proven 8+ high bar), 'vip' (proven 5+), or 'normal' (active).
+        """
+        _ = (static_vips, fomo_profile)
+        c_low = str(chain_id or "solana").lower()
+        h = handle.strip().lower().lstrip("@")
+        edge = self.get_edge_tier(h, chain_id=c_low)
+        if edge == "fade":
+            return "muted"
+        if edge == "proven":
+            rec = self._resolve_combined_rec(h, c_low) or {}
+            n = int(rec.get("total_calls") or 0)
+            w2 = int(rec.get("wins_2x") or 0)
+            rugs = int(rec.get("rugs") or 0)
+            wr2 = (w2 / n) if n else 0.0
+            rug_rate = (rugs / n) if n else 1.0
+            avg_mult = (float(rec.get("sum_peak_mult") or 0.0) / n) if n else 0.0
+            if (
+                n >= AUTO_ULTRA_MIN_CALLS
+                and wr2 >= AUTO_ULTRA_MIN_WR2
+                and avg_mult >= AUTO_ULTRA_MIN_AVG_MULT
+                and rug_rate <= AUTO_ULTRA_MAX_RUG_RATE
+            ):
+                return "ultra"
             return "vip"
-        if h in eff_muted:
+        if c_low == "elysium" and h in (static_muted or set()):
             return "muted"
         return "normal"
 
-    def format_badge(self, handle: str, chain_id: str = "elysium") -> str:
-        """Возвращает честную короткую плашку среднего пика (строго от 8+ сделок, без двойных скобок и WR 100%)."""
-        rec = self.get_stats(handle, chain_id=chain_id)
-        if not rec:
-            return ""
-        n = int(rec.get("total_calls") or 0)
-        if n < 8:
-            return ""
-        avg_m = float(rec.get("sum_peak_mult") or 0.0) / n
-        return f"avg ×{avg_m:.1f}"
+    def format_trader_edge_badge(
+        self,
+        handle: str,
+        chain_id: str = "solana",
+        buy_usd: float = 0.0,
+    ) -> str:
+        """Crisp objective edge badge: e.g. '47% · 2.8x' or '3.2× size' (zero fake VIP/WHALE labels)."""
+        rec = self._resolve_combined_rec(handle.strip().lower().lstrip("@"), str(chain_id or "solana").lower())
+        parts: list[str] = []
+        if rec:
+            n = int(rec.get("total_calls") or 0)
+            if n >= 3:
+                w2 = int(rec.get("wins_2x") or 0)
+                wr_pct = int(round((w2 / n) * 100.0))
+                avg_m = float(rec.get("sum_peak_mult") or 0.0) / n
+                parts.append(f"{wr_pct}% · {avg_m:.1f}x")
+            if n >= 2 and buy_usd >= 3000.0:
+                avg_b = float(rec.get("sum_buy_usd") or 0.0) / n
+                if avg_b >= 200.0 and (buy_usd / avg_b) >= 2.5:
+                    parts.append(f"{buy_usd / avg_b:.1f}× size")
+        return " · ".join(parts)
+
+    def format_badge(self, handle: str, chain_id: str = "solana") -> str:
+        """Objective short stats badge (delegates to format_trader_edge_badge)."""
+        return self.format_trader_edge_badge(handle, chain_id=chain_id)
 
     def get_avg_buy_usd(self, handle: str, chain_id: str = "elysium") -> tuple[float, int]:
         """Возвращает (средний чек USD, число сделок) для детектора повышенной убеждённости (Conviction Size)."""
@@ -1245,7 +1259,7 @@ class TraderStatsEngine:
         """Мгновенно сохраняет trader_stats.json в GitHub с защитой от гонок (Lock + retry на 409)."""
         self.flush_if_dirty()
         token = (os.getenv("GH_PAT") or os.getenv("GITHUB_TOKEN") or "").strip()
-        repo = os.getenv("GITHUB_REPOSITORY", "vampyrials/Public").strip()
+        repo = os.getenv("GITHUB_REPOSITORY", "vampyrials/hex-oracle").strip()
         if not token or not repo or not self.path.exists():
             return False
         lid = id(asyncio.get_running_loop())
@@ -1362,7 +1376,7 @@ class TraderStatsEngine:
             )
             last_mc = _safe_positive_float(trade.get("last_mcap")) or base_mc
             last_liq = _safe_positive_float(trade.get("last_liq"))
-            pmult = round(min(peak_mc / base_mc, 100.0), 2)
+            pmult = round(peak_mc / base_mc, 2)
             checked = bool(trade.get("checked_once")) or (last_liq > 0.0)
             buyers_all = [str(e.get("handle") or "") for e in entries_list if e.get("handle")]
             _upsert_digest_item(
@@ -1386,16 +1400,16 @@ class TraderStatsEngine:
             )
 
         raw_all_items = list(items_by_key.values())
-        elys_items = [x for x in raw_all_items if str(x.get("chain_id") or "elysium").lower() == "elysium"]
         sol_items = [x for x in raw_all_items if str(x.get("chain_id") or "").lower() == "solana"]
         multi_ext_items = [
             x
             for x in raw_all_items
             if str(x.get("chain_id") or "").lower() in ("base", "ethereum", "bsc")
         ]
-        evm_all_items = elys_items + multi_ext_items
+        # Active chains only (Elysium permanently retired in v8)
+        active_items = sol_items + multi_ext_items
 
-        def _summarize_bucket(items: list[dict[str, Any]], top_n: int = 5) -> dict[str, Any]:
+        def _summarize_bucket(items: list[dict[str, Any]], top_n: int = 20) -> dict[str, Any]:
             top_r = sorted(items, key=lambda x: float(x.get("peak_mult") or 0.0), reverse=True)[:top_n]
             rugs_c = sum(1 for x in items if x.get("is_rug"))
             green_c = sum(
@@ -1414,11 +1428,11 @@ class TraderStatsEngine:
                 "top_runners": top_r,
             }
 
-        combined = _summarize_bucket(raw_all_items, top_n=6)
-        elys_sum = _summarize_bucket(elys_items, top_n=5)
-        sol_sum = _summarize_bucket(sol_items, top_n=5)
-        evm_ext_sum = _summarize_bucket(multi_ext_items, top_n=5)
-        evm_all_sum = _summarize_bucket(evm_all_items, top_n=5)
+        combined = _summarize_bucket(active_items, top_n=20)
+        elys_sum = _summarize_bucket([], top_n=0)
+        sol_sum = _summarize_bucket(sol_items, top_n=12)
+        evm_ext_sum = _summarize_bucket(multi_ext_items, top_n=12)
+        evm_all_sum = evm_ext_sum
 
         top_runners = combined["top_runners"]
         rugs_cnt = combined["rugs"]
@@ -1428,11 +1442,11 @@ class TraderStatsEngine:
         sol_top_snipers, sol_auto_muted = self.get_leaderboard(min_calls=5, chain_id="solana")
         multi_top_snipers, multi_auto_muted = self.get_multichain_leaderboard(min_calls=5)
 
-        # Пульс рынка Elysium за полные 24ч: учитываем И активные, И закрытые сделки без двойного счёта
         fomo_flow_24h = 0.0
         whales_24h: set[str] = set()
         for tr in self.active_trades.values():
-            if str(tr.get("chain_id") or "elysium").lower() != "elysium":
+            ch_t = str(tr.get("chain_id") or "").lower()
+            if ch_t not in ("solana", "base", "ethereum", "bsc"):
                 continue
             tr_addr = str(tr.get("token_address") or "").lower()
             tr_sym = str(tr.get("symbol") or "")
@@ -1446,7 +1460,8 @@ class TraderStatsEngine:
                     if h_n:
                         whales_24h.add(h_n)
         for item in self.recent_closed:
-            if str(item.get("chain_id") or "elysium").lower() != "elysium":
+            ch_i = str(item.get("chain_id") or "").lower()
+            if ch_i not in ("solana", "base", "ethereum", "bsc"):
                 continue
             item_ts = float(item.get("alert_ts") or item.get("closed_at") or 0.0)
             if item_ts < cutoff:
@@ -1461,7 +1476,8 @@ class TraderStatsEngine:
                 if b_n:
                     whales_24h.add(b_n)
 
-        top_snipers, auto_muted = self.get_leaderboard(min_calls=5, chain_id="elysium")
+        top_snipers = (sol_top_snipers + multi_top_snipers)[:5]
+        auto_muted = (sol_auto_muted + multi_auto_muted)[:3]
 
         scored_items = [x for x in raw_all_items if int(x.get("alpha_score") or 0) > 0]
         hi_items = [x for x in scored_items if int(x.get("alpha_score") or 0) >= 78]

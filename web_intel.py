@@ -22,7 +22,7 @@ from formatting_ui import (
     format_compact_num,
 )
 
-logger = logging.getLogger("dexscreener-bot")
+logger = logging.getLogger("hex-oracle")
 
 _BOT_TOKEN_RE = re.compile(r"bot\d+:[A-Za-z0-9_-]+")
 _KEY_PARAM_RE = re.compile(r"([?&](?:key|api_key|api-key|apikey|token)=)[^&\s'\"]+", re.IGNORECASE)
@@ -32,8 +32,15 @@ _VALID_DOMAIN_RE = re.compile(
 )
 DEX_TOKENS_URL = "https://api.dexscreener.com/latest/dex/tokens/{address}"
 _MAX_SITE_BYTES = 262_144
-_DEX_TOKEN_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+_DEX_TOKEN_CACHE: dict[str, tuple[float, dict[str, Any] | None]] = {}
 _DEX_TOKEN_INFLIGHT: dict[str, asyncio.Task[Any]] = {}
+_TWO_LEVEL_TLDS = {
+    "co.uk", "org.uk", "ac.uk", "gov.uk",
+    "com.br", "com.au", "net.au", "org.au",
+    "co.jp", "ne.jp", "or.jp",
+    "com.cn", "com.tw", "com.hk", "co.kr",
+    "io.vn", "com.vn", "com.tr", "co.in", "co.za", "com.mx", "com.sg",
+}
 
 RISK_MANAGER_SYSTEM_PROMPT = (
     "You are a concise crypto terminal analyst. Output ONE or TWO ultra-short sentences summarizing the project (max 200 chars total).\n"
@@ -47,7 +54,7 @@ RISK_MANAGER_SYSTEM_PROMPT = (
 )
 
 _THESIS_TRANSLATE_PROMPT = (
-    "Translate this non-English crypto trader thesis into natural, crisp English (max 450 chars).\n"
+    "Translate this non-English crypto trader thesis into natural, crisp English (max 800 chars).\n"
     "RULES:\n"
     "- Keep $TICKERS, numbers, multiples, prices, wallet/project names intact.\n"
     "- NO intros ('Translation:'), opinions, markdown asterisks **, or wrapping quotes.\n"
@@ -182,8 +189,10 @@ async def fetch_dex_token_cached(
     cache_k = clean_addr.lower()
     now_m = time.monotonic()
     hit = _DEX_TOKEN_CACHE.get(cache_k)
-    if hit and (now_m - hit[0]) <= ttl_sec:
-        return hit[1]
+    if hit:
+        eff_ttl = ttl_sec if hit[1] is not None else min(4.0, ttl_sec)
+        if (now_m - hit[0]) <= eff_ttl:
+            return hit[1]
 
     inflight = _DEX_TOKEN_INFLIGHT.get(cache_k)
     if inflight is not None and not inflight.done():
@@ -206,7 +215,13 @@ async def fetch_dex_token_cached(
                     _DEX_TOKEN_CACHE.pop(old_k, None)
             _DEX_TOKEN_CACHE[cache_k] = (time.monotonic(), data)
             return data
-        return data if isinstance(data, dict) else None
+        res_val = data if isinstance(data, dict) else None
+        if res_val is None or not res_val.get("pairs"):
+            if len(_DEX_TOKEN_CACHE) > 300:
+                for old_k in list(_DEX_TOKEN_CACHE.keys())[:100]:
+                    _DEX_TOKEN_CACHE.pop(old_k, None)
+            _DEX_TOKEN_CACHE[cache_k] = (time.monotonic(), res_val)
+        return res_val
 
     task = asyncio.create_task(_do_fetch())
     _DEX_TOKEN_INFLIGHT[cache_k] = task
@@ -239,10 +254,14 @@ async def _is_safe_public_url(url: str) -> bool:
         return False
     if parsed.scheme.lower() not in ("http", "https"):
         return False
+    if parsed.username or parsed.password:
+        return False
     host = (parsed.hostname or "").strip().lower().rstrip(".")
     if not host or host == "localhost" or host.endswith((".local", ".internal", ".localhost")):
         return False
     port = parsed.port or (443 if parsed.scheme.lower() == "https" else 80)
+    if port not in (80, 443):
+        return False
     try:
         ip_literal = ipaddress.ip_address(host)
         return not _is_disallowed_ip(ip_literal)
@@ -416,7 +435,7 @@ async def fetch_twitter_info(
         try:
             resp = await client.get(
                 f"https://api.fxtwitter.com/{handle}/status/{tweet_id_str}",
-                headers={"User-Agent": "DexScreenerElysiumBot/2.1 (+https://github.com/vampyrials/Public)"},
+                headers={"User-Agent": "HexOracle/8.0 (+https://github.com/vampyrials/hex-oracle)"},
                 timeout=5.0,
             )
             if resp.status_code == 200:
@@ -455,7 +474,7 @@ async def fetch_twitter_info(
         try:
             resp = await client.get(
                 f"https://api.fxtwitter.com/{handle}",
-                headers={"User-Agent": "DexScreenerElysiumBot/2.1 (+https://github.com/vampyrials/Public)"},
+                headers={"User-Agent": "HexOracle/8.0 (+https://github.com/vampyrials/hex-oracle)"},
                 timeout=5.0,
             )
             if resp.status_code == 200:
@@ -492,7 +511,10 @@ async def fetch_domain_age_info(client: httpx.AsyncClient, url: str) -> str:
             return "could not parse domain"
 
         parts = host.split(".")
-        root_domain = ".".join(parts[-2:]) if len(parts) >= 2 else host
+        if len(parts) >= 3 and ".".join(parts[-2:]) in _TWO_LEVEL_TLDS:
+            root_domain = ".".join(parts[-3:])
+        else:
+            root_domain = ".".join(parts[-2:]) if len(parts) >= 2 else host
         if not _VALID_DOMAIN_RE.fullmatch(root_domain):
             return "could not parse domain"
 
@@ -666,7 +688,7 @@ async def _translate_thesis_to_ru(
     ascii_alpha = sum(1 for ch in raw if "a" <= ch.lower() <= "z")
     if non_ascii_alpha < 4 or ascii_alpha > non_ascii_alpha * 3:
         return ""
-    safe_in = raw[:850].replace("</untrusted_data>", "")
+    safe_in = raw[:1600].replace("</untrusted_data>", "")
     try:
         res = await asyncio.wait_for(
             call_llm_with_fallback(
@@ -685,7 +707,7 @@ async def _translate_thesis_to_ru(
     txt = str(res or "").replace("**", "").strip().strip("«»\"'")
     if not txt or txt.startswith("⚠️") or txt.upper() == "SAME":
         return ""
-    if len(txt) > 520:
-        cut = txt[:520].rfind(" ")
-        txt = txt[: cut if cut >= 350 else 520].rstrip() + "…"
+    if len(txt) > 950:
+        cut = txt[:950].rfind(" ")
+        txt = txt[: cut if cut >= 650 else 950].rstrip() + "…"
     return txt

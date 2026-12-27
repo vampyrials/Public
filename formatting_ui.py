@@ -358,36 +358,9 @@ def compute_signal_score(
     has_lp_risk: bool = False,
     has_socials: bool = False,
 ) -> tuple[str, int]:
-    """Честный скоринг качества сетапа [S] / [A] / [B] по ончейн- и рыночным факторам."""
-    score = 20
-    if combo_count >= 5:
-        score += 38
-    elif combo_count >= 2:
-        score += 32 if elapsed_s <= 300.0 else 22
-    if is_vip or is_shadow:
-        score += 20
-    if is_conviction:
-        score += 20
-    if buy_usd >= 1500.0:
-        score += 12
-    elif buy_usd >= 800.0:
-        score += 6
-    if liq_usd >= 25_000.0:
-        score += 10
-    if mcap_val > 0 and (liq_usd / mcap_val) >= 0.12:
-        score += 6
-    if buys_pct is not None:
-        if buys_pct >= 62:
-            score += 10
-        elif buys_pct <= 40:
-            score -= 10
-    if has_socials:
-        score += 6
-    if has_lp_risk:
-        score -= 35
-    score = max(0, min(100, score))
-    tier = "S" if score >= 70 else ("A" if score >= 46 else "B")
-    return tier, score
+    """Legacy stub kept for backward compatibility (unused in v8)."""
+    _ = (combo_count, elapsed_s, is_vip, is_conviction, is_shadow, buy_usd, liq_usd, mcap_val, buys_pct, has_lp_risk, has_socials)
+    return "", 0
 
 
 def render_buys_emoji_bar(buys_pct: int, width: int = 6) -> str:
@@ -511,10 +484,10 @@ def _format_pct_int(value: float | int | None) -> str:
 def build_metrics_blockquote(
     cur_mcap: float | int | None,
     liq_usd: float | int | None,
-    vol_h1: float | int | None,
-    pc_m5: float | int | None,
-    pc_h1: float | int | None,
-    age_min: float | None,
+    vol_h1: float | int | None = None,
+    pc_m5: float | int | None = None,
+    pc_h1: float | int | None = None,
+    age_min: float | None = None,
     entry_mcap: float = 0.0,
     sec_text: str = "",
     buys: int = 0,
@@ -526,20 +499,17 @@ def build_metrics_blockquote(
     pre_chart: str = "",
     entry_plan: str = "",
 ) -> str:
-    """Dark Cockpit 2-line HUD <blockquote> (+ optional 3rd line ONLY for real ⚠️ risk flags)."""
-    _ = (vol_m5, holding_status, catalyst, pre_chart, entry_plan)
+    """X Terminal Dark 1-line HUD <blockquote>: ONLY MC · Age · Liq (+ optional ⚠️ risk line)."""
+    _ = (vol_h1, pc_m5, pc_h1, buys, sells, buys_pct, vol_m5, holding_status, catalyst, pre_chart, entry_plan)
     delta_s, _ = _format_mc_delta(cur_mcap, entry_mcap)
     delta_html = f" (<b>{delta_s}</b>)" if delta_s else ""
     age_lbl = format_age(age_min)
     age_part = f" · <b>Age</b> <code>{html.escape(age_lbl)}</code>" if age_lbl and age_lbl != "?" else ""
-    line1 = f"<b>MC</b> <code>{format_usd(cur_mcap)}</code>{delta_html} · <b>Liq</b> <code>{format_usd(liq_usd)}</code>{age_part}"
-    buys_part = f" · <code>{int(buys_pct)}% B</code>" if buys_pct is not None and (buys + sells) > 0 else ""
-    line2 = (
-        f"<b>1h</b> <code>{format_usd(vol_h1)}</code> · "
-        f"<b>5m</b> <code>{_format_pct_int(pc_m5)}</code> · "
-        f"<b>1h</b> <code>{_format_pct_int(pc_h1)}</code>{buys_part}"
+    line1 = (
+        f"<b>MC</b> <code>{format_usd(cur_mcap)}</code>{delta_html}"
+        f"{age_part} · <b>Liq</b> <code>{format_usd(liq_usd)}</code>"
     )
-    rows = [line1, line2]
+    rows = [line1]
     risk_line = extract_risk_flags(sec_text)
     if risk_line:
         chunks = [c.strip() for c in risk_line.split(" · ") if c.strip()]
@@ -632,23 +602,9 @@ def _truncate_dos_handle(handle: str, max_bytes: int = 56) -> str:
 
 
 def format_fomo_token_url(chain_id: str, address: str, fomo_ref: str = "") -> str:
-    """Canonical fomo.family token URL (/tokens/{chain}/{address}) with chain normalization."""
-    ch_map = {
-        "sol": "solana",
-        "solana": "solana",
-        "base": "base",
-        "eth": "ethereum",
-        "ethereum": "ethereum",
-        "bnb": "bsc",
-        "bsc": "bsc",
-    }
-    raw_ch = str(chain_id or "solana").strip().lower()
-    norm_ch = ch_map.get(raw_ch, raw_ch or "solana")
-    url = f"https://fomo.family/tokens/{quote(norm_ch, safe='')}/{quote(str(address or '').strip(), safe='')}"
-    ref = str(fomo_ref or "").strip()
-    if ref:
-        url += f"?r={quote(ref, safe='')}"
-    return url
+    """Deprecated compatibility alias — returns canonical GMGN token URL (zero fomo.family links)."""
+    _ = fomo_ref
+    return format_gmgn_token_url(chain_id, address)
 
 
 _NOISY_HEADER_TAG_PREFIXES = (
@@ -712,8 +668,14 @@ def cap_header_tags(chain_tag: str, extra_tags: list[str], *, max_extra: int = 2
     return out
 
 
-def format_thesis_quote_block(thesis_text: str, *, translated_text: str = "") -> str:
-    """Formats a thesis quote: open inline for <=300 chars, expandable blockquote when longer."""
+def format_thesis_quote_block(
+    thesis_text: str,
+    *,
+    translated_text: str = "",
+    max_inline: int = 600,
+    max_expand: int = 1200,
+) -> str:
+    """Formats a thesis quote: open inline up to max_inline chars, expandable up to max_expand (no bogus ellipsis)."""
     tr_clean = str(translated_text or "").strip()
     if tr_clean:
         src = tr_clean
@@ -723,13 +685,17 @@ def format_thesis_quote_block(thesis_text: str, *, translated_text: str = "") ->
         is_tr = False
     if not src:
         return ""
-    if len(src) <= 300:
+    if len(src) <= max_inline:
         if is_tr:
             return f"💬 🌐 {html.escape(src)}"
         return f'💬 <i>"{html.escape(src)}"</i>'
-    window = src[:620]
-    cut = window.rfind(" ")
-    trimmed = window[: cut if cut >= 420 else 620].rstrip(" ,;:-") + "…"
+    if len(src) <= max_expand:
+        trimmed = src
+    else:
+        window = src[:max_expand]
+        cut = window.rfind(" ")
+        min_cut = max(int(max_expand * 0.65), max_inline)
+        trimmed = window[: cut if cut >= min_cut else max_expand].rstrip(" ,;:-") + "…"
     if is_tr:
         return f"<blockquote expandable>💬 🌐 {html.escape(trimmed)}</blockquote>"
     return f'<blockquote expandable>💬 <i>"{html.escape(trimmed)}"</i></blockquote>'
@@ -1140,17 +1106,53 @@ _GMGN_CHAIN_SLUG: dict[str, str] = {
 }
 
 
+_SYNTHETIC_LABEL_PREFIXES = (
+    "shadow ",
+    "insider_",
+    "alt_",
+    "dev ",
+    "devhop",
+    "dev_ins:",
+    "hop ",
+    "🕵",
+    "🏆",
+)
+
+
+def is_synthetic_wallet_label(label: str) -> bool:
+    """True for synthetic on-chain labels that must NEVER get @ or fabricated social/FOMO links."""
+    s = str(label or "").strip().lower().lstrip("@")
+    if not s:
+        return True
+    if s.startswith(_SYNTHETIC_LABEL_PREFIXES):
+        return True
+    if ".." in s and (" " in s or s.startswith(("0x", "insider", "alt", "shadow", "hop"))):
+        return True
+    return False
+
+
 def format_buyer_links_html(
     handle: str,
     *,
-    profile_url: str,
+    profile_url: str = "",
     chain: str = "",
     wallet: str = "",
     bold_handle: bool = True,
     include_wallet_links: bool = True,
 ) -> str:
-    """Formats a clickable @handle (FOMO/X) + optional compact GMGN (+ PF on Solana) wallet links."""
-    h_clean = str(handle or "").strip().lstrip("@")
+    """
+    Zero-fabrication buyer link formatter (Items #1 & #6):
+    - NEVER links to fomo.family or guessed x.com/{handle} URLs.
+    - Synthetic on-chain labels never get '@'.
+    - Valid on-chain wallet -> direct GMGN address link (plus compact PF on Solana lead).
+    - No verified wallet -> plain text (no broken/fabricated link!).
+    """
+    _ = profile_url
+    h_raw = str(handle or "").strip()
+    is_synth = is_synthetic_wallet_label(h_raw)
+    h_clean = h_raw.lstrip("@").replace("🕵️", "").replace("🏆", "").strip() if is_synth else h_raw.lstrip("@").strip()
+    if not h_clean:
+        h_clean = "Wallet"
     w = str(wallet or "").strip()
     ch = str(chain or "").strip().lower()
     slug = _GMGN_CHAIN_SLUG.get(ch, "")
@@ -1161,29 +1163,19 @@ def format_buyer_links_html(
             or (slug in ("base", "bsc", "eth") and w.lower().startswith("0x") and len(w) == 42)
         )
     )
-    w_esc = html.escape(w, quote=True) if w_valid else ""
-    if h_clean.lower().startswith("shadow "):
-        disp_sh = f"<b>{html.escape(h_clean)}</b>" if bold_handle else html.escape(h_clean)
-        if not w_valid:
-            return disp_sh
-        if not include_wallet_links:
-            return f'<a href="https://gmgn.ai/{slug}/address/{w_esc}">{disp_sh}</a>'
-        gmgn_a = f'<a href="https://gmgn.ai/{slug}/address/{w_esc}">GMGN</a>'
-        if slug == "sol":
-            pf_a = f'<a href="https://pump.fun/profile/{w_esc}">PF</a>'
-            return f"{disp_sh} ({gmgn_a}·{pf_a})"
-        return f"{disp_sh} ({gmgn_a})"
-
-    p_url = html.escape(str(profile_url or f"https://fomo.family/profile/{h_clean}"), quote=True)
-    disp = f"<b>@{html.escape(h_clean)}</b>" if bold_handle else f"@{html.escape(h_clean)}"
-    base = f'<a href="{p_url}">{disp}</a>'
-    if not w_valid or not include_wallet_links:
-        return base
-    gmgn_a = f'<a href="https://gmgn.ai/{slug}/address/{w_esc}">GMGN</a>'
+    disp_raw = h_clean if is_synth else f"@{h_clean}"
+    disp = f"<b>{html.escape(disp_raw)}</b>" if bold_handle else html.escape(disp_raw)
+    if not w_valid:
+        return disp
+    w_esc = html.escape(w, quote=True)
+    gmgn_url = f"https://gmgn.ai/{slug}/address/{w_esc}"
+    if not include_wallet_links:
+        return f'<a href="{gmgn_url}">{disp}</a>'
+    base = f'<a href="{gmgn_url}">{disp}</a>'
     if slug == "sol":
         pf_a = f'<a href="https://pump.fun/profile/{w_esc}">PF</a>'
-        return f"{base} ({gmgn_a}·{pf_a})"
-    return f"{base} ({gmgn_a})"
+        return f"{base} ({pf_a})"
+    return base
 
 
 def detect_onchain_catalyst(

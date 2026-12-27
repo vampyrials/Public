@@ -232,6 +232,15 @@ function patchHlLivePnlMarkup(curMk, coin, data, nextBtn) {
   return { inline_keyboard: [row0.map((b) => ({ ...b })), [{ ...nextBtn }]] };
 }
 
+function safeJsonParse(raw, fallback = null) {
+  if (!raw || typeof raw !== "string") return fallback;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return fallback;
+  }
+}
+
 async function tgCall(env, method, body) {
   if (!env.TELEGRAM_BOT_TOKEN) return null;
   try {
@@ -239,10 +248,12 @@ async function tgCall(env, method, body) {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
+      signal: AbortSignal.timeout(2500),
     });
     return await r.json();
   } catch (err) {
-    console.error(JSON.stringify({ event: "tg_api_error", method, err: String(err) }));
+    const safeErr = String(err || "").replace(/bot[^/\s]+/gi, "bot<REDACTED>");
+    console.error(JSON.stringify({ event: "tg_api_error", method, err: safeErr }));
     return null;
   }
 }
@@ -292,7 +303,12 @@ function mergeLearningLedger(existingLedger, incomingLedger) {
       }
       const merged = Object.assign({}, cur, v);
       const em = Number(merged.entry_mcap || cur.entry_mcap || v.entry_mcap || 0);
-      const effLiq = Math.max(Number(v.liq_usd || 0), Number(cur.liq_usd || 0));
+      // Item #16: NEVER validate historical peak against current drained liq_usd — use max peak_liq/entry_liq/liq_usd
+      const peakLiq = Math.max(Number(cur.peak_liq || 0), Number(v.peak_liq || 0));
+      const entryLiq = Math.max(Number(cur.entry_liq || 0), Number(v.entry_liq || 0));
+      const curLiq = Math.max(Number(v.liq_usd || 0), Number(cur.liq_usd || 0));
+      const effLiq = Math.max(peakLiq, entryLiq, curLiq);
+      if (peakLiq > 0) merged.peak_liq = peakLiq;
       const curPk = Number(cur.peak_mcap || 0);
       const inPk = Number(v.peak_mcap || 0);
       let peak = em > 0 ? em : 0;
@@ -324,14 +340,14 @@ function mergeLearningLedger(existingLedger, incomingLedger) {
   take(existingLedger);
   take(incomingLedger);
   const entries = Object.entries(out);
-  if (entries.length <= 250) return out;
+  if (entries.length <= 500) return out;
   entries.sort((a, b) => {
     const tb = Number((b[1] && b[1].ts) || 0);
     const ta = Number((a[1] && a[1].ts) || 0);
     return (Number.isFinite(tb) ? tb : 0) - (Number.isFinite(ta) ? ta : 0);
   });
   const capped = {};
-  for (let i = 0; i < 250; i++) {
+  for (let i = 0; i < 500; i++) {
     capped[entries[i][0]] = entries[i][1];
   }
   return capped;
@@ -448,10 +464,10 @@ function stripHtmlPlain(s) {
 function guessGeckoNetwork(isSol, textHint) {
   if (isSol) return "solana";
   const t = String(textHint || "").toUpperCase();
-  if (/\bBASE\b/.test(t)) return "base";
   if (/\bBSC\b|\bBNB\b/.test(t)) return "bsc";
   if (/\bETH(?:EREUM)?\b/.test(t)) return "eth";
-  return "elysium";
+  if (/\bBASE\b/.test(t)) return "base";
+  return "base";
 }
 
 async function getKvJson(env, key, fallback = null) {
@@ -575,8 +591,8 @@ async function handleTelegramWebhook(request, env, ctx) {
     const msg = cb.message || {};
     const chatId = String(msg.chat?.id || "");
     const msgId = Number(msg.message_id || 0);
-    const isOwner = fromId === ownerId;
-    if (chatId !== ownerId && chatId !== groupId) return jsonResp({ ok: true });
+    const isOwner = Boolean(ownerId) && fromId === ownerId;
+    if (!chatId || (chatId !== ownerId && chatId !== groupId)) return jsonResp({ ok: true });
 
     const isPhoto = Boolean(msg.photo && msg.photo.length > 0);
     const cardKey = `${chatId}:${msgId}`;
@@ -586,6 +602,7 @@ async function handleTelegramWebhook(request, env, ctx) {
     if (data.startsWith("mt:")) {
       if (!isOwner) { await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: "Owner only" }); return jsonResp({ ok: true }); }
       const handle = data.slice(3).trim().toLowerCase().replace(/^@/, "");
+      if (!/^[a-z0-9_.\-]{1,56}$/i.test(handle)) { await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: "Invalid handle" }); return jsonResp({ ok: true }); }
       const nowMuted = await toggleMuteTraderDb(env, handle);
       const mk = msg.reply_markup;
       if (mk && Array.isArray(mk.inline_keyboard) && msgId) {
@@ -598,7 +615,7 @@ async function handleTelegramWebhook(request, env, ctx) {
         };
         ctx.waitUntil(Promise.all([
           tgCall(env, "editMessageReplyMarkup", { chat_id: chatId, message_id: msgId, reply_markup: newMk }),
-          env.DB.prepare("UPDATE alert_cards SET markup_json = ?, updated_at = ? WHERE card_key = ?").bind(JSON.stringify(newMk), nowSec, cardKey).run(),
+          env.DB.prepare("UPDATE alert_cards SET markup_json = ?, updated_at = ? WHERE card_key = ?").bind(JSON.stringify(newMk), nowSec, cardKey).run().catch(() => {}),
         ]));
       }
       await tgCall(env, "answerCallbackQuery", {
@@ -611,8 +628,9 @@ async function handleTelegramWebhook(request, env, ctx) {
     // 2. Mute Token: mute:<ca>
     if (data.startsWith("mute:")) {
       if (!isOwner) { await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: "Owner only" }); return jsonResp({ ok: true }); }
-      const ca = data.slice(5).trim().toLowerCase();
-      const nowMuted = await toggleMuteTokenDb(env, ca);
+      const ca = data.slice(5).trim();
+      if (!/^(?:0x[0-9a-fA-F]{40}|[1-9A-HJ-NP-Za-km-z]{32,44})$/.test(ca)) { await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: "Invalid token address" }); return jsonResp({ ok: true }); }
+      const nowMuted = await toggleMuteTokenDb(env, ca.toLowerCase());
       const mk = msg.reply_markup;
       if (mk && Array.isArray(mk.inline_keyboard) && msgId) {
         const newMk = {
@@ -624,7 +642,7 @@ async function handleTelegramWebhook(request, env, ctx) {
         };
         ctx.waitUntil(Promise.all([
           tgCall(env, "editMessageReplyMarkup", { chat_id: chatId, message_id: msgId, reply_markup: newMk }),
-          env.DB.prepare("UPDATE alert_cards SET markup_json = ?, updated_at = ? WHERE card_key = ?").bind(JSON.stringify(newMk), nowSec, cardKey).run(),
+          env.DB.prepare("UPDATE alert_cards SET markup_json = ?, updated_at = ? WHERE card_key = ?").bind(JSON.stringify(newMk), nowSec, cardKey).run().catch(() => {}),
         ]));
       }
       await tgCall(env, "answerCallbackQuery", {
@@ -688,7 +706,7 @@ async function handleTelegramWebhook(request, env, ctx) {
       const targetBq = snap?.holders_html;
       if (card?.overview_html && targetBq && msgId) {
         const updatedHtml = replaceMainBlockquote(card.overview_html, targetBq);
-        const curMk = msg.reply_markup || (card.markup_json ? JSON.parse(card.markup_json) : null);
+        const curMk = msg.reply_markup || safeJsonParse(card.markup_json, null);
         const newMk = patchActionRow(curMk, caRaw, { tab: "holders", dossierHandle: extractDossierHandle(card, msg) }) || curMk;
         const method = isPhoto ? "editMessageCaption" : "editMessageText";
         const body = isPhoto
@@ -731,7 +749,7 @@ async function handleTelegramWebhook(request, env, ctx) {
       }
       const caDb = caRaw.toLowerCase();
       const isSol = !caDb.startsWith("0x");
-      const allowedChains = isSol ? ["solana"] : ["elysium", "base", "ethereum", "bsc"];
+      const allowedChains = isSol ? ["solana"] : ["base", "ethereum", "bsc"];
       const [card, sig] = await Promise.all([
         env.DB.prepare("SELECT * FROM alert_cards WHERE card_key = ?").bind(cardKey).first().catch(() => null),
         env.DB.prepare("SELECT entry_mcap FROM signals WHERE ca = ?").bind(caDb).first().catch(() => null),
@@ -740,6 +758,7 @@ async function handleTelegramWebhook(request, env, ctx) {
       try {
         const dsRes = await fetch(`https://api.dexscreener.com/latest/dex/tokens/${caRaw}`, {
           headers: { "Accept": "application/json", "User-Agent": "hex-oracle-edge/2.0" },
+          signal: AbortSignal.timeout(2500),
         });
         if (dsRes.ok) {
           const dsJson = await dsRes.json();
@@ -763,11 +782,12 @@ async function handleTelegramWebhook(request, env, ctx) {
       if (!pairFound) {
         const hint = `${card?.overview_html || ""} ${msg.caption || msg.text || ""}`;
         const primaryNet = guessGeckoNetwork(isSol, hint);
-        const nets = isSol ? ["solana"] : Array.from(new Set([primaryNet, "elysium", "base", "eth", "bsc"]));
-        for (const net of nets.slice(0, isSol ? 1 : 2)) {
+        const nets = isSol ? ["solana"] : Array.from(new Set([primaryNet, "base", "eth", "bsc"]));
+        for (const net of nets.slice(0, isSol ? 1 : 3)) {
           try {
             const gtRes = await fetch(`https://api.geckoterminal.com/api/v2/networks/${net}/tokens/${caRaw}`, {
               headers: { "Accept": "application/json", "User-Agent": "hex-oracle-edge/2.0" },
+              signal: AbortSignal.timeout(2500),
             });
             if (gtRes.ok) {
               const attrs = (await gtRes.json())?.data?.attributes || {};
@@ -791,7 +811,7 @@ async function handleTelegramWebhook(request, env, ctx) {
       if (msgId && (pairFound || (clickedOverview && card?.overview_html))) {
         const entryMc = Number(card?.entry_mcap || sig?.entry_mcap || 0);
         const newMcBtn = pairFound ? buildLiveMcBtn(caRaw, curMc, entryMc) : null;
-        const curMk = msg.reply_markup || (card?.markup_json ? JSON.parse(card.markup_json) : null);
+        const curMk = msg.reply_markup || safeJsonParse(card?.markup_json, null);
         const storedDossierHandle = extractDossierHandle(card, msg) || null;
         const newMk = patchActionRow(curMk, caRaw, {
           newMcBtn,
@@ -849,11 +869,11 @@ async function handleTelegramWebhook(request, env, ctx) {
         await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: "Unknown tab" });
         return jsonResp({ ok: true });
       }
-      const labelMap = { top: "Top Traders", vip: "Pinned VIP", fade: "Fade / Toxic" };
+      const labelMap = { top: "Proven", vip: "Active", fade: "Fade" };
       const board = await getKvJson(env, "live_traders_board", null);
-      const tabHtml = board?.tabs?.[tab];
+      const tabHtml = board?.tabs?.[tab] || (tab === "vip" ? board?.tabs?.active : null);
       if (tabHtml && msgId) {
-        const specs = [["top", "Top Traders"], ["vip", "Pinned VIP"], ["fade", "Fade / Toxic"]];
+        const specs = [["top", "Proven"], ["vip", "Active"], ["fade", "Fade"]];
         const row1 = specs.map(([k, lbl]) => {
           const b = { text: lbl, callback_data: `lt:${k}` };
           if (k === tab) b.style = "primary";
@@ -861,11 +881,21 @@ async function handleTelegramWebhook(request, env, ctx) {
         });
         row1.push({ text: "🔄", callback_data: "lt:refresh" });
         const kb = { inline_keyboard: [row1] };
-        const method = isPhoto ? "editMessageCaption" : "editMessageText";
-        const body = isPhoto
-          ? { chat_id: chatId, message_id: msgId, caption: tabHtml, parse_mode: "HTML", reply_markup: kb }
-          : { chat_id: chatId, message_id: msgId, text: tabHtml, parse_mode: "HTML", disable_web_page_preview: true, reply_markup: kb };
-        await tgCall(env, method, body);
+        const fileId = isPhoto ? (board?.file_ids?.[tab] || (tab === "vip" ? board?.file_ids?.active : null)) : null;
+        if (isPhoto && fileId) {
+          await tgCall(env, "editMessageMedia", {
+            chat_id: chatId,
+            message_id: msgId,
+            media: { type: "photo", media: fileId, caption: tabHtml, parse_mode: "HTML" },
+            reply_markup: kb,
+          });
+        } else {
+          const method = isPhoto ? "editMessageCaption" : "editMessageText";
+          const body = isPhoto
+            ? { chat_id: chatId, message_id: msgId, caption: tabHtml, parse_mode: "HTML", reply_markup: kb }
+            : { chat_id: chatId, message_id: msgId, text: tabHtml, parse_mode: "HTML", disable_web_page_preview: true, reply_markup: kb };
+          await tgCall(env, method, body);
+        }
         await tgCall(env, "answerCallbackQuery", {
           callback_query_id: cbId,
           text: labelMap[tab] || tab,
@@ -999,7 +1029,7 @@ async function handleTelegramWebhook(request, env, ctx) {
       }
       if (card?.overview_html && dosHtml && msgId) {
         const updatedHtml = replaceMainBlockquote(card.overview_html, dosHtml);
-        const curMk = msg.reply_markup || (card.markup_json ? JSON.parse(card.markup_json) : null);
+        const curMk = msg.reply_markup || safeJsonParse(card.markup_json, null);
         const newMk = patchActionRow(curMk, card.ca, { tab: "dossier", dossierHandle: extractDossierHandle(card, msg) || handleLow }) || curMk;
         const method = isPhoto ? "editMessageCaption" : "editMessageText";
         const body = isPhoto
@@ -1026,7 +1056,7 @@ async function handleTelegramWebhook(request, env, ctx) {
         return jsonResp({ ok: true });
       }
       const handleLow = data.slice(5).trim().toLowerCase().replace(/^@/, "");
-      if (!handleLow) {
+      if (!/^[a-z0-9_.\-]{1,56}$/i.test(handleLow)) {
         await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: "Invalid handle" });
         return jsonResp({ ok: true });
       }
@@ -1050,17 +1080,20 @@ async function handleTelegramWebhook(request, env, ctx) {
       return jsonResp({ ok: true });
     }
 
-    // 5e. Owner DM-only Private CSV Export: pcsv:now
+    // 5e. Owner DM-only Private CSV Export retired in v8
     if (data === "pcsv:now" || data.startsWith("pcsv:")) {
-      if (!isOwner || chatId !== ownerId) {
-        await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: "Owner only" });
-        return jsonResp({ ok: true });
-      }
-      await enqueueCommand(env, "export_private_csv", { chat_id: ownerId, from_id: fromId, ts: nowSec });
-      await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: "📥 Preparing private CSV in DM..." });
+      await tgCall(env, "answerCallbackQuery", {
+        callback_query_id: cbId,
+        text: "CSV export retired — view full graph in Obsidian",
+      });
       return jsonResp({ ok: true });
     }
 
+    // Block unallowlisted callback spam to protect D1 write quota (Item #14)
+    if (!isOwner) {
+      await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: "Action expired" });
+      return jsonResp({ ok: true });
+    }
     await enqueueCommand(env, "callback_query", update);
     return jsonResp({ ok: true });
   }
@@ -1070,7 +1103,7 @@ async function handleTelegramWebhook(request, env, ctx) {
     const chatId = String(msg.chat?.id || "");
     const fromId = String(msg.from?.id || "");
     // Все slash-команды удалены: в личке владельца пропускаем голый EVM 0x... или Solana mint для авто-чека
-    if (chatId !== ownerId || fromId !== ownerId) return jsonResp({ ok: true });
+    if (!ownerId || chatId !== ownerId || fromId !== ownerId) return jsonResp({ ok: true });
     const txt = String(msg.text || "").trim();
     const isEvmAddr = /\b0x[0-9a-fA-F]{40}\b/.test(txt);
     const isSolMint = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(txt);
@@ -1265,8 +1298,19 @@ async function handleApiPrivateSync(request, env) {
     stmts.push(kvUpsert(k, v));
   };
 
+  const [exInsiders, exCoBuy, exDevIns, exPreDp, exHops, exRep] = await Promise.all([
+    Array.isArray(body.private_insiders) ? getKvJson(env, "private_insiders_v1", []) : Promise.resolve(null),
+    Array.isArray(body.co_buy_graph) ? getKvJson(env, "co_buy_graph_v1", []) : Promise.resolve(null),
+    Array.isArray(body.dev_insider_graph) ? getKvJson(env, "dev_insider_graph_v1", []) : Promise.resolve(null),
+    Array.isArray(body.pre_dexpaid_graph) ? getKvJson(env, "pre_dexpaid_graph_v1", []) : Promise.resolve(null),
+    Array.isArray(body.funding_hops) ? getKvJson(env, "funding_hops_v1", []) : Promise.resolve(null),
+    !body.trader_rep_summary && Array.isArray(body.trader_rep_events) && body.trader_rep_events.length > 0
+      ? getKvJson(env, "trader_rep_summary_v1", {})
+      : Promise.resolve(null),
+  ]);
+
   if (Array.isArray(body.private_insiders)) {
-    const existing = await getKvJson(env, "private_insiders_v1", []);
+    const existing = exInsiders;
     const map = new Map();
     if (Array.isArray(existing)) {
       for (const it of existing) {
@@ -1319,7 +1363,7 @@ async function handleApiPrivateSync(request, env) {
   }
 
   if (Array.isArray(body.co_buy_graph)) {
-    const existing = await getKvJson(env, "co_buy_graph_v1", []);
+    const existing = exCoBuy;
     const map = new Map();
     if (Array.isArray(existing)) {
       for (const it of existing) {
@@ -1348,7 +1392,7 @@ async function handleApiPrivateSync(request, env) {
   }
 
   if (Array.isArray(body.dev_insider_graph)) {
-    const existing = await getKvJson(env, "dev_insider_graph_v1", []);
+    const existing = exDevIns;
     const map = new Map();
     if (Array.isArray(existing)) {
       for (const it of existing) {
@@ -1382,7 +1426,7 @@ async function handleApiPrivateSync(request, env) {
   }
 
   if (Array.isArray(body.pre_dexpaid_graph)) {
-    const existing = await getKvJson(env, "pre_dexpaid_graph_v1", []);
+    const existing = exPreDp;
     const map = new Map();
     if (Array.isArray(existing)) {
       for (const it of existing) {
@@ -1412,7 +1456,7 @@ async function handleApiPrivateSync(request, env) {
   }
 
   if (Array.isArray(body.funding_hops)) {
-    const existing = await getKvJson(env, "funding_hops_v1", []);
+    const existing = exHops;
     const map = new Map();
     if (Array.isArray(existing)) {
       for (const it of existing) {
@@ -1481,7 +1525,7 @@ async function handleApiPrivateSync(request, env) {
     }
     trackPrivateKv("trader_rep_summary_v1", cleaned);
   } else if (Array.isArray(body.trader_rep_events) && body.trader_rep_events.length > 0) {
-    const existing = (await getKvJson(env, "trader_rep_summary_v1", {})) || {};
+    const existing = exRep || {};
     for (const e of body.trader_rep_events.slice(0, 200)) {
       if (!e || !e.handle_lower) continue;
       const hk = String(e.handle_lower).toLowerCase().replace(/^@/, "");
@@ -1564,12 +1608,12 @@ async function handleApiCommands(env) {
   const nowSec = Math.floor(Date.now() / 1000);
   const commands = [];
   try {
-    await env.DB.prepare("UPDATE pending_commands SET status = 'pending' WHERE status = 'processing' AND created_at < ?").bind(nowSec - 90).run().catch(() => {});
+    await env.DB.prepare("UPDATE pending_commands SET status = 'pending' WHERE status = 'processing' AND created_at < ?").bind(nowSec - 330).run().catch(() => {});
     const rows = await env.DB.prepare("SELECT id, kind, payload_json, created_at FROM pending_commands WHERE status = 'pending' ORDER BY id ASC LIMIT 20").all();
     const items = rows.results || [];
     if (items.length > 0) {
       const ids = items.map((r) => r.id);
-      await env.DB.prepare(`UPDATE pending_commands SET status = 'processing' WHERE id IN (${ids.map(() => "?").join(",")})`).bind(...ids).run().catch(() => {});
+      await env.DB.prepare(`UPDATE pending_commands SET status = 'processing', created_at = ? WHERE id IN (${ids.map(() => "?").join(",")})`).bind(nowSec, ...ids).run().catch(() => {});
     }
     for (const r of items) {
       try {
@@ -1591,7 +1635,7 @@ async function handleApiCommands(env) {
             continue;
           }
           const refTs = Number(item.processing_at || item.created_at || 0);
-          if (item.status === "pending" || (item.status === "processing" && (nowSec - refTs) > 45)) {
+          if (item.status === "pending" || (item.status === "processing" && (nowSec - refTs) > 330)) {
             commands.push({ id: item.id, kind: item.kind, payload: item.payload, created_at: item.created_at });
             nextList.push({ ...item, status: "processing", processing_at: nowSec });
             changed = true;
