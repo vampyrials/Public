@@ -1224,7 +1224,7 @@ def parse_solana_wallet_buy_tx(
         return None
 
     usd_est = round((sol_spent * sol_usd_ref) + stable_spent, 1)
-    if usd_est < 60.0:
+    if usd_est < 60.0 or usd_est > 500_000.0:
         return None
 
     return {
@@ -1338,7 +1338,7 @@ def parse_solana_wallet_sell_tx(
         return None
 
     usd_est = round((sol_received * sol_usd_ref) + stable_received, 1)
-    if usd_est < 150.0:
+    if usd_est < 150.0 or usd_est > 500_000.0:
         return None
 
     sold_pct = round(min(100.0, (sold_delta / sold_pre) * 100.0), 1) if sold_pre > 0 else 100.0

@@ -627,6 +627,8 @@ async def run_evm_chain_wss_loop(
                                 price_sym if isinstance(price_sym, tuple) and len(price_sym) == 2 else (0.0, "")
                             )
                             usd_val = (float(raw_out) / float(10 ** dec)) * float(price_usd) if price_usd > 0.0 else 0.0
+                            if usd_val > 500_000.0:
+                                usd_val = 0.0
                             if not sym:
                                 sym = await _get_erc20_symbol(client, http_url, chain, token_addr, symbol_cache)
                             sym_clean = str(sym or "").strip().lstrip("$")
@@ -679,6 +681,13 @@ async def run_evm_chain_wss_loop(
                 usd_val = 0.0
                 if price_usd > 0.0:
                     usd_val = (float(raw_amt) / float(10 ** dec)) * float(price_usd)
+                    if usd_val > 250_000.0:
+                        native_usd = await _get_evm_native_usd(client, chain)
+                        usd_val = estimate_evm_receipt_quote_usd(rcpt, chain, token_addr, wallet_addr, side, native_usd)
+                        if usd_val <= 0.0 or usd_val > 500_000.0:
+                            if on_drop is not None:
+                                on_drop(chain, "glitch_usd")
+                            return
                 else:
                     native_usd = await _get_evm_native_usd(client, chain)
                     est_usd = estimate_evm_receipt_quote_usd(rcpt, chain, token_addr, wallet_addr, side, native_usd)

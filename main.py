@@ -147,7 +147,10 @@ from evm_wss_radar import EVM_WSS_CHAINS, run_evm_multichain_wss_loops
 from scam_firewall import (
     NarrativeMetaRadar,
     SetupCircuitBreaker,
+    check_entry_volume_quality,
     evaluate_evm_firewall,
+    evaluate_evm_volume_candidate,
+    evaluate_jupiter_volume_candidate,
     evaluate_solana_firewall,
 )
 from solana_explorer import (
@@ -193,6 +196,11 @@ def _get_launch_check_semaphore() -> asyncio.Semaphore:
     return sem
 _LAST_MILESTONE_CHECK_MONO: float = 0.0
 _LAST_SHADOW_REPRICE_MONO: float = 0.0
+_LAST_VOL_RADAR_MONO: float = 0.0
+_VOL_RADAR_EVM_IDX: int = 0
+_VOL_RADAR_SEEN: dict[str, float] = {}
+_VOL_RADAR_SENT_TS: list[float] = []
+_INFLIGHT_VOL_BREAKOUTS: set[str] = set()
 _LAST_ALPHA_SCAN_MONO: float = 0.0
 _LAST_SOL_DEV_DUMP_MONO: float = 0.0
 _LAST_STREAM_WATCHDOG_MONO: float = 0.0
@@ -1635,15 +1643,22 @@ async def _incubate_early_token(
     tx_m5 = (fresh_bp.get("txns") or {}).get("m5") or {}
     m5_b = int(tx_m5.get("buys") or 0)
     m5_s = int(tx_m5.get("sells") or 0)
-    if cur_mc < entry_mcap * 0.88:
+    if cur_mc < entry_mcap * 0.95:
         logger.info("🛡 60s Hold aborted (MC drop %s -> %s): %s $%s", format_usd(entry_mcap), format_usd(cur_mc), chain, sym_raw)
         return (False, None, [])
-    if cur_liq < max(min_liq, entry_liq * 0.85):
+    if cur_liq < max(min_liq, entry_liq * 0.90):
         logger.info("🛡 60s Hold aborted (LP drop %s -> %s): %s $%s", format_usd(entry_liq), format_usd(cur_liq), chain, sym_raw)
         return (False, None, [])
-    if (m5_b + m5_s) >= 8 and (m5_b / max(1, m5_b + m5_s)) < 0.50:
+    if (m5_b + m5_s) >= 6 and (m5_b / max(1, m5_b + m5_s)) < 0.54:
         logger.info("🛡 60s Hold aborted (weak m5 %d/%d): %s $%s", m5_b, m5_s, chain, sym_raw)
         return (False, None, [])
+    vol_obj_i = fresh_bp.get("volume")
+    if isinstance(vol_obj_i, dict) and vol_obj_i and cur_mc < 250_000.0:
+        v5_i = float(vol_obj_i.get("m5") or 0.0)
+        v1_i = float(vol_obj_i.get("h1") or 0.0)
+        if v5_i < max(3_000.0, cur_liq * 0.08) and v1_i < max(25_000.0, cur_liq * 0.60):
+            logger.info("🛡 60s Hold aborted (dead vol 5m=$%.0f / 1h=$%.0f): %s $%s", v5_i, v1_i, chain, sym_raw)
+            return (False, None, [])
     return (True, fresh_bp, fresh_pairs)
 
 
@@ -4731,6 +4746,361 @@ async def _hydrate_alert_cache_from_edge(
     return ov_h, (mk_obj if mk_obj is not None else cached_mk), c_photo, c_entry
 
 
+async def _evaluate_and_send_volume_breakout(
+    client: httpx.AsyncClient,
+    cfg: Config,
+    fomo_radar: ElysiumFomoRadar,
+    stats: BotRuntimeStats,
+    cand: dict[str, Any],
+    initial_pair: dict[str, Any] | None = None,
+) -> bool:
+    """
+    Validates a high-volume organic breakout candidate through 60s Hold Confirmation + full
+    fail-closed firewall before posting a clean v8 card to SOLANA or EVM MULTICHAIN.
+    """
+    ch = str(cand.get("chain") or "").strip().lower()
+    ca = str(cand.get("ca") or "").strip()
+    ca_l = ca.lower()
+    sym_raw = str(cand.get("symbol") or "TOKEN").strip().lstrip("$")
+    if not ch or not ca or ch not in ("solana", "base", "bsc", "ethereum"):
+        return False
+    if stats.paused or not cfg.enable_fomo_radar or fomo_radar.is_token_muted(ca):
+        return False
+    if ca_l in _INFLIGHT_VOL_BREAKOUTS:
+        return False
+    _INFLIGHT_VOL_BREAKOUTS.add(ca_l)
+    try:
+        if fomo_radar.is_security_blocked(ch, ca):
+            return False
+        if (fomo_radar.tracked_alerts.get(ca_l) or {}).get("targets"):
+            return False
+        is_cc, _ = _is_recent_copycat_ticker(fomo_radar, ch, ca, sym_raw)
+        if is_cc:
+            return False
+        branch = "solana" if ch == "solana" else "multichain"
+        now_ts = time.time()
+        cb_res = _CIRCUIT_BREAKER.evaluate_setup(branch, "volume_breakout", ch, _LEARNING_LEDGER, now_ts=now_ts)
+        if cb_res.get("shadow_only"):
+            logger.info("⚡ CircuitBreaker shadow-only %s/volume_breakout: $%s", branch, sym_raw)
+            _record_learning_alert(
+                chain=ch, ca=ca, symbol=sym_raw, source=branch, setup="volume_breakout",
+                entry_mcap=float(cand.get("mcap") or 0.0), liq_usd=float(cand.get("liq") or 0.0),
+                whales=1, lead="vol_radar", shadow_only=True,
+            )
+            return False
+
+        # Resolve fresh DexScreener pair if not supplied
+        best_pair = initial_pair
+        pairs: list[dict[str, Any]] = [initial_pair] if isinstance(initial_pair, dict) else []
+        if not isinstance(best_pair, dict):
+            tdata = await fetch_dex_token_cached(client, ca, ttl_sec=10.0, timeout=7.0, max_retries=1)
+            raw_ps = (tdata or {}).get("pairs") if isinstance(tdata, dict) else None
+            if isinstance(raw_ps, list) and raw_ps:
+                pairs = raw_ps
+                best_pair = select_best_pair(pairs, ch, ca)
+        if not isinstance(best_pair, dict):
+            return False
+
+        sym_raw = str((best_pair.get("baseToken") or {}).get("symbol") or sym_raw).strip().lstrip("$")
+        if is_ignored_token(ca, sym_raw):
+            return False
+        mcap_val = float(best_pair.get("marketCap") or best_pair.get("fdv") or cand.get("mcap") or 0.0)
+        liq_usd = float((best_pair.get("liquidity") or {}).get("usd") or cand.get("liq") or 0.0)
+        age_min = _extract_pair_age_min(best_pair, pairs)
+        if mcap_val < 80_000.0 or liq_usd < 35_000.0:
+            return False
+        is_mc_cl, _ = _META_RADAR.is_meta_clone(
+            ch, ca, sym_raw, str((best_pair.get("baseToken") or {}).get("name") or ""),
+            liq=liq_usd, age_min=age_min, ts=now_ts,
+        )
+        if is_mc_cl:
+            return False
+
+        # 60s Hold Confirmation before spending heavy firewall calls / posting
+        if _EARLY_HOLD_CONFIRM_SEC > 0.0:
+            ok_h, fresh_bp, fresh_pairs = await _incubate_early_token(
+                client, cfg, fomo_radar, stats,
+                chain=ch, ca=ca, sym_raw=sym_raw,
+                entry_mcap=mcap_val, entry_liq=liq_usd, min_liq=35_000.0,
+            )
+            if not ok_h:
+                return False
+            if fresh_bp is not None:
+                best_pair = fresh_bp
+                pairs = fresh_pairs
+                mcap_val = float(best_pair.get("marketCap") or best_pair.get("fdv") or mcap_val)
+                liq_usd = float((best_pair.get("liquidity") or {}).get("usd") or liq_usd)
+                age_min = _extract_pair_age_min(best_pair, pairs)
+
+        # Rolling 1h anti-spam cap: max 2 volume breakout cards/hour globally
+        now_w = time.time()
+        _VOL_RADAR_SENT_TS[:] = [t for t in _VOL_RADAR_SENT_TS if (now_w - t) < 3600.0]
+        if len(_VOL_RADAR_SENT_TS) >= 2:
+            return False
+
+        # Full fail-closed security firewall + chart render
+        _, _, buys_pct_vb = extract_buys_sells(best_pair, age_min)
+        sec_text_vb = ""
+        creator_vb = ""
+        sec_ok_vb = False
+        top10_vb = 0.0
+        dev_pct_vb = 0.0
+        bundle_pct_vb = 0.0
+        if ch == "solana":
+            p_addrs = {str(p.get("pairAddress") or "").strip() for p in pairs if isinstance(p, dict) and p.get("pairAddress")}
+            snap_vb = await fetch_solana_deep_snapshot(
+                client, ca, p_addrs, cfg.helius_api_key, _FOMO_DIR,
+                sol_shadow_wallets=(_ALPHA_HUNTER.sol_shadow_wallets if _ALPHA_HUNTER is not None else None),
+            )
+            if not snap_vb.get("ok"):
+                return False
+            bundle_vb, chart_png = await asyncio.gather(
+                detect_solana_bundles(client, ca, snap_vb, cfg.helius_api_key, best_pair.get("pairCreatedAt"), early_stop_pct=12.0),
+                _render_live_chart_for_pair(client, best_pair, age_min, entry_mcap=mcap_val, buys_pct=buys_pct_vb, network="solana"),
+            )
+            snap_vb["bundle"] = bundle_vb
+            ok_fw, fw_r = evaluate_solana_firewall(
+                snap_vb, bundle_vb, best_pair, mcap_val, liq_usd,
+                alpha_hunter=_ALPHA_HUNTER, helius_api_key=cfg.helius_api_key,
+                max_top10_pct=22.0, max_top1_pct=6.0, max_bundle_pct=12.0,
+            )
+            if not ok_fw:
+                fomo_radar.mark_security_blocked(ch, ca, fw_r, now_ts=now_w)
+                logger.info("🛡 Volume Breakout Solana firewall blocked $%s: %s", sym_raw, fw_r)
+                return False
+            sec_ok_vb = True
+            sec_text_vb = format_sec_compact(snap_vb)
+            creator_vb = str(snap_vb.get("creator") or "")
+            top10_vb = float(snap_vb.get("people_top10_pct") or 0.0)
+            dev_pct_vb = float(snap_vb.get("creator_pct") or 0.0)
+            bundle_pct_vb = float(bundle_vb.get("pct") or 0.0)
+        else:
+            (ok_fw, fw_r, mc_sec_vb), chart_png = await asyncio.gather(
+                evaluate_evm_firewall(
+                    client, ch, ca, best_pair, age_min,
+                    alpha_hunter=_ALPHA_HUNTER, mcap_val=mcap_val, liq_usd=liq_usd,
+                ),
+                _render_live_chart_for_pair(client, best_pair, age_min, entry_mcap=mcap_val, buys_pct=buys_pct_vb, network=ch),
+            )
+            if not ok_fw:
+                fomo_radar.mark_security_blocked(ch, ca, fw_r, now_ts=now_w)
+                logger.info("🛡 Volume Breakout EVM firewall blocked (%s) $%s: %s", ch, sym_raw, fw_r)
+                return False
+            sec_ok_vb = bool(mc_sec_vb.get("ok"))
+            sec_text_vb = str(mc_sec_vb.get("sec_text") or "")
+            creator_vb = str(mc_sec_vb.get("creator_address") or "")
+            top10_vb = float(mc_sec_vb.get("top10_pct") or 0.0)
+            dev_pct_vb = float(mc_sec_vb.get("dev_pct") or 0.0)
+
+        t_lock = _get_token_lock(ca_l)
+        async with t_lock:
+            if (fomo_radar.tracked_alerts.get(ca_l) or {}).get("targets"):
+                return False
+            ch_lbl = "SOL" if ch == "solana" else ("ETH" if ch == "ethereum" else ch.upper())
+            accel_v = float(cand.get("accel") or 1.4)
+            v5_v = float(cand.get("vol_5m") or 0.0)
+            v1_v = float(cand.get("vol_1h") or 0.0)
+            bp_v = float(cand.get("buy_pct") or 0.0)
+            org_v = float(cand.get("organic_score") or 0.0)
+            tags = cap_header_tags(ch_lbl, [f"⚡ {accel_v:.1f}× VOL", (f"ORG {org_v:.0f}" if org_v > 0 else "")], max_extra=2)
+            sym_esc = html.escape(sym_raw)
+            sub_bits = [f"5m <code>{format_usd(v5_v)}</code>", f"1h <code>{format_usd(v1_v)}</code>", f"Buys <code>{bp_v:.0f}%</code>"]
+            if org_v > 0:
+                sub_bits.append(f"Org <code>{org_v:.0f}</code>")
+            lines = [
+                f"🚀 <b>VOLUME BREAKOUT · ${sym_esc}</b>  <i>{' · '.join(tags)}</i>",
+                " · ".join(sub_bits),
+                "",
+                build_metrics_blockquote(mcap_val, liq_usd, age_min=age_min, entry_mcap=mcap_val, sec_text=sec_text_vb),
+            ]
+            links_vb = dict(extract_links({}, best_pair))
+            if links_vb.get("twitter") and not await verify_twitter_url(client, links_vb["twitter"]):
+                links_vb.pop("twitter", None)
+            soc_vb = format_socials_inline(links_vb)
+            if soc_vb:
+                lines.append(soc_vb)
+            lines.append(f"<code>{html.escape(ca)}</code>")
+
+            exp_label, exp_tpl = ("Solscan", "https://solscan.io/token/{ca}") if ch == "solana" else _MULTICHAIN_EXPLORERS[ch]
+            dex_url = str(best_pair.get("url") or f"https://dexscreener.com/{ch}/{ca}")
+            markup = build_pro_keyboard(
+                cfg=cfg, token_address=ca, dex_url=dex_url, tx_url=exp_tpl.format(ca=ca),
+                cur_mcap=mcap_val, entry_mcap=mcap_val, topic_slot=branch,
+                handle="", tx_label=exp_label, chain=ch,
+            )
+            targets = await broadcast_alert(
+                client, cfg, branch, "\n".join(lines), markup,
+                photo_bytes=chart_png, disable_notification=False,
+                meta={"entry_mcap": mcap_val, "ca": ca_l, "chain": ch},
+            )
+            if not targets:
+                return False
+            _VOL_RADAR_SENT_TS.append(now_w)
+            stats.alerts_sent += 1
+            fomo_radar.mark_token_activity(ca, is_mature=_is_mature_token(mcap_val, age_min))
+            fomo_radar.register_alert_for_exit_tracking(
+                token_address=ca, symbol=sym_raw, entry_mcap=mcap_val, targets=targets,
+                buyer_wallet="", handle="vol_radar", pool_address=str(best_pair.get("pairAddress") or ""),
+                chain=ch, creator_wallet=creator_vb, alpha_score=70,
+                setup="volume_breakout", source=branch, lead="vol_radar",
+                buyers_wallets_map={}, is_solo_entry=False,
+            )
+            rec_vb = fomo_radar.tracked_alerts.get(ca_l)
+            if isinstance(rec_vb, dict) and sec_text_vb:
+                rec_vb["sec_text"] = sec_text_vb
+            fomo_radar.save_state()
+            _record_learning_alert(
+                chain=ch, ca=ca, symbol=sym_raw, source=branch, setup="volume_breakout",
+                entry_mcap=mcap_val, liq_usd=liq_usd, alpha_score=70, whales=1,
+                lead="vol_radar", msg_id=int(targets[0][1]), thread_id=targets[0][2],
+            )
+            if (
+                mcap_val >= 300_000.0
+                and liq_usd >= 50_000.0
+                and v1_v >= 150_000.0
+                and (liq_usd / mcap_val) >= 0.08
+                and (age_min is None or age_min >= 30.0)
+                and sec_ok_vb
+                and top10_vb <= 25.0
+                and dev_pct_vb <= 5.0
+                and bundle_pct_vb < 15.0
+            ):
+                _spawn_bg(
+                    _mirror_apex_signal(
+                        client, cfg, source=branch.upper(), dedup_key=ca_l,
+                        title=f"${sym_raw} · VOL BREAKOUT",
+                        body_lines=[
+                            " · ".join(sub_bits),
+                            build_metrics_blockquote(mcap_val, liq_usd, age_min=age_min, sec_text=sec_text_vb).replace("<blockquote>", "").replace("</blockquote>", ""),
+                        ],
+                        ca=ca, chain=ch, entry_mcap=mcap_val, liq_usd=liq_usd, age_min=age_min, markup=markup,
+                    )
+                )
+            logger.info("🚀 VOLUME BREAKOUT (%s): $%s (MC %s, Liq %s, 5m %s, %.1fx)", ch, sym_raw, format_usd(mcap_val), format_usd(liq_usd), format_usd(v5_v), accel_v)
+            return True
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        logger.debug("Volume breakout eval error (%s %s): %s", ch, ca[:10], _redact_secrets(exc))
+        return False
+    finally:
+        _INFLIGHT_VOL_BREAKOUTS.discard(ca_l)
+
+
+async def process_volume_breakout_radar(
+    client: httpx.AsyncClient,
+    cfg: Config,
+    fomo_radar: ElysiumFomoRadar,
+    stats: BotRuntimeStats,
+) -> None:
+    """
+    60s autonomous high-volume organic runner scanner ($0):
+    - Solana: Jupiter Tokens API v2 (toporganicscore/5m + toptrending/5m).
+    - EVM: staggered 1 chain/tick (bsc -> base -> ethereum) GeckoTerminal trending_pools (5m).
+    """
+    global _LAST_VOL_RADAR_MONO, _VOL_RADAR_EVM_IDX
+    if stats.paused or not cfg.enable_fomo_radar:
+        return
+    now_m = time.monotonic()
+    if _LAST_VOL_RADAR_MONO > 0.0 and (now_m - _LAST_VOL_RADAR_MONO) < 60.0:
+        return
+    _LAST_VOL_RADAR_MONO = now_m
+
+    now_w = time.time()
+    for sk in [k for k, ts in _VOL_RADAR_SEEN.items() if (now_w - ts) > 6 * 3600.0]:
+        _VOL_RADAR_SEEN.pop(sk, None)
+    _VOL_RADAR_SENT_TS[:] = [t for t in _VOL_RADAR_SENT_TS if (now_w - t) < 3600.0]
+    if len(_VOL_RADAR_SENT_TS) >= 2:
+        return
+
+    cands_all: list[tuple[float, dict[str, Any], dict[str, Any] | None]] = []
+
+    # 1. Solana leg via Jupiter v2 organic/trending 5m
+    if "solana" in cfg.chains:
+        r_org, r_tr = await asyncio.gather(
+            request_json_safe(client, "GET", "https://lite-api.jup.ag/tokens/v2/toporganicscore/5m?limit=50", timeout=5.0, max_retries=0),
+            request_json_safe(client, "GET", "https://lite-api.jup.ag/tokens/v2/toptrending/5m?limit=50", timeout=5.0, max_retries=0),
+            return_exceptions=True,
+        )
+        seen_sol_id: set[str] = set()
+        for arr in (r_org, r_tr):
+            if not isinstance(arr, list):
+                continue
+            for tok in arr:
+                if not isinstance(tok, dict):
+                    continue
+                tid = str(tok.get("id") or "").strip()
+                if not tid or tid in seen_sol_id:
+                    continue
+                seen_sol_id.add(tid)
+                c_sol = evaluate_jupiter_volume_candidate(tok)
+                if not c_sol:
+                    continue
+                sk = f"solana:{tid.lower()}"
+                if sk in _VOL_RADAR_SEEN or tid.lower() in fomo_radar.tracked_alerts or fomo_radar.is_security_blocked("solana", tid):
+                    continue
+                score = c_sol["organic_score"] * (c_sol["vol_5m"] / max(c_sol["liq"], 1.0)) * c_sol["accel"]
+                cands_all.append((score, c_sol, None))
+
+    # 2. EVM leg (1 chain per 60s tick to stay well under GeckoTerminal rate limit)
+    evm_active = [c for c in ("bsc", "base", "ethereum") if c in cfg.chains]
+    if evm_active:
+        evm_ch = evm_active[_VOL_RADAR_EVM_IDX % len(evm_active)]
+        _VOL_RADAR_EVM_IDX += 1
+        gt_net = "eth" if evm_ch == "ethereum" else evm_ch
+        gt_data = await request_json_safe(
+            client,
+            "GET",
+            f"https://api.geckoterminal.com/api/v2/networks/{gt_net}/trending_pools?page=1&duration=5m",
+            timeout=5.0,
+            max_retries=0,
+        )
+        raw_pools = (gt_data or {}).get("data") if isinstance(gt_data, dict) else None
+        evm_addrs: list[str] = []
+        if isinstance(raw_pools, list):
+            for item in raw_pools:
+                if not isinstance(item, dict):
+                    continue
+                attrs = item.get("attributes") or {}
+                fdv = float(attrs.get("fdv_usd") or 0.0)
+                liq_gt = float(attrs.get("reserve_in_usd") or 0.0)
+                if not (60_000.0 <= fdv <= 2_500_000.0) or liq_gt < 30_000.0:
+                    continue
+                rel_id = str((((item.get("relationships") or {}).get("base_token") or {}).get("data") or {}).get("id") or "")
+                addr = rel_id.split("_", 1)[1].strip().lower() if "_" in rel_id else ""
+                if addr.startswith("0x") and len(addr) == 42 and addr not in evm_addrs:
+                    sk = f"{evm_ch}:{addr}"
+                    if sk not in _VOL_RADAR_SEEN and addr not in fomo_radar.tracked_alerts and not fomo_radar.is_security_blocked(evm_ch, addr):
+                        evm_addrs.append(addr)
+                if len(evm_addrs) >= 3:
+                    break
+        if evm_addrs:
+            ds_res = await asyncio.gather(
+                *(fetch_dex_token_cached(client, a, ttl_sec=10.0, timeout=6.0, max_retries=0) for a in evm_addrs),
+                return_exceptions=True,
+            )
+            for addr, td in zip(evm_addrs, ds_res):
+                ps = (td or {}).get("pairs") if isinstance(td, dict) else None
+                if not isinstance(ps, list) or not ps:
+                    continue
+                bp = select_best_pair(ps, evm_ch, addr)
+                if not bp:
+                    continue
+                c_evm = evaluate_evm_volume_candidate(evm_ch, addr, bp)
+                if not c_evm:
+                    continue
+                score = 65.0 * (c_evm["vol_5m"] / max(c_evm["liq"], 1.0)) * c_evm["accel"]
+                cands_all.append((score, c_evm, bp))
+
+    if not cands_all:
+        return
+    cands_all.sort(key=lambda x: x[0], reverse=True)
+    for _sc, cand, bp_opt in cands_all[:2]:
+        sk = f"{cand['chain']}:{cand['ca'].lower()}"
+        _VOL_RADAR_SEEN[sk] = now_w
+        _spawn_bg(_evaluate_and_send_volume_breakout(client, cfg, fomo_radar, stats, cand, initial_pair=bp_opt))
+
+
 async def _handle_edge_refresh_card(
     client: httpx.AsyncClient,
     cfg: Config,
@@ -7045,8 +7415,8 @@ async def _handle_solana_ws_event(
             or (mint.endswith("pump") and dex_id_low != "pumpfun" and age_min is not None and age_min <= 90.0)
         )
 
-        # v9 Anti-Scam floors: $45K+ MC / $20K+ Liq for NEW entries (cuts 76% of <$50K rugs!)
-        in_entry_range = (45_000.0 <= mcap_val <= 600_000.0) and (liq_usd >= 20_000.0)
+        # v9.2 Low-Rug + Midcap Volume floors: $55K-$1.2M MC, Liq >= $25K for NEW entries
+        in_entry_range = (55_000.0 <= mcap_val <= 1_200_000.0) and (liq_usd >= 25_000.0)
         in_tracked_range = (mcap_val >= 20_000.0) and (liq_usd >= 10_000.0)
         is_mature = _is_mature_token(mcap_val, age_min)
 
@@ -7268,18 +7638,25 @@ async def _handle_solana_ws_event(
             )
             return
 
-        # Universal 60s Hold-Confirmation incubator for early/microcap Solana entries (<$150K MC or <120m old)
+        # Entry volume & buy-pressure gate (rejects dead/sell-dominated tokens before incubation/Helius)
+        if not has_card:
+            vq_ok_sol, vq_r_sol = check_entry_volume_quality(best_pair, mcap_val, liq_usd, age_min=age_min)
+            if not vq_ok_sol:
+                logger.info("🛡 Solana volume gate blocked %s $%s: %s", trigger_kind, sym_raw, vq_r_sol)
+                return
+
+        # Universal 60s Hold-Confirmation incubator for early/sub-$250K Solana entries
         if (
             _EARLY_HOLD_CONFIRM_SEC > 0.0
-            and combo_count < 3
-            and (mcap_val < 150_000.0 or (age_min is not None and age_min < 120.0))
+            and (combo_count < 3 or mcap_val < 100_000.0)
+            and (mcap_val < 250_000.0 or (age_min is not None and age_min < 180.0))
         ):
             t_lock.release()
             lock_held = False
             ok_h_sol, fresh_bp_sol, fresh_pairs_sol = await _incubate_early_token(
                 client, cfg, fomo_radar, stats,
                 chain="solana", ca=mint, sym_raw=sym_raw,
-                entry_mcap=mcap_val, entry_liq=liq_usd, min_liq=20_000.0,
+                entry_mcap=mcap_val, entry_liq=liq_usd, min_liq=25_000.0,
                 watch_handles=list(eval_buyers.keys()),
                 watch_wallets=([ev_wallet_sol] if ev_wallet_sol else None),
             )
@@ -7325,7 +7702,7 @@ async def _handle_solana_ws_event(
                 is_dex_paid = bool(dp_opt.get("is_paid"))
 
         snap_ok_sol = bool(snap.get("ok"))
-        max_top10_pct = 24.0 if trigger_kind in ("ultra_solo", "whale_solo") else 25.0
+        max_top10_pct = 22.0 if trigger_kind in ("ultra_solo", "whale_solo") else 24.0
         max_top1_pct = 6.0 if mcap_val < 150_000.0 else 8.0
         max_bundle_pct = 12.0 if trigger_kind in ("ultra_solo", "whale_solo") else 15.0
         if not snap_ok_sol:
@@ -8109,7 +8486,7 @@ async def _handle_multichain_evm_ws_event(
     if liq_usd < 8_000.0 or mcap_val < 15_000.0:
         return
     _is_tracked_mc_pre = ca in fomo_radar.tracked_alerts and bool((fomo_radar.tracked_alerts.get(ca) or {}).get("targets"))
-    if not _is_tracked_mc_pre and (mcap_val < 45_000.0 or liq_usd < 20_000.0):
+    if not _is_tracked_mc_pre and (mcap_val < 55_000.0 or liq_usd < 25_000.0):
         return
 
     age_min: float | None = _extract_pair_age_min(best_pair, pairs)
@@ -8227,11 +8604,11 @@ async def _handle_multichain_evm_ws_event(
         elif is_pinned_vip_mc and _CALLOUTS is None and not sent_milestones and mcap_val <= 1_500_000.0 and usd_val >= 800.0:
             mc_ms = 2 if combo_count >= 2 else 1
             trigger_kind = "ultra_solo"
-        elif mcap_val < 45_000.0 or liq_usd < 20_000.0:
-            # v9 Anti-Scam: micro_cap (<$45K / <$20K Liq) permanently disabled
+        elif mcap_val < 55_000.0 or liq_usd < 25_000.0:
+            # v9.2 Low-Rug: micro_cap (<$55K / <$25K Liq) permanently disabled
             return
-        elif mcap_val <= 600_000.0:
-            # Коридор Early Alpha: $45K..$600K MC, Liq >= $20K
+        elif mcap_val <= 1_200_000.0:
+            # Коридор Early/Midcap Alpha: $55K..$1.2M MC, Liq >= $25K
             if (combo_count >= 2 and has_ultra_in_combo and total_combo_u >= 1_200.0) or (
                 combo_count >= 3 and total_combo_u >= 2_000.0
             ):
@@ -8241,10 +8618,10 @@ async def _handle_multichain_evm_ws_event(
                         mc_ms = cand_ms
                         trigger_kind = "combo"
             elif not sent_milestones and not conv["is_dust"]:
-                if tier == "ultra" and mcap_val >= 50_000.0 and usd_val >= 800.0:
+                if tier == "ultra" and mcap_val >= 55_000.0 and usd_val >= 800.0:
                     mc_ms = 1
                     trigger_kind = "ultra_solo"
-                elif tier == "vip" and mcap_val >= 50_000.0 and (
+                elif tier == "vip" and mcap_val >= 55_000.0 and (
                     (conv["is_high"] and conv["ratio"] >= 2.0 and usd_val >= 800.0)
                     or usd_val >= 1_200.0
                 ):
@@ -8347,18 +8724,25 @@ async def _handle_multichain_evm_ws_event(
             )
             return
 
-        # Universal 60s Hold-Confirmation incubator for early/microcap EVM entries (<$150K MC or <120m old)
+        # Entry volume & buy-pressure gate (before incubation/GoPlus/Honeypot)
+        if not has_card:
+            vq_ok_mc, vq_r_mc = check_entry_volume_quality(best_pair, mcap_val, liq_usd, age_min=age_min)
+            if not vq_ok_mc:
+                logger.info("🛡 Multichain volume gate blocked (%s/%s) $%s: %s", chain, trigger_kind, sym_raw, vq_r_mc)
+                return
+
+        # Universal 60s Hold-Confirmation incubator for early/sub-$250K EVM entries
         if (
             _EARLY_HOLD_CONFIRM_SEC > 0.0
-            and combo_count < 3
-            and (mcap_val < 150_000.0 or (age_min is not None and age_min < 120.0))
+            and (combo_count < 3 or mcap_val < 100_000.0)
+            and (mcap_val < 250_000.0 or (age_min is not None and age_min < 180.0))
         ):
             t_lock.release()
             lock_held = False
             ok_h_mc, fresh_bp_mc, fresh_pairs_mc = await _incubate_early_token(
                 client, cfg, fomo_radar, stats,
                 chain=chain, ca=ca, sym_raw=sym_raw,
-                entry_mcap=mcap_val, entry_liq=liq_usd, min_liq=20_000.0,
+                entry_mcap=mcap_val, entry_liq=liq_usd, min_liq=25_000.0,
                 watch_handles=list(non_muted_buyers.keys()),
                 watch_wallets=([ev_wallet_mc] if ev_wallet_mc else None),
             )
@@ -8767,11 +9151,12 @@ def _is_sol_insider_pruned(wallet: str) -> bool:
     return _is_d1_insider_pruned(w_s)
 
 
-def _get_watched_sol_wallets(limit: int = 150) -> dict[str, dict[str, Any]]:
+def _get_watched_sol_wallets(limit: int = 220) -> dict[str, dict[str, Any]]:
     """
-    Golden Core Solana watchlist (capped at 150):
+    Golden Core Solana watchlist (capped at 220):
     excludes cross-chain fades/toxic farmers; prioritizes winner_devs, pinned_vips,
-    promoted insiders, proven traders, verified positive-PnL FOMO profiles, and <=20 early candidates.
+    promoted insiders, proven & positive-WR active traders, verified positive-PnL FOMO profiles
+    (including balance_usd=None), and <=20 early candidates.
     """
     cap = max(1, int(limit))
     watched: dict[str, dict[str, Any]] = {}
@@ -8932,7 +9317,27 @@ def _get_watched_sol_wallets(limit: int = 150) -> dict[str, dict[str, Any]]:
             if len(watched) >= cap:
                 return watched
 
-    # 4) Golden Core verified positive-PnL Solana FOMO traders (excludes cross-chain fades!)
+    # 3.5) Positive-track-record active Solana traders (calls>=3, WR>=35%, rugs<=20%)
+    if _TRADER_STATS is not None and _FOMO_DIR is not None and len(watched) < cap:
+        for h_low_t, rec_t in (getattr(_TRADER_STATS, "sol_traders", None) or {}).items():
+            if len(watched) >= cap:
+                return watched
+            if not isinstance(rec_t, dict):
+                continue
+            n_t = int(rec_t.get("total_calls") or 0)
+            w2_t = int(rec_t.get("wins_2x") or 0)
+            rg_t = int(rec_t.get("rugs") or 0)
+            if n_t < 3 or (w2_t / n_t) < 0.35 or (rg_t / n_t) > 0.20:
+                continue
+            if _is_sol_muted_handle(h_low_t) or (hasattr(_TRADER_STATS, "is_cross_chain_fade") and _TRADER_STATS.is_cross_chain_fade(h_low_t)):
+                continue
+            prof_t = (_FOMO_DIR.by_handle or {}).get(h_low_t)
+            sol_pk_t = str((prof_t or {}).get("solana") or "").strip()
+            disp_t = str((prof_t or {}).get("handle") or h_low_t).strip().lstrip("@")
+            if _is_valid_sol_ws_pubkey(sol_pk_t) and sol_pk_t not in watched and disp_t:
+                watched[sol_pk_t] = {"label": f"@{disp_t}", "handle": disp_t, "is_shadow": False}
+
+    # 4) Golden Core verified positive-PnL Solana FOMO traders (excludes cross-chain fades; allows balance_usd=None!)
     if _FOMO_DIR is not None and len(watched) < cap:
         reserve_for_cands = min(20, cap // 5) if (_ALPHA_HUNTER is not None and (_ALPHA_HUNTER.sol_early_candidates or {})) else 0
         fomo_cap = max(len(watched), cap - reserve_for_cands) if reserve_for_cands else cap
@@ -8944,7 +9349,7 @@ def _get_watched_sol_wallets(limit: int = 150) -> dict[str, dict[str, Any]]:
                 and str(p.get("solana") or "").strip()
                 and bool(p.get("fomo_verified"))
                 and (float(p.get("pnl_7d") or 0.0) > 0.0 or float(p.get("pnl_30d") or 0.0) > 0.0)
-                and float(p.get("balance_usd") or 0.0) >= 5_000.0
+                and (p.get("balance_usd") is None or float(p.get("balance_usd") or 0.0) >= 5_000.0)
             ),
             key=lambda p: (
                 1 if abs(float(p.get("pnl_24h") or 0.0)) > 0.0 else 0,
@@ -10169,7 +10574,12 @@ async def _dispatch_callout_ws_event(
         pairs_co: list[dict[str, Any]] = []
         candlestick_png: bytes | None = None
         pair_key_co = (ch, ca.lower())
-        is_new_co_card = pair_key_co not in (getattr(_CALLOUTS, "active_callouts", None) or {})
+        active_co_map = getattr(_CALLOUTS, "active_callouts", None) or {}
+        is_new_co_card = pair_key_co not in active_co_map
+        if sym_h.upper() in ("", "TOKEN", "UNKNOWN"):
+            sym_fb_co = str((active_co_map.get(pair_key_co) or {}).get("symbol") or (fomo_radar.tracked_alerts.get(ca.lower()) or {}).get("symbol") or "").strip().lstrip("$")
+            if sym_fb_co and sym_fb_co.upper() not in ("TOKEN", "UNKNOWN"):
+                sym_h = sym_fb_co
         if is_new_co_card and alert_type in ("buy", "thesis"):
             blk_r_co = fomo_radar.is_security_blocked(ch, ca)
             if blk_r_co:
@@ -10189,7 +10599,7 @@ async def _dispatch_callout_ws_event(
                 return
         has_prior_co_buyer = bool(_CALLOUTS.recent_buys.get(pair_key_co))
         age_m_co: float | None = None
-        if alert_type == "thesis" or handle.lower() in _CALLOUTS.pinned_vips or usd_val >= 800.0 or has_prior_co_buyer:
+        if alert_type == "thesis" or handle.lower() in _CALLOUTS.pinned_vips or usd_val >= 800.0 or has_prior_co_buyer or not is_new_co_card:
             tdata = await fetch_dex_token_cached(client, ca, ttl_sec=20.0, timeout=7.0, max_retries=1)
             pairs_raw_co = (tdata or {}).get("pairs") if isinstance(tdata, dict) else None
             if isinstance(pairs_raw_co, list) and pairs_raw_co:
@@ -10205,11 +10615,19 @@ async def _dispatch_callout_ws_event(
         fw_creator_co = ""
         fw_sec_text_co = ""
         is_vip_co = handle.lower() in _CALLOUTS.pinned_vips
+        vol_h1_co = float(((bp or {}).get("volume") or {}).get("h1") or 0.0) if isinstance(bp, dict) else 0.0
+        if is_new_co_card and bp is not None and alert_type == "thesis" and (mcap_v > 1_500_000.0 or (isinstance(bp.get("volume"), dict) and vol_h1_co < 50_000.0)):
+            logger.info("🛡 CALLOUTS thesis filtered (flat/mega $%s MC %s, 1h Vol %s)", sym_h, format_usd(mcap_v), format_usd(vol_h1_co))
+            return
         if is_new_co_card and bp is not None and (
-            (alert_type == "buy" and is_vip_co and mcap_v >= 45_000.0 and liq_v >= 20_000.0)
+            (alert_type == "buy" and is_vip_co and mcap_v >= 55_000.0 and liq_v >= 25_000.0)
             or (alert_type == "thesis" and thesis_text.strip() and not _is_low_effort_thesis(thesis_text) and liq_v >= 15_000.0)
         ):
             if alert_type == "buy" and is_vip_co:
+                vq_ok_co, vq_r_co = check_entry_volume_quality(bp, mcap_v, liq_v, age_min=age_m_co)
+                if not vq_ok_co:
+                    logger.info("🛡 CALLOUTS volume gate blocked @%s $%s: %s", handle, sym_h, vq_r_co)
+                    return
                 chase_blk_co, chase_r_co = _check_anti_chase(bp, age_m_co, is_solo=True)
                 if chase_blk_co:
                     logger.info("🛑 CALLOUTS Anti-Chase blocked @%s $%s: %s", handle, sym_h, chase_r_co)
@@ -10221,11 +10639,11 @@ async def _dispatch_callout_ws_event(
                 if is_mc_cl_co:
                     logger.info("🛡 CALLOUTS meta-clone blocked @%s $%s", handle, sym_h)
                     return
-                if _EARLY_HOLD_CONFIRM_SEC > 0.0 and (mcap_v < 150_000.0 or (age_m_co is not None and age_m_co < 120.0)):
+                if _EARLY_HOLD_CONFIRM_SEC > 0.0 and (mcap_v < 250_000.0 or (age_m_co is not None and age_m_co < 180.0)):
                     ok_h_co, fresh_bp_co, fresh_pairs_co = await _incubate_early_token(
                         client, cfg, fomo_radar, None,
                         chain=ch, ca=ca, sym_raw=sym_h,
-                        entry_mcap=mcap_v, entry_liq=liq_v, min_liq=20_000.0,
+                        entry_mcap=mcap_v, entry_liq=liq_v, min_liq=25_000.0,
                         watch_handles=[handle], watch_wallets=([wallet] if wallet else None),
                     )
                     if not ok_h_co:
@@ -10346,14 +10764,23 @@ async def _dispatch_callout_ws_event(
             gm_k = int(int(res.get("growing_milestone") or 100_000) // 1000)
             gi_age_m = _extract_pair_age_min(bp) if isinstance(bp, dict) else None
             gi_mc = float(res.get("cur_mcap") or mcap_v or 0.0)
-            if gi_mc >= 300_000.0 and liq_v >= 50_000.0 and (gi_age_m is None or gi_age_m >= 30.0):
+            gi_tot = float(res.get("total_loaded") or 0.0)
+            gi_sym = str(res.get("symbol") or sym_h or "").strip().lstrip("$")
+            if (
+                gi_sym
+                and gi_sym.upper() not in ("TOKEN", "UNKNOWN")
+                and 0.0 < gi_tot <= max(500_000.0, liq_v * 2.5)
+                and gi_mc >= 300_000.0
+                and liq_v >= 50_000.0
+                and (gi_age_m is None or gi_age_m >= 30.0)
+            ):
                 _spawn_bg(
                     _mirror_apex_signal(
                         client,
                         cfg,
                         source="GROWING INTEREST",
                         dedup_key=f"gi:{ca.lower()}:{gm_k}k",
-                        title=f"${html.escape(str(res.get('symbol') or sym_h))} · ${gm_k}K+ LOADED",
+                        title=f"${html.escape(gi_sym)} · ${gm_k}K+ LOADED",
                         body_lines=[
                             f"<b>Total:</b> <code>{format_usd(res.get('total_loaded') or 0)}</code> ({int(res.get('whales_count') or 0)} wallets)",
                             build_metrics_blockquote(gi_mc, liq_v, age_min=gi_age_m).replace("<blockquote>", "").replace("</blockquote>", ""),
@@ -10496,6 +10923,7 @@ async def _maintenance_loop(
             if not stats.paused:
                 try:
                     await process_dexscreener_paid_boosts(client, cfg, fomo_radar, stats)
+                    await process_volume_breakout_radar(client, cfg, fomo_radar, stats)
                     await process_solana_dev_dumps(client, cfg, fomo_radar)
                     await process_alpha_hunter(client, cfg, stats)
                     if _ALPHA_HUNTER is not None and _FOMO_DIR is not None:
@@ -11105,8 +11533,8 @@ async def main() -> None:
             restored_n = _backfill_learning_ledger_from_tracked(fomo_radar)
             if restored_n:
                 logger.info("📚 Learning ledger backfill from tracked_alerts: %d", restored_n)
-        def _get_evm_wallets_map(cap: int = 150) -> dict[str, str]:
-            """Golden Core EVM watchlist (capped at 150): excludes cross-chain fades & unverified noise."""
+        def _get_evm_wallets_map(cap: int = 220) -> dict[str, str]:
+            """Golden Core EVM watchlist (capped at 220): excludes cross-chain fades & unverified noise; keeps balance_usd=None winners."""
             out: dict[str, str] = {}
             pinned_evm = {str(x).strip().lower().lstrip("@") for x in (getattr(_CALLOUTS, "pinned_vips", None) or set())}
 
@@ -11171,7 +11599,32 @@ async def main() -> None:
                         vref = str((meta or {}).get("matched_vip") or "").strip()
                         out[wl] = f"Alt_{vref}" if (meta or {}).get("is_confirmed_alt") and vref else f"Insider_{wl[2:6]}"
 
-            # 4) Golden Core fomo_verified positive-PnL wallets (balance >= $5K)
+            # 3.5) Positive-track-record active EVM traders (combined calls>=3, WR>=35%, rugs<=20%)
+            if _TRADER_STATS is not None and _FOMO_DIR is not None and len(out) < cap:
+                evm_seen_h: set[str] = set()
+                for ch_m in (getattr(_TRADER_STATS, "evm_chain_traders", None) or {}).values():
+                    if isinstance(ch_m, dict):
+                        evm_seen_h.update(ch_m.keys())
+                for h_low_e in sorted(evm_seen_h):
+                    if len(out) >= cap:
+                        return out
+                    if _is_blocked_evm_h(h_low_e):
+                        continue
+                    rec_e = _TRADER_STATS._resolve_combined_rec(h_low_e, "bsc")
+                    if not rec_e:
+                        continue
+                    n_e = int(rec_e.get("total_calls") or 0)
+                    w2_e = int(rec_e.get("wins_2x") or 0)
+                    rg_e = int(rec_e.get("rugs") or 0)
+                    if n_e < 3 or (w2_e / n_e) < 0.35 or (rg_e / n_e) > 0.20:
+                        continue
+                    prof_e = (_FOMO_DIR.by_handle or {}).get(h_low_e)
+                    wl_e = str((prof_e or {}).get("evm") or "").strip().lower()
+                    disp_e = str((prof_e or {}).get("handle") or h_low_e).strip().lstrip("@")
+                    if wl_e.startswith("0x") and len(wl_e) == 42 and wl_e not in out and disp_e:
+                        out[wl_e] = disp_e
+
+            # 4) Golden Core fomo_verified positive-PnL wallets (allows balance_usd=None!)
             if _FOMO_DIR is not None and len(out) < cap:
                 evm_cands = sorted(
                     (
@@ -11180,7 +11633,7 @@ async def main() -> None:
                         if isinstance(prof, dict)
                         and bool(prof.get("fomo_verified"))
                         and (float(prof.get("pnl_7d") or 0.0) > 0.0 or float(prof.get("pnl_30d") or 0.0) > 0.0)
-                        and float(prof.get("balance_usd") or 0.0) >= 5_000.0
+                        and (prof.get("balance_usd") is None or float(prof.get("balance_usd") or 0.0) >= 5_000.0)
                     ),
                     key=lambda kv: (
                         max(0.0, float(kv[1].get("pnl_7d") or 0.0)) + max(0.0, float(kv[1].get("pnl_30d") or 0.0)),
@@ -11286,7 +11739,7 @@ async def main() -> None:
                     stop_event,
                     _get_watched_sol_wallets,
                     lambda ev: _handle_solana_shadow_ws_buy(client, cfg, fomo_radar, stats, ev),
-                    max_wallets=150,
+                    max_wallets=220,
                     on_sell=lambda ev: _handle_solana_shadow_ws_sell(client, cfg, fomo_radar, stats, ev),
                     on_dev_launch=lambda ev: _handle_solana_winner_dev_launch(client, cfg, fomo_radar, stats, ev),
                     on_funding_hop=_handle_solana_funding_hop,

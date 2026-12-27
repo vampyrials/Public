@@ -1015,7 +1015,7 @@ class TraderStatsEngine:
         now = float(now_ts if now_ts is not None else time.time())
         if float(self.rug_cooldown_until.get(h) or 0.0) > now:
             return True
-        for ch_map in (self.sol_traders, self.traders, *(self.evm_chain_traders.values())):
+        for ch_map in (self.sol_traders, *(self.evm_chain_traders.values())):
             rec = ch_map.get(h) if isinstance(ch_map, dict) else None
             if not isinstance(rec, dict):
                 continue
@@ -1027,8 +1027,8 @@ class TraderStatsEngine:
             wr2 = w2 / n
             rug_rate = rugs / n
             if (
-                rugs >= 3
-                or (n >= 3 and rug_rate >= 0.35)
+                (n >= 3 and rug_rate >= 0.30)
+                or (rugs >= 3 and rug_rate >= 0.25)
                 or (n >= 6 and w2 == 0)
                 or (n >= AUTO_MUTE_MIN_CALLS and wr2 <= AUTO_MUTE_MAX_WR2)
             ):
@@ -1065,13 +1065,15 @@ class TraderStatsEngine:
         rug_rate = rugs / n
         avg_mult = float(rec.get("sum_peak_mult") or 0.0) / n
         if (
-            rugs >= 3
-            or (n >= 3 and rug_rate >= 0.35)
+            (n >= 3 and rug_rate >= 0.30)
+            or (rugs >= 3 and rug_rate >= 0.25)
             or (n >= 6 and w2 == 0)
             or (n >= AUTO_MUTE_MIN_CALLS and wr2 <= AUTO_MUTE_MAX_WR2)
         ):
             return "fade"
-        if n >= 5 and wr2 >= 0.35 and avg_mult >= 2.0 and rug_rate <= 0.20:
+        is_strong_evm = c_low in ("base", "bsc", "ethereum") and n >= 4 and wr2 >= 0.45 and avg_mult >= 2.0 and rug_rate <= 0.15
+        is_proven = is_strong_evm or (n >= 5 and wr2 >= 0.35 and avg_mult >= 2.0 and rug_rate <= 0.18)
+        if is_proven:
             recent = [x for x in (rec.get("recent") or []) if isinstance(x, list) and len(x) >= 2]
             is_cold = False
             if len(recent) >= 6:
