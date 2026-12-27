@@ -187,6 +187,7 @@ def _get_launch_check_semaphore() -> asyncio.Semaphore:
         _LAUNCH_CHECK_SEMAPHORES[lid] = sem
     return sem
 _LAST_MILESTONE_CHECK_MONO: float = 0.0
+_LAST_SHADOW_REPRICE_MONO: float = 0.0
 _LAST_ALPHA_SCAN_MONO: float = 0.0
 _LAST_SOL_DEV_DUMP_MONO: float = 0.0
 _LAST_STREAM_WATCHDOG_MONO: float = 0.0
@@ -4744,6 +4745,90 @@ async def _handle_edge_refresh_card(
         logger.debug("Ошибка фонового обновления карточки с Edge: %s", _redact_secrets(exc))
 
 
+async def _reprice_shadow_learning_ledger(
+    client: httpx.AsyncClient,
+    fomo_radar: ElysiumFomoRadar,
+    *,
+    min_interval_sec: float = 300.0,
+) -> int:
+    """Silently reprices up to 25 newest <72h shadow_only ledger entries so Circuit Breaker can auto-recover."""
+    global _LAST_SHADOW_REPRICE_MONO
+    now_m = time.monotonic()
+    if _LAST_SHADOW_REPRICE_MONO > 0.0 and (now_m - _LAST_SHADOW_REPRICE_MONO) < min_interval_sec:
+        return 0
+    _LAST_SHADOW_REPRICE_MONO = now_m
+
+    now_ts = time.time()
+    tracked_keys = getattr(fomo_radar, "tracked_alerts", None) or {}
+    shadow_rows: list[tuple[float, str, dict[str, Any]]] = []
+    for rec in _LEARNING_LEDGER.values():
+        if not isinstance(rec, dict) or not bool(rec.get("shadow_only")):
+            continue
+        ca_raw = str(rec.get("ca") or "").strip()
+        ca_l = ca_raw.lower()
+        if not ca_l or ca_l in tracked_keys:
+            continue
+        em = float(rec.get("entry_mcap") or 0.0)
+        ts_val = float(rec.get("ts") or 0.0)
+        age_s = now_ts - ts_val
+        if em <= 0.0 or age_s < 0.0 or age_s > 72 * 3600.0:
+            continue
+        shadow_rows.append((ts_val, ca_l, rec))
+    if not shadow_rows:
+        return 0
+
+    shadow_rows.sort(key=lambda item: item[0], reverse=True)
+    candidates = [(ca_l, rec) for _ts, ca_l, rec in shadow_rows[:25]]
+    chunks = [candidates[i : i + 5] for i in range(0, len(candidates), 5)]
+    dex_sem = asyncio.Semaphore(4)
+
+    async def _fetch_chunk_pairs(chunk: list[tuple[str, dict[str, Any]]]) -> list[dict[str, Any]]:
+        addrs_csv = ",".join(str(rec.get("ca") or ca_l) for ca_l, rec in chunk)
+        async with dex_sem:
+            tdata = await request_json_safe(
+                client, "GET", DEX_TOKENS_URL.format(address=addrs_csv), timeout=10.0, max_retries=1
+            )
+        pairs = (tdata or {}).get("pairs") if isinstance(tdata, dict) else None
+        return pairs if isinstance(pairs, list) else []
+
+    chunk_results = await asyncio.gather(*(_fetch_chunk_pairs(ch) for ch in chunks), return_exceptions=True)
+
+    updated = 0
+    single_fallback_budget = 5
+    for chunk, raw_pairs in zip(chunks, chunk_results):
+        pairs = raw_pairs if isinstance(raw_pairs, list) else []
+        for ca_l, rec in chunk:
+            chain_id = str(rec.get("chain") or "elysium").strip().lower()
+            raw_ca = str(rec.get("ca") or ca_l).strip()
+            best_pair = select_best_pair(pairs, chain_id, raw_ca) if pairs else None
+            if not best_pair and (len(chunk) > 1 or not pairs) and single_fallback_budget > 0:
+                single_fallback_budget -= 1
+                fb_data = await fetch_dex_token_cached(
+                    client, raw_ca, ttl_sec=15.0, timeout=7.0, max_retries=0
+                )
+                fb_pairs = (fb_data or {}).get("pairs") if isinstance(fb_data, dict) else None
+                if isinstance(fb_pairs, list) and fb_pairs:
+                    best_pair = select_best_pair(fb_pairs, chain_id, raw_ca)
+            if not best_pair:
+                continue
+            if str((best_pair.get("baseToken") or {}).get("address") or "").lower() != ca_l:
+                continue
+            liq_usd = float((best_pair.get("liquidity") or {}).get("usd") or 0.0)
+            cur_mcap = float(best_pair.get("marketCap") or best_pair.get("fdv") or 0.0)
+            if cur_mcap <= 0.0 or not is_sane_mcap_for_liq(cur_mcap, liq_usd):
+                continue
+            _update_learning_outcome(
+                chain_id,
+                raw_ca,
+                cur_mcap,
+                peak_mcap=cur_mcap,
+                liq_usd=liq_usd,
+                source=str(rec.get("source") or ""),
+            )
+            updated += 1
+    return updated
+
+
 async def process_fomo_radar_milestones(
     client: httpx.AsyncClient,
     cfg: Config,
@@ -4768,6 +4853,7 @@ async def process_fomo_radar_milestones(
         and bool(rec.get("targets"))
     ]
     if not candidates:
+        await _reprice_shadow_learning_ledger(client, fomo_radar)
         return
 
     chunks = [candidates[i : i + 5] for i in range(0, len(candidates), 5)]
@@ -5075,6 +5161,7 @@ async def process_fomo_radar_milestones(
 
     if state_dirty:
         fomo_radar.save_state()
+    await _reprice_shadow_learning_ledger(client, fomo_radar)
 
 
 def _update_stream_health(
@@ -5165,6 +5252,8 @@ def _record_learning_alert(
         prev["whales"] = max(int(prev.get("whales") or 1), int(whales or 1))
         if int(msg_id or 0) > 0 and int(prev.get("msg_id") or 0) <= 0:
             prev["msg_id"] = int(msg_id)
+        if not shadow_only and int(msg_id or 0) > 0:
+            prev["shadow_only"] = False
         if thread_id and int(prev.get("thread_id") or 0) <= 0:
             prev["thread_id"] = int(thread_id)
         if float(liq_usd or 0.0) > 0.0 and float(prev.get("entry_liq") or 0.0) <= 0.0:
@@ -5451,6 +5540,10 @@ def _merge_learning_ledger(cloud_data: dict[str, Any]) -> None:
             cur["max_mult"] = round(best_pk / max(em, 1.0), 2)
             if int(cur.get("msg_id") or 0) <= 0 and int(v.get("msg_id") or 0) > 0:
                 cur["msg_id"] = int(v["msg_id"])
+            if int(cur.get("msg_id") or 0) > 0 or int(v.get("msg_id") or 0) > 0:
+                cur["shadow_only"] = False
+            elif "shadow_only" not in cur and "shadow_only" in v:
+                cur["shadow_only"] = bool(v.get("shadow_only"))
             if int(cur.get("thread_id") or 0) <= 0 and int(v.get("thread_id") or 0) > 0:
                 cur["thread_id"] = int(v["thread_id"])
             c_min = float(cur.get("min_mcap") or 0.0)
@@ -6647,7 +6740,11 @@ async def _handle_solana_ws_event(
     prof = _FOMO_DIR.by_handle.get(h_low) if _FOMO_DIR is not None else None
     conv = _compute_conviction(handle, "solana", usd_val, prof)
 
-    async with _get_token_lock(t_key):
+    t_lock = _get_token_lock(t_key)
+    lock_held = False
+    await t_lock.acquire()
+    lock_held = True
+    try:
         if fomo_radar.is_cross_source_duplicate("solana", "buy", handle, t_key, ev_source, window_sec=90.0):
             return
         tracked_sol = fomo_radar.tracked_alerts.get(t_key)
@@ -6938,6 +7035,8 @@ async def _handle_solana_ws_event(
             and combo_count < 3
             and (mcap_val < 150_000.0 or (age_min is not None and age_min < 120.0))
         ):
+            t_lock.release()
+            lock_held = False
             ok_h_sol, fresh_bp_sol, fresh_pairs_sol = await _incubate_early_token(
                 client, cfg, fomo_radar, stats,
                 chain="solana", ca=mint, sym_raw=sym_raw,
@@ -6946,6 +7045,10 @@ async def _handle_solana_ws_event(
                 watch_wallets=([ev_wallet_sol] if ev_wallet_sol else None),
             )
             if not ok_h_sol:
+                return
+            await t_lock.acquire()
+            lock_held = True
+            if (fomo_radar.tracked_alerts.get(t_key) or {}).get("targets") or sol_ms in fomo_radar.alerted_milestones.get(t_key, set()):
                 return
             if fresh_bp_sol is not None:
                 best_pair = fresh_bp_sol
@@ -7249,6 +7352,9 @@ async def _handle_solana_ws_event(
                         markup=build_pro_keyboard(cfg=cfg, token_address=mint, dex_url=str(best_pair.get("url") or f"https://dexscreener.com/solana/{mint}"), tx_url=f"https://solscan.io/token/{mint}", cur_mcap=mcap, entry_mcap=mcap_val, topic_slot="solana", handle=handle, tx_label="Solscan", chain="solana"),
                     )
                 )
+    finally:
+        if lock_held:
+            t_lock.release()
 
 
 _MULTICHAIN_EXPLORERS: dict[str, tuple[str, str]] = {
@@ -7772,7 +7878,11 @@ async def _handle_multichain_evm_ws_event(
     buys_chk, sells_chk, buys_pct_chk = extract_buys_sells(best_pair, age_min)
     is_breakout = _has_volume_breakout(best_pair, liq_usd)
 
-    async with _get_token_lock(ca):
+    t_lock = _get_token_lock(ca)
+    lock_held = False
+    await t_lock.acquire()
+    lock_held = True
+    try:
         if fomo_radar.is_cross_source_duplicate(chain, "buy", handle, ca, ev_source, window_sec=90.0):
             return
         tracked_rec = fomo_radar.tracked_alerts.get(ca)
@@ -8004,6 +8114,8 @@ async def _handle_multichain_evm_ws_event(
             and combo_count < 3
             and (mcap_val < 150_000.0 or (age_min is not None and age_min < 120.0))
         ):
+            t_lock.release()
+            lock_held = False
             ok_h_mc, fresh_bp_mc, fresh_pairs_mc = await _incubate_early_token(
                 client, cfg, fomo_radar, stats,
                 chain=chain, ca=ca, sym_raw=sym_raw,
@@ -8012,6 +8124,10 @@ async def _handle_multichain_evm_ws_event(
                 watch_wallets=([ev_wallet_mc] if ev_wallet_mc else None),
             )
             if not ok_h_mc:
+                return
+            await t_lock.acquire()
+            lock_held = True
+            if (fomo_radar.tracked_alerts.get(ca) or {}).get("targets") or mc_ms in fomo_radar.alerted_milestones.get(ca, set()):
                 return
             if fresh_bp_mc is not None:
                 best_pair = fresh_bp_mc
@@ -8036,6 +8152,7 @@ async def _handle_multichain_evm_ws_event(
             fomo_radar.mark_security_blocked(chain, ca, fw_mc_reason, now_ts=now_ts)
             logger.info("🛡 Multichain firewall blocked (%s/%s) $%s: %s", chain, trigger_kind, sym_raw, fw_mc_reason)
             return
+        mc_sec_ok = bool(mc_sec.get("ok"))
         creator_addr = str(mc_sec.get("creator_address") or "").strip().lower()
         r_meta_mc = None
         is_wash_mc = False
@@ -8369,6 +8486,9 @@ async def _handle_multichain_evm_ws_event(
                         markup=markup,
                     )
                 )
+    finally:
+        if lock_held:
+            t_lock.release()
 
 
 def _is_valid_sol_ws_pubkey(pk: str) -> bool:

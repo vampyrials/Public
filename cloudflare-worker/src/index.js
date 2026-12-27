@@ -330,6 +330,7 @@ function mergeLearningLedger(existingLedger, incomingLedger) {
       if (Number(cur.mc_15m || 0) > 0 && Number(v.mc_15m || 0) <= 0) merged.mc_15m = Number(cur.mc_15m);
       if (Number(cur.entry_liq || 0) > 0 && Number(v.entry_liq || 0) <= 0) merged.entry_liq = Number(cur.entry_liq);
       if (Number(cur.msg_id || 0) > 0 && Number(v.msg_id || 0) <= 0) merged.msg_id = Number(cur.msg_id);
+      if (Number(merged.msg_id || 0) > 0) merged.shadow_only = false;
       if (Number(cur.thread_id || 0) > 0 && Number(v.thread_id || 0) <= 0) merged.thread_id = Number(cur.thread_id);
       if (cur.lead_exited || v.lead_exited) merged.lead_exited = true;
       const multFromPeak = em > 0 ? Math.round((peak / em) * 100) / 100 : 0;

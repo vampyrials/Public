@@ -1740,6 +1740,7 @@ async def run_solana_shadow_ws_loop(
         return sol_px_cache[0]
 
     async def _process_log_hit(wallet_pk: str, w_meta: dict[str, Any], sig: str) -> None:
+        dispatch: tuple[str, dict[str, Any]] | None = None
         async with sem:
             if not can_spend_helius(1):
                 return
@@ -1760,13 +1761,14 @@ async def run_solana_shadow_ws_loop(
             tx_res = resp.get("result") if isinstance(resp, dict) else None
             if not isinstance(tx_res, dict):
                 return
-            async def _maybe_dispatch_hop() -> bool:
+
+            def _build_hop_payload() -> dict[str, Any] | None:
                 if on_funding_hop is None or int(w_meta.get("hop_depth") or 0) >= 2:
-                    return False
+                    return None
                 hop = parse_solana_funding_hop_tx(tx_res, wallet_pk)
                 if not hop:
-                    return False
-                hop_payload = {
+                    return None
+                return {
                     "side": "funding_hop",
                     "parent": wallet_pk,
                     "child": hop["child"],
@@ -1781,115 +1783,138 @@ async def run_solana_shadow_ws_loop(
                     "signature": sig,
                     "source": "helius_ws",
                 }
-                try:
-                    sub_res = await on_funding_hop(hop_payload)
-                    if isinstance(sub_res, dict) and sub_res.get("child") and isinstance(sub_res.get("watch_meta"), dict):
-                        pending_subs.append((str(sub_res["child"]), dict(sub_res["watch_meta"])))
-                except Exception as exc:
-                    logger.debug("Solana Shadow WS on_funding_hop error: %s", type(exc).__name__)
-                return True
 
             if w_meta.get("role") == "winner_dev":
                 if on_dev_launch is not None:
                     dl = parse_solana_dev_launch_tx(tx_res, wallet_pk)
                     if dl:
-                        dev_payload = {
-                            "side": "dev_launch",
-                            "mint": dl["mint"],
-                            "dev_buy_sol": dl["dev_buy_sol"],
-                            "wallet": wallet_pk,
-                            "label": str(w_meta.get("label") or f"{wallet_pk[:5]}..{wallet_pk[-4:]}"),
-                            "prev_symbol": str(w_meta.get("prev_symbol") or ""),
-                            "prev_token": str(w_meta.get("prev_token") or ""),
-                            "prev_mult": float(w_meta.get("prev_mult") or 0.0),
-                            "prev_mcap": float(w_meta.get("prev_mcap") or 0.0),
-                            "signature": sig,
-                            "source": "helius_ws",
-                        }
-                        try:
-                            await on_dev_launch(dev_payload)
-                        except Exception as exc:
-                            logger.debug("Solana Shadow WS on_dev_launch error: %s", type(exc).__name__)
-                        return
-                await _maybe_dispatch_hop()
+                        dispatch = (
+                            "dev_launch",
+                            {
+                                "side": "dev_launch",
+                                "mint": dl["mint"],
+                                "dev_buy_sol": dl["dev_buy_sol"],
+                                "wallet": wallet_pk,
+                                "label": str(w_meta.get("label") or f"{wallet_pk[:5]}..{wallet_pk[-4:]}"),
+                                "prev_symbol": str(w_meta.get("prev_symbol") or ""),
+                                "prev_token": str(w_meta.get("prev_token") or ""),
+                                "prev_mult": float(w_meta.get("prev_mult") or 0.0),
+                                "prev_mcap": float(w_meta.get("prev_mcap") or 0.0),
+                                "signature": sig,
+                                "source": "helius_ws",
+                            },
+                        )
+                if dispatch is None:
+                    hop_p = _build_hop_payload()
+                    if hop_p is not None:
+                        dispatch = ("funding_hop", hop_p)
                 # Winner-dev wallets are tracked strictly for fresh token launches (+ silent hops), never secondary buys/sells.
-                return
-            if w_meta.get("track_hop") and await _maybe_dispatch_hop():
-                return
-            sol_usd = await _get_sol_usd()
-            parsed = parse_solana_wallet_buy_tx(tx_res, wallet_pk, sol_usd_ref=sol_usd)
-            if parsed:
-                ev_payload = {
-                    "mint": parsed["mint"],
-                    "wallet": wallet_pk,
-                    "label": str(w_meta.get("label") or f"{wallet_pk[:5]}..{wallet_pk[-4:]}"),
-                    "handle": str(w_meta.get("handle") or ""),
-                    "is_shadow": bool(w_meta.get("is_shadow")),
-                    "role": str(w_meta.get("role") or ""),
-                    "insider_tier": str(w_meta.get("insider_tier") or ""),
-                    "insider_badge": str(w_meta.get("insider_badge") or ""),
-                    "hop_depth": int(w_meta.get("hop_depth") or 0),
-                    "sol_spent": parsed["sol_spent"],
-                    "token_amount": parsed["token_amount"],
-                    "usd_est": parsed["usd_est"],
-                    "signature": sig,
-                    "source": "helius_ws",
-                }
-                try:
-                    await on_buy(ev_payload)
-                except Exception as exc:
-                    logger.debug("Solana Shadow WS on_buy error: %s", type(exc).__name__)
-                return
-            if on_sell is not None:
-                parsed_sell = parse_solana_wallet_sell_tx(tx_res, wallet_pk, sol_usd_ref=sol_usd)
-                if parsed_sell:
-                    sell_payload = {
-                        "side": "sell",
-                        "mint": parsed_sell["mint"],
-                        "wallet": wallet_pk,
-                        "label": str(w_meta.get("label") or f"{wallet_pk[:5]}..{wallet_pk[-4:]}"),
-                        "handle": str(w_meta.get("handle") or ""),
-                        "is_shadow": bool(w_meta.get("is_shadow")),
-                        "role": str(w_meta.get("role") or ""),
-                        "sol_received": parsed_sell["sol_received"],
-                        "token_amount": parsed_sell["token_amount"],
-                        "usd_est": parsed_sell["usd_est"],
-                        "sold_pct": parsed_sell.get("sold_pct", 100.0),
-                        "remaining_pct": parsed_sell.get("remaining_pct", 0.0),
-                        "signature": sig,
-                        "source": "helius_ws",
-                    }
-                    try:
-                        await on_sell(sell_payload)
-                    except Exception as exc:
-                        logger.debug("Solana Shadow WS on_sell error: %s", type(exc).__name__)
-                    return
-                if get_tracked_sol_exit_targets is not None:
-                    try:
-                        tr_mints, _tr_wallets = get_tracked_sol_exit_targets()
-                    except Exception:
-                        tr_mints = set()
-                    if tr_mints:
-                        parsed_xfer = parse_solana_wallet_token_transfer_out_tx(tx_res, wallet_pk, tr_mints)
-                        if parsed_xfer:
-                            xfer_payload = {
-                                "side": "transfer_out",
-                                "mint": parsed_xfer["mint"],
-                                "moved_pct": parsed_xfer["moved_pct"],
-                                "token_amount": parsed_xfer["token_amount"],
+            else:
+                if w_meta.get("track_hop"):
+                    hop_p = _build_hop_payload()
+                    if hop_p is not None:
+                        dispatch = ("funding_hop", hop_p)
+                if dispatch is None:
+                    sol_usd = await _get_sol_usd()
+                    parsed = parse_solana_wallet_buy_tx(tx_res, wallet_pk, sol_usd_ref=sol_usd)
+                    if parsed:
+                        dispatch = (
+                            "buy",
+                            {
+                                "mint": parsed["mint"],
                                 "wallet": wallet_pk,
                                 "label": str(w_meta.get("label") or f"{wallet_pk[:5]}..{wallet_pk[-4:]}"),
                                 "handle": str(w_meta.get("handle") or ""),
                                 "is_shadow": bool(w_meta.get("is_shadow")),
                                 "role": str(w_meta.get("role") or ""),
-                                "usd_est": 0.0,
+                                "insider_tier": str(w_meta.get("insider_tier") or ""),
+                                "insider_badge": str(w_meta.get("insider_badge") or ""),
+                                "hop_depth": int(w_meta.get("hop_depth") or 0),
+                                "sol_spent": parsed["sol_spent"],
+                                "token_amount": parsed["token_amount"],
+                                "usd_est": parsed["usd_est"],
                                 "signature": sig,
                                 "source": "helius_ws",
-                            }
+                            },
+                        )
+                    elif on_sell is not None:
+                        parsed_sell = parse_solana_wallet_sell_tx(tx_res, wallet_pk, sol_usd_ref=sol_usd)
+                        if parsed_sell:
+                            dispatch = (
+                                "sell",
+                                {
+                                    "side": "sell",
+                                    "mint": parsed_sell["mint"],
+                                    "wallet": wallet_pk,
+                                    "label": str(w_meta.get("label") or f"{wallet_pk[:5]}..{wallet_pk[-4:]}"),
+                                    "handle": str(w_meta.get("handle") or ""),
+                                    "is_shadow": bool(w_meta.get("is_shadow")),
+                                    "role": str(w_meta.get("role") or ""),
+                                    "sol_received": parsed_sell["sol_received"],
+                                    "token_amount": parsed_sell["token_amount"],
+                                    "usd_est": parsed_sell["usd_est"],
+                                    "sold_pct": parsed_sell.get("sold_pct", 100.0),
+                                    "remaining_pct": parsed_sell.get("remaining_pct", 0.0),
+                                    "signature": sig,
+                                    "source": "helius_ws",
+                                },
+                            )
+                        elif get_tracked_sol_exit_targets is not None:
                             try:
-                                await on_sell(xfer_payload)
-                            except Exception as exc:
-                                logger.debug("Solana Shadow WS on_sell (transfer_out) error: %s", type(exc).__name__)
+                                tr_mints, _tr_wallets = get_tracked_sol_exit_targets()
+                            except Exception:
+                                tr_mints = set()
+                            if tr_mints:
+                                parsed_xfer = parse_solana_wallet_token_transfer_out_tx(tx_res, wallet_pk, tr_mints)
+                                if parsed_xfer:
+                                    dispatch = (
+                                        "transfer_out",
+                                        {
+                                            "side": "transfer_out",
+                                            "mint": parsed_xfer["mint"],
+                                            "moved_pct": parsed_xfer["moved_pct"],
+                                            "token_amount": parsed_xfer["token_amount"],
+                                            "wallet": wallet_pk,
+                                            "label": str(w_meta.get("label") or f"{wallet_pk[:5]}..{wallet_pk[-4:]}"),
+                                            "handle": str(w_meta.get("handle") or ""),
+                                            "is_shadow": bool(w_meta.get("is_shadow")),
+                                            "role": str(w_meta.get("role") or ""),
+                                            "usd_est": 0.0,
+                                            "signature": sig,
+                                            "source": "helius_ws",
+                                        },
+                                    )
+
+        if dispatch is None:
+            return
+        kind, payload = dispatch
+        if kind == "dev_launch" and on_dev_launch is not None:
+            try:
+                await on_dev_launch(payload)
+            except Exception as exc:
+                logger.debug("Solana Shadow WS on_dev_launch error: %s", type(exc).__name__)
+        elif kind == "funding_hop" and on_funding_hop is not None:
+            try:
+                sub_res = await on_funding_hop(payload)
+                if isinstance(sub_res, dict) and sub_res.get("child") and isinstance(sub_res.get("watch_meta"), dict):
+                    pending_subs.append((str(sub_res["child"]), dict(sub_res["watch_meta"])))
+            except Exception as exc:
+                logger.debug("Solana Shadow WS on_funding_hop error: %s", type(exc).__name__)
+        elif kind == "buy":
+            try:
+                await on_buy(payload)
+            except Exception as exc:
+                logger.debug("Solana Shadow WS on_buy error: %s", type(exc).__name__)
+        elif kind == "sell" and on_sell is not None:
+            try:
+                await on_sell(payload)
+            except Exception as exc:
+                logger.debug("Solana Shadow WS on_sell error: %s", type(exc).__name__)
+        elif kind == "transfer_out" and on_sell is not None:
+            try:
+                await on_sell(payload)
+            except Exception as exc:
+                logger.debug("Solana Shadow WS on_sell (transfer_out) error: %s", type(exc).__name__)
 
     try:
         while not stop_event.is_set():

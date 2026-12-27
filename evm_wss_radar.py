@@ -592,6 +592,7 @@ async def run_evm_chain_wss_loop(
     sem = asyncio.Semaphore(4)
 
     async def _process_log(side: str, tx_hash: str, token_addr: str, wallet_addr: str, handle: str) -> None:
+        ev_payload: dict[str, Any] | None = None
         async with sem:
             rcpt = await _evm_rpc_post(client, http_url, "eth_getTransactionReceipt", [tx_hash], timeout=6.0)
             if not isinstance(rcpt, dict):
@@ -656,77 +657,75 @@ async def run_evm_chain_wss_loop(
                                 "raw_text": "",
                                 "source": "evm_wss",
                             }
-                            try:
-                                await on_event(ev_payload)
-                            except Exception as exc:
-                                logger.debug("EVM WSS (%s) on_event error: %s", chain, type(exc).__name__)
-                            return
-                if on_drop is not None:
-                    on_drop(chain, "receipt_reject")
-                return
-            rem_bal: int | None = None
-            if side == "sell":
-                dec, price_sym, rem_bal = await asyncio.gather(
-                    _get_erc20_decimals(client, http_url, chain, token_addr, decimals_cache),
-                    fetch_token_price(chain, token_addr),
-                    _get_erc20_balance(client, http_url, token_addr, wallet_addr),
-                )
-            else:
-                dec, price_sym = await asyncio.gather(
-                    _get_erc20_decimals(client, http_url, chain, token_addr, decimals_cache),
-                    fetch_token_price(chain, token_addr),
-                )
-            price_usd, sym = price_sym if isinstance(price_sym, tuple) and len(price_sym) == 2 else (0.0, "")
-            is_pre_bond = False
-            usd_val = 0.0
-            if price_usd > 0.0:
-                usd_val = (float(raw_amt) / float(10 ** dec)) * float(price_usd)
-            else:
-                native_usd = await _get_evm_native_usd(client, chain)
-                est_usd = estimate_evm_receipt_quote_usd(rcpt, chain, token_addr, wallet_addr, side, native_usd)
-                if est_usd <= 0.0:
+                if ev_payload is None:
                     if on_drop is not None:
-                        on_drop(chain, "no_price")
+                        on_drop(chain, "receipt_reject")
                     return
-                usd_val = est_usd
-                is_pre_bond = True
-                if not sym:
-                    sym = await _get_erc20_symbol(client, http_url, chain, token_addr, symbol_cache)
-            sym_clean = str(sym or "").strip().lstrip("$")
-            if sym_clean and sym_clean.upper() in MULTICHAIN_IGNORED_SYMBOLS:
-                if on_drop is not None:
-                    on_drop(chain, "ignored")
-                return
-            if is_ignored_token(token_addr, sym_clean):
-                if on_drop is not None:
-                    on_drop(chain, "ignored")
-                return
-            min_usd = 200.0 if side == "buy" else 250.0
-            if usd_val < min_usd:
-                if on_drop is not None:
-                    on_drop(chain, "below_min_usd")
-                return
-            ev_payload = {
-                "chain": chain,
-                "event_id": f"evmwss:{chain}:{side}:{tx_hash}:{wallet_addr}:{token_addr}",
-                "alert_type": side,
-                "trader": handle,
-                "user_id": "",
-                "token": sym_clean or "TOKEN",
-                "pre_bond": is_pre_bond,
-                "token_address": token_addr,
-                "usd_value": round(usd_val, 2),
-                "wallet": wallet_addr,
-                "tx_hash": tx_hash,
-                "thesis_text": "",
-                "raw_text": "",
-                "source": "evm_wss",
-            }
-            if side == "sell" and rem_bal is not None:
-                total_pre = raw_amt + rem_bal
-                ev_payload["sold_pct"] = round(min(100.0, raw_amt / max(1, total_pre) * 100.0), 1)
-                ev_payload["remaining_pct"] = round(max(0.0, rem_bal / max(1, total_pre) * 100.0), 1)
-                ev_payload["has_balance"] = True
+            else:
+                rem_bal: int | None = None
+                if side == "sell":
+                    dec, price_sym, rem_bal = await asyncio.gather(
+                        _get_erc20_decimals(client, http_url, chain, token_addr, decimals_cache),
+                        fetch_token_price(chain, token_addr),
+                        _get_erc20_balance(client, http_url, token_addr, wallet_addr),
+                    )
+                else:
+                    dec, price_sym = await asyncio.gather(
+                        _get_erc20_decimals(client, http_url, chain, token_addr, decimals_cache),
+                        fetch_token_price(chain, token_addr),
+                    )
+                price_usd, sym = price_sym if isinstance(price_sym, tuple) and len(price_sym) == 2 else (0.0, "")
+                is_pre_bond = False
+                usd_val = 0.0
+                if price_usd > 0.0:
+                    usd_val = (float(raw_amt) / float(10 ** dec)) * float(price_usd)
+                else:
+                    native_usd = await _get_evm_native_usd(client, chain)
+                    est_usd = estimate_evm_receipt_quote_usd(rcpt, chain, token_addr, wallet_addr, side, native_usd)
+                    if est_usd <= 0.0:
+                        if on_drop is not None:
+                            on_drop(chain, "no_price")
+                        return
+                    usd_val = est_usd
+                    is_pre_bond = True
+                    if not sym:
+                        sym = await _get_erc20_symbol(client, http_url, chain, token_addr, symbol_cache)
+                sym_clean = str(sym or "").strip().lstrip("$")
+                if sym_clean and sym_clean.upper() in MULTICHAIN_IGNORED_SYMBOLS:
+                    if on_drop is not None:
+                        on_drop(chain, "ignored")
+                    return
+                if is_ignored_token(token_addr, sym_clean):
+                    if on_drop is not None:
+                        on_drop(chain, "ignored")
+                    return
+                min_usd = 200.0 if side == "buy" else 250.0
+                if usd_val < min_usd:
+                    if on_drop is not None:
+                        on_drop(chain, "below_min_usd")
+                    return
+                ev_payload = {
+                    "chain": chain,
+                    "event_id": f"evmwss:{chain}:{side}:{tx_hash}:{wallet_addr}:{token_addr}",
+                    "alert_type": side,
+                    "trader": handle,
+                    "user_id": "",
+                    "token": sym_clean or "TOKEN",
+                    "pre_bond": is_pre_bond,
+                    "token_address": token_addr,
+                    "usd_value": round(usd_val, 2),
+                    "wallet": wallet_addr,
+                    "tx_hash": tx_hash,
+                    "thesis_text": "",
+                    "raw_text": "",
+                    "source": "evm_wss",
+                }
+                if side == "sell" and rem_bal is not None:
+                    total_pre = raw_amt + rem_bal
+                    ev_payload["sold_pct"] = round(min(100.0, raw_amt / max(1, total_pre) * 100.0), 1)
+                    ev_payload["remaining_pct"] = round(max(0.0, rem_bal / max(1, total_pre) * 100.0), 1)
+                    ev_payload["has_balance"] = True
+        if ev_payload is not None:
             try:
                 await on_event(ev_payload)
             except Exception as exc:

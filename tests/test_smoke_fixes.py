@@ -7126,6 +7126,223 @@ class TestSmokeAndRegressions(unittest.TestCase):
             self.assertIn("%/h</code>", hl_sent[2][0])
             self.assertEqual(len(hl_sent[2][1]["inline_keyboard"]), 1)
 
+    def test_v9_shadow_reprice_nonblocking_incubator_and_evm_apex_sec_ok(self) -> None:
+        from types import SimpleNamespace
+        import main as bot_main
+        from fomo_tracker import ElysiumFomoRadar
+        from scam_firewall import SetupCircuitBreaker
+
+        # 1. Shadow-only ledger repricing updates outcomes with 0 Telegram sends and enables CircuitBreaker recovery
+        with tempfile.TemporaryDirectory() as td:
+            radar = ElysiumFomoRadar(Path(td) / "fomo.json")
+            ca_sh = f"0x{1:040x}"
+            ca_sh2 = f"0x{2:040x}"
+            now_t = time.time()
+            fake_ledger: dict[str, dict[str, Any]] = {}
+            for i in range(6):
+                ca_i = f"0x{i + 1:040x}"
+                fake_ledger[f"base:{ca_i}"] = {
+                    "ts": now_t - 3600.0 + i,
+                    "updated_ts": now_t - 3600.0 + i,
+                    "chain": "base",
+                    "ca": ca_i,
+                    "symbol": f"SH{i}",
+                    "source": "multichain",
+                    "setup": "whale_solo",
+                    "entry_mcap": 100_000.0,
+                    "cur_mcap": 100_000.0,
+                    "peak_mcap": 100_000.0,
+                    "max_mult": 1.0,
+                    "entry_liq": 30_000.0,
+                    "liq_usd": 30_000.0,
+                    "shadow_only": True,
+                    "outcome": "open",
+                }
+            # Also add 2 older real rugs so setup trips until shadow entries recover
+            for i in range(5):
+                ca_r = f"0xaa{i + 1:038x}"
+                fake_ledger[f"base:{ca_r}"] = {
+                    "ts": now_t - 7200.0 + i,
+                    "updated_ts": now_t - 7200.0 + i,
+                    "chain": "base",
+                    "ca": ca_r,
+                    "symbol": f"RUG{i}",
+                    "source": "multichain",
+                    "setup": "whale_solo",
+                    "entry_mcap": 50_000.0,
+                    "cur_mcap": 5_000.0,
+                    "peak_mcap": 50_000.0,
+                    "max_mult": 1.0,
+                    "entry_liq": 20_000.0,
+                    "liq_usd": 500.0,
+                    "shadow_only": False,
+                    "outcome": "rug",
+                }
+            cb = SetupCircuitBreaker()
+            before = cb.evaluate_setup("multichain", "whale_solo", "base", fake_ledger, now_ts=now_t)
+            self.assertTrue(before.get("shadow_only"))
+
+            async def _fake_req_json(_client, _method, url, **_kw):
+                pairs_out = []
+                for i in range(6):
+                    ca_i = f"0x{i + 1:040x}"
+                    if ca_i in url:
+                        pairs_out.append({
+                            "chainId": "base",
+                            "baseToken": {"address": ca_i, "symbol": f"SH{i}"},
+                            "marketCap": 250_000.0,
+                            "liquidity": {"usd": 60_000.0},
+                        })
+                return {"pairs": pairs_out}
+
+            tg_calls: list[Any] = []
+            cfg = SimpleNamespace(
+                enable_fomo_radar=True,
+                telegram_chat_id="-1001",
+                gmgn_url_template="https://gmgn.ai/{chain}/token/{address}",
+            )
+            stats = SimpleNamespace(paused=False)
+            with (
+                patch.object(bot_main, "_LEARNING_LEDGER", fake_ledger),
+                patch.object(bot_main, "_LAST_MILESTONE_CHECK_MONO", 0.0),
+                patch.object(bot_main, "_LAST_SHADOW_REPRICE_MONO", 0.0),
+                patch.object(bot_main, "request_json_safe", side_effect=_fake_req_json),
+                patch.object(bot_main, "send_telegram_message", side_effect=lambda *a, **kw: tg_calls.append(kw)),
+            ):
+                asyncio.run(bot_main.process_fomo_radar_milestones(None, cfg, radar, stats))
+            self.assertEqual(len(tg_calls), 0)
+            self.assertEqual(fake_ledger[f"base:{ca_sh}"]["outcome"], "win_2x")
+            self.assertEqual(fake_ledger[f"base:{ca_sh}"]["peak_mcap"], 250_000.0)
+            self.assertAlmostEqual(fake_ledger[f"base:{ca_sh}"]["max_mult"], 2.5, places=2)
+            self.assertEqual(fake_ledger[f"base:{ca_sh2}"]["outcome"], "win_2x")
+
+            after = cb.evaluate_setup("multichain", "whale_solo", "base", fake_ledger, now_ts=now_t)
+            self.assertFalse(after.get("shadow_only"))
+
+            # 2. _record_learning_alert upgrades shadow_only=True -> False when live alert (msg_id > 0) arrives
+            with patch.object(bot_main, "_LEARNING_LEDGER", fake_ledger):
+                bot_main._record_learning_alert(
+                    chain="base", ca=ca_sh, symbol="SH0", source="multichain", setup="whale_solo",
+                    entry_mcap=100_000.0, liq_usd=30_000.0, msg_id=777, shadow_only=False,
+                )
+            self.assertFalse(fake_ledger[f"base:{ca_sh}"]["shadow_only"])
+            self.assertEqual(fake_ledger[f"base:{ca_sh}"]["msg_id"], 777)
+
+            # 3. Non-blocking incubator: concurrent sell acquires _get_token_lock during sleep and aborts buy
+            ca_inc = "0x3333333333333333333333333333333333333333"
+            buy_pair = {
+                "chainId": "base",
+                "baseToken": {"address": ca_inc, "symbol": "INC"},
+                "marketCap": 80_000.0,
+                "liquidity": {"usd": 30_000.0},
+                "pairCreatedAt": (time.time() - 600.0) * 1000.0,
+                "txns": {"m5": {"buys": 12, "sells": 4}, "h1": {"buys": 30, "sells": 10}},
+                "volume": {"m5": 15_000.0, "h1": 40_000.0},
+                "priceChange": {"m5": 5.0, "h1": 10.0},
+            }
+            fake_dir = SimpleNamespace(by_handle={"whalea": {"evm": "0x" + "9" * 40, "solana": "", "fomo_verified": True, "pnl_30d": 50_000.0}})
+            fw_called: list[str] = []
+
+            async def _fake_fw(*_a, **_kw):
+                fw_called.append("yes")
+                return (True, "ok", {"ok": True, "creator_address": "", "top10_pct": 15.0, "dev_pct": 0.0, "sec_text": "Clean"})
+
+            async def _run_race() -> None:
+                buy_task = asyncio.create_task(
+                    bot_main._handle_multichain_evm_ws_event(
+                        None, cfg, radar, stats,
+                        {
+                            "chain": "base", "event_id": "inc_buy_1", "alert_type": "buy",
+                            "trader": "whalea", "token": "INC", "token_address": ca_inc,
+                            "usd_value": 1500.0, "wallet": "0x" + "9" * 40, "source": "evm_wss",
+                        },
+                    )
+                )
+                await asyncio.sleep(0.02)
+                # Lock MUST be free while _incubate_early_token is sleeping
+                t_lock = bot_main._get_token_lock(ca_inc)
+                self.assertFalse(t_lock.locked())
+                await asyncio.wait_for(
+                    bot_main._handle_multichain_evm_ws_event(
+                        None, cfg, radar, stats,
+                        {
+                            "chain": "base", "event_id": "inc_sell_1", "alert_type": "sell",
+                            "trader": "whalea", "token": "INC", "token_address": ca_inc,
+                            "usd_value": 1500.0, "sold_pct": 100.0, "wallet": "0x" + "9" * 40, "source": "evm_wss",
+                        },
+                    ),
+                    timeout=1.0,
+                )
+                await buy_task
+
+            with (
+                patch.object(bot_main, "_EARLY_HOLD_CONFIRM_SEC", 0.12),
+                patch.object(bot_main, "_FOMO_DIR", fake_dir),
+                patch.object(bot_main, "_TRADER_STATS", None),
+                patch.object(bot_main, "_GROUP_UI", None),
+                patch.object(bot_main, "_CALLOUTS", None),
+                patch.object(bot_main, "_ALPHA_HUNTER", None),
+                patch.object(bot_main, "_CIRCUIT_BREAKER", SetupCircuitBreaker()),
+                patch.object(bot_main, "_LEARNING_LEDGER", {}),
+                patch.object(bot_main, "_get_multichain_tier", return_value="ultra"),
+                patch.object(bot_main, "fetch_dex_token_cached", AsyncMock(return_value={"pairs": [buy_pair]})),
+                patch.object(bot_main, "evaluate_evm_firewall", side_effect=_fake_fw),
+            ):
+                asyncio.run(_run_race())
+            self.assertEqual(fw_called, [])
+            self.assertIn("whalea", radar.token_exited_pre_alert.get(ca_inc, {}))
+
+            # 4. _handle_multichain_evm_ws_event completes cleanly past firewall & APEX gate (mc_sec_ok defined)
+            ca_ok = "0x4444444444444444444444444444444444444444"
+            ok_pair = {
+                "chainId": "base",
+                "baseToken": {"address": ca_ok, "symbol": "CLEAN"},
+                "marketCap": 250_000.0,
+                "liquidity": {"usd": 60_000.0},
+                "pairCreatedAt": (time.time() - 10_000.0) * 1000.0,
+                "txns": {"m5": {"buys": 15, "sells": 5}, "h1": {"buys": 50, "sells": 20}},
+                "volume": {"m5": 25_000.0, "h1": 80_000.0},
+                "priceChange": {"m5": 6.0, "h1": 12.0},
+            }
+            sent_mc: list[Any] = []
+            async def _fake_broadcast(_c, _cfg, _slot, text, markup, **_kw):
+                sent_mc.append((text, markup))
+                return [("-1001", 888, 1143)]
+
+            stats_mc = SimpleNamespace(paused=False, alerts_sent=0)
+            apex_mock = AsyncMock(return_value=None)
+            with (
+                patch.object(bot_main, "_EARLY_HOLD_CONFIRM_SEC", 0.0),
+                patch.object(bot_main, "_FOMO_DIR", fake_dir),
+                patch.object(bot_main, "_TRADER_STATS", None),
+                patch.object(bot_main, "_GROUP_UI", None),
+                patch.object(bot_main, "_CALLOUTS", None),
+                patch.object(bot_main, "_ALPHA_HUNTER", None),
+                patch.object(bot_main, "_CLOUD_BRIDGE", None),
+                patch.object(bot_main, "_CIRCUIT_BREAKER", SetupCircuitBreaker()),
+                patch.object(bot_main, "_LEARNING_LEDGER", {}),
+                patch.object(bot_main, "_get_multichain_tier", return_value="ultra"),
+                patch.object(bot_main, "fetch_dex_token_cached", AsyncMock(return_value={"pairs": [ok_pair]})),
+                patch.object(bot_main, "evaluate_evm_firewall", side_effect=_fake_fw),
+                patch.object(bot_main, "check_chain_dex_paid", AsyncMock(return_value={"is_paid": False})),
+                patch.object(bot_main, "_render_live_chart_for_pair", AsyncMock(return_value=None)),
+                patch.object(bot_main, "verify_twitter_url", AsyncMock(return_value=False)),
+                patch.object(bot_main, "broadcast_alert", side_effect=_fake_broadcast),
+                patch.object(bot_main, "_mirror_apex_signal", apex_mock),
+            ):
+                asyncio.run(
+                    bot_main._handle_multichain_evm_ws_event(
+                        None, cfg, radar, stats_mc,
+                        {
+                            "chain": "base", "event_id": "clean_buy_1", "alert_type": "buy",
+                            "trader": "whalea", "token": "CLEAN", "token_address": ca_ok,
+                            "usd_value": 2500.0, "wallet": "0x" + "9" * 40, "source": "evm_wss",
+                        },
+                    )
+                )
+            self.assertEqual(len(sent_mc), 1)
+            self.assertEqual(stats_mc.alerts_sent, 1)
+
 
 if __name__ == "__main__":
     unittest.main()
