@@ -284,6 +284,30 @@ class CloudBridge:
             logger.debug("CloudBridge pull_state error: %s", exc)
         return None
 
+    async def fetch_card(
+        self,
+        client: httpx.AsyncClient,
+        card_key: str,
+    ) -> dict[str, Any] | None:
+        """Hydrates a single cached alert_cards row from Cloudflare D1 after restart."""
+        if not self.is_enabled or not card_key:
+            return None
+        try:
+            r = await client.get(
+                f"{self.base_url}/api/card",
+                params={"card_key": str(card_key)},
+                headers=self._headers(),
+                timeout=5.0,
+            )
+            if r.status_code == 200:
+                data = r.json()
+                card = data.get("card") if isinstance(data, dict) else None
+                if isinstance(card, dict) and card.get("overview_html"):
+                    return card
+        except Exception as exc:
+            logger.debug("CloudBridge fetch_card error: %s", exc)
+        return None
+
     async def fetch_learning_summary(
         self,
         client: httpx.AsyncClient,

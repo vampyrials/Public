@@ -429,6 +429,11 @@ def render_token_chart_png(
     if len({round(x[4], 12) for x in mc_candles}) <= 1:
         return None
 
+    # Snap rightmost candle close to live MC when within 0.75x..1.35x so chart aligns with header & caption
+    if 0.75 <= (cur_mcap / last_c_mc) <= 1.35:
+        ts_l, o_l, h_l, l_l, _c_l, v_l = mc_candles[-1]
+        mc_candles[-1] = [ts_l, o_l, max(h_l, cur_mcap), min(l_l, cur_mcap), cur_mcap, v_l]
+
     # Continuity stitching: connect flat/1-trade opens to previous close (within 15%) for Rick/BasedBot fullness
     for i in range(1, len(mc_candles)):
         prev_c = mc_candles[i - 1][4]

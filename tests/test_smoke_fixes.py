@@ -2332,7 +2332,7 @@ class TestSmokeAndRegressions(unittest.TestCase):
         self.assertIn("DEX Paid", cat)
 
         eng = CalloutsEngine()
-        self.assertEqual(eng.REPRICE_INTERVAL_SEC, 60.0)
+        self.assertEqual(eng.REPRICE_INTERVAL_SEC, 15.0)
         ca = "0xe103f172387c19f515e605d4fb64da1dbe0dcccc"
         fomo_dir = types.SimpleNamespace(
             by_handle={
@@ -7342,6 +7342,253 @@ class TestSmokeAndRegressions(unittest.TestCase):
                 )
             self.assertEqual(len(sent_mc), 1)
             self.assertEqual(stats_mc.alerts_sent, 1)
+
+    def test_ultra_price_engine_accuracy_atomic_sync_and_edge_parity(self) -> None:
+        import json
+        import subprocess
+        import tempfile
+        import types
+        from pathlib import Path
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, patch
+
+        import chart_renderer
+        import main as bot_main
+        import web_intel
+        from callouts_engine import CalloutsEngine
+        from fomo_tracker import ElysiumFomoRadar
+        from formatting_ui import (
+            apply_jupiter_price_overlay,
+            patch_metrics_blockquote_live,
+            select_best_pair,
+        )
+
+        # 1. Python select_best_pair prefers live active pool over dead higher-liq pool & rejects >100x glitch
+        ca_sol = "14ewQbPx11xvtDAbc2MU2PfZUTEB2HDgrMgTJJP6adit"
+        dead_pool = {
+            "chainId": "solana",
+            "dexId": "meteora",
+            "baseToken": {"address": ca_sol, "symbol": "ADIT"},
+            "marketCap": 50_000.0,
+            "priceUsd": "0.0024",
+            "liquidity": {"usd": 20_000.0},
+            "volume": {"h1": 100.0, "m5": 0.0},
+            "txns": {"h1": {"buys": 1, "sells": 0}, "m5": {"buys": 0, "sells": 0}},
+        }
+        active_pool = {
+            "chainId": "solana",
+            "dexId": "pumpswap",
+            "baseToken": {"address": ca_sol, "symbol": "ADIT"},
+            "marketCap": 72_000.0,
+            "priceUsd": "0.0034",
+            "liquidity": {"usd": 15_000.0},
+            "volume": {"h1": 25_000.0, "m5": 3_200.0},
+            "txns": {"h1": {"buys": 90, "sells": 60}, "m5": {"buys": 8, "sells": 4}},
+        }
+        glitch_pool = {
+            "chainId": "solana",
+            "dexId": "raydium",
+            "baseToken": {"address": ca_sol, "symbol": "ADIT"},
+            "marketCap": 12_000_000.0,
+            "priceUsd": "0.57",
+            "liquidity": {"usd": 18_000.0},
+            "volume": {"h1": 50_000.0, "m5": 10_000.0},
+            "txns": {"h1": {"buys": 100, "sells": 50}, "m5": {"buys": 20, "sells": 5}},
+        }
+        chosen = select_best_pair([dead_pool, active_pool, glitch_pool], "solana", ca_sol)
+        self.assertIsNotNone(chosen)
+        self.assertEqual(chosen["dexId"], "pumpswap")
+
+        # 2. apply_jupiter_price_overlay: scales supply accurately & rejects thin-liq / >5x outlier
+        overlaid = apply_jupiter_price_overlay(active_pool, {"usdPrice": 0.00408, "liquidity": 9_000.0})
+        self.assertEqual(overlaid.get("_price_source"), "jup_v3+ds")
+        self.assertAlmostEqual(float(overlaid["marketCap"]), 86_400.0, delta=5.0)
+        self.assertEqual(
+            apply_jupiter_price_overlay(active_pool, {"usdPrice": 0.00408, "liquidity": 500.0})["marketCap"],
+            72_000.0,
+        )
+        self.assertEqual(
+            apply_jupiter_price_overlay(active_pool, {"usdPrice": 0.05, "liquidity": 12_000.0})["marketCap"],
+            72_000.0,
+        )
+
+        # 3. patch_metrics_blockquote_live preserves ⚠️ risk lines & <blockquote expandable> and skips Holders tab
+        base_html = (
+            "<b>★ VIP · $ADIT</b>  <i>SOL</i>\n"
+            "<blockquote><b>MC</b> <code>$50.0K</code> · <b>Age</b> <code>12m</code> · <b>Liq</b> <code>$15.0K</code>\n"
+            "<code>⚠️ Top-10 24%</code></blockquote>\n"
+            "<blockquote expandable>Details</blockquote>\n"
+            f"<code>{ca_sol}</code>"
+        )
+        patched = patch_metrics_blockquote_live(base_html, 100_000.0, 22_000.0, entry_mcap=50_000.0, age_min=None)
+        self.assertIn("<code>$100.0K</code> (<b>×2.0</b>)", patched)
+        self.assertIn("<b>Age</b> <code>12m</code>", patched)
+        self.assertIn("<code>$22.0K</code>", patched)
+        self.assertIn("⚠️ Top-10 24%", patched)
+        self.assertIn("<blockquote expandable>Details</blockquote>", patched)
+        holders_html = "<blockquote><b>HOLDERS · $ADIT</b>\nTop-10 20%</blockquote>"
+        self.assertEqual(patch_metrics_blockquote_live(holders_html, 100_000.0, 22_000.0), holders_html)
+
+        # 4. Worker JS parity checks (selectBestDexPair, applyJupPriceOverlay, patchMetricsBlockquote, extractCardChain)
+        worker_src = Path("cloudflare-worker/src/index.js").read_text(encoding="utf-8")
+        self.assertIn('if (path === "/api/card"', worker_src)
+        js_check = (
+            "const fs = require('fs');\n"
+            "const vm = require('vm');\n"
+            "let src = fs.readFileSync('cloudflare-worker/src/index.js', 'utf8');\n"
+            "src = src.replace(/export default \\{[\\s\\S]*$/, '');\n"
+            "const ctx = { URL, Date, Math, Number, String, Boolean, Array, Object, Map, Set, JSON, RegExp, console, TextEncoder, crypto: {}, fetch: () => {} };\n"
+            "vm.runInNewContext(src, ctx);\n"
+            f"const ca = {json.dumps(ca_sol)};\n"
+            f"const pairs = {json.dumps([dead_pool, active_pool, glitch_pool])};\n"
+            "const bp = ctx.selectBestDexPair(pairs, ['solana'], ca.toLowerCase());\n"
+            "if (!bp || bp.dexId !== 'pumpswap') throw new Error('selectBestDexPair failed: ' + JSON.stringify(bp));\n"
+            "const ov = ctx.applyJupPriceOverlay(bp, { usdPrice: 0.00408, liquidity: 9000 });\n"
+            "if (Math.abs(ov.marketCap - 86400) > 5 || ov._price_source !== 'jup_v3+ds') throw new Error('applyJupPriceOverlay failed: ' + JSON.stringify(ov));\n"
+            "const ovBad = ctx.applyJupPriceOverlay(bp, { usdPrice: 0.05, liquidity: 12000 });\n"
+            "if (ovBad.marketCap !== 72000) throw new Error('applyJupPriceOverlay outlier failed');\n"
+            f"const html = {json.dumps(base_html)};\n"
+            "const ph = ctx.patchMetricsBlockquote(html, { curMc: 100000, liqUsd: 22000, entryMc: 50000, pairCreatedAtMs: 0 });\n"
+            "if (!ph.includes('$100K') || !ph.includes('×2.0') || !ph.includes('⚠️ Top-10 24%') || !ph.includes('12m') || !ph.includes('<blockquote expandable>Details</blockquote>')) throw new Error('patchMetricsBlockquote failed: ' + ph);\n"
+            "const chBsc = ctx.extractCardChain({ overview_html: '<i>BSC</i>', markup_json: JSON.stringify({ inline_keyboard: [[{ url: 'https://gmgn.ai/bsc/token/0x1111111111111111111111111111111111111111' }]] }) }, null, false);\n"
+            "if (chBsc !== 'bsc') throw new Error('extractCardChain failed: ' + chBsc);\n"
+            "const chBase = ctx.extractCardChain({ overview_html: '<b>$TEST</b> <i>BASE</i>' }, null, false);\n"
+            "if (chBase !== 'base') throw new Error('extractCardChain html fallback failed: ' + chBase);\n"
+            "console.log('WORKER_PARITY_OK');\n"
+        )
+        res_js = subprocess.run(["node", "-e", js_check], capture_output=True, text=True, check=False)
+        self.assertEqual(res_js.returncode, 0, msg=res_js.stdout + "\n" + res_js.stderr)
+        self.assertIn("WORKER_PARITY_OK", res_js.stdout)
+
+        # 5. process_fomo_radar_milestones: hydrates missing local cache from D1 fetch_card & updates BOTH <blockquote> + button on >=5% move
+        ca_h = "0x5555555555555555555555555555555555555555"
+        init_ov = f"🔥 <b>2 WHALES · $FAST</b>  <i>BSC</i>\n<blockquote><b>MC</b> <code>$50.0K</code> · <b>Age</b> <code>10m</code> · <b>Liq</b> <code>$20.0K</code></blockquote>\n<code>{ca_h}</code>"
+        init_mk = {"inline_keyboard": [[{"text": "⚡ GMGN", "url": f"https://gmgn.ai/bsc/token/{ca_h}"}, {"text": "$50.0K", "callback_data": f"ref:{ca_h}"}]]}
+        edited_alerts: list[tuple[str, dict[str, Any] | None]] = []
+        pushed_cards: list[dict[str, Any]] = []
+
+        class _FakeBridge:
+            is_enabled = True
+            async def fetch_card(self, _cl, card_key):
+                if card_key == "-1001:777":
+                    return {
+                        "card_key": "-1001:777", "ca": ca_h, "chat_id": "-1001", "msg_id": 777,
+                        "is_photo": False, "entry_mcap": 50_000.0, "overview_html": init_ov,
+                        "markup_json": json.dumps(init_mk), "active_tab": "overview",
+                    }
+                return None
+            async def push_sync(self, _cl, **kw):
+                if kw.get("cards"):
+                    pushed_cards.extend(kw["cards"])
+                return True
+
+        async def _fake_edit_alert(_cl, _cfg, _cid, _mid, text, reply_markup=None, **_kw):
+            edited_alerts.append((text, reply_markup))
+            return True
+
+        async def _fake_ds_fast(_cl, _m, _u, **_kw):
+            return {"pairs": [{"chainId": "bsc", "baseToken": {"address": ca_h, "symbol": "FAST"}, "marketCap": 56_000.0, "liquidity": {"usd": 23_000.0}, "volume": {"h1": 15_000.0, "m5": 2_000.0}, "txns": {"h1": {"buys": 30, "sells": 10}, "m5": {"buys": 5, "sells": 2}}}]}
+
+        with tempfile.TemporaryDirectory() as td:
+            radar = ElysiumFomoRadar(Path(td) / "fomo.json")
+            radar.register_alert_for_exit_tracking(
+                token_address=ca_h, symbol="FAST", entry_mcap=50_000.0,
+                targets=[("-1001", 777, 1143)], buyer_wallet="0x" + "1" * 40,
+                handle="whalea", chain="bsc", setup="combo", source="multichain",
+            )
+            radar.tracked_alerts[ca_h]["alerted_at_ts"] = time.time() - 60.0  # 1m old -> 5% threshold, no due_marks
+            # Intentionally leave local caches empty to prove D1 hydration works!
+            import telegram_io
+            telegram_io._ALERT_HTML_CACHE.pop(("-1001", 777), None)
+            telegram_io._ALERT_MARKUP_CACHE.pop(("-1001", 777), None)
+            telegram_io._ALERT_META_CACHE.pop(("-1001", 777), None)
+            bot_main._MISSING_CARD_CACHE.clear()
+            bot_main._LAST_MILESTONE_CHECK_MONO = 0.0
+            web_intel._LIVE_PAIR_CACHE.clear()
+            with (
+                patch.object(bot_main, "_CLOUD_BRIDGE", _FakeBridge()),
+                patch.object(bot_main, "request_json_safe", side_effect=_fake_ds_fast),
+                patch.object(bot_main, "edit_alert_smart", side_effect=_fake_edit_alert),
+                patch.object(bot_main, "_spawn_bg", side_effect=lambda coro: asyncio.get_running_loop().create_task(coro)),
+                patch.object(bot_main, "_reprice_shadow_learning_ledger", AsyncMock(return_value=0)),
+            ):
+                async def _run_ms():
+                    await bot_main.process_fomo_radar_milestones(
+                        None, SimpleNamespace(enable_fomo_radar=True, helius_api_key=""), radar, SimpleNamespace(paused=False)
+                    )
+                    await asyncio.sleep(0.02)
+                asyncio.run(_run_ms())
+        self.assertEqual(len(edited_alerts), 1)
+        self.assertIn("$56.0K", edited_alerts[0][0])
+        self.assertIn("+12%", edited_alerts[0][0])
+        self.assertEqual(edited_alerts[0][1]["inline_keyboard"][0][1]["text"], "$56.0K +12%")
+        self.assertEqual(len(pushed_cards), 1)
+        self.assertIn("$56.0K", pushed_cards[0]["overview_html"])
+
+        # 6. CalloutsEngine.reprice_active_callouts atomically updates caption + button & syncs to D1
+        eng = CalloutsEngine()
+        ca_co = "0x6666666666666666666666666666666666666666"
+        eng.active_callouts = {
+            ("bsc", ca_co): {
+                "msg_id": 901, "chat_id": "-1001", "symbol": "CALLO", "chain": "bsc", "ca": ca_co,
+                "entry_mcap": 100_000.0, "peak_mcap": 100_000.0, "entry_liq": 30_000.0, "liq_usd": 30_000.0,
+                "entry_ts": time.time() - 120.0, "lead_handle": "vip1", "lead_display": "vip1",
+                "caption": f"<b>★ VIP · $CALLO</b>  <i>BSC</i>\n<blockquote><b>MC</b> <code>$100.0K</code> · <b>Age</b> <code>20m</code> · <b>Liq</b> <code>$30.0K</code></blockquote>\n<code>{ca_co}</code>",
+                "used_quote_card": False, "is_photo": True,
+                "last_reprice_mult": 1.0, "reprice_marks": set(), "milestone_replies": set(), "rug_notified": False,
+            }
+        }
+        tg_posts: list[tuple[str, dict[str, Any]]] = []
+        co_pushed: list[dict[str, Any]] = []
+
+        class _CoBridge:
+            is_enabled = True
+            async def push_sync(self, _cl, **kw):
+                if kw.get("cards"):
+                    co_pushed.extend(kw["cards"])
+                return True
+
+        async def _co_get(_u: str, **_kw):
+            return types.SimpleNamespace(
+                status_code=200,
+                json=lambda: {"pairs": [{"chainId": "bsc", "baseToken": {"address": ca_co, "symbol": "CALLO"}, "marketCap": 112_000.0, "liquidity": {"usd": 33_000.0}, "volume": {"h1": 20_000.0, "m5": 3_000.0}, "txns": {"h1": {"buys": 20, "sells": 10}, "m5": {"buys": 5, "sells": 1}}}]},
+            )
+
+        async def _co_post(u: str, json: dict[str, Any] | None = None, **_kw):
+            tg_posts.append((u, json or {}))
+            return types.SimpleNamespace(status_code=200, json=lambda: {"ok": True})
+
+        web_intel._LIVE_PAIR_CACHE.clear()
+        upd_n = asyncio.run(
+            eng.reprice_active_callouts(
+                client=types.SimpleNamespace(get=_co_get, post=_co_post),
+                cfg=SimpleNamespace(telegram_bot_token="tok"),
+                group_ui=SimpleNamespace(group_chat_id="-1001", topics={"callouts": 1144}),
+                cloud_bridge=_CoBridge(),
+            )
+        )
+        self.assertEqual(upd_n, 1)
+        cap_posts = [(u, b) for u, b in tg_posts if "/editMessageCaption" in u]
+        self.assertEqual(len(cap_posts), 1)
+        self.assertIn("$112.0K", cap_posts[0][1]["caption"])
+        self.assertIn("+12%", cap_posts[0][1]["caption"])
+        self.assertEqual(cap_posts[0][1]["reply_markup"]["inline_keyboard"][0][1]["text"], "$112K +12%")
+        self.assertEqual(len(co_pushed), 1)
+
+        # 7. render_token_chart_png snaps rightmost candle close cleanly to live cur_mcap
+        candles_orig = [
+            [1000, 0.0010, 0.0012, 0.0009, 0.0011, 500],
+            [1060, 0.0011, 0.0013, 0.0010, 0.0012, 600],
+            [1120, 0.0012, 0.0014, 0.0011, 0.0013, 700],
+            [1180, 0.0013, 0.0014, 0.0012, 0.0013, 800],
+        ]
+        png_out = chart_renderer.render_token_chart_png(
+            symbol="SNAP", tf_label="1m", candles=candles_orig,
+            cur_mcap=150_000.0, cur_price=0.0015, entry_mcap=100_000.0,
+            network="solana", liq_usd=30_000.0, age_min=15.0,
+        )
+        self.assertIsNotNone(png_out)
+        self.assertTrue(bytes(png_out).startswith(b"\x89PNG"))
 
 
 if __name__ == "__main__":

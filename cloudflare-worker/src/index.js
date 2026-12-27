@@ -16,6 +16,9 @@ const BTN_ICON_CROSS = "5778527486270770928";
 // Zero-D1-write per-card cooldown cache for public `ref:` (live MC refresh) clicks.
 const _REF_COOLDOWN_MS = new Map();
 const REF_PUBLIC_COOLDOWN_MS = 15_000;
+const _PRICE_CACHE = new Map();
+const PRICE_CACHE_TTL_MS = 4_000;
+const OWNER_PRICE_CACHE_TTL_MS = 2_000;
 const _ACTION_COOLDOWN_MS = new Map();
 function checkActionCooldown(key, windowMs, nowMs) {
   const prev = _ACTION_COOLDOWN_MS.get(key) || 0;
@@ -121,6 +124,191 @@ function buildLiveMcBtn(ca, curMc, entryMc) {
 function replaceMainBlockquote(htmlText, newBq) {
   if (!htmlText || !newBq) return htmlText;
   return htmlText.replace(/<blockquote>[\s\S]*?<\/blockquote>/, () => newBq);
+}
+
+function fmtAgeMs(createdMs, nowMs = Date.now()) {
+  const c = Number(createdMs || 0);
+  if (!Number.isFinite(c) || c <= 0) return "";
+  const ageMin = Math.max(0, (Number(nowMs) - c) / 60_000);
+  if (ageMin < 1) return "<1m";
+  if (ageMin < 60) return `${Math.round(ageMin)}m`;
+  if (ageMin < 1440) return `${(ageMin / 60).toFixed(1)}h`;
+  return `${Math.round(ageMin / 1440)}d`;
+}
+
+function extractCardChain(card, msg, isSol) {
+  if (isSol) return "solana";
+  const mkSources = [];
+  if (msg?.reply_markup) mkSources.push(msg.reply_markup);
+  const parsedMk = safeJsonParse(card?.markup_json, null);
+  if (parsedMk) mkSources.push(parsedMk);
+  for (const mk of mkSources) {
+    for (const row of (mk?.inline_keyboard || [])) {
+      for (const btn of (Array.isArray(row) ? row : [])) {
+        const u = String(btn?.url || "");
+        const m = u.match(/gmgn\.ai\/(bsc|base|eth|sol)\/token\//i);
+        if (m) {
+          const slug = m[1].toLowerCase();
+          if (slug === "eth") return "ethereum";
+          if (slug === "sol") return "solana";
+          return slug;
+        }
+      }
+    }
+  }
+  const textHint = `${card?.overview_html || ""} ${msg?.caption || ""} ${msg?.text || ""}`;
+  if (/<i>\s*BSC\b/i.test(textHint)) return "bsc";
+  if (/<i>\s*BASE\b/i.test(textHint)) return "base";
+  if (/<i>\s*ETH(?:EREUM)?\b/i.test(textHint)) return "ethereum";
+  if (/\bBSC\b|\bBNB\b/i.test(textHint)) return "bsc";
+  if (/\bBASE\b/i.test(textHint)) return "base";
+  if (/\bETH(?:EREUM)?\b/i.test(textHint)) return "ethereum";
+  return "";
+}
+
+function _pairNum(obj, k) {
+  const n = Number(obj?.[k] || 0);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
+function _pairTxCount(p, tf) {
+  const b = p?.txns?.[tf];
+  if (!b || typeof b !== "object") return 0;
+  return Math.max(0, Number(b.buys || 0)) + Math.max(0, Number(b.sells || 0));
+}
+
+function selectBestDexPair(pairs, allowedChains, caDb) {
+  if (!Array.isArray(pairs) || !pairs.length) return null;
+  const allow = Array.isArray(allowedChains) ? allowedChains.map((c) => String(c || "").toLowerCase()) : [];
+  const targetCa = String(caDb || "").toLowerCase();
+  const sane = pairs.filter((p) => {
+    if (!p || typeof p !== "object") return false;
+    const pChain = String(p.chainId || "").toLowerCase();
+    if (allow.length && !allow.includes(pChain)) return false;
+    if (String(p.baseToken?.address || "").toLowerCase() !== targetCa) return false;
+    const mc = Number(p.marketCap || p.fdv || 0);
+    const liq = Number(p.liquidity?.usd || 0);
+    if (!Number.isFinite(mc) || mc <= 0) return false;
+    return isSaneMcapForLiq(mc, liq);
+  });
+  if (!sane.length) return null;
+
+  const cmpRank = (a, b) => {
+    const dLiq = _pairNum(b.liquidity, "usd") - _pairNum(a.liquidity, "usd");
+    if (dLiq !== 0) return dLiq;
+    const dVol = _pairNum(b.volume, "h1") - _pairNum(a.volume, "h1");
+    if (dVol !== 0) return dVol;
+    return _pairTxCount(b, "h1") - _pairTxCount(a, "h1");
+  };
+
+  const activeLiquid = sane.filter(
+    (p) =>
+      _pairNum(p.liquidity, "usd") >= 1000 &&
+      (_pairTxCount(p, "h1") >= 1 ||
+        _pairTxCount(p, "m5") >= 1 ||
+        _pairNum(p.volume, "h1") >= 100 ||
+        _pairNum(p.volume, "m5") >= 50)
+  );
+  if (activeLiquid.length) {
+    activeLiquid.sort(cmpRank);
+    const top = activeLiquid[0];
+    const topLiq = _pairNum(top.liquidity, "usd");
+    const topVolH1 = _pairNum(top.volume, "h1");
+    const topTxH1 = _pairTxCount(top, "h1");
+    const topTxM5 = _pairTxCount(top, "m5");
+    if (topTxM5 === 0 && (topVolH1 < 1000 || topTxH1 === 0)) {
+      const overrides = activeLiquid.filter(
+        (p) =>
+          p !== top &&
+          _pairNum(p.liquidity, "usd") >= Math.max(5000, topLiq * 0.25) &&
+          _pairTxCount(p, "m5") >= 2 &&
+          _pairNum(p.volume, "h1") >= Math.max(5000, topVolH1 * 5)
+      );
+      if (overrides.length) {
+        overrides.sort((a, b) => {
+          const dv = _pairNum(b.volume, "h1") - _pairNum(a.volume, "h1");
+          if (dv !== 0) return dv;
+          const dt = _pairTxCount(b, "m5") - _pairTxCount(a, "m5");
+          if (dt !== 0) return dt;
+          return _pairNum(b.liquidity, "usd") - _pairNum(a.liquidity, "usd");
+        });
+        return overrides[0];
+      }
+    }
+    return top;
+  }
+
+  const quietLiquid = sane.filter((p) => _pairNum(p.liquidity, "usd") >= 1000);
+  if (quietLiquid.length) {
+    quietLiquid.sort(cmpRank);
+    return quietLiquid[0];
+  }
+  sane.sort(cmpRank);
+  return sane[0];
+}
+
+function applyJupPriceOverlay(bestPair, jupEntry) {
+  if (!bestPair || typeof bestPair !== "object" || !jupEntry || typeof jupEntry !== "object") {
+    return bestPair;
+  }
+  const dsMc = Number(bestPair.marketCap || bestPair.fdv || 0);
+  const dsPx = Number(bestPair.priceUsd || 0);
+  const dsLiq = Number(bestPair.liquidity?.usd || 0);
+  const jupPx = Number(jupEntry.usdPrice || 0);
+  const jupLiq = Number(jupEntry.liquidity || 0);
+  if (
+    !Number.isFinite(dsMc) || dsMc <= 0 ||
+    !Number.isFinite(dsPx) || dsPx <= 0 ||
+    !Number.isFinite(jupPx) || jupPx <= 0 ||
+    !Number.isFinite(jupLiq) || jupLiq < 2000
+  ) {
+    return bestPair;
+  }
+  const jupMc = jupPx * (dsMc / dsPx);
+  if (!Number.isFinite(jupMc) || jupMc <= 0) return bestPair;
+  const ratio = jupMc / dsMc;
+  if (ratio < 0.2 || ratio > 5.0) return bestPair;
+  if (!isSaneMcapForLiq(jupMc, dsLiq)) return bestPair;
+  return { ...bestPair, marketCap: Math.round(jupMc * 100) / 100, priceUsd: String(jupPx), _price_source: "jup_v3+ds" };
+}
+
+function patchMetricsBlockquote(htmlText, { curMc = 0, liqUsd = 0, entryMc = 0, pairCreatedAtMs = 0, nowMs = Date.now() } = {}) {
+  if (!htmlText) return htmlText;
+  const m = htmlText.match(/<blockquote>([\s\S]*?)<\/blockquote>/);
+  if (!m) return htmlText;
+  const fullBq = m[0];
+  if (/<b>HOLDERS|HOLDERS ·|<b>ХОЛДЕРЫ|ХОЛДЕРЫ ·|ПОТОК FOMO/.test(fullBq)) return htmlText;
+  const lines = String(m[1] || "").split("\n");
+  const line0Old = lines[0] || "";
+  const [deltaS] = fmtMcDelta(curMc, entryMc);
+  const deltaHtml = deltaS ? ` (<b>${deltaS}</b>)` : "";
+  let ageLbl = "";
+  if (Number(pairCreatedAtMs || 0) > 0) {
+    ageLbl = fmtAgeMs(pairCreatedAtMs, nowMs);
+  } else {
+    const mAge = line0Old.match(/<b>(?:Age|AGE|Возраст)<\/b>\s*<code>([^<]+)<\/code>/);
+    if (mAge) ageLbl = mAge[1].trim();
+  }
+  const agePart = ageLbl && ageLbl !== "?" ? ` · <b>Age</b> <code>${escHtml(ageLbl)}</code>` : "";
+  const nextLines = [`<b>MC</b> <code>${fmtUsd(curMc)}</code>${deltaHtml}${agePart} · <b>Liq</b> <code>${fmtUsd(liqUsd)}</code>`];
+  for (let i = 1; i < lines.length; i++) {
+    if (lines[i].includes("⚠️")) nextLines.push(lines[i]);
+  }
+  return replaceMainBlockquote(htmlText, `<blockquote>${nextLines.join("\n")}</blockquote>`);
+}
+
+function touchPriceCache(caDb, entry) {
+  const nowMs = Date.now();
+  if (_PRICE_CACHE.size > 400) {
+    for (const [k, v] of _PRICE_CACHE) {
+      if (nowMs - Number(v?.ts || 0) > 30_000) _PRICE_CACHE.delete(k);
+    }
+    if (_PRICE_CACHE.size > 400) {
+      const oldest = _PRICE_CACHE.keys().next().value;
+      if (oldest) _PRICE_CACHE.delete(oldest);
+    }
+  }
+  _PRICE_CACHE.set(caDb, { ...entry, ts: nowMs });
 }
 
 function normCa(caRaw) {
@@ -750,63 +938,102 @@ async function handleTelegramWebhook(request, env, ctx) {
       }
       const caDb = caRaw.toLowerCase();
       const isSol = !caDb.startsWith("0x");
-      const allowedChains = isSol ? ["solana"] : ["base", "ethereum", "bsc"];
-      const [card, sig] = await Promise.all([
+      const nowMs = Date.now();
+      const cachedPrice = _PRICE_CACHE.get(caDb);
+      const cacheTtlMs = isOwner ? OWNER_PRICE_CACHE_TTL_MS : PRICE_CACHE_TTL_MS;
+      const cacheHit = Boolean(cachedPrice && (nowMs - Number(cachedPrice.ts || 0)) < cacheTtlMs && Number(cachedPrice.curMc || 0) > 0);
+
+      const dsProm = cacheHit
+        ? Promise.resolve(null)
+        : fetch(`https://api.dexscreener.com/latest/dex/tokens/${caRaw}`, {
+            headers: { "Accept": "application/json", "User-Agent": "hex-oracle-edge/3.0" },
+            signal: AbortSignal.timeout(1800),
+          })
+            .then(async (r) => {
+              if (!r.ok) {
+                console.error(JSON.stringify({ event: "ref_fetch_status", provider: "dexscreener", status: r.status }));
+                return null;
+              }
+              return await r.json();
+            })
+            .catch((err) => {
+              console.error(JSON.stringify({ event: "ref_fetch_status", provider: "dexscreener", err: String(err) }));
+              return null;
+            });
+
+      const jupProm = cacheHit || !isSol
+        ? Promise.resolve(null)
+        : fetch(`https://lite-api.jup.ag/price/v3?ids=${caRaw}`, {
+            headers: { "Accept": "application/json", "User-Agent": "hex-oracle-edge/3.0" },
+            signal: AbortSignal.timeout(1200),
+          })
+            .then(async (r) => (r.ok ? await r.json() : null))
+            .catch(() => null);
+
+      const [card, sig, dsJson, jupJson] = await Promise.all([
         env.DB.prepare("SELECT * FROM alert_cards WHERE card_key = ?").bind(cardKey).first().catch(() => null),
         env.DB.prepare("SELECT entry_mcap FROM signals WHERE ca = ?").bind(caDb).first().catch(() => null),
+        dsProm,
+        jupProm,
       ]);
-      let curMc = 0, liqUsd = 0, pairFound = false;
-      try {
-        const dsRes = await fetch(`https://api.dexscreener.com/latest/dex/tokens/${caRaw}`, {
-          headers: { "Accept": "application/json", "User-Agent": "hex-oracle-edge/2.0" },
-          signal: AbortSignal.timeout(2500),
-        });
-        if (dsRes.ok) {
-          const dsJson = await dsRes.json();
-          const pairs = (dsJson?.pairs || []).filter((p) => {
-            const pChain = String(p.chainId || "").toLowerCase();
-            if (!allowedChains.includes(pChain) || String(p.baseToken?.address || "").toLowerCase() !== caDb) return false;
-            const mc = Number(p.marketCap || p.fdv || 0);
-            const liq = Number(p.liquidity?.usd || 0);
-            if (!Number.isFinite(mc) || mc > 5e9) return false;
-            if (mc > 0 && liq > 0 && (mc / liq) > 2000) return false;
-            return true;
-          });
-          pairs.sort((a, b) => Number(b.liquidity?.usd || 0) - Number(a.liquidity?.usd || 0));
-          if (pairs[0]) { curMc = Number(pairs[0].marketCap || pairs[0].fdv || 0); liqUsd = Number(pairs[0].liquidity?.usd || 0); pairFound = curMc > 0; }
-        } else {
-          console.error(JSON.stringify({ event: "ref_fetch_status", provider: "dexscreener", status: dsRes.status }));
-        }
-      } catch (err) {
-        console.error(JSON.stringify({ event: "ref_fetch_status", provider: "dexscreener", err: String(err) }));
+
+      const lockedChain = extractCardChain(card, msg, isSol);
+      const allowedChains = lockedChain ? [lockedChain] : (isSol ? ["solana"] : ["base", "ethereum", "bsc"]);
+      let curMc = 0, liqUsd = 0, pairCreatedAtMs = 0, resolvedChain = lockedChain || (isSol ? "solana" : ""), pairFound = false;
+
+      if (cacheHit && (!lockedChain || !cachedPrice.chainId || cachedPrice.chainId === lockedChain)) {
+        curMc = Number(cachedPrice.curMc || 0);
+        liqUsd = Number(cachedPrice.liqUsd || 0);
+        pairCreatedAtMs = Number(cachedPrice.pairCreatedAtMs || 0);
+        resolvedChain = String(cachedPrice.chainId || resolvedChain);
+        pairFound = curMc > 0;
       }
-      if (!pairFound) {
-        const hint = `${card?.overview_html || ""} ${msg.caption || msg.text || ""}`;
-        const primaryNet = guessGeckoNetwork(isSol, hint);
-        const nets = isSol ? ["solana"] : Array.from(new Set([primaryNet, "base", "eth", "bsc"]));
-        for (const net of nets.slice(0, isSol ? 1 : 3)) {
-          try {
-            const gtRes = await fetch(`https://api.geckoterminal.com/api/v2/networks/${net}/tokens/${caRaw}`, {
-              headers: { "Accept": "application/json", "User-Agent": "hex-oracle-edge/2.0" },
-              signal: AbortSignal.timeout(2500),
-            });
-            if (gtRes.ok) {
-              const attrs = (await gtRes.json())?.data?.attributes || {};
-              const mc = Number(attrs.market_cap_usd || attrs.fdv_usd || 0);
-              const liq = Number(attrs.total_reserve_in_usd || 0);
-              if (Number.isFinite(mc) && mc > 0 && mc <= 5e9) {
-                curMc = mc;
-                liqUsd = Number.isFinite(liq) && liq > 0 ? liq : 0;
-                pairFound = true;
-                break;
-              }
-            } else {
-              console.error(JSON.stringify({ event: "ref_fetch_status", provider: `geckoterminal:${net}`, status: gtRes.status }));
-            }
-          } catch (err) {
-            console.error(JSON.stringify({ event: "ref_fetch_status", provider: `geckoterminal:${net}`, err: String(err) }));
+
+      if (!pairFound && dsJson && Array.isArray(dsJson.pairs)) {
+        let bestPair = selectBestDexPair(dsJson.pairs, allowedChains, caDb);
+        if (bestPair && isSol && jupJson && typeof jupJson === "object") {
+          const jupEntry = jupJson[caRaw] || jupJson[caDb] || null;
+          if (jupEntry && typeof jupEntry === "object") {
+            bestPair = applyJupPriceOverlay(bestPair, jupEntry);
           }
         }
+        if (bestPair) {
+          curMc = Number(bestPair.marketCap || bestPair.fdv || 0);
+          liqUsd = Number(bestPair.liquidity?.usd || 0);
+          pairCreatedAtMs = Number(bestPair.pairCreatedAt || 0);
+          resolvedChain = String(bestPair.chainId || resolvedChain).toLowerCase();
+          pairFound = curMc > 0;
+        }
+      }
+
+      if (!pairFound) {
+        const hint = `${card?.overview_html || ""} ${msg.caption || msg.text || ""}`;
+        const exactNet = isSol ? "solana" : guessGeckoNetwork(false, hint);
+        try {
+          const gtRes = await fetch(`https://api.geckoterminal.com/api/v2/networks/${exactNet}/tokens/${caRaw}`, {
+            headers: { "Accept": "application/json", "User-Agent": "hex-oracle-edge/3.0" },
+            signal: AbortSignal.timeout(1800),
+          });
+          if (gtRes.ok) {
+            const attrs = (await gtRes.json())?.data?.attributes || {};
+            const mc = Number(attrs.market_cap_usd || attrs.fdv_usd || 0);
+            const liq = Number(attrs.total_reserve_in_usd || 0);
+            if (isSaneMcapForLiq(mc, liq)) {
+              curMc = mc;
+              liqUsd = Number.isFinite(liq) && liq > 0 ? liq : 0;
+              resolvedChain = exactNet === "eth" ? "ethereum" : exactNet;
+              pairFound = true;
+            }
+          } else {
+            console.error(JSON.stringify({ event: "ref_fetch_status", provider: `geckoterminal:${exactNet}`, status: gtRes.status }));
+          }
+        } catch (err) {
+          console.error(JSON.stringify({ event: "ref_fetch_status", provider: `geckoterminal:${exactNet}`, err: String(err) }));
+        }
+      }
+
+      if (pairFound && !cacheHit) {
+        touchPriceCache(caDb, { curMc, liqUsd, pairCreatedAtMs, chainId: resolvedChain });
       }
 
       if (msgId && (pairFound || (clickedOverview && card?.overview_html))) {
@@ -823,25 +1050,64 @@ async function handleTelegramWebhook(request, env, ctx) {
         const toast = pairFound
           ? `⚡ MC ${fmtUsd(curMc)}${deltaS ? ` (${deltaS})` : ""} · Liq ${fmtUsd(liqUsd)}`
           : "Overview";
-        if (card?.overview_html && (clickedOverview || (card.active_tab && card.active_tab !== "overview"))) {
+        const updatedOverviewHtml = (card?.overview_html && pairFound)
+          ? patchMetricsBlockquote(card.overview_html, { curMc, liqUsd, entryMc, pairCreatedAtMs, nowMs })
+          : (card?.overview_html || "");
+
+        if (updatedOverviewHtml) {
           const method = isPhoto ? "editMessageCaption" : "editMessageText";
           const body = isPhoto
-            ? { chat_id: chatId, message_id: msgId, caption: card.overview_html, parse_mode: "HTML", reply_markup: newMk }
-            : { chat_id: chatId, message_id: msgId, text: card.overview_html, parse_mode: "HTML", disable_web_page_preview: true, reply_markup: newMk };
-          await tgCall(env, method, body);
+            ? { chat_id: chatId, message_id: msgId, caption: updatedOverviewHtml, parse_mode: "HTML", reply_markup: newMk }
+            : { chat_id: chatId, message_id: msgId, text: updatedOverviewHtml, parse_mode: "HTML", disable_web_page_preview: true, reply_markup: newMk };
+          await Promise.all([
+            tgCall(env, method, body),
+            tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: toast }),
+          ]);
         } else if (newMcBtn) {
-          await tgCall(env, "editMessageReplyMarkup", { chat_id: chatId, message_id: msgId, reply_markup: newMk });
+          await Promise.all([
+            tgCall(env, "editMessageReplyMarkup", { chat_id: chatId, message_id: msgId, reply_markup: newMk }),
+            tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: toast }),
+          ]);
+        } else {
+          await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: toast });
         }
-        await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: toast });
-        // Persist to D1 only when card exists and owner taps or >=60s elapsed since last card write (protects D1 Free Tier quota).
+
+        // Persist updated overview & markup to D1; enqueue Python chart refresh only when needed.
+        const cardAgeGap = card ? (nowSec - Number(card.updated_at || 0)) : 9999;
         if (!pairFound) {
-          ctx.waitUntil(enqueueCommand(env, "refresh_card", { ca: caRaw, chat_id: chatId, msg_id: msgId, is_photo: isPhoto }));
-        } else if (card && (isOwner || (nowSec - Number(card.updated_at || 0)) >= 60)) {
-          ctx.waitUntil(Promise.all([
-            env.DB.prepare("UPDATE alert_cards SET active_tab = 'overview', markup_json = ?, updated_at = ? WHERE card_key = ?").bind(JSON.stringify(newMk), nowSec, cardKey).run().catch(() => {}),
-            env.DB.prepare("UPDATE signals SET cur_mcap = ?, peak_mcap = MAX(peak_mcap, ?), liq_usd = ?, updated_at = ? WHERE ca = ?").bind(curMc, curMc, liqUsd, nowSec, caDb).run().catch(() => {}),
-            enqueueCommand(env, "refresh_card", { ca: caRaw, chat_id: chatId, msg_id: msgId, is_photo: isPhoto }),
-          ]));
+          ctx.waitUntil(
+            enqueueCommand(env, "refresh_card", {
+              ca: caRaw,
+              chain: resolvedChain,
+              chat_id: chatId,
+              msg_id: msgId,
+              is_photo: isPhoto,
+              entry_mcap: entryMc,
+            })
+          );
+        } else {
+          const bgJobs = [];
+          if (card && (isOwner || cardAgeGap >= 45)) {
+            bgJobs.push(
+              env.DB.prepare("UPDATE alert_cards SET active_tab = 'overview', overview_html = ?, markup_json = ?, updated_at = ? WHERE card_key = ?")
+                .bind(updatedOverviewHtml || card.overview_html, JSON.stringify(newMk), nowSec, cardKey).run().catch(() => {}),
+              env.DB.prepare("UPDATE signals SET cur_mcap = ?, peak_mcap = MAX(peak_mcap, ?), liq_usd = ?, updated_at = ? WHERE ca = ?")
+                .bind(curMc, curMc, liqUsd, nowSec, caDb).run().catch(() => {})
+            );
+          }
+          if (isPhoto && card && cardAgeGap >= 180) {
+            bgJobs.push(
+              enqueueCommand(env, "refresh_card", {
+                ca: caRaw,
+                chain: resolvedChain,
+                chat_id: chatId,
+                msg_id: msgId,
+                is_photo: isPhoto,
+                entry_mcap: entryMc,
+              })
+            );
+          }
+          if (bgJobs.length) ctx.waitUntil(Promise.all(bgJobs));
         }
         return jsonResp({ ok: true });
       }
@@ -1725,6 +1991,15 @@ export default {
     if (path === "/api/commands/ack" && request.method === "POST") {
       if (!(await isApiAuthed(request, env))) return jsonResp({ ok: false, error: "unauthorized" }, 401);
       return handleApiCommandsAck(request, env);
+    }
+    if (path === "/api/card" && request.method === "GET") {
+      if (!(await isApiAuthed(request, env))) return jsonResp({ ok: false, error: "unauthorized" }, 401);
+      const cardKey = String(url.searchParams.get("card_key") || "").trim();
+      if (!cardKey) return jsonResp({ ok: false, error: "missing_card_key" }, 400);
+      const row = await env.DB.prepare(
+        "SELECT card_key, ca, chat_id, msg_id, thread_id, is_photo, entry_mcap, overview_html, markup_json, active_tab, updated_at FROM alert_cards WHERE card_key = ?"
+      ).bind(cardKey).first().catch(() => null);
+      return jsonResp({ ok: true, card: row || null });
     }
     if (path === "/api/learning/summary" && request.method === "GET") {
       if (!(await isApiAuthed(request, env))) return jsonResp({ ok: false, error: "unauthorized" }, 401);

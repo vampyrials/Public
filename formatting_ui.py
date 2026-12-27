@@ -590,6 +590,63 @@ def _replace_metrics_blockquote(html_text: str, new_bq: str) -> str:
     return re.sub(r"<blockquote>.*?</blockquote>", lambda _: new_bq, html_text, count=1, flags=re.DOTALL)
 
 
+def patch_metrics_blockquote_live(
+    html_text: str,
+    cur_mcap: float | int | None,
+    liq_usd: float | int | None,
+    *,
+    entry_mcap: float = 0.0,
+    age_min: float | None = None,
+    sec_text: str = "",
+) -> str:
+    """Atomically updates primary <blockquote> MC · Age · Liq while preserving ⚠️ risk lines & expandable blocks."""
+    cur_bq = _extract_metrics_blockquote(html_text)
+    if not cur_bq:
+        return html_text
+    if any(
+        marker in cur_bq
+        for marker in ("<b>HOLDERS", "HOLDERS ·", "<b>ХОЛДЕРЫ", "ХОЛДЕРЫ ·", "ПОТОК FOMO")
+    ):
+        return html_text
+    inner = cur_bq[len("<blockquote>") : -len("</blockquote>")]
+    existing_lines = inner.splitlines()
+    first_line = existing_lines[0] if existing_lines else ""
+
+    delta_s, _ = _format_mc_delta(cur_mcap, entry_mcap)
+    delta_html = f" (<b>{delta_s}</b>)" if delta_s else ""
+    if age_min is not None:
+        age_lbl = format_age(age_min)
+        age_part = f" · <b>Age</b> <code>{html.escape(age_lbl)}</code>" if age_lbl and age_lbl != "?" else ""
+    else:
+        m_age = re.search(r"<b>(?:Age|AGE|Возраст)</b>\s*<code>([^<]+)</code>", first_line)
+        age_lbl = html.unescape(m_age.group(1)).strip() if m_age else ""
+        age_part = f" · <b>Age</b> <code>{html.escape(age_lbl)}</code>" if age_lbl and age_lbl != "?" else ""
+
+    line0 = (
+        f"<b>MC</b> <code>{format_usd(cur_mcap)}</code>{delta_html}"
+        f"{age_part} · <b>Liq</b> <code>{format_usd(liq_usd)}</code>"
+    )
+    rows = [line0]
+    risk_line = extract_risk_flags(sec_text) if sec_text else ""
+    if risk_line:
+        chunks = [c.strip() for c in risk_line.split(" · ") if c.strip()]
+        cur_line = ""
+        for ch in chunks:
+            cand = f"{cur_line} · {ch}" if cur_line else ch
+            if cur_line and len(cand) > 38:
+                rows.append(f"<code>{html.escape(cur_line)}</code>")
+                cur_line = ch
+            else:
+                cur_line = cand
+        if cur_line:
+            rows.append(f"<code>{html.escape(cur_line)}</code>")
+    else:
+        for ln in existing_lines[1:]:
+            if "⚠️" in ln:
+                rows.append(ln)
+    return _replace_metrics_blockquote(html_text, "<blockquote>" + "\n".join(rows) + "</blockquote>")
+
+
 def _strip_raw_urls(text: str) -> str:
     return re.sub(r"\s+", " ", re.sub(r"https?://\S+", "", str(text or ""))).strip()
 
@@ -914,14 +971,39 @@ def _is_sane_pair_mcap(pair: dict[str, Any]) -> bool:
     return is_sane_mcap_for_liq(mc, liq)
 
 
+def _pair_metric(pair: dict[str, Any], section: str, key: str) -> float:
+    obj = pair.get(section)
+    if not isinstance(obj, dict):
+        return 0.0
+    try:
+        v = float(obj.get(key) or 0.0)
+    except (TypeError, ValueError):
+        return 0.0
+    return v if math.isfinite(v) and v > 0.0 else 0.0
+
+
+def _pair_txns_count(pair: dict[str, Any], tf: str) -> int:
+    txns = pair.get("txns")
+    if not isinstance(txns, dict):
+        return 0
+    bucket = txns.get(tf)
+    if not isinstance(bucket, dict):
+        return 0
+    try:
+        return max(0, int(bucket.get("buys") or 0)) + max(0, int(bucket.get("sells") or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
 def select_best_pair(pairs: list[dict[str, Any]], chain_id: str, token_address: str) -> dict[str, Any] | None:
-    """Выбирает основной пул строго этого токена в нужной сети по наибольшей USD-ликвидности."""
+    """Выбирает основной ЖИВОЙ пул строго этого токена в нужной сети (защита от мёртвых/боковых пулов)."""
     target_addr = token_address.lower()
     target_chain = chain_id.lower()
     matching = [
         p
         for p in pairs
-        if str(p.get("chainId") or "").lower() == target_chain
+        if isinstance(p, dict)
+        and str(p.get("chainId") or "").lower() == target_chain
         and str((p.get("baseToken") or {}).get("address") or "").lower() == target_addr
     ]
     if not matching:
@@ -930,10 +1012,89 @@ def select_best_pair(pairs: list[dict[str, Any]], chain_id: str, token_address: 
     if not sane:
         return None
 
-    return max(
-        sane,
-        key=lambda p: float((p.get("liquidity") or {}).get("usd") or 0.0),
-    )
+    def _rank_key(p: dict[str, Any]) -> tuple[float, float, int]:
+        return (
+            _pair_metric(p, "liquidity", "usd"),
+            _pair_metric(p, "volume", "h1"),
+            _pair_txns_count(p, "h1"),
+        )
+
+    active_liquid = [
+        p
+        for p in sane
+        if _pair_metric(p, "liquidity", "usd") >= 1_000.0
+        and (
+            _pair_txns_count(p, "h1") >= 1
+            or _pair_txns_count(p, "m5") >= 1
+            or _pair_metric(p, "volume", "h1") >= 100.0
+            or _pair_metric(p, "volume", "m5") >= 50.0
+        )
+    ]
+    if active_liquid:
+        top = max(active_liquid, key=_rank_key)
+        top_liq = _pair_metric(top, "liquidity", "usd")
+        top_vol_h1 = _pair_metric(top, "volume", "h1")
+        top_tx_h1 = _pair_txns_count(top, "h1")
+        top_tx_m5 = _pair_txns_count(top, "m5")
+        if top_tx_m5 == 0 and (top_vol_h1 < 1_000.0 or top_tx_h1 == 0):
+            override = [
+                p
+                for p in active_liquid
+                if p is not top
+                and _pair_metric(p, "liquidity", "usd") >= max(5_000.0, top_liq * 0.25)
+                and _pair_txns_count(p, "m5") >= 2
+                and _pair_metric(p, "volume", "h1") >= max(5_000.0, top_vol_h1 * 5.0)
+            ]
+            if override:
+                return max(override, key=lambda p: (_pair_metric(p, "volume", "h1"), _pair_txns_count(p, "m5"), _pair_metric(p, "liquidity", "usd")))
+        return top
+
+    quiet_liquid = [p for p in sane if _pair_metric(p, "liquidity", "usd") >= 1_000.0]
+    if quiet_liquid:
+        return max(quiet_liquid, key=_rank_key)
+    return max(sane, key=_rank_key)
+
+
+def apply_jupiter_price_overlay(
+    best_pair: dict[str, Any],
+    jup_entry: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """Overlays Jupiter v3 real-time USD price onto a DexScreener Solana pair via implied supply."""
+    if not isinstance(best_pair, dict) or not isinstance(jup_entry, dict):
+        return best_pair
+    try:
+        ds_mc = float(best_pair.get("marketCap") or best_pair.get("fdv") or 0.0)
+        ds_px = float(best_pair.get("priceUsd") or 0.0)
+        ds_liq = float((best_pair.get("liquidity") or {}).get("usd") or 0.0)
+        jup_px = float(jup_entry.get("usdPrice") or 0.0)
+        jup_liq = float(jup_entry.get("liquidity") or 0.0)
+    except (TypeError, ValueError):
+        return best_pair
+    if (
+        ds_mc <= 0.0
+        or ds_px <= 0.0
+        or jup_px <= 0.0
+        or not math.isfinite(ds_mc)
+        or not math.isfinite(ds_px)
+        or not math.isfinite(jup_px)
+        or not math.isfinite(jup_liq)
+        or jup_liq < 2_000.0
+    ):
+        return best_pair
+    implied_supply = ds_mc / ds_px
+    jup_mc = jup_px * implied_supply
+    if not math.isfinite(jup_mc) or jup_mc <= 0.0:
+        return best_pair
+    ratio = jup_mc / ds_mc
+    if ratio < 0.20 or ratio > 5.0:
+        return best_pair
+    if not is_sane_mcap_for_liq(jup_mc, ds_liq):
+        return best_pair
+    out = dict(best_pair)
+    out["marketCap"] = round(jup_mc, 2)
+    out["priceUsd"] = f"{jup_px:.12g}"
+    out["_price_source"] = "jup_v3+ds"
+    return out
 
 
 def _is_mature_token(mcap_val: float, age_min: float | None) -> bool:

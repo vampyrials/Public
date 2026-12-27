@@ -1276,6 +1276,8 @@ class ElysiumFomoRadar:
                             for tk, tv in (rec.get("lead_trim_ts") or {}).items()
                         },
                         "last_exit_push_ts": float(rec.get("last_exit_push_ts") or 0.0),
+                        "last_btn_mcap": float(rec.get("last_btn_mcap") or 0.0),
+                        "last_ui_edit_ts": float(rec.get("last_ui_edit_ts") or 0.0),
                         "shadow_win_recorded": bool(rec.get("shadow_win_recorded", False)),
                     }
                 self.tracked_alerts = loaded_tracked
@@ -1448,6 +1450,8 @@ class ElysiumFomoRadar:
                         for tk, tv in list((rec.get("lead_trim_ts") or {}).items())[-20:]
                     },
                     "last_exit_push_ts": float(rec.get("last_exit_push_ts") or 0.0),
+                    "last_btn_mcap": float(rec.get("last_btn_mcap") or 0.0),
+                    "last_ui_edit_ts": float(rec.get("last_ui_edit_ts") or 0.0),
                     "shadow_win_recorded": bool(rec.get("shadow_win_recorded", False)),
                 }
             payload = {
@@ -1577,6 +1581,8 @@ class ElysiumFomoRadar:
                     "setup": str(rec.get("setup") or ""),
                     "source": str(rec.get("source") or ""),
                     "lead": str(rec.get("lead") or ""),
+                    "last_btn_mcap": float(rec.get("last_btn_mcap") or 0.0),
+                    "last_ui_edit_ts": float(rec.get("last_ui_edit_ts") or 0.0),
                 }
                 for ca_k, rec in sorted(
                     self.tracked_alerts.items(),
@@ -1765,11 +1771,20 @@ class ElysiumFomoRadar:
                         "setup": str(item.get("setup") or ""),
                         "source": str(item.get("source") or ""),
                         "lead": str(item.get("lead") or ""),
+                        "last_btn_mcap": float(item.get("last_btn_mcap") or 0.0),
+                        "last_ui_edit_ts": float(item.get("last_ui_edit_ts") or 0.0),
                     }
                     tal_changed = True
                 else:
                     if peak_mc > float(existing.get("peak_mcap") or 0.0):
                         existing["peak_mcap"] = peak_mc
+                        tal_changed = True
+                    in_btn_mc = float(item.get("last_btn_mcap") or 0.0)
+                    in_ui_ts = float(item.get("last_ui_edit_ts") or 0.0)
+                    if in_ui_ts > float(existing.get("last_ui_edit_ts") or 0.0):
+                        existing["last_ui_edit_ts"] = in_ui_ts
+                        if in_btn_mc > 0.0:
+                            existing["last_btn_mcap"] = in_btn_mc
                         tal_changed = True
                     cur_bw = existing.setdefault("buyers_wallets", {})
                     for wk, wv in bw_in.items():

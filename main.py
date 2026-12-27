@@ -61,6 +61,8 @@ from formatting_ui import (
     format_socials_inline,
     _extract_metrics_blockquote,
     _replace_metrics_blockquote,
+    patch_metrics_blockquote_live,
+    apply_jupiter_price_overlay,
     _strip_raw_urls,
     _risk_gauge_label,
     _patch_keyboard_action_row,
@@ -94,6 +96,9 @@ from web_intel import (
     _redact_secrets,
     request_json_safe,
     fetch_dex_token_cached,
+    get_cached_live_pair,
+    put_cached_live_pair,
+    fetch_jupiter_v3_prices,
     fetch_twitter_info,
     call_llm_with_fallback,
     run_ai_audit,
@@ -205,6 +210,7 @@ _INFLIGHT_EDGE_CMD_IDS: set[int] = set()
 _INFLIGHT_SOL_MIGRATIONS: set[str] = set()
 _BACKGROUND_TASKS: set[asyncio.Task[Any]] = set()
 _SNAP_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+_MISSING_CARD_CACHE: dict[tuple[str, int], float] = {}
 _FOMO_DIR: FomoDirectory | None = None
 _FOMO_RADAR: ElysiumFomoRadar | None = None
 _ALPHA_HUNTER: AlphaHunter | None = None
@@ -2270,6 +2276,7 @@ async def _render_live_chart_for_pair(
                     network=eff_net,
                     liq_usd=liq_usd,
                     vol_h1=vol_h1,
+                    age_min=age_min,
                 )
                 if png_bytes:
                     return png_bytes
@@ -2727,9 +2734,17 @@ async def handle_callback_query(
             if not ca_key or not _is_valid_token_address(raw_ca):
                 await answer_callback_query(client, cfg, cb_id)
                 return
-            tdata = await request_json_safe(
-                client, "GET", DEX_TOKENS_URL.format(address=raw_ca), timeout=8.0, max_retries=1
+            ds_coro = request_json_safe(
+                client, "GET", DEX_TOKENS_URL.format(address=raw_ca), timeout=6.0, max_retries=1
             )
+            if chain_id == "solana":
+                tdata, jup_map = await asyncio.gather(
+                    ds_coro,
+                    fetch_jupiter_v3_prices(client, [raw_ca], timeout=1.8),
+                )
+            else:
+                tdata = await ds_coro
+                jup_map = {}
             pairs = (tdata or {}).get("pairs") if isinstance(tdata, dict) else None
             if not isinstance(pairs, list) or not pairs:
                 await answer_callback_query(client, cfg, cb_id, "No fresh DexScreener data")
@@ -2738,19 +2753,19 @@ async def handle_callback_query(
             if not best_pair:
                 await answer_callback_query(client, cfg, cb_id, f"No valid pair on {chain_id.title()}")
                 return
+            if chain_id == "solana" and jup_map:
+                best_pair = apply_jupiter_price_overlay(best_pair, jup_map.get(raw_ca.lower()))
+            put_cached_live_pair(chain_id, raw_ca, best_pair)
             sym = str((best_pair.get("baseToken") or {}).get("symbol") or "TOKEN")
             cur_mcap = float(best_pair.get("marketCap") or best_pair.get("fdv") or 0.0)
             liq_usd = float((best_pair.get("liquidity") or {}).get("usd") or 0.0)
-            vol_h1 = (best_pair.get("volume") or {}).get("h1")
-            pc_m5 = (best_pair.get("priceChange") or {}).get("m5")
-            pc_h1 = (best_pair.get("priceChange") or {}).get("h1")
             created_ms = best_pair.get("pairCreatedAt")
             age_min: float | None = (
                 max(0.0, (time.time() * 1000.0 - float(created_ms)) / 60_000.0)
                 if created_ms
                 else None
             )
-            buys, sells, buys_pct = extract_buys_sells(best_pair, age_min)
+            _, _, buys_pct = extract_buys_sells(best_pair, age_min)
 
             rec = _FOMO_RADAR.tracked_alerts.get(ca_key) if _FOMO_RADAR is not None else None
             msg_meta = _ALERT_META_CACHE.get((str(chat_id), int(msg_id))) or {}
@@ -2771,29 +2786,17 @@ async def handle_callback_query(
             dos_h_meta = str(msg_meta.get("dossier_handle") or "")
             if cached_html and "<blockquote>" in cached_html and msg_id:
                 new_mk = _patch_keyboard_action_row(cur_mk, raw_ca, new_mc_btn=new_mc_btn, tab="overview", dossier_handle=dos_h_meta)
-                fresh_bq = build_metrics_blockquote(
-                    cur_mcap,
-                    liq_usd,
-                    vol_h1,
-                    pc_m5,
-                    pc_h1,
-                    age_min,
-                    entry_mcap,
-                    sec_text,
-                    buys=buys,
-                    sells=sells,
-                    buys_pct=buys_pct,
+                updated_html = patch_metrics_blockquote_live(
+                    cached_html, cur_mcap, liq_usd, entry_mcap=entry_mcap, age_min=age_min, sec_text=sec_text
                 )
-                updated_html = _replace_metrics_blockquote(cached_html, fresh_bq)
                 fresh_png: bytes | None = None
                 if msg_is_photo:
-                    tier_lbl = ""
                     fresh_png = await _render_live_chart_for_pair(
                         client,
                         best_pair,
                         age_min,
                         entry_mcap=entry_mcap,
-                        tier=tier_lbl,
+                        tier="",
                         buys_pct=buys_pct,
                         fallback_pool=saved_pool,
                         network=chain_id,
@@ -2811,7 +2814,6 @@ async def handle_callback_query(
                     active_tab="overview",
                 )
             elif msg_id:
-                # Карточки нет в кэше: обновляем только кнопку MC, НЕ меняя вкладку во избежание рассинхрона
                 only_mc_mk = _patch_keyboard_action_row(cur_mk, raw_ca, new_mc_btn=new_mc_btn)
                 if only_mc_mk:
                     await edit_telegram_reply_markup(client, cfg, chat_id, msg_id, only_mc_mk)
@@ -4668,6 +4670,67 @@ async def process_dexscreener_paid_boosts(
         fomo_radar.save_state()
 
 
+async def _hydrate_alert_cache_from_edge(
+    client: httpx.AsyncClient | None,
+    chat_id: str,
+    msg_id: int,
+) -> tuple[str | None, dict[str, Any] | None, bool, float]:
+    """Hydrates missing local alert cache from Cloudflare D1 alert_cards (with 300s negative cache)."""
+    cid_s = str(chat_id)
+    mid_i = int(msg_id)
+    cached_h = _get_cached_alert_html(cid_s, mid_i)
+    cached_mk = _get_cached_alert_markup(cid_s, mid_i)
+    is_ph = _is_cached_alert_photo(cid_s, mid_i)
+    meta_cur = _ALERT_META_CACHE.get((cid_s, mid_i)) or {}
+    entry_mc = float(meta_cur.get("entry_mcap") or 0.0)
+    if cached_h and isinstance(cached_mk, dict):
+        return cached_h, cached_mk, is_ph, entry_mc
+    if (
+        _CLOUD_BRIDGE is None
+        or not _CLOUD_BRIDGE.is_enabled
+        or not hasattr(_CLOUD_BRIDGE, "fetch_card")
+    ):
+        return cached_h, cached_mk, is_ph, entry_mc
+    miss_key = (cid_s, mid_i)
+    now_m = time.monotonic()
+    last_miss = float(_MISSING_CARD_CACHE.get(miss_key) or 0.0)
+    if last_miss > 0.0 and (now_m - last_miss) < 300.0:
+        return cached_h, cached_mk, is_ph, entry_mc
+    card = await _CLOUD_BRIDGE.fetch_card(client, f"{cid_s}:{mid_i}")
+    if not isinstance(card, dict) or not card.get("overview_html"):
+        if len(_MISSING_CARD_CACHE) > 400:
+            for old_mk in list(_MISSING_CARD_CACHE.keys())[:150]:
+                _MISSING_CARD_CACHE.pop(old_mk, None)
+        _MISSING_CARD_CACHE[miss_key] = now_m
+        return cached_h, cached_mk, is_ph, entry_mc
+    _MISSING_CARD_CACHE.pop(miss_key, None)
+    ov_h = str(card.get("overview_html") or "")
+    mk_raw = card.get("markup_json")
+    mk_obj: dict[str, Any] | None = None
+    if isinstance(mk_raw, dict):
+        mk_obj = mk_raw
+    elif isinstance(mk_raw, str) and mk_raw:
+        try:
+            parsed_mk = json.loads(mk_raw)
+            if isinstance(parsed_mk, dict):
+                mk_obj = parsed_mk
+        except Exception:
+            mk_obj = None
+    c_photo = bool(card.get("is_photo", is_ph))
+    c_entry = float(card.get("entry_mcap") or entry_mc or 0.0)
+    c_tab = str(card.get("active_tab") or "overview")
+    _cache_alert_html(
+        cid_s,
+        mid_i,
+        ov_h,
+        mk_obj if mk_obj is not None else cached_mk,
+        is_photo=c_photo,
+        active_tab=c_tab,
+        meta={"entry_mcap": c_entry, "ca": str(card.get("ca") or "")},
+    )
+    return ov_h, (mk_obj if mk_obj is not None else cached_mk), c_photo, c_entry
+
+
 async def _handle_edge_refresh_card(
     client: httpx.AsyncClient,
     cfg: Config,
@@ -4675,40 +4738,67 @@ async def _handle_edge_refresh_card(
 ) -> None:
     """Фоново обновляет PNG-график и <blockquote> карточки после мгновенного Edge-клика ref:."""
     try:
+        hint_chain = str(payload.get("chain") or "").strip().lower()
         chain_id, raw_ca, ca_key = _resolve_token_chain_and_raw(str(payload.get("ca") or ""))
+        if hint_chain and hint_chain in ("solana", "base", "bsc", "ethereum"):
+            chain_id = hint_chain
         chat_id = str(payload.get("chat_id") or "")
         msg_id = int(payload.get("msg_id") or 0)
         if not ca_key or not chat_id or not msg_id or not _is_valid_token_address(raw_ca):
             return
-        tdata = await request_json_safe(client, "GET", DEX_TOKENS_URL.format(address=raw_ca), timeout=8.0, max_retries=1)
+        ds_coro = request_json_safe(client, "GET", DEX_TOKENS_URL.format(address=raw_ca), timeout=6.0, max_retries=1)
+        if chain_id == "solana":
+            tdata, jup_map = await asyncio.gather(
+                ds_coro,
+                fetch_jupiter_v3_prices(client, [raw_ca], timeout=1.8),
+            )
+        else:
+            tdata = await ds_coro
+            jup_map = {}
         pairs = (tdata or {}).get("pairs") if isinstance(tdata, dict) else None
         bp = select_best_pair(pairs, chain_id, raw_ca) if isinstance(pairs, list) and pairs else None
         if not bp:
             return
+        if chain_id == "solana" and jup_map:
+            bp = apply_jupiter_price_overlay(bp, jup_map.get(raw_ca.lower()))
+        put_cached_live_pair(chain_id, raw_ca, bp)
+
         cur_mc = float(bp.get("marketCap") or bp.get("fdv") or 0.0)
         liq_usd = float((bp.get("liquidity") or {}).get("usd") or 0.0)
-        vol_h1 = (bp.get("volume") or {}).get("h1")
-        pc_m5 = (bp.get("priceChange") or {}).get("m5")
-        pc_h1 = (bp.get("priceChange") or {}).get("h1")
         created_ms = bp.get("pairCreatedAt")
         age_min = max(0.0, (time.time() * 1000.0 - float(created_ms)) / 60_000.0) if created_ms else None
-        buys, sells, buys_pct = extract_buys_sells(bp, age_min)
+        _, _, buys_pct = extract_buys_sells(bp, age_min)
+
         rec = _FOMO_RADAR.tracked_alerts.get(ca_key) if _FOMO_RADAR is not None else None
-        entry_mc = float((rec or {}).get("entry_mcap") or 0.0)
+        co_rec = (
+            (_CALLOUTS.active_callouts or {}).get((chain_id, ca_key))
+            if _CALLOUTS is not None and isinstance(getattr(_CALLOUTS, "active_callouts", None), dict)
+            else None
+        )
         sec_text = str((rec or {}).get("sec_text") or "")
         saved_pool = str((rec or {}).get("pool_address") or "")
-        fresh_png = await _render_live_chart_for_pair(
-            client, bp, age_min, entry_mcap=entry_mc, buys_pct=buys_pct, fallback_pool=saved_pool, network=chain_id
+        is_quote_card = bool((co_rec or {}).get("used_quote_card"))
+
+        cached_h, cached_mk, c_is_photo, d1_entry_mc = await _hydrate_alert_cache_from_edge(client, chat_id, msg_id)
+        entry_mc = float(
+            payload.get("entry_mcap")
+            or (rec or {}).get("entry_mcap")
+            or (co_rec or {}).get("entry_mcap")
+            or d1_entry_mc
+            or 0.0
         )
-        async with _get_msg_lock(chat_id, msg_id):
-            cached_h = _get_cached_alert_html(chat_id, msg_id)
-            cached_mk = _get_cached_alert_markup(chat_id, msg_id)
-            if not cached_h or "<blockquote>" not in cached_h:
-                return
-            fresh_bq = build_metrics_blockquote(
-                cur_mc, liq_usd, vol_h1, pc_m5, pc_h1, age_min, entry_mc, sec_text, buys=buys, sells=sells, buys_pct=buys_pct
+        if not cached_h or "<blockquote>" not in cached_h:
+            return
+
+        fresh_png: bytes | None = None
+        if c_is_photo and not is_quote_card:
+            fresh_png = await _render_live_chart_for_pair(
+                client, bp, age_min, entry_mcap=entry_mc, buys_pct=buys_pct, fallback_pool=saved_pool, network=chain_id
             )
-            upd_h = _replace_metrics_blockquote(cached_h, fresh_bq)
+        async with _get_msg_lock(chat_id, msg_id):
+            upd_h = patch_metrics_blockquote_live(
+                cached_h, cur_mc, liq_usd, entry_mcap=entry_mc, age_min=age_min, sec_text=sec_text
+            )
             new_mc_btn = build_live_mc_button(raw_ca, cur_mc, entry_mc)
             upd_mk = _patch_keyboard_action_row(cached_mk, raw_ca, new_mc_btn=new_mc_btn, tab="overview") if cached_mk else None
             await edit_alert_smart(
@@ -4719,9 +4809,13 @@ async def _handle_edge_refresh_card(
                 upd_h,
                 upd_mk,
                 photo_bytes=fresh_png,
+                force_is_photo=c_is_photo,
                 update_canonical=True,
                 active_tab="overview",
             )
+            if isinstance(rec, dict):
+                rec["last_btn_mcap"] = cur_mc
+                rec["last_ui_edit_ts"] = time.time()
             if _CLOUD_BRIDGE is not None and _CLOUD_BRIDGE.is_enabled:
                 _spawn_bg(
                     _CLOUD_BRIDGE.push_sync(
@@ -4732,7 +4826,7 @@ async def _handle_edge_refresh_card(
                                 "ca": ca_key,
                                 "chat_id": chat_id,
                                 "msg_id": msg_id,
-                                "is_photo": _is_cached_alert_photo(chat_id, msg_id),
+                                "is_photo": c_is_photo,
                                 "entry_mcap": entry_mc,
                                 "overview_html": upd_h,
                                 "markup": upd_mk or cached_mk,
@@ -4835,49 +4929,95 @@ async def process_fomo_radar_milestones(
     fomo_radar: ElysiumFomoRadar,
     stats: BotRuntimeStats,
 ) -> None:
-    """Раз в ~60 сек параллельно батч-чекает все алертованные монеты (Elysium + Solana + EVM) и шлёт 2x/3x/5x/10x и PULLBACK."""
+    """Тир-цикл ~15с: параллельный батч-опрос DexScreener + Jupiter v3 overlay, атомарный sync <blockquote> + кнопки MC."""
     global _LAST_MILESTONE_CHECK_MONO
     if stats.paused or not cfg.enable_fomo_radar:
         return
 
     now = time.monotonic()
-    if now - _LAST_MILESTONE_CHECK_MONO < 60.0:
+    force_all = _LAST_MILESTONE_CHECK_MONO == 0.0
+    if not force_all and (now - _LAST_MILESTONE_CHECK_MONO) < 15.0:
         return
     _LAST_MILESTONE_CHECK_MONO = now
 
-    candidates: list[tuple[str, dict[str, Any]]] = [
+    now_wall = time.time()
+    all_candidates: list[tuple[str, dict[str, Any]]] = [
         (ca, rec)
         for ca, rec in fomo_radar.tracked_alerts.items()
         if not fomo_radar.is_token_muted(ca)
         and float(rec.get("entry_mcap") or 0.0) >= 10_000.0
         and bool(rec.get("targets"))
     ]
-    if not candidates:
+    if not all_candidates:
         await _reprice_shadow_learning_ledger(client, fomo_radar)
         return
 
-    chunks = [candidates[i : i + 5] for i in range(0, len(candidates), 5)]
-    dex_sem = asyncio.Semaphore(4)
+    def _poll_interval_for_age(age_m: float) -> float:
+        if age_m <= 15.0:
+            return 15.0
+        if age_m <= 60.0:
+            return 30.0
+        if age_m <= 360.0:
+            return 90.0
+        return 300.0
+
+    due_candidates: list[tuple[str, dict[str, Any]]] = []
+    cached_pairs: dict[str, dict[str, Any]] = {}
+    to_fetch: list[tuple[str, dict[str, Any]]] = []
+    for ca, rec in all_candidates:
+        age_m = max(0.0, (now_wall - float(rec.get("alerted_at_ts") or now_wall)) / 60.0)
+        last_poll_m = float(rec.get("_last_poll_mono") or 0.0)
+        if not force_all and last_poll_m > 0.0 and (now - last_poll_m) < _poll_interval_for_age(age_m):
+            continue
+        due_candidates.append((ca, rec))
+        ch_id = str(rec.get("chain") or "elysium").lower()
+        raw_ca_c = str(rec.get("raw_address") or ca)
+        hit_bp = None if force_all else get_cached_live_pair(ch_id, raw_ca_c, max_age_sec=10.0)
+        if hit_bp is not None:
+            cached_pairs[ca] = hit_bp
+        else:
+            to_fetch.append((ca, rec))
+
+    if not due_candidates:
+        await _reprice_shadow_learning_ledger(client, fomo_radar)
+        return
+
+    chunks = [to_fetch[i : i + 5] for i in range(0, len(to_fetch), 5)]
+    dex_sem = asyncio.Semaphore(6)
+    sol_fetch_mints = [
+        str(rec.get("raw_address") or ca)
+        for ca, rec in to_fetch
+        if str(rec.get("chain") or "").lower() == "solana"
+    ]
 
     async def _fetch_chunk_pairs(chunk: list[tuple[str, dict[str, Any]]]) -> list[dict[str, Any]]:
         addrs_csv = ",".join(str(rec.get("raw_address") or ca) for ca, rec in chunk)
         async with dex_sem:
             tdata = await request_json_safe(
-                client, "GET", DEX_TOKENS_URL.format(address=addrs_csv), timeout=10.0, max_retries=1
+                client, "GET", DEX_TOKENS_URL.format(address=addrs_csv), timeout=8.0, max_retries=1
             )
         pairs = (tdata or {}).get("pairs") if isinstance(tdata, dict) else None
         return pairs if isinstance(pairs, list) else []
 
-    chunk_results = await asyncio.gather(*(_fetch_chunk_pairs(ch) for ch in chunks), return_exceptions=True)
+    if chunks:
+        if sol_fetch_mints and client is not None:
+            chunk_results, jup_prices = await asyncio.gather(
+                asyncio.gather(*(_fetch_chunk_pairs(ch) for ch in chunks), return_exceptions=True),
+                fetch_jupiter_v3_prices(client, sol_fetch_mints, timeout=2.2),
+            )
+        else:
+            chunk_results = await asyncio.gather(*(_fetch_chunk_pairs(ch) for ch in chunks), return_exceptions=True)
+            jup_prices = {}
+    else:
+        chunk_results = []
+        jup_prices = {}
 
-    state_dirty = False
+    resolved_pairs: dict[str, dict[str, Any]] = dict(cached_pairs)
     single_fallback_budget = 12
-    now_ts_ms = time.time()
     for chunk, raw_pairs in zip(chunks, chunk_results):
         pairs = raw_pairs if isinstance(raw_pairs, list) else []
-
         for ca, rec in chunk:
-            chain_id = str(rec.get("chain") or "elysium")
+            chain_id = str(rec.get("chain") or "elysium").lower()
             raw_ca = str(rec.get("raw_address") or ca)
             best_pair = select_best_pair(pairs, chain_id, raw_ca) if pairs else None
             if not best_pair and (len(chunk) > 1 or not pairs) and single_fallback_budget > 0:
@@ -4890,162 +5030,185 @@ async def process_fomo_radar_milestones(
                     best_pair = select_best_pair(fb_pairs, chain_id, raw_ca)
             if not best_pair:
                 continue
-            if str((best_pair.get("baseToken") or {}).get("address") or "").lower() != ca:
-                continue
-            liq_usd = float((best_pair.get("liquidity") or {}).get("usd") or 0.0)
-            cur_mcap = float(best_pair.get("marketCap") or best_pair.get("fdv") or 0.0)
-            entry_mcap = float(rec.get("entry_mcap") or 0.0)
-            if cur_mcap <= 0 or entry_mcap <= 0 or not is_sane_mcap_for_liq(cur_mcap, liq_usd):
-                continue
+            if chain_id == "solana" and jup_prices:
+                best_pair = apply_jupiter_price_overlay(best_pair, jup_prices.get(raw_ca.lower()))
+            put_cached_live_pair(chain_id, raw_ca, best_pair)
+            resolved_pairs[ca] = best_pair
 
-            # 2-tick spike confirmation + MC/Liq sanity guard (eliminates 1-tick DexScreener phantom spikes!)
-            ok_peak, confirmed_mc = confirm_peak_mcap_tick(rec, cur_mcap, entry_mcap, liq_usd, min_liq=3_000.0)
-            is_mev_spike = not ok_peak and liq_usd >= 3_000.0
-            if ok_peak and confirmed_mc > float(rec.get("peak_mcap") or 0.0):
-                rec["peak_mcap"] = confirmed_mc
-                state_dirty = True
-            if ok_peak or liq_usd < 3_000.0:
-                eff_mc_l = confirmed_mc if ok_peak else cur_mcap
-                _update_learning_outcome(
-                    chain_id,
-                    raw_ca,
-                    eff_mc_l,
-                    peak_mcap=float(rec.get("peak_mcap") or eff_mc_l),
-                    liq_usd=liq_usd,
-                    source=str(rec.get("source") or ""),
+    state_dirty = False
+    ui_edit_jobs: list[tuple[bool, float, dict[str, Any]]] = []
+    synced_cards: list[dict[str, Any]] = []
+    now_ts_ms = time.time()
+    now_done_m = time.monotonic()
+
+    for ca, rec in due_candidates:
+        rec["_last_poll_mono"] = now_done_m
+        best_pair = resolved_pairs.get(ca)
+        if not best_pair:
+            continue
+        chain_id = str(rec.get("chain") or "elysium").lower()
+        raw_ca = str(rec.get("raw_address") or ca)
+        if str((best_pair.get("baseToken") or {}).get("address") or "").lower() != ca:
+            continue
+        liq_usd = float((best_pair.get("liquidity") or {}).get("usd") or 0.0)
+        cur_mcap = float(best_pair.get("marketCap") or best_pair.get("fdv") or 0.0)
+        entry_mcap = float(rec.get("entry_mcap") or 0.0)
+        if cur_mcap <= 0 or entry_mcap <= 0 or not is_sane_mcap_for_liq(cur_mcap, liq_usd):
+            continue
+
+        # 2-tick spike confirmation + MC/Liq sanity guard (eliminates 1-tick DexScreener phantom spikes!)
+        ok_peak, confirmed_mc = confirm_peak_mcap_tick(rec, cur_mcap, entry_mcap, liq_usd, min_liq=3_000.0)
+        if ok_peak and confirmed_mc > float(rec.get("peak_mcap") or 0.0):
+            rec["peak_mcap"] = confirmed_mc
+            state_dirty = True
+        if ok_peak or liq_usd < 3_000.0:
+            eff_mc_l = confirmed_mc if ok_peak else cur_mcap
+            _update_learning_outcome(
+                chain_id,
+                raw_ca,
+                eff_mc_l,
+                peak_mcap=float(rec.get("peak_mcap") or eff_mc_l),
+                liq_usd=liq_usd,
+                source=str(rec.get("source") or ""),
+            )
+
+        age_since_alert_min = max(0.0, (now_ts_ms - float(rec.get("alerted_at_ts") or now_ts_ms)) / 60.0)
+        created_ms_cur = best_pair.get("pairCreatedAt")
+        pair_age_min_cur: float | None = (
+            max(0.0, (now_ts_ms * 1000.0 - float(created_ms_cur)) / 60_000.0)
+            if created_ms_cur
+            else None
+        )
+        sec_text_cur = str(rec.get("sec_text") or "")
+
+        # Queue atomic live MC + <blockquote> update (age-adaptive deadband & cooldown)
+        if age_since_alert_min <= 30.0:
+            delta_thresh, min_edit_cd = 0.05, 15.0
+        elif age_since_alert_min <= 360.0:
+            delta_thresh, min_edit_cd = 0.08, 45.0
+        else:
+            delta_thresh, min_edit_cd = 0.12, 180.0
+        last_btn_mc = float(rec.get("last_btn_mcap") or entry_mcap)
+        last_ui_ts = float(rec.get("last_ui_edit_ts") or 0.0)
+        rel_delta = (abs(cur_mcap - last_btn_mc) / last_btn_mc) if last_btn_mc > 0.0 else 1.0
+        auto_marks = rec.setdefault("auto_refreshed_marks", set())
+        due_marks = [m for m in (5, 15, 60) if age_since_alert_min >= float(m) and m not in auto_marks]
+
+        if not due_marks and rel_delta >= delta_thresh and (now_ts_ms - last_ui_ts) >= min_edit_cd:
+            ui_edit_jobs.append(
+                (
+                    age_since_alert_min <= 30.0,
+                    rel_delta,
+                    {
+                        "rec": rec,
+                        "raw_ca": raw_ca,
+                        "ca": ca,
+                        "chain_id": chain_id,
+                        "cur_mcap": cur_mcap,
+                        "entry_mcap": entry_mcap,
+                        "liq_usd": liq_usd,
+                        "age_min": pair_age_min_cur,
+                        "sec_text": sec_text_cur,
+                    },
                 )
+            )
 
-            # Живое 60с обновление кнопки MC ([$250K ×2.7]) при движении >= 15%
-            last_btn_mc = float(rec.get("last_btn_mcap") or entry_mcap)
-            if last_btn_mc > 0.0 and abs(cur_mcap - last_btn_mc) / last_btn_mc >= 0.15:
-                rec["last_btn_mcap"] = cur_mcap
-                for t_chat, t_msg_id, _ in rec["targets"]:
-                    cached_mk_b = _get_cached_alert_markup(t_chat, t_msg_id)
-                    if cached_mk_b:
-                        msg_meta_b = _ALERT_META_CACHE.get((str(t_chat), int(t_msg_id))) or {}
-                        t_em_b = float(msg_meta_b.get("entry_mcap") or entry_mcap)
-                        upd_mk_b = _patch_keyboard_action_row(
-                            cached_mk_b, raw_ca, new_mc_btn=build_live_mc_button(raw_ca, cur_mcap, t_em_b)
-                        )
-                        if upd_mk_b:
-                            await edit_telegram_reply_markup(client, cfg, t_chat, t_msg_id, upd_mk_b)
-
-            vol_m5 = (best_pair.get("volume") or {}).get("m5")
-            init_b_r = rec.get("initial_buyers") or set()
-            exited_h_r = rec.get("exited_handles") or set()
-            tot_w_r = len(init_b_r)
-            ex_w_r = len(init_b_r & exited_h_r) if tot_w_r > 0 else len(exited_h_r)
-            hold_w_r = max(0, tot_w_r - ex_w_r)
-            hold_lbl = f"Holding {hold_w_r}/{tot_w_r}" if tot_w_r > 0 else ""
-
-            # 1. Тихое авто-обновление живой кнопки MC + <blockquote> через 5м / 15м / 60м после сигнала
-            age_since_alert_min = (time.time() - float(rec.get("alerted_at_ts") or time.time())) / 60.0
-            auto_marks = rec.setdefault("auto_refreshed_marks", set())
-            due_marks = [m for m in (5, 15, 60) if age_since_alert_min >= float(m) and m not in auto_marks]
-            if due_marks:
-                top_mark = max(due_marks)
-                for m in (5, 15, 60):
-                    if m <= top_mark:
-                        auto_marks.add(m)
-                state_dirty = True
-                vol_h1 = (best_pair.get("volume") or {}).get("h1")
-                pc_m5 = (best_pair.get("priceChange") or {}).get("m5")
-                pc_h1 = (best_pair.get("priceChange") or {}).get("h1")
-                created_ms = best_pair.get("pairCreatedAt")
-                pair_age_min: float | None = (
-                    max(0.0, (time.time() * 1000.0 - float(created_ms)) / 60_000.0)
-                    if created_ms
-                    else None
+        # 1. Периодический рендер PNG-графика + <blockquote> через 5м / 15м / 60м после сигнала
+        if due_marks:
+            top_mark = max(due_marks)
+            for m in (5, 15, 60):
+                if m <= top_mark:
+                    auto_marks.add(m)
+            state_dirty = True
+            saved_pool = str(rec.get("pool_address") or "")
+            _, _, buys_pct = extract_buys_sells(best_pair, pair_age_min_cur)
+            any_overview = any(
+                _get_active_tab(tc, tm) == "overview"
+                for tc, tm, _ in rec["targets"]
+            )
+            fresh_png: bytes | None = None
+            if any_overview:
+                fresh_png = await _render_live_chart_for_pair(
+                    client,
+                    best_pair,
+                    pair_age_min_cur,
+                    entry_mcap=entry_mcap,
+                    tier="",
+                    buys_pct=buys_pct,
+                    fallback_pool=saved_pool,
+                    network=chain_id,
+                    allow_fallback=True,
                 )
-                sec_text = str(rec.get("sec_text") or "")
-                saved_pool = str(rec.get("pool_address") or "")
-                buys, sells, buys_pct = extract_buys_sells(best_pair, pair_age_min)
-                # Если открыта вкладка Обзор, рендерим свежий PNG один раз на токен (даже для текстовых карточек -> Bot API 7.11+ апгрейд!)
-                any_overview = any(
-                    _get_active_tab(tc, tm) == "overview"
-                    for tc, tm, _ in rec["targets"]
-                )
-                fresh_png: bytes | None = None
-                if any_overview:
-                    tier_lbl = ""
-                    fresh_png = await _render_live_chart_for_pair(
-                        client,
-                        best_pair,
-                        pair_age_min,
-                        entry_mcap=entry_mcap,
-                        tier=tier_lbl,
-                        buys_pct=buys_pct,
-                        fallback_pool=saved_pool,
-                        network=chain_id,
-                        allow_fallback=True,
+            for t_chat, t_msg_id, t_thread in rec["targets"]:
+                async with _get_msg_lock(t_chat, t_msg_id):
+                    cached_h, cached_mk, c_is_photo, d1_entry_mc = await _hydrate_alert_cache_from_edge(
+                        client, t_chat, t_msg_id
                     )
-                for t_chat, t_msg_id, _ in rec["targets"]:
-                    async with _get_msg_lock(t_chat, t_msg_id):
-                        msg_meta = _ALERT_META_CACHE.get((str(t_chat), int(t_msg_id))) or {}
-                        t_entry_mc = float(msg_meta.get("entry_mcap") or entry_mcap)
-                        new_mc_btn = build_live_mc_button(raw_ca, cur_mcap, t_entry_mc)
-                        fresh_bq = build_metrics_blockquote(
-                            cur_mcap,
-                            liq_usd,
-                            vol_h1,
-                            pc_m5,
-                            pc_h1,
-                            pair_age_min,
-                            t_entry_mc,
-                            sec_text,
-                            buys=buys,
-                            sells=sells,
-                            buys_pct=buys_pct,
-                            vol_m5=vol_m5,
-                            holding_status=hold_lbl,
+                    msg_meta = _ALERT_META_CACHE.get((str(t_chat), int(t_msg_id))) or {}
+                    t_entry_mc = float(msg_meta.get("entry_mcap") or d1_entry_mc or entry_mcap)
+                    new_mc_btn = build_live_mc_button(raw_ca, cur_mcap, t_entry_mc)
+                    active_tab = _get_active_tab(t_chat, t_msg_id, cached_mk, cached_h)
+                    if cached_h and "<blockquote>" in cached_h and cached_mk:
+                        upd_h = patch_metrics_blockquote_live(
+                            cached_h, cur_mcap, liq_usd, entry_mcap=t_entry_mc, age_min=pair_age_min_cur, sec_text=sec_text_cur
                         )
-                        cached_h = _get_cached_alert_html(t_chat, t_msg_id)
-                        cached_mk = _get_cached_alert_markup(t_chat, t_msg_id)
-                        active_tab = _get_active_tab(t_chat, t_msg_id, cached_mk, cached_h)
-                        if cached_h and "<blockquote>" in cached_h and cached_mk:
-                            upd_h = _replace_metrics_blockquote(cached_h, fresh_bq)
-                            dh_auto = str(msg_meta.get("dossier_handle") or rec.get("lead") or "").strip().lower().lstrip("@")
-                            upd_mk = _patch_keyboard_action_row(cached_mk, raw_ca, new_mc_btn=new_mc_btn, dossier_handle=dh_auto)
-                            if active_tab == "overview":
-                                await edit_alert_smart(
-                                    client,
-                                    cfg,
-                                    t_chat,
-                                    t_msg_id,
-                                    upd_h,
-                                    upd_mk,
-                                    photo_bytes=fresh_png,
-                                    update_canonical=True,
-                                    active_tab="overview",
-                                )
-                            else:
-                                # Вкладка Холдеры/Поток открыта: обновляем канонический Обзор в кэше и кнопку MC!
-                                _cache_alert_html(t_chat, t_msg_id, upd_h, upd_mk, active_tab=active_tab)
-                                if upd_mk:
-                                    await edit_telegram_reply_markup(client, cfg, t_chat, t_msg_id, upd_mk)
-                        elif cached_mk:
-                            upd_mk = _patch_keyboard_action_row(cached_mk, raw_ca, new_mc_btn=new_mc_btn)
+                        dh_auto = str(msg_meta.get("dossier_handle") or rec.get("lead") or "").strip().lower().lstrip("@")
+                        upd_mk = _patch_keyboard_action_row(cached_mk, raw_ca, new_mc_btn=new_mc_btn, dossier_handle=dh_auto)
+                        if active_tab == "overview":
+                            await edit_alert_smart(
+                                client,
+                                cfg,
+                                t_chat,
+                                t_msg_id,
+                                upd_h,
+                                upd_mk,
+                                photo_bytes=fresh_png,
+                                update_canonical=True,
+                                active_tab="overview",
+                            )
+                            rec["last_btn_mcap"] = cur_mcap
+                            rec["last_ui_edit_ts"] = now_ts_ms
+                            synced_cards.append(
+                                {
+                                    "card_key": f"{t_chat}:{int(t_msg_id)}",
+                                    "ca": ca,
+                                    "chat_id": str(t_chat),
+                                    "msg_id": int(t_msg_id),
+                                    "thread_id": t_thread,
+                                    "is_photo": _is_cached_alert_photo(t_chat, t_msg_id) or c_is_photo,
+                                    "entry_mcap": t_entry_mc,
+                                    "overview_html": upd_h,
+                                    "markup": upd_mk or cached_mk,
+                                    "active_tab": "overview",
+                                }
+                            )
+                        else:
+                            _cache_alert_html(t_chat, t_msg_id, upd_h, upd_mk, active_tab=active_tab)
                             if upd_mk:
                                 await edit_telegram_reply_markup(client, cfg, t_chat, t_msg_id, upd_mk)
+                    elif cached_mk:
+                        upd_mk = _patch_keyboard_action_row(cached_mk, raw_ca, new_mc_btn=new_mc_btn)
+                        if upd_mk:
+                            await edit_telegram_reply_markup(client, cfg, t_chat, t_msg_id, upd_mk)
+                            rec["last_btn_mcap"] = cur_mcap
+                            rec["last_ui_edit_ts"] = now_ts_ms
 
-            # 2. Unbounded 1-line X milestone replies (2, 5, 10, 20, 50, 100, 200, 500, 1000...) — strictly 2-tick confirmed!
-            if liq_usd < 3000.0 or not ok_peak or confirmed_mc <= 0.0:
-                continue
-            mult = confirmed_mc / entry_mcap
-            peak_mc_ms = max(float(rec.get("peak_mcap") or 0.0), confirmed_mc)
-            is_crashing_from_ath = bool(peak_mc_ms > 0.0 and confirmed_mc < peak_mc_ms * 0.80)
-            sent_set = fomo_radar.x_milestones_sent.setdefault(ca, set())
-            top_m, ladder = crossed_x_milestones(mult, sent_set)
-            if top_m is not None:
-                sent_set.add(1)
-                for m in ladder:
-                    if m <= top_m:
-                        sent_set.add(m)
-                state_dirty = True
+        # 2. Unbounded 1-line X milestone replies (2, 5, 10, 20, 50, 100, 200, 500, 1000...) — strictly 2-tick confirmed!
+        if liq_usd < 3000.0 or not ok_peak or confirmed_mc <= 0.0:
+            continue
+        mult = confirmed_mc / entry_mcap
+        peak_mc_ms = max(float(rec.get("peak_mcap") or 0.0), confirmed_mc)
+        is_crashing_from_ath = bool(peak_mc_ms > 0.0 and confirmed_mc < peak_mc_ms * 0.80)
+        sent_set = fomo_radar.x_milestones_sent.setdefault(ca, set())
+        top_m, ladder = crossed_x_milestones(mult, sent_set)
+        if top_m is not None:
+            sent_set.add(1)
+            for m in ladder:
+                if m <= top_m:
+                    sent_set.add(m)
+            state_dirty = True
 
-                if is_crashing_from_ath:
-                    continue
-
+            if not is_crashing_from_ath:
                 sym_raw = str(rec.get("symbol") or (best_pair.get("baseToken") or {}).get("symbol") or "TOKEN")
                 sym = html.escape(sym_raw)
                 ico = "🔥" if top_m >= 5 else "🚀"
@@ -5064,7 +5227,6 @@ async def process_fomo_radar_milestones(
                         message_thread_id=t_thread_id,
                         disable_notification=True,
                     )
-                # Мультичейн авто-сбор проверенных Winner-девов (строго $500K+ & 3.0x+ & alive)
                 if _ALPHA_HUNTER is not None and mult >= 3.0 and cur_mcap >= 500_000.0 and liq_usd >= 30_000.0:
                     cw_rec = str(rec.get("raw_creator_wallet") or rec.get("creator_wallet") or "").strip()
                     if cw_rec:
@@ -5117,8 +5279,6 @@ async def process_fomo_radar_milestones(
                             and hasattr(_ALPHA_HUNTER, "record_shadow_signal_outcome")
                             and not led_rec_w.get("shadow_win_counted")
                         ):
-                            # Record peak_mult cleanly without prematurely locking alive_wins on first 2.5x touch;
-                            # sustained alive_wins and post-peak collapse revocation are evaluated in _update_learning_outcome.
                             _ALPHA_HUNTER.record_shadow_signal_outcome(
                                 lw_win, peak_mult=mult, cur_mult=0.0, is_rug=False
                             )
@@ -5126,38 +5286,117 @@ async def process_fomo_radar_milestones(
                                 led_rec_w["shadow_win_counted"] = True
                 logger.info("🚀 Икс-реплай отправлен: $%s %.1fx (%s -> %s)", sym_raw, mult, format_usd(entry_mcap), format_usd(cur_mcap))
 
-            # 3. Уведомление об откате от пика (здоровый дип 35%..65% от пика >= 2.0x, монета жива >= 0.85x от входа!)
-            peak_mc_pb = float(rec.get("peak_mcap") or 0.0)
-            peak_mult_pb = (peak_mc_pb / entry_mcap) if entry_mcap > 0 else 0.0
-            drawdown_pb = ((peak_mc_pb - cur_mcap) / peak_mc_pb * 100.0) if peak_mc_pb > 0 else 0.0
-            if (
-                peak_mult_pb >= 2.0
-                and 35.0 <= drawdown_pb <= 65.0
-                and cur_mcap >= entry_mcap * 0.85
-                and liq_usd >= 8_000.0
-                and not rec.get("pullback_alerted")
-                and ca not in getattr(fomo_radar, "pullback_alerted_set", set())
-            ):
-                rec["pullback_alerted"] = True
-                if hasattr(fomo_radar, "pullback_alerted_set"):
-                    fomo_radar.pullback_alerted_set.add(ca)
-                state_dirty = True
-                sym_pb = html.escape(str(rec.get("symbol") or (best_pair.get("baseToken") or {}).get("symbol") or "TOKEN"))
-                pb_text = (
-                    f"📉 <b>DIP · ${sym_pb}</b>  <code>-{drawdown_pb:.0f}% from ×{peak_mult_pb:.1f}</code> · "
-                    f"<code>{format_usd(cur_mcap)}</code>"
+        # 3. Уведомление об откате от пика (здоровый дип 35%..65% от пика >= 2.0x, монета жива >= 0.85x от входа!)
+        peak_mc_pb = float(rec.get("peak_mcap") or 0.0)
+        peak_mult_pb = (peak_mc_pb / entry_mcap) if entry_mcap > 0 else 0.0
+        drawdown_pb = ((peak_mc_pb - cur_mcap) / peak_mc_pb * 100.0) if peak_mc_pb > 0 else 0.0
+        if (
+            peak_mult_pb >= 2.0
+            and 35.0 <= drawdown_pb <= 65.0
+            and cur_mcap >= entry_mcap * 0.85
+            and liq_usd >= 8_000.0
+            and not rec.get("pullback_alerted")
+            and ca not in getattr(fomo_radar, "pullback_alerted_set", set())
+        ):
+            rec["pullback_alerted"] = True
+            if hasattr(fomo_radar, "pullback_alerted_set"):
+                fomo_radar.pullback_alerted_set.add(ca)
+            state_dirty = True
+            sym_pb = html.escape(str(rec.get("symbol") or (best_pair.get("baseToken") or {}).get("symbol") or "TOKEN"))
+            pb_text = (
+                f"📉 <b>DIP · ${sym_pb}</b>  <code>-{drawdown_pb:.0f}% from ×{peak_mult_pb:.1f}</code> · "
+                f"<code>{format_usd(cur_mcap)}</code>"
+            )
+            for t_chat, t_reply_id, t_thread_id in _reply_targets_for(fomo_radar, ca, rec.get("targets")):
+                await send_telegram_message(
+                    client,
+                    cfg,
+                    pb_text,
+                    chat_id=t_chat,
+                    reply_to_message_id=t_reply_id,
+                    message_thread_id=t_thread_id,
+                    disable_notification=True,
                 )
-                for t_chat, t_reply_id, t_thread_id in _reply_targets_for(fomo_radar, ca, rec.get("targets")):
-                    await send_telegram_message(
-                        client,
-                        cfg,
-                        pb_text,
-                        chat_id=t_chat,
-                        reply_to_message_id=t_reply_id,
-                        message_thread_id=t_thread_id,
-                        disable_notification=True,
-                    )
-                logger.info("📉 DIP алерт: $%s -%.0f%% от пика ×%.1f", rec.get("symbol"), drawdown_pb, peak_mult_pb)
+            logger.info("📉 DIP алерт: $%s -%.0f%% от пика ×%.1f", rec.get("symbol"), drawdown_pb, peak_mult_pb)
+
+    # Execute up to 10 prioritized atomic <blockquote>+button edits concurrently (Sem 4, zero PNG upload!)
+    if ui_edit_jobs:
+        ui_edit_jobs.sort(key=lambda it: (it[0], it[1]), reverse=True)
+        edit_sem = asyncio.Semaphore(4)
+
+        async def _run_ui_job(job: dict[str, Any]) -> None:
+            nonlocal state_dirty
+            rec_j = job["rec"]
+            raw_ca_j = job["raw_ca"]
+            ca_j = job["ca"]
+            cur_mc_j = job["cur_mcap"]
+            entry_mc_j = job["entry_mcap"]
+            liq_j = job["liq_usd"]
+            age_j = job["age_min"]
+            sec_j = job["sec_text"]
+            async with edit_sem:
+                any_ok = False
+                for t_chat, t_msg_id, t_thread in rec_j["targets"]:
+                    async with _get_msg_lock(t_chat, t_msg_id):
+                        cached_h, cached_mk, c_is_photo, d1_entry_mc = await _hydrate_alert_cache_from_edge(
+                            client, t_chat, t_msg_id
+                        )
+                        msg_meta = _ALERT_META_CACHE.get((str(t_chat), int(t_msg_id))) or {}
+                        t_entry_mc = float(msg_meta.get("entry_mcap") or d1_entry_mc or entry_mc_j)
+                        new_mc_btn = build_live_mc_button(raw_ca_j, cur_mc_j, t_entry_mc)
+                        active_tab = _get_active_tab(t_chat, t_msg_id, cached_mk, cached_h)
+                        if cached_h and "<blockquote>" in cached_h and cached_mk:
+                            upd_h = patch_metrics_blockquote_live(
+                                cached_h, cur_mc_j, liq_j, entry_mcap=t_entry_mc, age_min=age_j, sec_text=sec_j
+                            )
+                            dh_j = str(msg_meta.get("dossier_handle") or rec_j.get("lead") or "").strip().lower().lstrip("@")
+                            upd_mk = _patch_keyboard_action_row(cached_mk, raw_ca_j, new_mc_btn=new_mc_btn, dossier_handle=dh_j)
+                            if active_tab == "overview":
+                                ok_ed = await edit_alert_smart(
+                                    client,
+                                    cfg,
+                                    t_chat,
+                                    t_msg_id,
+                                    upd_h,
+                                    upd_mk,
+                                    photo_bytes=None,
+                                    force_is_photo=c_is_photo,
+                                    update_canonical=True,
+                                    active_tab="overview",
+                                )
+                                if ok_ed:
+                                    any_ok = True
+                                    synced_cards.append(
+                                        {
+                                            "card_key": f"{t_chat}:{int(t_msg_id)}",
+                                            "ca": ca_j,
+                                            "chat_id": str(t_chat),
+                                            "msg_id": int(t_msg_id),
+                                            "thread_id": t_thread,
+                                            "is_photo": c_is_photo,
+                                            "entry_mcap": t_entry_mc,
+                                            "overview_html": upd_h,
+                                            "markup": upd_mk or cached_mk,
+                                            "active_tab": "overview",
+                                        }
+                                    )
+                            else:
+                                _cache_alert_html(t_chat, t_msg_id, upd_h, upd_mk, active_tab=active_tab)
+                                if upd_mk and await edit_telegram_reply_markup(client, cfg, t_chat, t_msg_id, upd_mk):
+                                    any_ok = True
+                        elif cached_mk:
+                            upd_mk = _patch_keyboard_action_row(cached_mk, raw_ca_j, new_mc_btn=new_mc_btn)
+                            if upd_mk and await edit_telegram_reply_markup(client, cfg, t_chat, t_msg_id, upd_mk):
+                                any_ok = True
+                if any_ok:
+                    rec_j["last_btn_mcap"] = cur_mc_j
+                    rec_j["last_ui_edit_ts"] = time.time()
+                    state_dirty = True
+
+        await asyncio.gather(*(_run_ui_job(j[2]) for j in ui_edit_jobs[:10]), return_exceptions=True)
+
+    if synced_cards and _CLOUD_BRIDGE is not None and _CLOUD_BRIDGE.is_enabled:
+        _spawn_bg(_CLOUD_BRIDGE.push_sync(client, cards=synced_cards))
 
     if state_dirty:
         fomo_radar.save_state()

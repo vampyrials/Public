@@ -237,6 +237,96 @@ async def fetch_dex_token_cached(
     return await asyncio.shield(task)
 
 
+_LIVE_PAIR_CACHE: dict[tuple[str, str], tuple[float, dict[str, Any]]] = {}
+_JUPITER_V3_PRICE_URL = "https://lite-api.jup.ag/price/v3"
+
+
+def get_cached_live_pair(chain: str, ca: str, max_age_sec: float = 10.0) -> dict[str, Any] | None:
+    """Returns a cached resolved best_pair (with optional Jupiter v3 overlay) if fresher than max_age_sec."""
+    ch_l = str(chain or "").strip().lower()
+    ca_l = str(ca or "").strip().lower()
+    if not ch_l or not ca_l:
+        return None
+    hit = _LIVE_PAIR_CACHE.get((ch_l, ca_l))
+    if not hit:
+        return None
+    if (time.monotonic() - hit[0]) <= max_age_sec:
+        return hit[1]
+    return None
+
+
+def put_cached_live_pair(chain: str, ca: str, pair: dict[str, Any]) -> None:
+    """Stores a resolved best_pair in the shared 10s live price cache (LRU cap 600)."""
+    ch_l = str(chain or "").strip().lower()
+    ca_l = str(ca or "").strip().lower()
+    if not ch_l or not ca_l or not isinstance(pair, dict):
+        return
+    if len(_LIVE_PAIR_CACHE) >= 600:
+        for old_k in list(_LIVE_PAIR_CACHE.keys())[:200]:
+            _LIVE_PAIR_CACHE.pop(old_k, None)
+    _LIVE_PAIR_CACHE[(ch_l, ca_l)] = (time.monotonic(), pair)
+
+
+async def fetch_jupiter_v3_prices(
+    client: httpx.AsyncClient | None,
+    mints: list[str],
+    *,
+    timeout: float = 2.2,
+) -> dict[str, dict[str, Any]]:
+    """Batched Jupiter v3 real-time price fetcher (<=40 Solana mints per GET, fail-soft)."""
+    if client is None or not mints:
+        return {}
+    uniq: list[str] = []
+    seen_l: set[str] = set()
+    for m in mints:
+        ms = str(m or "").strip()
+        if not ms or ms.startswith("0x") or ms.startswith("0X"):
+            continue
+        ml = ms.lower()
+        if ml in seen_l:
+            continue
+        seen_l.add(ml)
+        uniq.append(ms)
+    if not uniq:
+        return {}
+
+    chunks = [uniq[i : i + 40] for i in range(0, len(uniq), 40)]
+
+    async def _fetch_chunk(chunk: list[str]) -> dict[str, dict[str, Any]]:
+        try:
+            r = await client.get(
+                f"{_JUPITER_V3_PRICE_URL}?ids={','.join(chunk)}",
+                timeout=timeout,
+            )
+            if getattr(r, "status_code", 0) != 200:
+                return {}
+            data = r.json()
+            if not isinstance(data, dict):
+                return {}
+            out_c: dict[str, dict[str, Any]] = {}
+            for k, v in data.items():
+                if not isinstance(v, dict):
+                    continue
+                px_raw = v.get("usdPrice")
+                if not isinstance(px_raw, (int, float)) or isinstance(px_raw, bool):
+                    continue
+                px = float(px_raw)
+                if not math.isfinite(px) or px <= 0.0:
+                    continue
+                out_c[str(k).lower()] = v
+            return out_c
+        except Exception as exc:
+            logger.debug("Jupiter v3 price fetch error: %s", exc)
+            return {}
+
+    results = await asyncio.gather(*(_fetch_chunk(ch) for ch in chunks), return_exceptions=True)
+    merged: dict[str, dict[str, Any]] = {}
+    for res in results:
+        if isinstance(res, dict):
+            merged.update(res)
+    return merged
+
+
 def _is_disallowed_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
     """Blocks private, loopback, link-local, multicast, reserved, unspecified, and IPv4-mapped equivalents."""
     target = ip.ipv4_mapped if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None else ip

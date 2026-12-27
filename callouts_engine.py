@@ -23,6 +23,7 @@ from chart_renderer import (
 from formatting_ui import (
     _extract_pair_age_min,
     _trim_caption_html,
+    apply_jupiter_price_overlay,
     build_metrics_blockquote,
     cap_header_tags,
     confirm_peak_mcap_tick,
@@ -37,10 +38,16 @@ from formatting_ui import (
     format_socials_inline,
     format_thesis_quote_block,
     is_sane_mcap_for_liq,
+    patch_metrics_blockquote_live,
     select_best_pair,
 )
 
-from web_intel import verify_twitter_url
+from web_intel import (
+    fetch_jupiter_v3_prices,
+    get_cached_live_pair,
+    put_cached_live_pair,
+    verify_twitter_url,
+)
 
 logger = logging.getLogger("hex-oracle")
 
@@ -1654,7 +1661,7 @@ class CalloutsEngine:
     FLIPPER_WINDOW_SEC = 1800.0  # 30 мин
     FLIPPER_SELL_RATIO = 0.60
     BOARD_REFRESH_SEC = 6 * 3600.0
-    REPRICE_INTERVAL_SEC = 60.0  # 60s live ATH & multiplier engine
+    REPRICE_INTERVAL_SEC = 15.0  # 15s tiered live ATH, caption & MC button engine
     PRIVATE_SYNC_SEC = 300.0  # 5 min (only if dirty)
 
     def __init__(self, pump_api_key: str = "") -> None:
@@ -3084,19 +3091,21 @@ class CalloutsEngine:
         cfg: Any,
         group_ui: Any,
         fomo_dir: Any = None,
+        cloud_bridge: Any = None,
     ) -> int:
-        """60s live ATH & multiplier engine: batches DexScreener lookups, tracks ATH, updates MC button & 2x-10x replies."""
+        """Tiered 15s live ATH & multiplier engine: DexScreener + Jupiter v3 overlay, atomic caption+button sync."""
         if not self.active_callouts or not group_ui or not getattr(group_ui, "group_chat_id", ""):
             return 0
         token = str(getattr(cfg, "telegram_bot_token", "") or "").strip()
         if not token:
             return 0
         now = time.time()
+        now_m = time.monotonic()
         # Keep active callouts across full 72h window to track delayed 10x-50x pumps
         stale_keys = [k for k, v in self.active_callouts.items() if (now - float(v.get("entry_ts") or now)) > 72 * 3600.0]
         for sk in stale_keys:
             self.active_callouts.pop(sk, None)
-        candidates = sorted(
+        all_candidates = sorted(
             [
                 (k, v)
                 for k, v in self.active_callouts.items()
@@ -3105,13 +3114,46 @@ class CalloutsEngine:
             key=lambda kv: float(kv[1].get("entry_ts") or 0.0),
             reverse=True,
         )[:60]
+        if not all_candidates:
+            return 0
+
+        def _poll_iv_for_age(age_m: float) -> float:
+            if age_m <= 15.0:
+                return 15.0
+            if age_m <= 60.0:
+                return 30.0
+            if age_m <= 360.0:
+                return 90.0
+            return 300.0
+
+        candidates: list[tuple[Any, dict[str, Any]]] = []
+        all_pairs_by_ca: dict[tuple[str, str], list[dict[str, Any]]] = {}
+        cached_best_by_ca: dict[tuple[str, str], dict[str, Any]] = {}
+        to_fetch: list[tuple[Any, dict[str, Any]]] = []
+        for pair_k, rec in all_candidates:
+            age_m = max(0.0, (now - float(rec.get("entry_ts") or now)) / 60.0)
+            last_poll_m = float(rec.get("_last_poll_mono") or 0.0)
+            if last_poll_m > 0.0 and (now_m - last_poll_m) < _poll_iv_for_age(age_m):
+                continue
+            candidates.append((pair_k, rec))
+            ch_c = str(rec.get("chain") or "solana").lower()
+            ca_c = str(rec.get("ca") or "")
+            hit_bp = None if last_poll_m <= 0.0 else get_cached_live_pair(ch_c, ca_c, max_age_sec=10.0)
+            if hit_bp is not None and ca_c:
+                cached_best_by_ca[(ch_c, ca_c.lower())] = hit_bp
+            else:
+                to_fetch.append((pair_k, rec))
         if not candidates:
             return 0
 
-        # Parallelize 5-CA DexScreener batch lookups (Sem 4 — removes old [:15] cap & serial loop)
-        all_pairs_by_ca: dict[tuple[str, str], list[dict[str, Any]]] = {}
-        chunks = [candidates[i : i + 5] for i in range(0, len(candidates), 5)]
-        ds_sem = asyncio.Semaphore(4)
+        # Parallelize 5-CA DexScreener batch lookups (Sem 6) + batched Jupiter v3 overlay for Solana
+        chunks = [to_fetch[i : i + 5] for i in range(0, len(to_fetch), 5)]
+        ds_sem = asyncio.Semaphore(6)
+        sol_mints = [
+            str(rec.get("ca") or "")
+            for _, rec in to_fetch
+            if str(rec.get("chain") or "solana").lower() == "solana" and rec.get("ca")
+        ]
 
         async def _fetch_chunk(chunk_items: list[tuple[Any, dict[str, Any]]]) -> list[dict[str, Any]]:
             csv_addrs = ",".join(str(rec.get("ca") or "") for _, rec in chunk_items if rec.get("ca"))
@@ -3127,7 +3169,19 @@ class CalloutsEngine:
                     logger.debug("CALLOUTS batch reprice fetch error: %s", _redact_err(exc, token))
                     return []
 
-        chunk_results = await asyncio.gather(*(_fetch_chunk(ch_it) for ch_it in chunks))
+        if chunks:
+            if sol_mints:
+                chunk_results, jup_prices = await asyncio.gather(
+                    asyncio.gather(*(_fetch_chunk(ch_it) for ch_it in chunks)),
+                    fetch_jupiter_v3_prices(client, sol_mints, timeout=2.2),
+                )
+            else:
+                chunk_results = await asyncio.gather(*(_fetch_chunk(ch_it) for ch_it in chunks))
+                jup_prices = {}
+        else:
+            chunk_results = []
+            jup_prices = {}
+
         for pairs in chunk_results:
             for p in pairs:
                 pch = str(p.get("chainId") or "").lower()
@@ -3137,8 +3191,8 @@ class CalloutsEngine:
 
         # Fallback single-token lookup only for CAs missing from batch response (parallelized)
         missing_cands = [
-            rec for _, rec in candidates
-            if rec.get("ca") and (str(rec.get("chain") or "solana"), str(rec.get("ca") or "").lower()) not in all_pairs_by_ca
+            rec for _, rec in to_fetch
+            if rec.get("ca") and (str(rec.get("chain") or "solana").lower(), str(rec.get("ca") or "").lower()) not in all_pairs_by_ca
         ]
 
         async def _fetch_single(rec_m: dict[str, Any]) -> list[dict[str, Any]]:
@@ -3165,36 +3219,48 @@ class CalloutsEngine:
             t_obj = (pair_obj.get("txns") or {}).get(tf) or {}
             return int(t_obj.get("buys") or 0) + int(t_obj.get("sells") or 0)
 
-        updated = 0
+        ui_edit_tasks: list[tuple[bool, float, dict[str, Any]]] = []
+        now_done_m = time.monotonic()
         for pair_k, rec in candidates:
+            rec["_last_poll_mono"] = now_done_m
             ca = str(rec.get("ca") or "")
-            ch = str(rec.get("chain") or "solana")
+            ch = str(rec.get("chain") or "solana").lower()
             em = float(rec.get("entry_mcap") or 0.0)
             if not ca or em <= 0.0:
                 continue
             try:
+                bp = cached_best_by_ca.get((ch, ca.lower()))
                 matching = all_pairs_by_ca.get((ch, ca.lower())) or []
-                if not matching:
-                    continue
-                bp = select_best_pair(matching, ch, ca)
-                if not bp:
-                    continue
+                if bp is None:
+                    if not matching:
+                        continue
+                    bp = select_best_pair(matching, ch, ca)
+                    if not bp:
+                        continue
+                    if ch == "solana" and jup_prices:
+                        bp = apply_jupiter_price_overlay(bp, jup_prices.get(ca.lower()))
+                    put_cached_live_pair(ch, ca, bp)
                 cur_mc = float(bp.get("marketCap") or bp.get("fdv") or 0.0)
                 liq_u = float((bp.get("liquidity") or {}).get("usd") or 0.0)
                 if cur_mc <= 0.0 or not is_sane_mcap_for_liq(cur_mc, liq_u):
                     continue
-                has_unpriced_active_pair = any(
-                    (_txns_cnt(p, "h1") >= 10 or _txns_cnt(p, "m5") >= 3)
-                    and float((p.get("liquidity") or {}).get("usd") or 0.0) <= 0.0
-                    for p in matching
-                )
-                bp_is_dead_side_pool = bool(
-                    liq_u < 2_000.0 and _txns_cnt(bp, "h6") == 0 and has_unpriced_active_pair
-                )
-                rec["bp_is_dead_side_pool"] = bp_is_dead_side_pool
+                if matching:
+                    has_unpriced_active_pair = any(
+                        (_txns_cnt(p, "h1") >= 10 or _txns_cnt(p, "m5") >= 3)
+                        and float((p.get("liquidity") or {}).get("usd") or 0.0) <= 0.0
+                        for p in matching
+                    )
+                    bp_is_dead_side_pool = bool(
+                        liq_u < 2_000.0 and _txns_cnt(bp, "h6") == 0 and has_unpriced_active_pair
+                    )
+                    rec["bp_is_dead_side_pool"] = bp_is_dead_side_pool
+                else:
+                    bp_is_dead_side_pool = bool(rec.get("bp_is_dead_side_pool", False))
                 if not bp_is_dead_side_pool and liq_u > 0.0:
                     rec["liq_usd"] = liq_u
                 age_min = (now - float(rec.get("entry_ts") or now)) / 60.0
+                created_ms = bp.get("pairCreatedAt")
+                pair_age_min = max(0.0, (now * 1000.0 - float(created_ms)) / 60_000.0) if created_ms else None
                 rec["cur_mcap"] = cur_mc
                 ok_peak, confirmed_mc = confirm_peak_mcap_tick(rec, cur_mc, em, liq_u, min_liq=3_000.0)
                 if ok_peak and confirmed_mc > float(rec.get("peak_mcap") or 0.0):
@@ -3290,6 +3356,14 @@ class CalloutsEngine:
 
                 marks = rec.setdefault("reprice_marks", set())
                 last_m = float(rec.get("last_reprice_mult") or 1.0)
+                if age_min <= 30.0:
+                    delta_thresh, min_edit_cd = 0.05, 15.0
+                elif age_min <= 360.0:
+                    delta_thresh, min_edit_cd = 0.08, 45.0
+                else:
+                    delta_thresh, min_edit_cd = 0.12, 180.0
+                rel_delta = abs(mult - last_m) / max(last_m, 0.1)
+                last_ui_ts = float(rec.get("last_ui_edit_ts") or 0.0)
                 hit_mult = (
                     (mult >= 1.5 and last_m < 1.5)
                     or (mult >= 2.0 and last_m < 2.0)
@@ -3297,74 +3371,177 @@ class CalloutsEngine:
                     or (mult >= 5.0 and last_m < 5.0)
                     or (mult >= 10.0 and last_m < 10.0)
                     or (mult <= 0.55 and last_m > 0.55)
-                    or (abs(mult - last_m) / max(last_m, 0.1) >= 0.15)
+                    or rel_delta >= delta_thresh
                 )
                 hit_time = (age_min >= 15.0 and 15 not in marks) or (age_min >= 60.0 and 60 not in marks)
-                if not (hit_mult or hit_time):
+                if not hit_time and (not hit_mult or (last_ui_ts > 0.0 and (now - last_ui_ts) < min_edit_cd)):
                     continue
-                if age_min >= 15.0:
-                    marks.add(15)
-                if age_min >= 60.0:
-                    marks.add(60)
-                rec["last_reprice_mult"] = mult
-                mk = self._build_callout_markup(
-                    ch,
-                    ca,
-                    str(rec.get("lead_handle") or ""),
-                    cur_mc,
-                    em,
-                    tx_hash=str(rec.get("tx_hash") or ""),
-                    fomo_ref=str(getattr(group_ui, "fomo_ref", "") or ""),
+                ui_edit_tasks.append(
+                    (
+                        age_min <= 30.0,
+                        rel_delta,
+                        {
+                            "rec": rec,
+                            "ch": ch,
+                            "ca": ca,
+                            "em": em,
+                            "cur_mc": cur_mc,
+                            "liq_u": liq_u,
+                            "mult": mult,
+                            "age_min": age_min,
+                            "pair_age_min": pair_age_min,
+                            "target_chat": target_chat,
+                        },
+                    )
                 )
-                if rec.get("used_quote_card"):
-                    png = await asyncio.to_thread(
-                        render_callout_quote_card,
-                        symbol=str(rec.get("symbol") or "TOKEN"),
-                        chain_label=str(rec.get("ch_badge") or ch.upper()),
-                        source_label=str(rec.get("src_badge") or "FOMO"),
-                        quote_text=str(rec.get("quote_text") or ""),
-                        handle=str(rec.get("lead_display") or rec.get("lead_handle") or "trader"),
-                        entry_mcap=em,
-                        cur_mcap=cur_mc,
-                        buy_usd=float(rec.get("buy_usd") or 0.0),
-                        liq_usd=liq_u,
-                        rep_score=int(rec.get("rep_v") or 0),
-                        avg_mult=float(rec.get("avg_m") or 0.0),
-                        calls_count=int(rec.get("calls_c") or 0),
-                        is_pinned_vip=bool(rec.get("is_vip")),
-                        is_flipper=bool(rec.get("is_flip")),
-                        is_real_quote=bool(rec.get("is_real_quote", True)),
-                        zone_badge=str(rec.get("zone_badge") or ""),
-                        conv_tag=str(rec.get("conv_tag") or ""),
-                    )
-                    media_obj: dict[str, Any] = {"type": "photo", "media": "attach://photo"}
-                    if rec.get("caption"):
-                        media_obj["caption"] = str(rec["caption"])
-                        media_obj["parse_mode"] = "HTML"
-                    await client.post(
-                        f"https://api.telegram.org/bot{token}/editMessageMedia",
-                        data={
-                            "chat_id": str(rec.get("chat_id") or group_ui.group_chat_id),
-                            "message_id": str(int(rec["msg_id"])),
-                            "media": json.dumps(media_obj, ensure_ascii=False),
-                            "reply_markup": json.dumps(mk, ensure_ascii=False),
-                        },
-                        files={"photo": ("callout.png", png, "image/png")},
-                        timeout=12.0,
-                    )
-                else:
-                    await client.post(
-                        f"https://api.telegram.org/bot{token}/editMessageReplyMarkup",
-                        json={
-                            "chat_id": str(rec.get("chat_id") or group_ui.group_chat_id),
-                            "message_id": int(rec["msg_id"]),
-                            "reply_markup": mk,
-                        },
-                        timeout=8.0,
-                    )
-                updated += 1
             except Exception as exc:
                 logger.debug("CALLOUTS reprice error: %s", _redact_err(exc, token))
+
+        if not ui_edit_tasks:
+            return 0
+
+        ui_edit_tasks.sort(key=lambda it: (it[0], it[1]), reverse=True)
+        edit_sem = asyncio.Semaphore(4)
+        synced_cards: list[dict[str, Any]] = []
+        updated = 0
+
+        async def _apply_callout_edit(item: dict[str, Any]) -> None:
+            nonlocal updated
+            rec = item["rec"]
+            ch = item["ch"]
+            ca = item["ca"]
+            em = item["em"]
+            cur_mc = item["cur_mc"]
+            liq_u = item["liq_u"]
+            mult = item["mult"]
+            age_min = item["age_min"]
+            pair_age_min = item["pair_age_min"]
+            target_chat = item["target_chat"]
+            msg_id_i = int(rec["msg_id"])
+            marks = rec.setdefault("reprice_marks", set())
+
+            async with edit_sem:
+                try:
+                    mk = self._build_callout_markup(
+                        ch,
+                        ca,
+                        str(rec.get("lead_handle") or ""),
+                        cur_mc,
+                        em,
+                        tx_hash=str(rec.get("tx_hash") or ""),
+                        fomo_ref=str(getattr(group_ui, "fomo_ref", "") or ""),
+                    )
+                    cur_cap = str(rec.get("caption") or "")
+                    patched_cap = (
+                        patch_metrics_blockquote_live(cur_cap, cur_mc, liq_u, entry_mcap=em, age_min=pair_age_min)
+                        if (cur_cap and "<blockquote>" in cur_cap)
+                        else cur_cap
+                    )
+                    if rec.get("used_quote_card"):
+                        png = await asyncio.to_thread(
+                            render_callout_quote_card,
+                            symbol=str(rec.get("symbol") or "TOKEN"),
+                            chain_label=str(rec.get("ch_badge") or ch.upper()),
+                            source_label=str(rec.get("src_badge") or "FOMO"),
+                            quote_text=str(rec.get("quote_text") or ""),
+                            handle=str(rec.get("lead_display") or rec.get("lead_handle") or "trader"),
+                            entry_mcap=em,
+                            cur_mcap=cur_mc,
+                            buy_usd=float(rec.get("buy_usd") or 0.0),
+                            liq_usd=liq_u,
+                            rep_score=int(rec.get("rep_v") or 0),
+                            avg_mult=float(rec.get("avg_m") or 0.0),
+                            calls_count=int(rec.get("calls_c") or 0),
+                            is_pinned_vip=bool(rec.get("is_vip")),
+                            is_flipper=bool(rec.get("is_flip")),
+                            is_real_quote=bool(rec.get("is_real_quote", True)),
+                            zone_badge=str(rec.get("zone_badge") or ""),
+                            conv_tag=str(rec.get("conv_tag") or ""),
+                        )
+                        media_obj: dict[str, Any] = {"type": "photo", "media": "attach://photo"}
+                        if patched_cap:
+                            media_obj["caption"] = patched_cap
+                            media_obj["parse_mode"] = "HTML"
+                        await client.post(
+                            f"https://api.telegram.org/bot{token}/editMessageMedia",
+                            data={
+                                "chat_id": target_chat,
+                                "message_id": str(msg_id_i),
+                                "media": json.dumps(media_obj, ensure_ascii=False),
+                                "reply_markup": json.dumps(mk, ensure_ascii=False),
+                            },
+                            files={"photo": ("callout.png", png, "image/png")},
+                            timeout=12.0,
+                        )
+                    elif cur_cap and "<blockquote>" in cur_cap:
+                        if rec.get("is_photo"):
+                            await client.post(
+                                f"https://api.telegram.org/bot{token}/editMessageCaption",
+                                json={
+                                    "chat_id": target_chat,
+                                    "message_id": msg_id_i,
+                                    "caption": patched_cap,
+                                    "parse_mode": "HTML",
+                                    "reply_markup": mk,
+                                },
+                                timeout=8.0,
+                            )
+                        else:
+                            await client.post(
+                                f"https://api.telegram.org/bot{token}/editMessageText",
+                                json={
+                                    "chat_id": target_chat,
+                                    "message_id": msg_id_i,
+                                    "text": patched_cap,
+                                    "parse_mode": "HTML",
+                                    "disable_web_page_preview": True,
+                                    "reply_markup": mk,
+                                },
+                                timeout=8.0,
+                            )
+                    else:
+                        await client.post(
+                            f"https://api.telegram.org/bot{token}/editMessageReplyMarkup",
+                            json={
+                                "chat_id": target_chat,
+                                "message_id": msg_id_i,
+                                "reply_markup": mk,
+                            },
+                            timeout=8.0,
+                        )
+                    if patched_cap:
+                        rec["caption"] = patched_cap
+                    if age_min >= 15.0:
+                        marks.add(15)
+                    if age_min >= 60.0:
+                        marks.add(60)
+                    rec["last_reprice_mult"] = mult
+                    rec["last_ui_edit_ts"] = time.time()
+                    updated += 1
+                    if patched_cap:
+                        synced_cards.append(
+                            {
+                                "card_key": f"{target_chat}:{msg_id_i}",
+                                "ca": ca.lower(),
+                                "chat_id": target_chat,
+                                "msg_id": msg_id_i,
+                                "thread_id": self._target_thread_id(group_ui),
+                                "is_photo": bool(rec.get("is_photo", False)),
+                                "entry_mcap": em,
+                                "overview_html": patched_cap,
+                                "markup": mk,
+                                "active_tab": "overview",
+                            }
+                        )
+                except Exception as exc:
+                    logger.debug("CALLOUTS reprice error: %s", _redact_err(exc, token))
+
+        await asyncio.gather(*(_apply_callout_edit(it[2]) for it in ui_edit_tasks[:8]), return_exceptions=True)
+        if synced_cards and cloud_bridge is not None and getattr(cloud_bridge, "is_enabled", False):
+            try:
+                await cloud_bridge.push_sync(client, cards=synced_cards)
+            except Exception as exc:
+                logger.debug("CALLOUTS card sync error: %s", exc)
         return updated
 
     async def refresh_live_traders_board(
@@ -3700,7 +3877,9 @@ class CalloutsEngine:
         now_m = time.monotonic()
         if (now_m - self._last_reprice_mono) >= self.REPRICE_INTERVAL_SEC:
             self._last_reprice_mono = now_m
-            await self.reprice_active_callouts(client=client, cfg=cfg, group_ui=group_ui, fomo_dir=fomo_dir)
+            await self.reprice_active_callouts(
+                client=client, cfg=cfg, group_ui=group_ui, fomo_dir=fomo_dir, cloud_bridge=cloud_bridge
+            )
         if self._last_board_mono == 0.0 or (now_m - self._last_board_mono) >= self.BOARD_REFRESH_SEC:
             await self.refresh_live_traders_board(
                 client=client,
