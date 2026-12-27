@@ -98,6 +98,7 @@ from web_intel import (
     call_llm_with_fallback,
     run_ai_audit,
     _translate_thesis_to_ru,
+    verify_twitter_url,
 )
 from market_pulse import (
     compute_hl_liq_magnets,
@@ -4211,7 +4212,7 @@ async def process_fomo_radar_exits(
             rem_part = f"<b>Left</b> <code>{format_usd(rem_usd)}</code> · " if rem_usd >= 10.0 else ""
             text = (
                 f"{_ui_emoji('alert')} <b>TP · ${sym}</b>  "
-                f'<a href="{html.escape(prof_url, quote=True)}"><b>{actor_label}</b></a> '
+                f"{actor_html_ex} "
                 f"<code>-{sold_pct:.0f}% · {format_usd(sell_usd)}</code>\n"
                 f"<blockquote>"
                 f"{rem_part}<b>MC</b> <code>{format_usd(cur_mcap)}</code>{mult_str} · "
@@ -4224,7 +4225,7 @@ async def process_fomo_radar_exits(
             exit_title = "FULL EXIT" if has_bal else "EXIT"
             text = (
                 f"{_ui_emoji('alert')} <b>{exit_title} · ${sym}</b>  "
-                f'<a href="{html.escape(prof_url, quote=True)}"><b>{actor_label}</b></a> '
+                f"{actor_html_ex} "
                 f"<code>-{format_usd(sell_usd)}</code>\n"
                 f"<blockquote>"
                 f"<b>MC</b> <code>{format_usd(cur_mcap)}</code>{mult_str} · "
@@ -5636,7 +5637,10 @@ async def process_alpha_hunter(
         if has_lp_risk:
             lines.append(f"{_ui_emoji('alert')} <b>LP DRAIN RISK</b>")
         lines.append("\n" + metrics_bq)
-        soc_s = format_socials_inline(links)
+        links_pd = dict(links)
+        if links_pd.get("twitter") and not await verify_twitter_url(client, links_pd["twitter"]):
+            links_pd.pop("twitter", None)
+        soc_s = format_socials_inline(links_pd)
         if soc_s:
             lines.append(soc_s)
         lines.append(f"<code>{html.escape(new_ca)}</code>")
@@ -5892,7 +5896,10 @@ async def _send_solana_alert_card(
             entry_plan="",
         )
     )
-    soc_s = format_socials_inline(links)
+    links_sol = dict(links)
+    if links_sol.get("twitter") and not await verify_twitter_url(client, links_sol["twitter"]):
+        links_sol.pop("twitter", None)
+    soc_s = format_socials_inline(links_sol)
     if soc_s:
         head_lines.append(soc_s)
     head_lines.append(f"<code>{html.escape(mint)}</code>")
@@ -7236,7 +7243,10 @@ async def _handle_multichain_evm_ws_event(
                 mcap, liq_usd, vol_h1, pc_m5, pc_h1, age_min, sec_text=mc_sec_text_th, buys=buys, sells=sells, buys_pct=buys_pct, vol_m5=vol_m5_th
             )
         )
-        soc_s = format_socials_inline(links)
+        links_th_mc = dict(links)
+        if links_th_mc.get("twitter") and not await verify_twitter_url(client, links_th_mc["twitter"]):
+            links_th_mc.pop("twitter", None)
+        soc_s = format_socials_inline(links_th_mc)
         if soc_s:
             lines.append(soc_s)
         lines.append(f"<code>{html.escape(ca)}</code>")
@@ -8005,7 +8015,10 @@ async def _handle_multichain_evm_ws_event(
                 entry_plan="",
             )
         )
-        soc_s = format_socials_inline(links)
+        links_mc = dict(links)
+        if links_mc.get("twitter") and not await verify_twitter_url(client, links_mc["twitter"]):
+            links_mc.pop("twitter", None)
+        soc_s = format_socials_inline(links_mc)
         if soc_s:
             head_lines.append(soc_s)
         head_lines.append(f"<code>{html.escape(ca)}</code>")
@@ -10245,7 +10258,28 @@ async def main() -> None:
     _TRADER_STATS = TraderStatsEngine(cfg.trader_stats_file)
     _GROUP_UI = GroupUIConfig(cfg.group_config_file)
     set_emoji_provider(_ui_emoji)
-    bind_digest_ui_providers(_ui_emoji, _fomo_token_url, _fomo_profile_url)
+    def _lookup_trader_wallet(handle_raw: str, chain_hint: str) -> tuple[str, str]:
+        if _FOMO_DIR is None:
+            return "", chain_hint
+        prof = _FOMO_DIR.by_handle.get(str(handle_raw or "").strip().lower().lstrip("@"))
+        if not isinstance(prof, dict):
+            return "", chain_hint
+        ch_l = str(chain_hint or "").strip().lower()
+        w_sol = str(prof.get("solana") or "").strip()
+        w_evm = str(prof.get("evm") or "").strip()
+        if ch_l in ("sol", "solana"):
+            if w_sol and not w_sol.startswith("0x") and len(w_sol) >= 32:
+                return w_sol, "solana"
+            if w_evm and w_evm.lower().startswith("0x") and len(w_evm) == 42:
+                return w_evm, "base"
+        else:
+            if w_evm and w_evm.lower().startswith("0x") and len(w_evm) == 42:
+                return w_evm, (ch_l if ch_l in ("base", "bsc", "ethereum", "eth") else "base")
+            if w_sol and not w_sol.startswith("0x") and len(w_sol) >= 32:
+                return w_sol, "solana"
+        return "", chain_hint
+
+    bind_digest_ui_providers(_ui_emoji, _fomo_token_url, _fomo_profile_url, _lookup_trader_wallet)
     _ALPHA_HUNTER = AlphaHunter(cfg.alpha_wallets_file)
     _MACRO_RADARS = MacroRadarsEngine(cfg.macro_radar_state_file)
     _CALLOUTS = CalloutsEngine(pump_api_key=cfg.pump_api_key)

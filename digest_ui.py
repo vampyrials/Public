@@ -10,17 +10,20 @@ from formatting_ui import _trim_caption_html, format_gmgn_token_url, format_usd
 _EMOJI_FN: Callable[[str], str] | None = None
 _FOMO_TOKEN_URL_FN: Callable[[str, str], str] | None = None
 _FOMO_PROFILE_URL_FN: Callable[[str], str] | None = None
+_WALLET_LOOKUP_FN: Callable[[str, str], tuple[str, str]] | None = None
 
 
 def bind_digest_ui_providers(
     emoji_fn: Callable[[str], str],
     fomo_token_url_fn: Callable[[str, str], str],
     fomo_profile_url_fn: Callable[[str], str],
+    wallet_lookup_fn: Callable[[str, str], tuple[str, str]] | None = None,
 ) -> None:
-    global _EMOJI_FN, _FOMO_TOKEN_URL_FN, _FOMO_PROFILE_URL_FN
+    global _EMOJI_FN, _FOMO_TOKEN_URL_FN, _FOMO_PROFILE_URL_FN, _WALLET_LOOKUP_FN
     _EMOJI_FN = emoji_fn
     _FOMO_TOKEN_URL_FN = fomo_token_url_fn
     _FOMO_PROFILE_URL_FN = fomo_profile_url_fn
+    _WALLET_LOOKUP_FN = wallet_lookup_fn
 
 
 def _ui_emoji(slot: str) -> str:
@@ -39,16 +42,25 @@ def _fomo_profile_url(handle: str) -> str:
     return ""
 
 
-def _trader_label_html(handle: str, wallet: str = "", chain: str = "") -> str:
+def _trader_label_html(handle: str, wallet: str = "", chain: str = "", *, bold: bool = True) -> str:
     h_clean = str(handle or "").strip().lstrip("@")
     h_lbl = (h_clean[:14] + "…") if len(h_clean) > 15 else h_clean
     w = str(wallet or "").strip()
     ch = str(chain or "").strip().lower()
+    if not w and _WALLET_LOOKUP_FN is not None and h_clean:
+        try:
+            rw, rch = _WALLET_LOOKUP_FN(h_clean, ch)
+            if rw:
+                w, ch = str(rw).strip(), str(rch or ch).strip().lower()
+        except Exception:
+            pass
     if w:
         slug = {"sol": "sol", "solana": "sol", "base": "base", "bsc": "bsc", "bnb": "bsc", "eth": "eth", "ethereum": "eth"}.get(ch, "")
         if slug and ((slug == "sol" and not w.startswith("0x") and len(w) >= 32) or (slug != "sol" and w.lower().startswith("0x") and len(w) == 42)):
-            return f'<a href="{html.escape(f"https://gmgn.ai/{slug}/address/{w}", quote=True)}"><b>@{html.escape(h_lbl)}</b></a>'
-    return f"<b>@{html.escape(h_lbl)}</b>"
+            inner = f"<b>@{html.escape(h_lbl)}</b>" if bold else f"@{html.escape(h_lbl)}"
+            return f'<a href="{html.escape(f"https://gmgn.ai/{slug}/address/{w}", quote=True)}">{inner}</a>'
+    # Never emit bare '@handle' without <a> — Telegram auto-links it to non-existent t.me/handle!
+    return f"<b>{html.escape(h_lbl)}</b>" if bold else html.escape(h_lbl)
 
 
 def format_digest_tab_caption(
@@ -90,14 +102,23 @@ def format_digest_tab_caption(
         else:
             lines.append("<blockquote><i>Building sample for EVM ranking.</i></blockquote>")
 
-        muted = (multi_d.get("auto_muted") or [])[:3] if multi_d else (digest.get("auto_muted") or [])[:3]
+        muted = [
+            t for t in ((multi_d.get("auto_muted") or []) if multi_d else (digest.get("auto_muted") or []))
+            if not str(t.get("handle") or "").strip().lower().startswith(("_", "0x"))
+        ][:3]
         if muted:
-            m_str = ", ".join(f"@{html.escape(str(t.get('handle') or ''))}" for t in muted)
+            m_str = ", ".join(
+                _trader_label_html(str(t.get("handle") or ""), str(t.get("wallet") or ""), str(t.get("chain_id") or "base"), bold=False)
+                for t in muted
+            )
             lines.append(f"<b>Fade EVM:</b> {m_str}")
 
         sol_d = digest.get("solana") if isinstance(digest.get("solana"), dict) else None
         sol_snipers = (sol_d.get("top_snipers") or [])[:5] if sol_d else []
-        sol_muted = (sol_d.get("auto_muted") or [])[:3] if sol_d else []
+        sol_muted = [
+            t for t in ((sol_d.get("auto_muted") or []) if sol_d else [])
+            if not str(t.get("handle") or "").strip().lower().startswith(("_", "0x"))
+        ][:3]
         if sol_snipers:
             lines.append("")
             sbq: list[str] = ["<b>SOLANA</b>"]
@@ -112,7 +133,10 @@ def format_digest_tab_caption(
                 )
             lines.append("<blockquote>" + "\n".join(sbq) + "</blockquote>")
         if sol_muted:
-            sm_str = ", ".join(f"@{html.escape(str(t.get('handle') or ''))}" for t in sol_muted)
+            sm_str = ", ".join(
+                _trader_label_html(str(t.get("handle") or ""), str(t.get("wallet") or ""), "solana", bold=False)
+                for t in sol_muted
+            )
             lines.append(f"<b>Fade SOL:</b> {sm_str}")
         return _trim_caption_html("\n".join(lines), limit=1000)
 

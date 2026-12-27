@@ -557,14 +557,19 @@ def format_socials_inline(links: dict[str, str], tw_line: str | None = None) -> 
             parts.append(f"X {cleaned}")
     elif links.get("twitter") and _is_valid_http_url(links["twitter"]):
         tw_u = links["twitter"].strip()
-        if "/i/communities/" in tw_u.lower():
+        tw_low = tw_u.lower()
+        if "/i/chat/" in tw_low or "/i/flow/" in tw_low:
+            pass
+        elif re.search(r"/i/communities/\d{10,}", tw_low):
             parts.append(f'<a href="{html.escape(tw_u, quote=True)}">X Community</a>')
         else:
-            m = re.search(r"(?:x\.com|twitter\.com)/([A-Za-z0-9_]{1,30})", tw_u, re.I)
-            if m and m.group(1).lower() not in ("i", "intent", "search", "communities", "home"):
-                parts.append(f'<a href="{html.escape(tw_u, quote=True)}">X @{html.escape(m.group(1))}</a>')
-            else:
-                parts.append(f'<a href="{html.escape(tw_u, quote=True)}">X</a>')
+            m = re.search(r"(?:x\.com|twitter\.com)/([A-Za-z0-9_]+)(?:/|\?|$)", tw_u, re.I)
+            if m:
+                h_tw = m.group(1)
+                if h_tw.lower() not in (
+                    "i", "intent", "search", "communities", "home", "explore", "share", "login", "signup", "settings", "notifications", "messages", "compose",
+                ) and 1 <= len(h_tw) <= 15:
+                    parts.append(f'<a href="{html.escape(tw_u, quote=True)}">X @{html.escape(h_tw)}</a>')
 
     if links.get("website") and _is_valid_http_url(links["website"]):
         site_u = links["website"].strip()
@@ -1163,10 +1168,11 @@ def format_buyer_links_html(
             or (slug in ("base", "bsc", "eth") and w.lower().startswith("0x") and len(w) == 42)
         )
     )
+    if not w_valid:
+        # Never emit bare '@handle' outside <a> — Telegram auto-links it to non-existent t.me/handle!
+        return f"<b>{html.escape(h_clean)}</b>" if bold_handle else html.escape(h_clean)
     disp_raw = h_clean if is_synth else f"@{h_clean}"
     disp = f"<b>{html.escape(disp_raw)}</b>" if bold_handle else html.escape(disp_raw)
-    if not w_valid:
-        return disp
     w_esc = html.escape(w, quote=True)
     gmgn_url = f"https://gmgn.ai/{slug}/address/{w_esc}"
     if not include_wallet_links:

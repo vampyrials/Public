@@ -6737,6 +6737,85 @@ class TestSmokeAndRegressions(unittest.TestCase):
             self.assertIsNone(r2)
             self.assertEqual(mock_req.await_count, 1)
 
+    def test_v81_verify_twitter_url_and_no_bare_mentions(self) -> None:
+        from callouts_engine import _profile_url
+        import digest_ui
+        from formatting_ui import format_buyer_links_html, format_socials_inline
+        import web_intel
+
+        # 1. format_buyer_links_html omits bare '@' when no valid wallet (prevents t.me/handle auto-links)
+        no_w = format_buyer_links_html("cupsey", chain="solana", wallet="")
+        self.assertEqual(no_w, "<b>cupsey</b>")
+        self.assertNotIn("@", no_w)
+        sol_w = "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin"
+        with_w = format_buyer_links_html("cupsey", chain="solana", wallet=sol_w)
+        self.assertIn(f'href="https://gmgn.ai/sol/address/{sol_w}"', with_w)
+        self.assertIn("<b>@cupsey</b>", with_w)
+
+        # 2. format_socials_inline rejects chat/system/invalid handles > 15 chars
+        self.assertIsNone(format_socials_inline({"twitter": "https://x.com/i/chat/group_join/abc"}))
+        self.assertIsNone(format_socials_inline({"twitter": "https://x.com/home"}))
+        self.assertIsNone(format_socials_inline({"twitter": "https://x.com/this_handle_is_way_too_long_123"}))
+        self.assertIn("X Community", format_socials_inline({"twitter": "https://x.com/i/communities/123456789012345"}) or "")
+        self.assertIn("X @real_dev", format_socials_inline({"twitter": "https://x.com/real_dev"}) or "")
+
+        # 3. _profile_url falls back cross-chain (EVM-only trader on Solana tab still gets GMGN link)
+        evm_w = "0x1111111111111111111111111111111111111111"
+        fake_dir = types.SimpleNamespace(by_handle={"gkisokay": {"solana": "", "evm": evm_w}})
+        self.assertEqual(_profile_url("gkisokay", fomo_dir=fake_dir, chain="solana"), f"https://gmgn.ai/base/address/{evm_w}")
+
+        # 4. digest_ui resolves wallet via lookup fn, omits bare '@', skips synthetic Fade handles
+        old_wl = digest_ui._WALLET_LOOKUP_FN
+        try:
+            digest_ui._WALLET_LOOKUP_FN = lambda h, ch: (sol_w, "solana") if h.lower() == "goodsol" else ("", ch)
+            cap = digest_ui.format_digest_tab_caption(
+                "traders",
+                {
+                    "date_str": "27.12.2026",
+                    "solana": {
+                        "top_snipers": [
+                            {"handle": "goodsol", "avg_mult": 3.0, "n": 5},
+                            {"handle": "nowallet", "avg_mult": 2.0, "n": 3},
+                        ],
+                        "auto_muted": [
+                            {"handle": "_unknown_trader"},
+                            {"handle": "badone"},
+                        ],
+                    },
+                },
+            )
+            self.assertIn(f'href="https://gmgn.ai/sol/address/{sol_w}"', cap)
+            self.assertIn("<b>@goodsol</b>", cap)
+            self.assertIn("<b>nowallet</b>", cap)
+            self.assertNotIn("@nowallet", cap)
+            self.assertNotIn("_unknown_trader", cap)
+            self.assertNotIn("@badone", cap)
+            self.assertIn("badone", cap)
+        finally:
+            digest_ui._WALLET_LOOKUP_FN = old_wl
+
+        # 5. verify_twitter_url checks fxtwitter (200 ok, 404 dead, caching, invalid system URLs)
+        web_intel._TWITTER_VERIFY_CACHE.clear()
+        calls: list[str] = []
+
+        async def _fake_get(url: str, **_kw):
+            calls.append(url)
+            if "/realuser" in url:
+                return types.SimpleNamespace(status_code=200, json=lambda: {"user": {"screen_name": "realuser"}})
+            if "/realtweet/status/123" in url:
+                return types.SimpleNamespace(status_code=200, json=lambda: {"tweet": {"id": "123"}})
+            return types.SimpleNamespace(status_code=404, json=lambda: {})
+
+        fc = types.SimpleNamespace(get=_fake_get)
+        self.assertTrue(asyncio.run(web_intel.verify_twitter_url(fc, "https://x.com/realuser")))
+        self.assertTrue(asyncio.run(web_intel.verify_twitter_url(fc, "https://x.com/realuser")))
+        self.assertEqual(len([u for u in calls if "/realuser" in u]), 1)  # cached
+        self.assertTrue(asyncio.run(web_intel.verify_twitter_url(fc, "https://x.com/realtweet/status/123")))
+        self.assertFalse(asyncio.run(web_intel.verify_twitter_url(fc, "https://x.com/ghost_404")))
+        self.assertFalse(asyncio.run(web_intel.verify_twitter_url(fc, "https://x.com/i/chat/group_join/abc")))
+        self.assertFalse(asyncio.run(web_intel.verify_twitter_url(fc, "https://x.com/home")))
+        self.assertTrue(asyncio.run(web_intel.verify_twitter_url(fc, "https://x.com/i/communities/123456789012345")))
+
 
 if __name__ == "__main__":
     unittest.main()

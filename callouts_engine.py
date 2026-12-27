@@ -40,6 +40,8 @@ from formatting_ui import (
     select_best_pair,
 )
 
+from web_intel import verify_twitter_url
+
 logger = logging.getLogger("hex-oracle")
 
 _BOT_TOKEN_RE = re.compile(r"bot\d+:[A-Za-z0-9_-]+")
@@ -185,16 +187,26 @@ def _is_synthetic_handle(h_low: str) -> bool:
 
 
 def _profile_url(handle: str, fomo_dir: Any = None, wallet: str = "", chain: str = "") -> str:
-    """Item #1: Zero fabricated FOMO or guessed X links. Returns real GMGN/PF wallet URL only when verified."""
-    w = _resolve_buyer_wallet(handle, fomo_dir=fomo_dir, wallet=wallet, chain=chain)
+    """Item #1: Zero fabricated FOMO or guessed X links. Returns real GMGN wallet URL only when verified."""
     ch_l = str(chain or "").strip().lower()
-    if not w:
-        return ""
-    if ch_l in ("sol", "solana") and not w.startswith("0x") and len(w) >= 32:
-        return f"https://gmgn.ai/sol/address/{w}"
-    slug = {"base": "base", "bsc": "bsc", "bnb": "bsc", "eth": "eth", "ethereum": "eth"}.get(ch_l, "")
-    if slug and w.lower().startswith("0x") and len(w) == 42:
-        return f"https://gmgn.ai/{slug}/address/{w}"
+    w = _resolve_buyer_wallet(handle, fomo_dir=fomo_dir, wallet=wallet, chain=chain)
+    if w:
+        if ch_l in ("sol", "solana") and not w.startswith("0x") and len(w) >= 32:
+            return f"https://gmgn.ai/sol/address/{w}"
+        slug = {"base": "base", "bsc": "bsc", "bnb": "bsc", "eth": "eth", "ethereum": "eth"}.get(ch_l, "")
+        if slug and w.lower().startswith("0x") and len(w) == 42:
+            return f"https://gmgn.ai/{slug}/address/{w}"
+    # Cross-chain fallback from fomo_dir so EVM-only traders in LIVE TRADERS never lose their GMGN link
+    h_low = str(handle or "").strip().lower().lstrip("@")
+    if h_low and fomo_dir is not None:
+        prof = getattr(fomo_dir, "by_handle", {}).get(h_low)
+        if isinstance(prof, dict):
+            w_sol = str(prof.get("solana") or "").strip()
+            w_evm = str(prof.get("evm") or "").strip()
+            if w_sol and not w_sol.startswith("0x") and len(w_sol) >= 32:
+                return f"https://gmgn.ai/sol/address/{w_sol}"
+            if w_evm and w_evm.lower().startswith("0x") and len(w_evm) == 42:
+                return f"https://gmgn.ai/base/address/{w_evm}"
     return ""
 
 
@@ -1876,7 +1888,7 @@ class CalloutsEngine:
         hold_s = f"{hold_m / 60.0:.1f}h" if hold_m >= 60.0 else (f"{int(round(hold_m))}m" if hold_m >= 1.0 else "—")
         avg_s = f"avg ×{avg_m:.1f} ({calls})" if (calls >= 8 and avg_m > 0.0) else f"{calls} calls"
         return (
-            f"<blockquote><b>@{html.escape(h)}</b> · {status_s}\n"
+            f"<blockquote><b>{html.escape(h)}</b> · {status_s}\n"
             f"Alpha Rep: <b>{rep_v:+d}</b> · Flips: <b>{flips}</b> · Hold: <b>{hold_s}</b>\n"
             f"Stats: {avg_s}</blockquote>"
         )
@@ -2667,7 +2679,10 @@ class CalloutsEngine:
                     catalyst="",
                 )
             )
-            soc_co = format_socials_inline(extract_links({}, pair))
+            links_co = extract_links({}, pair)
+            if links_co.get("twitter") and not await verify_twitter_url(client, links_co["twitter"]):
+                links_co.pop("twitter", None)
+            soc_co = format_socials_inline(links_co)
             if soc_co:
                 cap_lines.append(soc_co)
         else:
@@ -3030,7 +3045,7 @@ class CalloutsEngine:
                     if url:
                         links.append(f'<a href="{html.escape(url, quote=True)}">@{html.escape(h_disp)}</a>')
                     else:
-                        links.append(f"@{html.escape(h_disp)}")
+                        links.append(html.escape(h_disp))
                 lines.append("Wallets: " + " · ".join(links))
             else:
                 lines.append("<i>Empty for now — auto-tracking live flow</i>")

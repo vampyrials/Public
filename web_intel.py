@@ -34,6 +34,10 @@ DEX_TOKENS_URL = "https://api.dexscreener.com/latest/dex/tokens/{address}"
 _MAX_SITE_BYTES = 262_144
 _DEX_TOKEN_CACHE: dict[str, tuple[float, dict[str, Any] | None]] = {}
 _DEX_TOKEN_INFLIGHT: dict[str, asyncio.Task[Any]] = {}
+_TWITTER_VERIFY_CACHE: dict[str, tuple[float, bool]] = {}
+_TW_BAD_PATHS = {
+    "home", "explore", "search", "intent", "share", "login", "signup", "settings", "notifications", "messages", "compose",
+}
 _TWO_LEVEL_TLDS = {
     "co.uk", "org.uk", "ac.uk", "gov.uk",
     "com.br", "com.au", "net.au", "org.au",
@@ -501,6 +505,87 @@ async def fetch_twitter_info(
             pass
 
     return None, f"X/Twitter: {twitter_url}"
+
+
+async def verify_twitter_url(
+    client: httpx.AsyncClient | None,
+    twitter_url: str,
+    *,
+    ttl_sec: float = 1800.0,
+) -> bool:
+    """
+    Verifies that an X/Twitter profile or tweet URL actually exists via api.fxtwitter.com.
+    Prevents displaying broken/non-existent X links on token cards.
+    """
+    raw = str(twitter_url or "").strip()
+    if not raw:
+        return False
+    try:
+        parsed = urlparse(raw)
+    except Exception:
+        return False
+    if parsed.scheme.lower() not in ("http", "https"):
+        return False
+    host = (parsed.hostname or "").lower().removeprefix("www.")
+    if host not in ("x.com", "twitter.com"):
+        return False
+    path = parsed.path.strip("/")
+    low_path = path.lower()
+    if not path or low_path.startswith(("i/chat/", "i/flow/", "i/grok")):
+        return False
+    if re.fullmatch(r"i/communities/\d{10,}", path, re.IGNORECASE):
+        return True
+    cache_k = f"{host}/{low_path}"
+    now_m = time.monotonic()
+    hit = _TWITTER_VERIFY_CACHE.get(cache_k)
+    if hit and (now_m - hit[0]) <= ttl_sec:
+        return hit[1]
+
+    if client is None or not hasattr(client, "get"):
+        return False
+
+    headers = {"User-Agent": "HexOracle/8.0 (+https://github.com/vampyrials/hex-oracle)"}
+    api_url = ""
+    expect_key = ""
+    m_tw = re.fullmatch(r"([A-Za-z0-9_]{1,15})/status/(\d+)(?:/.*)?", path)
+    if m_tw:
+        api_url = f"https://api.fxtwitter.com/{m_tw.group(1)}/status/{m_tw.group(2)}"
+        expect_key = "tweet"
+    else:
+        m_pr = re.fullmatch(r"([A-Za-z0-9_]{1,15})", path)
+        if not m_pr or m_pr.group(1).lower() in _TW_BAD_PATHS or m_pr.group(1).lower() == "i":
+            return False
+        api_url = f"https://api.fxtwitter.com/{m_pr.group(1)}"
+        expect_key = "user"
+
+    ok = False
+    store_ttl = True
+    try:
+        resp = await client.get(api_url, headers=headers, timeout=2.0)
+        if resp.status_code == 200:
+            data = resp.json()
+            if isinstance(data, dict):
+                obj = data.get(expect_key)
+                if expect_key == "tweet":
+                    ok = bool(obj)
+                else:
+                    ok = isinstance(obj, dict) and bool(str(obj.get("screen_name") or "").strip())
+        elif resp.status_code == 404:
+            ok = False
+        else:
+            store_ttl = False
+    except Exception:
+        store_ttl = False
+
+    if len(_TWITTER_VERIFY_CACHE) > 500:
+        for old_k in list(_TWITTER_VERIFY_CACHE.keys())[:150]:
+            _TWITTER_VERIFY_CACHE.pop(old_k, None)
+    if store_ttl:
+        _TWITTER_VERIFY_CACHE[cache_k] = (now_m, ok)
+    else:
+        # Short negative cache on transient errors/timeouts
+        _TWITTER_VERIFY_CACHE[cache_k] = (now_m - max(0.0, ttl_sec - 120.0), False)
+    return ok
 
 
 async def fetch_domain_age_info(client: httpx.AsyncClient, url: str) -> str:
