@@ -1059,7 +1059,7 @@ class TestSmokeAndRegressions(unittest.TestCase):
                         "token_id": "tok2",
                         "side": "BUY",
                         "outcome": "Yes",
-                        "size": 18000.0,
+                        "size": 32000.0,
                         "price": 0.34,
                         "timestamp": now_i - 4,
                         "transaction_hash": "0xtx5",
@@ -1072,7 +1072,7 @@ class TestSmokeAndRegressions(unittest.TestCase):
                         "token_id": "tok3",
                         "side": "BUY",
                         "outcome": "No",
-                        "size": 12000.0,
+                        "size": 18000.0,
                         "price": 0.60,
                         "timestamp": now_i - 3,
                         "transaction_hash": "0xtx6",
@@ -1916,8 +1916,8 @@ class TestSmokeAndRegressions(unittest.TestCase):
             },
         )
         fake_dir = types.SimpleNamespace(
-            by_handle={"activewhale": {"handle": "activewhale", "solana": active_sol, "pnl_24h": 15000.0, "pnl_7d": 20000.0}},
-            by_solana={active_sol: {"handle": "activewhale", "solana": active_sol, "pnl_24h": 15000.0, "pnl_7d": 20000.0}},
+            by_handle={"activewhale": {"handle": "activewhale", "solana": active_sol, "pnl_24h": 15000.0, "pnl_7d": 20000.0, "balance_usd": 12000.0, "fomo_verified": True}},
+            by_solana={active_sol: {"handle": "activewhale", "solana": active_sol, "pnl_24h": 15000.0, "pnl_7d": 20000.0, "balance_usd": 12000.0, "fomo_verified": True}},
         )
         with (
             patch.object(main, "_ALPHA_HUNTER", fake_ah),
@@ -3991,9 +3991,32 @@ class TestSmokeAndRegressions(unittest.TestCase):
                 )
                 self.assertEqual(len(sent_cards), 0)
 
-                # Proven insider solo buy on another mint MUST PASS and show proof badge!
+                # Proven insider solo buy MUST stay blocked in v9 (require 2+ proven or FOMO whale anchor)
                 mint_ok = "56GLyLm9Aix4b55PxoYM6uhY51WPjUYLmjXkNPLepump"
-                pair_ok = {"pairs": [dict(pair_payload["pairs"][0], baseToken={"address": mint_ok, "symbol": "MONK"})]}
+                pair_ok = {"pairs": [dict(pair_payload["pairs"][0], baseToken={"address": mint_ok, "symbol": "MONK"}, marketCap=70_000.0, liquidity={"usd": 22_000.0})]}
+                with patch.object(bot_main, "fetch_dex_token_cached", AsyncMock(return_value=pair_ok)):
+                    asyncio.run(
+                        bot_main._handle_solana_shadow_ws_buy(
+                            None,
+                            cfg,
+                            radar,
+                            stats,
+                            {
+                                "mint": mint_ok,
+                                "signature": "sig_prov_solo_v9",
+                                "is_shadow": True,
+                                "wallet": prov_pk,
+                                "label": "🕵️ Hop 9xPrv..8Bp8",
+                                "insider_tier": "hop_alt",
+                                "insider_badge": "Funding Hop",
+                                "usd_est": 550.0,
+                            },
+                        )
+                    )
+                self.assertEqual(len(sent_cards), 0)
+                # Proven insider + FOMO whale anchor at >=$60K MC / >=$20K Liq PASSES and shows proof badge!
+                radar.token_buyers[mint_ok.lower()] = {"fomo_anchor": 800.0}
+                radar.record_buyer_ts(mint_ok.lower(), "fomo_anchor", time.time())
                 with patch.object(bot_main, "fetch_dex_token_cached", AsyncMock(return_value=pair_ok)):
                     asyncio.run(
                         bot_main._handle_solana_shadow_ws_buy(
@@ -4491,10 +4514,12 @@ class TestSmokeAndRegressions(unittest.TestCase):
                     )
                 self.assertEqual(len(sent_titles), 0)
 
-                # 3d) 90s Hold Incubator: fast-exit abort + penalty, >20% dump abort, clean hold pass
+                # 3d) 90s Hold Incubator (with FOMO anchor required in v9): fast-exit abort + penalty, >10% dump abort, clean hold pass
                 with patch.object(bot_main, "_INSIDER_CONFIRM_WAIT_SEC", 0.01):
                     # fast-exit during hold -> abort + fast_exits incremented
                     m_fe = "E2EPxaEvVWDjsPbof3xGwtGLfAVRxZ5roYiUhT3gpump"
+                    radar.token_buyers[m_fe.lower()] = {"whale_anchor": 700.0}
+                    radar.record_buyer_ts(m_fe.lower(), "whale_anchor", time.time())
                     radar.token_exited_pre_alert[m_fe.lower()] = {prov_pk.lower(): time.time()}
                     with patch.object(bot_main, "fetch_dex_token_cached", AsyncMock(return_value=_mk_pair(m_fe, "FASTEX"))), patch.object(
                         bot_main, "fetch_solana_deep_snapshot", AsyncMock(return_value=clean_snap)
@@ -4516,6 +4541,8 @@ class TestSmokeAndRegressions(unittest.TestCase):
 
                     # >10% dump after hold -> abort
                     m_dp = "F2EPxaEvVWDjsPbof3xGwtGLfAVRxZ5roYiUhT3gpump"
+                    radar.token_buyers[m_dp.lower()] = {"whale_anchor": 700.0}
+                    radar.record_buyer_ts(m_dp.lower(), "whale_anchor", time.time())
                     with patch.object(
                         bot_main, "fetch_dex_token_cached",
                         AsyncMock(side_effect=[_mk_pair(m_dp, "DUMPED", mc=70_000.0), _mk_pair(m_dp, "DUMPED", mc=58_000.0)]),
@@ -4537,6 +4564,8 @@ class TestSmokeAndRegressions(unittest.TestCase):
                     self.assertEqual(len(sent_titles), 0)
 
                     # Clean hold -> passes with "🛡 90s HOLD" badge
+                    radar.token_buyers[mint_hold.lower()] = {"whale_anchor": 700.0}
+                    radar.record_buyer_ts(mint_hold.lower(), "whale_anchor", time.time())
                     with patch.object(
                         bot_main, "fetch_dex_token_cached",
                         AsyncMock(side_effect=[_mk_pair(mint_hold, "HOLDME", mc=70_000.0), _mk_pair(mint_hold, "HOLDME", mc=72_000.0, buys=12, sells=5)]),
@@ -6295,7 +6324,7 @@ class TestSmokeAndRegressions(unittest.TestCase):
                         "pairAddress": "PairSol111111111111111111111111111111111111",
                         "pairCreatedAt": int(time.time() * 1000) - 180_000,
                         "baseToken": {"address": mint, "symbol": sym},
-                        "liquidity": {"usd": 18_000.0}, "marketCap": mc,
+                        "liquidity": {"usd": 22_000.0}, "marketCap": mc,
                         "volume": {"m5": 10_000.0, "h1": 25_000.0},
                         "priceChange": {"m5": 10.0, "h1": 22.0},
                         "txns": {"m5": {"buys": 18, "sells": 7}, "h1": {"buys": 55, "sells": 22}},
@@ -6360,9 +6389,10 @@ class TestSmokeAndRegressions(unittest.TestCase):
                         )
                     )
                 self.assertEqual(len(sent_cards2), 0)
-                # 2 independent shadow buyers at $55K (>= $50K floor) -> PASSES (fires once per token)!
+                # 2 independent shadow buyers at $65K (>= $60K / $20K Liq floor in v9):
+                # 1st solo stays suppressed; 2nd fires 1 card; 3rd is deduped.
                 m_duo_55k = "G6EPxaEvVWDjsPbof3xGwtGLfAVRxZ5roYiUhT3gpump"
-                with patch.object(bot_main, "fetch_dex_token_cached", AsyncMock(return_value=_mk_sol_pair(m_duo_55k, "DUO55", 55_000.0))):
+                with patch.object(bot_main, "fetch_dex_token_cached", AsyncMock(return_value=_mk_sol_pair(m_duo_55k, "DUO65", 65_000.0))):
                     asyncio.run(
                         bot_main._handle_solana_shadow_ws_buy(
                             None, cfg2, radar2, stats2,
@@ -6370,7 +6400,7 @@ class TestSmokeAndRegressions(unittest.TestCase):
                              "label": "🕵️ Ins1", "insider_tier": "promoted", "usd_est": 500.0},
                         )
                     )
-                    radar2.alerted_milestones.setdefault(m_duo_55k.lower(), set()).add("insider")
+                    self.assertEqual(len(sent_cards2), 0)
                     asyncio.run(
                         bot_main._handle_solana_shadow_ws_buy(
                             None, cfg2, radar2, stats2,
@@ -6378,9 +6408,22 @@ class TestSmokeAndRegressions(unittest.TestCase):
                              "label": "🕵️ Ins2", "insider_tier": "promoted", "usd_est": 500.0},
                         )
                     )
+                    self.assertEqual(len(sent_cards2), 1)
+                    radar2.alerted_milestones.setdefault(m_duo_55k.lower(), set()).add("insider")
+                    asyncio.run(
+                        bot_main._handle_solana_shadow_ws_buy(
+                            None, cfg2, radar2, stats2,
+                            {"mint": m_duo_55k, "signature": "sig_d5", "is_shadow": True, "wallet": w_p2,
+                             "label": "🕵️ Ins2", "insider_tier": "promoted", "usd_est": 500.0},
+                        )
+                    )
                 self.assertEqual(len(sent_cards2), 1)
 
-                # 90s hold tightened to 0.90x: 0.857x ($70K -> $60K) ABORTS; 0.928x ($70K -> $65K) PASSES!
+                # 90s hold tightened to 0.90x (with FOMO whale anchor required in v9): 0.857x ABORTS; 0.928x PASSES!
+                radar2.token_buyers[m_hold85.lower()] = {"whale_anchor": 700.0}
+                radar2.record_buyer_ts(m_hold85.lower(), "whale_anchor", time.time())
+                radar2.token_buyers[m_hold93.lower()] = {"whale_anchor": 700.0}
+                radar2.record_buyer_ts(m_hold93.lower(), "whale_anchor", time.time())
                 with patch.object(bot_main, "_INSIDER_CONFIRM_WAIT_SEC", 0.01):
                     with patch.object(
                         bot_main, "fetch_dex_token_cached",
@@ -6815,6 +6858,273 @@ class TestSmokeAndRegressions(unittest.TestCase):
         self.assertFalse(asyncio.run(web_intel.verify_twitter_url(fc, "https://x.com/i/chat/group_join/abc")))
         self.assertFalse(asyncio.run(web_intel.verify_twitter_url(fc, "https://x.com/home")))
         self.assertTrue(asyncio.run(web_intel.verify_twitter_url(fc, "https://x.com/i/communities/123456789012345")))
+
+    def test_v9_anti_scam_firewall_circuit_breaker_meta_radar_and_macro(self) -> None:
+        import main as bot_main
+        import scam_firewall as sf
+        from callouts_engine import CalloutsEngine
+        from fomo_tracker import ElysiumFomoRadar, check_evm_multichain_security
+        from macro_radars import MacroRadarsEngine
+        from trader_stats import TraderStatsEngine
+
+        # 1. check_evm_honeypot_is: allows Four.meme closed_source (risk=high, level=51, clean sim),
+        #    blocks honeypot / failed sim / high sell tax / siphoned wallets
+        sf._HONEYPOT_CACHE.clear()
+        fourmeme_ok = {
+            "summary": {"risk": "high", "riskLevel": 51, "flags": [{"flag": "closed_source"}]},
+            "simulationSuccess": True,
+            "honeypotResult": {"isHoneypot": False},
+            "simulationResult": {"buyTax": 1.0, "sellTax": 0.99, "transferTax": 0.0},
+            "holderAnalysis": {"holders": "2000", "successful": "2000", "failed": "0", "siphoned": "0", "highTaxWallets": "0"},
+        }
+        scam_hp = {
+            "summary": {"risk": "honeypot", "riskLevel": 100},
+            "simulationSuccess": False,
+            "honeypotResult": {"isHoneypot": True},
+            "simulationResult": {"buyTax": 0.0, "sellTax": 99.0, "transferTax": 0.0},
+            "holderAnalysis": {"holders": "50", "failed": "40", "siphoned": "3", "highTaxWallets": "10"},
+        }
+        ca_4m = "0xdbef02ee0459439a3fddd113ea997b34ce0a7777"
+        ca_hp = "0x1111111111111111111111111111111111112222"
+        cli_hp = types.SimpleNamespace(
+            get=AsyncMock(side_effect=[
+                types.SimpleNamespace(status_code=200, json=lambda: fourmeme_ok),
+                types.SimpleNamespace(status_code=200, json=lambda: scam_hp),
+            ])
+        )
+        r_4m = asyncio.run(sf.check_evm_honeypot_is(cli_hp, "bsc", ca_4m))
+        self.assertTrue(r_4m["ok"])
+        self.assertFalse(r_4m["blocked"])
+        r_hp = asyncio.run(sf.check_evm_honeypot_is(cli_hp, "bsc", ca_hp))
+        self.assertTrue(r_hp["blocked"])
+
+        # 2. evaluate_evm_firewall: fail-closed + strict traps + top20 + farm + wash + rugger + fresh cabal
+        clean_gp = {
+            "ok": True, "blocked": False, "reason": "", "creator_address": "0x000000000000000000000000000000000000aaaa",
+            "top20_pct": 25.0, "holder_count": 250, "top_people_holders": [{"address": f"0x{i:040x}", "pct": 1.2 + i * 0.4} for i in range(6)],
+            "sec_text": "",
+        }
+        clean_pair_evm = {
+            "marketCap": 100_000.0, "liquidity": {"usd": 25_000.0},
+            "volume": {"h1": 20_000.0}, "txns": {"h1": {"buys": 80, "sells": 50}},
+        }
+        with (
+            patch("fomo_tracker.check_evm_multichain_security", AsyncMock(return_value={"ok": False})),
+            patch.object(sf, "check_evm_honeypot_is", AsyncMock(return_value=r_4m)),
+        ):
+            ok_fc, r_fc, _ = asyncio.run(sf.evaluate_evm_firewall(None, "bsc", ca_4m, clean_pair_evm, 60.0, mcap_val=100_000.0, liq_usd=25_000.0))
+            self.assertFalse(ok_fc)
+            self.assertIn("GoPlus", r_fc)
+        with (
+            patch("fomo_tracker.check_evm_multichain_security", AsyncMock(return_value=clean_gp)),
+            patch.object(sf, "check_evm_honeypot_is", AsyncMock(return_value={"ok": False})),
+        ):
+            ok_fh, r_fh, _ = asyncio.run(sf.evaluate_evm_firewall(None, "bsc", ca_4m, clean_pair_evm, 60.0, mcap_val=100_000.0, liq_usd=25_000.0))
+            self.assertFalse(ok_fh)
+            self.assertIn("Honeypot", r_fh)
+        farm_gp = dict(clean_gp, top_people_holders=[{"address": f"0x{i:040x}", "pct": 0.9} for i in range(5)])
+        with (
+            patch("fomo_tracker.check_evm_multichain_security", AsyncMock(return_value=farm_gp)),
+            patch.object(sf, "check_evm_honeypot_is", AsyncMock(return_value=r_4m)),
+        ):
+            ok_fm, r_fm, _ = asyncio.run(sf.evaluate_evm_firewall(None, "bsc", ca_4m, clean_pair_evm, 60.0, mcap_val=100_000.0, liq_usd=25_000.0))
+            self.assertFalse(ok_fm)
+            self.assertIn("farm", r_fm.lower())
+        cabal_gp = dict(clean_gp, top_people_holders=[{"address": f"0x{i:040x}", "pct": 4.5 + i * 0.5} for i in range(5)])
+        with (
+            patch("fomo_tracker.check_evm_multichain_security", AsyncMock(return_value=cabal_gp)),
+            patch.object(sf, "check_evm_honeypot_is", AsyncMock(return_value=r_4m)),
+            patch.object(sf, "check_evm_fresh_cabal_rpc", AsyncMock(return_value={"checked": True, "blocked": True, "reason": "Fresh cabal wallets (4, 21.0%)"})),
+        ):
+            ok_cb, r_cb, _ = asyncio.run(sf.evaluate_evm_firewall(None, "bsc", ca_4m, clean_pair_evm, 60.0, mcap_val=100_000.0, liq_usd=25_000.0))
+            self.assertFalse(ok_cb)
+            self.assertIn("cabal", r_cb.lower())
+        # Clean EVM passes; strict_traps blocks mintable in check_evm_multichain_security
+        with (
+            patch("fomo_tracker.check_evm_multichain_security", AsyncMock(return_value=clean_gp)),
+            patch.object(sf, "check_evm_honeypot_is", AsyncMock(return_value=r_4m)),
+            patch.object(sf, "check_evm_fresh_cabal_rpc", AsyncMock(return_value={"checked": True, "blocked": False})),
+        ):
+            ok_ev, _, _ = asyncio.run(sf.evaluate_evm_firewall(None, "bsc", ca_4m, clean_pair_evm, 60.0, mcap_val=100_000.0, liq_usd=25_000.0))
+            self.assertTrue(ok_ev)
+        # strict_traps blocks is_mintable directly
+        gp_mint_resp = types.SimpleNamespace(
+            status_code=200,
+            json=lambda: {"code": 1, "result": {ca_hp: {"is_mintable": "1", "holder_count": "500"}}},
+        )
+        res_mint = asyncio.run(check_evm_multichain_security(types.SimpleNamespace(get=AsyncMock(return_value=gp_mint_resp)), "base", ca_hp, strict_traps=True))
+        self.assertTrue(res_mint["blocked"])
+        self.assertEqual(res_mint["reason"], "Mintable")
+
+        # 3. evaluate_solana_firewall: fail-closed bundle at $250K, top20, holders, creator_tokens, graph_insiders, LP/MC, wash, 0.45% farm
+        clean_sol_snap = {
+            "ok": True, "lp_locked_pct": 100.0, "rugged": False, "danger_risks": [],
+            "mint_active": False, "freeze_active": False, "has_toxic_ext": False,
+            "creator": "DevClean11111111111111111111111111111111111", "creator_pct": 0.0,
+            "top1_pct": 4.0, "people_top10_pct": 18.0, "people_top20_pct": 28.0,
+            "insider_networks_pct": 0.0, "total_holders": 320, "creator_tokens_cnt": 0, "graph_insiders_detected": 0,
+        }
+        clean_sol_bundle = {"checked": True, "pct": 3.0, "fresh_pct": 4.0, "early_insiders_pct": 5.0, "same_slot_buyers": 1}
+        clean_sol_pair = {"marketCap": 250_000.0, "liquidity": {"usd": 35_000.0}, "volume": {"h1": 25_000.0}, "txns": {"h1": {"buys": 120, "sells": 80}}}
+        self.assertTrue(sf.evaluate_solana_firewall(clean_sol_snap, clean_sol_bundle, clean_sol_pair, 250_000.0, 35_000.0, helius_api_key="k")[0])
+        self.assertFalse(sf.evaluate_solana_firewall(clean_sol_snap, {"checked": False}, clean_sol_pair, 250_000.0, 35_000.0, helius_api_key="k")[0])
+        self.assertFalse(sf.evaluate_solana_firewall(dict(clean_sol_snap, people_top20_pct=41.0), clean_sol_bundle, clean_sol_pair, 250_000.0, 35_000.0)[0])
+        self.assertFalse(sf.evaluate_solana_firewall(dict(clean_sol_snap, total_holders=45), clean_sol_bundle, clean_sol_pair, 250_000.0, 35_000.0)[0])
+        self.assertFalse(sf.evaluate_solana_firewall(dict(clean_sol_snap, creator_tokens_cnt=5), clean_sol_bundle, clean_sol_pair, 250_000.0, 35_000.0)[0])
+        self.assertFalse(sf.evaluate_solana_firewall(dict(clean_sol_snap, graph_insiders_detected=10), clean_sol_bundle, clean_sol_pair, 250_000.0, 35_000.0)[0])
+        self.assertFalse(sf.evaluate_solana_firewall(clean_sol_snap, clean_sol_bundle, {"marketCap": 100_000.0, "liquidity": {"usd": 8_000.0}}, 100_000.0, 8_000.0)[0])
+        wash_pair = {"marketCap": 100_000.0, "liquidity": {"usd": 12_000.0}, "volume": {"h1": 250_000.0}, "txns": {"h1": {"buys": 10_000, "sells": 10_000}}}
+        self.assertFalse(sf.evaluate_solana_firewall(clean_sol_snap, clean_sol_bundle, wash_pair, 100_000.0, 12_000.0)[0])
+        is_f, f_sum, f_cnt = sf.detect_equal_slice_farm([{"pct": 0.45} for _ in range(8)])
+        self.assertTrue(is_f and f_cnt >= 4 and f_sum >= 3.5)
+
+        # 4. security_blocked_ca + CALLOUTS zero VIP bypass for rugger_dev
+        with tempfile.TemporaryDirectory() as td:
+            radar = ElysiumFomoRadar(Path(td) / "fomo.json")
+            radar.mark_security_blocked("bsc", ca_hp, "Honeypot sim")
+            self.assertEqual(radar.is_security_blocked("bsc", ca_hp), "Honeypot sim")
+            co_eng = CalloutsEngine()
+            co_eng.pinned_vips = {"vip1"}
+            fake_ah = types.SimpleNamespace(get_rugger_dev=lambda w, min_rugs=1: {"count": 1} if w == "0xdevbad" else None)
+            gui = types.SimpleNamespace(group_chat_id="-1001", topics={"callouts": 1144})
+            res_rug = asyncio.run(
+                co_eng.process_event(
+                    client=None, cfg=types.SimpleNamespace(), group_ui=gui, fomo_dir=None,
+                    trader_stats=None, alpha_hunter=fake_ah,
+                    send_photo_fn=AsyncMock(), send_text_fn=AsyncMock(),
+                    chain="base", ca=ca_4m, symbol="RUGV", handle="vip1", alert_type="buy",
+                    usd_val=1000.0, mcap_val=100_000.0, liq_usd=30_000.0, creator_wallet="0xdevbad",
+                )
+            )
+            self.assertIsNone(res_rug)
+            # dedup_state roundtrip preserves security_blocked_ca
+            ds = radar.export_dedup_state()
+            self.assertIn(f"bsc:{ca_hp.lower()}", ds["security_blocked_ca"])
+            radar2 = ElysiumFomoRadar(Path(td) / "fomo2.json")
+            radar2.merge_dedup_state(ds)
+            self.assertEqual(radar2.is_security_blocked("bsc", ca_hp), "Honeypot sim")
+
+            # 5. _incubate_early_token aborts on lead exit / MC drop / weak m5, passes healthy hold
+            with patch.object(bot_main, "_EARLY_HOLD_CONFIRM_SEC", 0.01):
+                radar.record_pre_alert_exit(ca_4m, "leada")
+                ok_i1, _, _ = asyncio.run(
+                    bot_main._incubate_early_token(
+                        None, types.SimpleNamespace(enable_fomo_radar=True), radar, None,
+                        chain="bsc", ca=ca_4m, sym_raw="EXITME", entry_mcap=100_000.0, entry_liq=25_000.0, min_liq=20_000.0,
+                        watch_handles=["leada"],
+                    )
+                )
+                self.assertFalse(ok_i1)
+                ca_good = "0x3333333333333333333333333333333333334444"
+                with patch.object(bot_main, "fetch_dex_token_cached", AsyncMock(return_value={"pairs": [{"chainId": "bsc", "baseToken": {"address": ca_good, "symbol": "OK"}, "marketCap": 105_000.0, "liquidity": {"usd": 24_000.0}, "txns": {"m5": {"buys": 10, "sells": 4}}}]})):
+                    ok_i2, _, _ = asyncio.run(
+                        bot_main._incubate_early_token(
+                            None, types.SimpleNamespace(enable_fomo_radar=True), radar, None,
+                            chain="bsc", ca=ca_good, sym_raw="OK", entry_mcap=100_000.0, entry_liq=25_000.0, min_liq=20_000.0,
+                            watch_handles=["leadb"],
+                        )
+                    )
+                    self.assertTrue(ok_i2)
+
+        # 6. Cross-chain fade & 2-rug 7d cooldown in TraderStatsEngine
+        with tempfile.TemporaryDirectory() as td:
+            ts = TraderStatsEngine(Path(td) / "ts.json")
+            ts.sol_traders["farmer"] = {"handle": "farmer", "total_calls": 5, "wins_2x": 1, "rugs": 3, "sum_peak_mult": 5.0}
+            self.assertTrue(ts.is_cross_chain_fade("farmer"))
+            self.assertEqual(ts.get_edge_tier("farmer", chain_id="bsc"), "fade")
+            self.assertEqual(ts.get_tier("farmer", set(), set(), chain_id="base"), "muted")
+            # 2 consecutive rugs trigger 7-day cooldown across chains
+            ts._finalize_entry({"handle": "two_rug", "entry_mcap": 50_000.0, "buy_usd": 500.0}, 50_000.0, 5_000.0, 500.0, checked=True, chain_id="solana")
+            ts._finalize_entry({"handle": "two_rug", "entry_mcap": 50_000.0, "buy_usd": 500.0}, 50_000.0, 5_000.0, 500.0, checked=True, chain_id="solana")
+            self.assertTrue(ts.is_cross_chain_fade("two_rug"))
+
+        # 7. SetupCircuitBreaker permanent shadow, auto-trip, and auto-recovery
+        cb = sf.SetupCircuitBreaker()
+        now_cb = time.time()
+        self.assertTrue(cb.is_shadow_only("multichain", "micro_cap", "bsc", {}))
+        self.assertTrue(cb.is_shadow_only("solana", "early2", "solana", {}))
+        self.assertTrue(cb.is_shadow_only("solana", "proven_dev_launch", "solana", {}))
+        bad_ledger = {
+            f"solana:r{i}": {
+                "ts": now_cb - 8 * 3600 - i * 100, "source": "solana", "setup": "combo", "chain": "solana",
+                "entry_mcap": 50_000.0, "peak_mcap": 55_000.0, "cur_mcap": 5_000.0, "max_mult": 1.1,
+                "entry_liq": 20_000.0, "liq_usd": 500.0, "outcome": "rug",
+            }
+            for i in range(6)
+        }
+        self.assertTrue(cb.is_shadow_only("solana", "combo", "solana", bad_ledger, now_ts=now_cb))
+        for i in range(6):
+            bad_ledger[f"solana:ok{i}"] = {
+                "ts": now_cb - 100 - i * 10, "source": "solana", "setup": "combo", "chain": "solana",
+                "entry_mcap": 50_000.0, "peak_mcap": 150_000.0, "cur_mcap": 120_000.0, "max_mult": 3.0,
+                "entry_liq": 20_000.0, "liq_usd": 35_000.0, "outcome": "win_2x", "shadow_only": True,
+            }
+        self.assertFalse(cb.is_shadow_only("solana", "combo", "solana", bad_ledger, now_ts=now_cb))
+
+        # 8. NarrativeMetaRadar suppresses younger/thinner clone & emits single leader on >=3 CAs in 30m
+        mr = sf.NarrativeMetaRadar()
+        t0 = time.time()
+        mr.record_buy("solana", "LeadMint1111111111111111111111111111111111", "ZORBLE", "Zorble", "w1", 200_000.0, 60_000.0, 90.0, ts=t0)
+        is_cl, l_rec = mr.is_meta_clone("solana", "CloneMint111111111111111111111111111111111", "ZORBLE", "Zorble Clone", 15_000.0, 10.0, ts=t0 + 60)
+        self.assertTrue(is_cl and l_rec["symbol"] == "ZORBLE")
+        mr.record_buy("base", "0x1111111111111111111111111111111111111111", "ZORBLE2", "Zorble Two", "w2", 80_000.0, 30_000.0, 20.0, ts=t0 + 120)
+        self.assertIsNone(mr.check_meta_leader("ZORBLE", ts=t0 + 120))
+        mr.record_buy("bsc", "0x2222222222222222222222222222222222222222", "ZORBLE3", "Zorble Three", "w3", 90_000.0, 35_000.0, 15.0, ts=t0 + 180)
+        ldr = mr.check_meta_leader("ZORBLE", ts=t0 + 180)
+        self.assertIsNotNone(ldr)
+        self.assertEqual(ldr["symbol"], "ZORBLE")
+        self.assertEqual(ldr["cluster_count"], 3)
+        self.assertIsNone(mr.check_meta_leader("ZORBLE", ts=t0 + 240))  # cooldown
+
+        # 9. MacroRadarsEngine: HL WHALE FLIP / SYNC WHALE FLIP + OI DIVERGENCE (1-row buttons, <code>%/h</code>)
+        with tempfile.TemporaryDirectory() as td:
+            me = MacroRadarsEngine(Path(td) / "macro.json")
+            me.hl_whales = [
+                {"addr": "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "name": "W1", "account_value": 2_000_000.0, "month_pnl": 300_000.0, "month_roi": 0.2},
+                {"addr": "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "name": "W2", "account_value": 2_000_000.0, "month_pnl": 400_000.0, "month_roi": 0.3},
+            ]
+            me.hl_leaderboard_ts = time.time()
+            now_hl = time.time()
+            me.hl_whale_positions = {
+                "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": {"HYPE": {"side": "SHORT", "notional": 800_000.0, "entry_px": 20.0, "upnl": 0.0, "liq_px": 30.0, "lev": 5, "lev_type": "cross", "ts": now_hl - 60}},
+                "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb": {"HYPE": {"side": "SHORT", "notional": 900_000.0, "entry_px": 20.0, "upnl": 0.0, "liq_px": 30.0, "lev": 5, "lev_type": "cross", "ts": now_hl - 60}},
+            }
+            me.cooldowns["hl_wg:0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"] = now_hl - 60  # solo cd active; FLIP bypasses!
+            hl_sent: list[tuple[str, dict | None]] = []
+
+            async def _hl_send(_c, _cfg, _slot, txt, reply_markup=None, **_kw):
+                hl_sent.append((txt, reply_markup))
+                return [("-1001", 999, 926)]
+
+            async def _hl_post(url, json=None, **_kw):
+                j = json or {}
+                if j.get("type") == "clearinghouseState":
+                    return types.SimpleNamespace(status_code=200, json=lambda: {
+                        "marginSummary": {"accountValue": "2000000"},
+                        "assetPositions": [{"position": {"coin": "HYPE", "szi": "50000", "positionValue": "1000000", "entryPx": "20", "unrealizedPnl": "0", "liquidationPx": "10", "leverage": {"type": "cross", "value": 5}}}],
+                    })
+                if j.get("type") == "allMids":
+                    return types.SimpleNamespace(status_code=200, json=lambda: {"HYPE": "20"})
+                return types.SimpleNamespace(status_code=200, json=lambda: [
+                    {"universe": [{"name": "SOL", "maxLeverage": 20, "isDelisted": False}]},
+                    [{"markPx": "150.0", "oraclePx": "150.0", "prevDayPx": "149.5", "dayNtlVlm": "50000000", "openInterest": "400000", "funding": "0.00005", "premium": "0.0"}],
+                ])
+
+            fake_gui = types.SimpleNamespace(group_chat_id="-1001", topics={"hyperliquid": 926, "polymarket": 927})
+            asyncio.run(me._poll_hl_whales(types.SimpleNamespace(post=_hl_post, get=AsyncMock()), types.SimpleNamespace(), fake_gui, _hl_send))
+            self.assertEqual(len(hl_sent), 2)
+            self.assertIn("WHALE FLIP", hl_sent[0][0])
+            self.assertIn("SYNC WHALE FLIP", hl_sent[1][0])
+            self.assertEqual(len(hl_sent[0][1]["inline_keyboard"]), 1)
+
+            me.hl_known_perps = ["SOL"]
+            me.hl_oi_snapshots["SOL"] = {"oi_usd": 50_000_000.0, "mark_px": 149.5, "ts": now_hl - 1800.0}
+            asyncio.run(me._poll_hl_market(types.SimpleNamespace(post=_hl_post), types.SimpleNamespace(), fake_gui, _hl_send))
+            self.assertEqual(len(hl_sent), 3)
+            self.assertIn("OI DIVERGENCE", hl_sent[2][0])
+            self.assertIn("<code>", hl_sent[2][0])
+            self.assertIn("%/h</code>", hl_sent[2][0])
+            self.assertEqual(len(hl_sent[2][1]["inline_keyboard"]), 1)
 
 
 if __name__ == "__main__":

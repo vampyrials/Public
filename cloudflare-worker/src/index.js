@@ -1266,7 +1266,7 @@ async function handleLearningSummary(request, env) {
       if (wr > bestWr || (wr === bestWr && v.n > bestN)) { bestBucket = k; bestWr = wr; bestN = v.n; }
     }
   }
-  const rugDevsRow = await env.DB.prepare("SELECT COUNT(*) AS cnt FROM alpha_entities WHERE kind = 'rugger_dev' AND hits >= 2").first();
+  const rugDevsRow = await env.DB.prepare("SELECT COUNT(*) AS cnt FROM alpha_entities WHERE kind = 'rugger_dev' AND hits >= 1").first();
   return jsonResp({
     ok: true,
     days,

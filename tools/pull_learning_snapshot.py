@@ -152,6 +152,8 @@ def _ledger_path_rich(rec: dict[str, Any]) -> str:
         parts.append(f"5m {_fmt_usd(mc_5m)}")
     if bool(rec.get("lead_exited")):
         parts.append("вышел лид")
+    if bool(rec.get("shadow_only")):
+        parts.append("shadow")
     return " · ".join(parts)
 
 
@@ -448,6 +450,28 @@ def build_scoreboard_md(
             private_state=private_state or {},
         )
     )
+    try:
+        sys.path.insert(0, str(REPO_ROOT))
+        from scam_firewall import SetupCircuitBreaker
+        tripped_cb = SetupCircuitBreaker().list_tripped_setups(ledger)
+    except Exception:
+        tripped_cb = []
+    if tripped_cb:
+        lines.append("### ⚡ Circuit Breaker (Авто-пауза в Shadow-Only)")
+        for cb_it in tripped_cb:
+            scope_s = (
+                f"`{cb_it['setup']}` (все сети)"
+                if cb_it.get("source") == "*"
+                else f"`{cb_it['source']}/{cb_it['setup']}` (`{cb_it['chain']}`)"
+            )
+            if cb_it.get("n"):
+                lines.append(
+                    f"- {scope_s}: **{cb_it['n']}** сигн. · Rug **{cb_it['rug_rate']*100:.0f}%** · "
+                    f"Hold **{cb_it['hold_wr']*100:.0f}%** → `{cb_it['reason']}`"
+                )
+            else:
+                lines.append(f"- {scope_s} → `{cb_it['reason']}`")
+        lines.append("")
     lines.extend([
         "## Таблица эффективности сетапов (Setup EV)",
         "",

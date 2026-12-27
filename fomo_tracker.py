@@ -224,6 +224,10 @@ async def check_solana_rugcheck(
         "insider_networks_pct": 0.0,
         "non_pool_holders": [],
         "pool_pct": 0.0,
+        "total_holders": 0,
+        "graph_insiders_detected": 0,
+        "creator_tokens_cnt": 0,
+        "score_normalised": None,
         "sec_text": "",
     }
     clean_mint = str(mint or "").strip()
@@ -353,6 +357,11 @@ async def check_solana_rugcheck(
         res["insider_networks_pct"] = round(insider_net_pct, 1)
         res["non_pool_holders"] = sorted_people[:20]
         res["pool_pct"] = round(pool_pct_sum, 1)
+        res["total_holders"] = _safe_int(data.get("totalHolders"), 0)
+        res["graph_insiders_detected"] = _safe_int(data.get("graphInsidersDetected"), 0)
+        ct_raw = data.get("creatorTokens")
+        res["creator_tokens_cnt"] = len(ct_raw) if isinstance(ct_raw, list) else 0
+        res["score_normalised"] = data.get("score_normalised")
 
         rugged = bool(data.get("rugged"))
         raw_risks = data.get("risks") if isinstance(data.get("risks"), list) else []
@@ -418,11 +427,12 @@ async def check_evm_multichain_security(
     chain: str,
     token_address: str,
     timeout: float = 3.0,
+    strict_traps: bool = True,
 ) -> dict[str, Any]:
     """
     Бесплатная ($0) GoPlus проверка безопасности для Base / Ethereum / BSC:
-    ловит honeypot, высокие налоги (>=25%), mintable, proxy, reclaim ownership и Top-1/Top-10 холдеров.
-    Fail-open при таймауте или сбое API.
+    ловит honeypot, высокие налоги (>=10%), mintable, proxy, reclaim ownership и Top-1/Top-10/Top-20 холдеров.
+    Fail-open при таймауте или сбое API (caller firewall enforces fail-closed!).
     """
     res: dict[str, Any] = {
         "ok": False,
@@ -446,6 +456,8 @@ async def check_evm_multichain_security(
         "dev_pct": 0.0,
         "top1_pct": 0.0,
         "top10_pct": 0.0,
+        "top20_pct": 0.0,
+        "top_people_holders": [],
         "holder_count": 0,
         "lp_locked_pct": None,
         "sec_text": "",
@@ -454,7 +466,7 @@ async def check_evm_multichain_security(
     ca = str(token_address or "").strip().lower()
     if not chain_num or not _EVM_ADDR_RE.match(ca):
         return res
-    gp_key = f"{chain_num}:{ca}"
+    gp_key = f"{chain_num}:{ca}:{1 if strict_traps else 0}"
     gp_hit = _GOPLUS_CACHE.get(gp_key)
     if gp_hit and (time.monotonic() - gp_hit[0]) <= 90.0:
         return dict(gp_hit[1])
@@ -500,7 +512,7 @@ async def check_evm_multichain_security(
         dev_pct = round(_safe_float(d.get("creator_percent"), 0.0) * 100.0, 1)
         holder_count = _safe_int(d.get("holder_count"), 0)
 
-        people_pcts: list[float] = []
+        people_rows: list[dict[str, Any]] = []
         for h in d.get("holders") or []:
             if not isinstance(h, dict):
                 continue
@@ -509,10 +521,12 @@ async def check_evm_multichain_security(
                 continue
             pct = max(0.0, _safe_float(h.get("percent"), 0.0) * 100.0)
             if pct > 0.0:
-                people_pcts.append(pct)
-        people_pcts.sort(reverse=True)
+                people_rows.append({"address": h_addr, "pct": round(pct, 2)})
+        people_rows.sort(key=lambda x: float(x["pct"]), reverse=True)
+        people_pcts = [float(x["pct"]) for x in people_rows]
         top1_pct = round(min(100.0, people_pcts[0]), 1) if people_pcts else 0.0
         top10_pct = round(min(100.0, sum(people_pcts[:10])), 1) if people_pcts else 0.0
+        top20_pct = round(min(100.0, sum(people_pcts[:20])), 1) if people_pcts else 0.0
 
         lp_holders = d.get("lp_holders")
         lp_locked_pct: float | None = None
@@ -544,6 +558,8 @@ async def check_evm_multichain_security(
         res["dev_pct"] = dev_pct
         res["top1_pct"] = top1_pct
         res["top10_pct"] = top10_pct
+        res["top20_pct"] = top20_pct
+        res["top_people_holders"] = people_rows[:20]
         res["holder_count"] = holder_count
         res["lp_locked_pct"] = lp_locked_pct
 
@@ -580,6 +596,24 @@ async def check_evm_multichain_security(
         elif lp_locked_pct is not None and lp_locked_pct < 50.0 and holder_count < 1500:
             res["blocked"] = True
             res["reason"] = f"LP lock {lp_locked_pct:.0f}%"
+        elif strict_traps and is_mintable:
+            res["blocked"] = True
+            res["reason"] = "Mintable"
+        elif strict_traps and can_reclaim:
+            res["blocked"] = True
+            res["reason"] = "Can reclaim owner"
+        elif strict_traps and hidden_owner:
+            res["blocked"] = True
+            res["reason"] = "Hidden owner"
+        elif strict_traps and is_blacklisted:
+            res["blocked"] = True
+            res["reason"] = "Blacklist"
+        elif strict_traps and slippage_modifiable:
+            res["blocked"] = True
+            res["reason"] = "Modifiable tax"
+        elif strict_traps and is_proxy:
+            res["blocked"] = True
+            res["reason"] = "Proxy contract"
 
         flags: list[str] = []
         if buy_tax >= 2.0 or sell_tax >= 2.0:
@@ -960,6 +994,7 @@ class ElysiumFomoRadar:
         self.x_milestones_sent: dict[str, set[int]] = {}
         self.pullback_alerted_set: set[str] = set()
         self.lead_exit_alerted_set: set[str] = set()
+        self.security_blocked_ca: dict[str, dict[str, Any]] = {}
         self._proven_shadow_buyers: dict[str, set[str]] = {}
         # Единый атомарный LRU-кэш карточек: "chat_id:msg_id" -> {"html": str, "markup": dict|None, "is_photo": bool}
         self.alert_cache: dict[str, dict[str, Any]] = {}
@@ -1073,6 +1108,56 @@ class ElysiumFomoRadar:
         for sb_k in list(self._proven_shadow_buyers.keys()):
             if sb_k not in self.tracked_alerts and sb_k not in self.token_buyers:
                 self._proven_shadow_buyers.pop(sb_k, None)
+        if self.security_blocked_ca:
+            for blk_k in list(self.security_blocked_ca.keys()):
+                rec_b = self.security_blocked_ca.get(blk_k)
+                if not isinstance(rec_b, dict) or (now_ts - float(rec_b.get("ts") or 0.0)) > 7200.0:
+                    self.security_blocked_ca.pop(blk_k, None)
+            if len(self.security_blocked_ca) > 300:
+                freshest_b = sorted(
+                    self.security_blocked_ca.items(),
+                    key=lambda kv: float((kv[1] or {}).get("ts") or 0.0),
+                    reverse=True,
+                )[:300]
+                self.security_blocked_ca = dict(freshest_b)
+
+    def mark_security_blocked(
+        self,
+        chain: str,
+        ca: str,
+        reason: str,
+        now_ts: float | None = None,
+    ) -> None:
+        ch_l = str(chain or "").strip().lower()
+        ca_l = str(ca or "").strip().lower()
+        if not ch_l or not ca_l:
+            return
+        ts = float(now_ts if now_ts is not None else time.time())
+        self.security_blocked_ca[f"{ch_l}:{ca_l}"] = {
+            "ts": round(ts, 1),
+            "reason": str(reason or "blocked")[:80],
+        }
+        self._dirty = True
+
+    def is_security_blocked(
+        self,
+        chain: str,
+        ca: str,
+        ttl_sec: float = 7200.0,
+        now_ts: float | None = None,
+    ) -> str:
+        ch_l = str(chain or "").strip().lower()
+        ca_l = str(ca or "").strip().lower()
+        if not ch_l or not ca_l:
+            return ""
+        rec = self.security_blocked_ca.get(f"{ch_l}:{ca_l}")
+        if not isinstance(rec, dict):
+            return ""
+        now = float(now_ts if now_ts is not None else time.time())
+        if (now - float(rec.get("ts") or 0.0)) > ttl_sec:
+            self.security_blocked_ca.pop(f"{ch_l}:{ca_l}", None)
+            return ""
+        return str(rec.get("reason") or "blocked")
 
     def load_state(self) -> None:
         if not self.state_path or not self.state_path.exists():
@@ -1118,6 +1203,14 @@ class ElysiumFomoRadar:
                 self.muted_tokens = {
                     str(k).lower(): float(v)
                     for k, v in (raw.get("muted_tokens") or {}).items()
+                }
+                self.security_blocked_ca = {
+                    str(k).lower(): {
+                        "ts": float(v.get("ts") or 0.0),
+                        "reason": str(v.get("reason") or "blocked")[:80],
+                    }
+                    for k, v in (raw.get("security_blocked_ca") or {}).items()
+                    if isinstance(v, dict)
                 }
                 self.x_milestones_sent = {
                     str(k).lower(): {int(m) for m in (v or [])}
@@ -1368,6 +1461,7 @@ class ElysiumFomoRadar:
                 "ai_sent_at": self.ai_sent_at,
                 "onchain_sent_at": self.onchain_sent_at,
                 "muted_tokens": self.muted_tokens,
+                "security_blocked_ca": dict(list(self.security_blocked_ca.items())[-300:]),
                 "x_milestones_sent": {k: sorted(v) for k, v in self.x_milestones_sent.items()},
                 "tracked_alerts": serialized_tracked,
                 "last_block": self.last_block,
@@ -1447,6 +1541,18 @@ class ElysiumFomoRadar:
                     if isinstance(rec, dict) and rec.get("lead_exit_alerted")
                 }
             )[-300:],
+            "security_blocked_ca": {
+                str(k).lower(): {
+                    "ts": round(float(v.get("ts") or 0.0), 1),
+                    "reason": str(v.get("reason") or "blocked")[:80],
+                }
+                for k, v in sorted(
+                    (getattr(self, "security_blocked_ca", None) or {}).items(),
+                    key=lambda kv: float((kv[1] or {}).get("ts") or 0.0) if isinstance(kv[1], dict) else 0.0,
+                    reverse=True,
+                )[:300]
+                if isinstance(v, dict) and (now - float(v.get("ts") or 0.0)) <= 7200.0
+            },
             "tracked_alerts_light": {
                 str(ca_k).lower(): {
                     "chain": str(rec.get("chain") or "elysium"),
@@ -1548,6 +1654,26 @@ class ElysiumFomoRadar:
                 tr_le = self.tracked_alerts.get(ks)
                 if isinstance(tr_le, dict) and not tr_le.get("lead_exit_alerted"):
                     tr_le["lead_exit_alerted"] = True
+                    changed = True
+        sec_blk = data.get("security_blocked_ca")
+        if isinstance(sec_blk, dict):
+            dst_blk = getattr(self, "security_blocked_ca", None)
+            if not isinstance(dst_blk, dict):
+                dst_blk = {}
+                self.security_blocked_ca = dst_blk
+            for k, v in sec_blk.items():
+                if not isinstance(v, dict):
+                    continue
+                try:
+                    ts_b = float(v.get("ts") or 0.0)
+                except (TypeError, ValueError):
+                    continue
+                if ts_b <= 0.0 or (now - ts_b) > 7200.0:
+                    continue
+                ks = str(k).strip().lower()
+                cur_b = dst_blk.get(ks)
+                if cur_b is None or ts_b > float(cur_b.get("ts") or 0.0):
+                    dst_blk[ks] = {"ts": round(ts_b, 1), "reason": str(v.get("reason") or "blocked")[:80]}
                     changed = True
         for attr, ttl in (
             ("last_combo_ts", 24 * 3600.0),

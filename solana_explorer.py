@@ -346,6 +346,10 @@ async def fetch_solana_deep_snapshot(
         "helius_ok": False,
         "toxic_reason": "",
         "top_people_holders": [],
+        "people_top20_pct": 0.0,
+        "total_holders": 0,
+        "graph_insiders_detected": 0,
+        "creator_tokens_cnt": 0,
         "insider_holders": set(),
         "insider_networks_pct": 0.0,
         "sec_text": "",
@@ -389,6 +393,10 @@ async def fetch_solana_deep_snapshot(
         if rc.get("top1_pct") is not None:
             snap["top1_pct"] = float(rc.get("top1_pct") or 0.0)
         snap["top_people_holders"] = list(rc.get("non_pool_holders") or [])
+        snap["people_top20_pct"] = round(sum(float(x.get("pct") or 0.0) for x in snap["top_people_holders"][:20] if isinstance(x, dict)), 1)
+        snap["total_holders"] = _safe_int(rc.get("total_holders"), 0)
+        snap["graph_insiders_detected"] = _safe_int(rc.get("graph_insiders_detected"), 0)
+        snap["creator_tokens_cnt"] = _safe_int(rc.get("creator_tokens_cnt"), 0)
 
     mint_info: dict[str, Any] = {}
     largest_list: list[dict[str, Any]] = []
@@ -561,6 +569,7 @@ async def fetch_solana_deep_snapshot(
         snap["top_people_holders"] = sorted_people[:20]
         snap["top1_pct"] = round(float(sorted_people[0]["pct"]), 1) if sorted_people else 0.0
         snap["people_top10_pct"] = round(sum(float(x["pct"]) for x in sorted_people[:10]), 1)
+        snap["people_top20_pct"] = round(sum(float(x["pct"]) for x in sorted_people[:20]), 1)
         snap["contracts_top"] = sorted(
             ((k, round(v, 1)) for k, v in contracts_map.items()),
             key=lambda kv: kv[1],
@@ -803,11 +812,11 @@ async def detect_solana_bundles(
     if bundled_owners:
         reasons.append("insiders")
 
-    # 0. Бесплатный ($0) детектор ферм равных долей (сибилы с одинаковыми пакетами)
+    # 0. Бесплатный ($0) детектор ферм равных долей (сибилы с одинаковыми пакетами, в т.ч. 0.35-0.7% дробление)
     farm_cands = [
         (str(h.get("owner") or ""), float(h.get("pct") or 0.0))
-        for h in non_fomo_people[:15]
-        if str(h.get("owner") or "") and float(h.get("pct") or 0.0) >= 0.8
+        for h in non_fomo_people[:20]
+        if str(h.get("owner") or "") and float(h.get("pct") or 0.0) >= 0.35
     ]
     if len(farm_cands) >= 3:
         farm_cands.sort(key=lambda x: x[1])
@@ -819,7 +828,8 @@ async def detect_solana_bundles(
             while j_f < len(farm_cands) and (farm_cands[j_f][1] - base_pct) <= max(0.08 * base_pct, 0.05):
                 cluster.append(farm_cands[j_f])
                 j_f += 1
-            if len(cluster) >= 3 and sum(x[1] for x in cluster) >= 4.5:
+            cl_sum = sum(x[1] for x in cluster)
+            if (len(cluster) >= 4 and cl_sum >= 3.5) or (len(cluster) >= 3 and base_pct >= 0.8 and cl_sum >= 4.5):
                 for o_pk, _ in cluster:
                     bundled_owners.add(o_pk)
                 if "equal-slice farm" not in reasons:

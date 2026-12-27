@@ -2025,11 +2025,11 @@ class CalloutsEngine:
                 return (False, False, "", co_cnt)
             return (True, is_vip, "vip_thesis" if is_vip else "thesis", max(1, co_cnt))
         if alert_type == "buy":
-            # Fail-closed Dead-LP shield for NEW callout cards (zero-LP/pre-bond entries distort EV!)
+            # Fail-closed Dead-LP & microcap shield for NEW callout cards (zero VIP LP bypass!)
             if not has_active_callout:
-                if liq_usd <= 0.0:
+                if liq_usd <= 0.0 or liq_usd < 20_000.0:
                     return (False, False, "", co_cnt)
-                if liq_usd < 8_000.0 and not (is_vip and usd_val >= 1_500.0 and liq_usd >= 5_000.0):
+                if mcap_usd > 0.0 and mcap_usd < 45_000.0:
                     return (False, False, "", co_cnt)
             # v7.2: NEW CALLOUTS cards are strictly Thesis + Pinned VIP solo; SOLANA/EVM own whale consensus & on-chain insiders.
             if not is_vip:
@@ -2039,7 +2039,10 @@ class CalloutsEngine:
             if already_alerted_in_main_feed and not has_active_callout:
                 return (False, False, "", co_cnt)
             if usd_val > 0.0:
-                min_vip = 400.0 if mcap_usd > 100_000.0 else 300.0
+                if str(chain or "").strip().lower() == "bsc":
+                    min_vip = 600.0
+                else:
+                    min_vip = 400.0 if mcap_usd > 100_000.0 else 300.0
                 if usd_val < min_vip:
                     return (False, False, "", co_cnt)
             return (True, True, "pinned_vip_solo", max(1, co_cnt))
@@ -2454,11 +2457,11 @@ class CalloutsEngine:
         if not tid:
             return None
 
-        # Check serial rugger dev shield (strictly against deployer/creator wallet, not buyer wallet)
+        # Check serial rugger dev shield (strictly against deployer/creator wallet — zero VIP bypass!)
         rugger_meta = None
         if alpha_hunter is not None and creator_wallet and hasattr(alpha_hunter, "get_rugger_dev"):
-            rugger_meta = alpha_hunter.get_rugger_dev(creator_wallet, min_rugs=2)
-        if rugger_meta is not None and h_low not in self.pinned_vips and reason != "consensus":
+            rugger_meta = alpha_hunter.get_rugger_dev(creator_wallet, min_rugs=1)
+        if rugger_meta is not None:
             return None
 
         # Check if any confirmed/promoted stealth insider touched this token

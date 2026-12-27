@@ -82,6 +82,7 @@ HL_CLOSE_MIN_PREV_USD = 250_000.0
 HL_CLOSE_REMAIN_RATIO = 0.25
 HL_POS_COOLDOWN_SEC = 4 * 3600.0
 HL_CONFLUENCE_WINDOW_SEC = 2 * 3600.0
+HL_FLIP_WINDOW_SEC = 4 * 3600.0
 
 HL_MARKET_MIN_VOL24_USD = 20_000_000.0
 HL_MARKET_MIN_OI_USD = 10_000_000.0
@@ -101,7 +102,9 @@ PM_REFIRE_DELTA = 0.22
 PM_MAX_SHOCKS_24H = 2
 PM_WHALE_MIN_USD = 25_000.0
 PM_SMART_OR_FRESH_MIN_USD = 15_000.0
-PM_FRESH_INSIDER_MIN_USD = 5_000.0
+PM_FRESH_INSIDER_MIN_USD = 10_000.0
+PM_NICHE_INSIDER_MIN_USD = 15_000.0
+PM_NICHE_MAX_VOL24_USD = 500_000.0
 PM_SHARK_MIN_USD = 15_000.0
 PM_SHARK_SELL_MIN_USD = 20_000.0
 PM_ALLIN_CONVICTION_MIN_USD = 5_000.0
@@ -813,6 +816,7 @@ class MacroRadarsEngine:
         self.hl_leaderboard_ts: float = 0.0
         self.hl_whale_positions: dict[str, dict[str, dict[str, Any]]] = {}
         self.hl_recent_opens: dict[str, list[dict[str, Any]]] = {}
+        self.hl_recent_flips: dict[str, list[dict[str, Any]]] = {}
         self.hl_oi_snapshots: dict[str, dict[str, Any]] = {}
         self.hl_known_perps: list[str] = []
         self.hl_coin_bias: dict[str, dict[str, Any]] = {}
@@ -870,6 +874,8 @@ class MacroRadarsEngine:
                 self.hl_whale_positions = raw["hl_whale_positions"]
             if isinstance(raw.get("hl_recent_opens"), dict):
                 self.hl_recent_opens = raw["hl_recent_opens"]
+            if isinstance(raw.get("hl_recent_flips"), dict):
+                self.hl_recent_flips = raw["hl_recent_flips"]
             if isinstance(raw.get("hl_oi_snapshots"), dict):
                 self.hl_oi_snapshots = raw["hl_oi_snapshots"]
             if isinstance(raw.get("hl_known_perps"), list):
@@ -961,6 +967,12 @@ class MacroRadarsEngine:
                 self.hl_recent_opens[key] = entries
             else:
                 self.hl_recent_opens.pop(key, None)
+        for key in list(self.hl_recent_flips.keys()):
+            flips_p = [e for e in (self.hl_recent_flips.get(key) or []) if (now - float(e.get("ts") or 0)) <= HL_FLIP_WINDOW_SEC]
+            if flips_p:
+                self.hl_recent_flips[key] = flips_p
+            else:
+                self.hl_recent_flips.pop(key, None)
 
         stale_pm = [mid for mid, rec in self.pm_snapshots.items() if (now - float(rec.get("ts") or 0)) > 6 * 3600.0]
         for mid in stale_pm:
@@ -1052,6 +1064,7 @@ class MacroRadarsEngine:
             "hl_leaderboard_ts": self.hl_leaderboard_ts,
             "hl_whale_positions": self.hl_whale_positions,
             "hl_recent_opens": self.hl_recent_opens,
+            "hl_recent_flips": self.hl_recent_flips,
             "hl_oi_snapshots": self.hl_oi_snapshots,
             "hl_known_perps": self.hl_known_perps,
             "hl_coin_bias": self.hl_coin_bias,
@@ -1112,6 +1125,14 @@ class MacroRadarsEngine:
             "pm_outcomes": list(self.pm_outcomes)[-150:],
             "hl_tracked_alerts": dict(list(self.hl_tracked_alerts.items())[-50:]),
             "hl_outcomes": list(self.hl_outcomes)[-150:],
+            "hl_recent_flips": {
+                str(k): [
+                    dict(e) for e in v
+                    if isinstance(e, dict) and (now - float(e.get("ts") or 0.0)) <= HL_FLIP_WINDOW_SEC
+                ][-10:]
+                for k, v in (self.hl_recent_flips or {}).items()
+                if isinstance(v, list)
+            },
         }
 
     def merge_dedup_state(self, data: dict[str, Any]) -> None:
@@ -1227,6 +1248,27 @@ class MacroRadarsEngine:
                 if isinstance(hval, dict) and int(hval.get("msg_id") or 0) > 0 and hk not in self.hl_tracked_alerts:
                     self.hl_tracked_alerts[str(hk)] = dict(hval)
                     self._dirty = True
+        cloud_hl_fl = data.get("hl_recent_flips")
+        if isinstance(cloud_hl_fl, dict):
+            for fk, fvals in cloud_hl_fl.items():
+                if not isinstance(fvals, list):
+                    continue
+                cur_fl = [
+                    dict(e) for e in (self.hl_recent_flips.get(str(fk)) or [])
+                    if isinstance(e, dict) and (now - float(e.get("ts") or 0.0)) <= HL_FLIP_WINDOW_SEC
+                ]
+                seen_f = {str(e.get("addr") or "") for e in cur_fl}
+                for fe in fvals:
+                    if not isinstance(fe, dict):
+                        continue
+                    fts = float(fe.get("ts") or 0.0)
+                    faddr = str(fe.get("addr") or "")
+                    if faddr and faddr not in seen_f and (now - fts) <= HL_FLIP_WINDOW_SEC:
+                        cur_fl.append(dict(fe))
+                        seen_f.add(faddr)
+                        self._dirty = True
+                if cur_fl:
+                    self.hl_recent_flips[str(fk)] = cur_fl[-10:]
         cloud_hl_out = data.get("hl_outcomes")
         if isinstance(cloud_hl_out, list):
             seen_ho = {
@@ -1810,6 +1852,77 @@ class MacroRadarsEngine:
                     ]
                 }
 
+                # High-conviction WHALE FLIP / SYNC WHALE FLIP (takes priority over generic WHALE CLUSTER & hl_wg solo cooldown!)
+                is_big_flip = bool(
+                    action_tag == "FLIP"
+                    and prev is not None
+                    and notional >= 500_000.0
+                    and (margin_av <= 0.0 or notional >= margin_av * 0.15 or notional >= 1_500_000.0)
+                )
+                if is_big_flip:
+                    prev_side = str(prev.get("side") or ("SHORT" if side == "LONG" else "LONG")).upper()
+                    fl_rows = [
+                        e for e in (self.hl_recent_flips.get(conf_key) or [])
+                        if (now - float(e.get("ts") or 0.0)) <= HL_FLIP_WINDOW_SEC and e.get("addr") != addr
+                    ]
+                    fl_rows.append(
+                        {
+                            "addr": addr,
+                            "name": whale_label,
+                            "prev_side": prev_side,
+                            "notional": round(notional, 2),
+                            "entry_px": float(cur.get("entry_px") or 0.0),
+                            "ts": now,
+                        }
+                    )
+                    self.hl_recent_flips[conf_key] = fl_rows[-10:]
+                    self._dirty = True
+                    side_icon = "🟢" if side == "LONG" else "🔴"
+                    if len(fl_rows) >= 2 and not self._on_cooldown(f"hl_sflip:{conf_key}", HL_FLIP_WINDOW_SEC, now):
+                        self.cooldowns[f"hl_sflip:{conf_key}"] = now
+                        self.cooldowns[f"hl_flip:{addr}:{coin}"] = now
+                        tot_fl = sum(float(e.get("notional") or 0.0) for e in fl_rows)
+                        fl_lines = "\n".join(
+                            f"• <b>{html.escape(str(e['name']))}</b>: <code>{_fmt_usd(float(e['notional']))}</code> @ <code>{_fmt_price(float(e['entry_px']))}</code>"
+                            for e in fl_rows[-4:]
+                        )
+                        sf_txt = (
+                            f"🔥 <b>SYNC WHALE FLIP · {side_icon} {side} ${safe_coin}</b>\n"
+                            "<blockquote>"
+                            f"<b>4h</b> <code>{len(fl_rows)} whales</code> · <b>Total</b> <code>{_fmt_usd(tot_fl)}</code>\n"
+                            f"{fl_lines}"
+                            "</blockquote>"
+                        )
+                        sf_targets = await send_fn(client, cfg, HL_TOPIC_SLOT, sf_txt, reply_markup=kb)
+                        self._record_hl_tracked_alert(
+                            addr=addr, whale_name=whale_label, coin=coin, side=side,
+                            entry_px=float(cur.get("entry_px") or 0.0), notional=notional,
+                            lev=int(cur.get("lev") or 1), targets=sf_targets, now=now,
+                        )
+                        alerts_sent += 1
+                        continue
+                    if not self._on_cooldown(f"hl_flip:{addr}:{coin}", HL_FLIP_WINDOW_SEC, now):
+                        self.cooldowns[f"hl_flip:{addr}:{coin}"] = now
+                        ent_fl = float(cur.get("entry_px") or 0.0)
+                        liq_fl = float(cur.get("liq_px") or 0.0)
+                        liq_s_fl = f"<code>{_fmt_price(liq_fl)}</code>" if liq_fl > 0.0 else "far"
+                        roi_fl = float(whale.get("month_roi") or 0.0) * 100.0
+                        fl_txt = (
+                            f"🔄 <b>WHALE FLIP · {prev_side}→{side} ${safe_coin}</b>\n"
+                            "<blockquote>"
+                            f"<code>{_fmt_usd(notional)}</code> · <b>Entry</b> <code>{_fmt_price(ent_fl)}</code> · <b>Liq</b> {liq_s_fl}\n"
+                            f"<a href=\"{scan_url}\">{safe_whale}</a> · <b>30d</b> <code>+{_fmt_usd(float(whale.get('month_pnl') or 0.0))}</code> ({roi_fl:+.0f}%){eq_tag}"
+                            "</blockquote>"
+                        )
+                        fl_targets = await send_fn(client, cfg, HL_TOPIC_SLOT, fl_txt, reply_markup=kb)
+                        self._record_hl_tracked_alert(
+                            addr=addr, whale_name=whale_label, coin=coin, side=side,
+                            entry_px=ent_fl, notional=notional,
+                            lev=int(cur.get("lev") or 1), targets=fl_targets, now=now,
+                        )
+                        alerts_sent += 1
+                        continue
+
                 if len(entries) >= 2 and not self._on_cooldown(f"hl_conf:{conf_key}", HL_POS_COOLDOWN_SEC, now):
                     self.cooldowns[f"hl_conf:{conf_key}"] = now
                     total_ntl = sum(float(e.get("notional") or 0.0) for e in entries)
@@ -2357,16 +2470,16 @@ class MacroRadarsEngine:
             age = now - snap_ts
             if 900.0 <= age <= 5400.0 and snap_oi > 0.0:
                 oi_delta = oi_usd - snap_oi
+                oi_pct = (oi_delta / snap_oi) * 100.0
+                mins = max(1, int(round(age / 60.0)))
+                snap_px = float(snap.get("mark_px") or 0.0)
+                px_move = ((mark_px - snap_px) / snap_px * 100.0) if snap_px > 0 else chg24
                 if oi_usd >= snap_oi * HL_OI_SURGE_RATIO and oi_delta >= HL_OI_SURGE_MIN_DELTA_USD and alerts_sent < 3:
                     cd_key = f"hl_oi:{coin}"
                     if not self._on_cooldown(cd_key, HL_OI_COOLDOWN_SEC, now):
                         topic_ok = await self._ensure_slot_topic(client, cfg, group_ui, HL_TOPIC_SLOT, HL_TOPIC_TITLE)
                         if topic_ok:
                             self.cooldowns[cd_key] = now
-                            oi_pct = (oi_delta / snap_oi) * 100.0
-                            mins = max(1, int(round(age / 60.0)))
-                            snap_px = float(snap.get("mark_px") or 0.0)
-                            px_move = ((mark_px - snap_px) / snap_px * 100.0) if snap_px > 0 else chg24
                             bq = [
                                 f"<b>OI</b> <code>{_fmt_usd(snap_oi)} → {_fmt_usd(oi_usd)}</code> (+{_fmt_usd(oi_delta)})",
                                 f"<b>Price</b> <code>{_fmt_price(mark_px)}</code> ({px_move:+.1f}%)",
@@ -2380,6 +2493,34 @@ class MacroRadarsEngine:
                                 oi_hdr = f"📈 <b>OI SURGE · ${safe_coin} (+{oi_pct:.0f}% in {mins}m)</b>"
                             text = f"{oi_hdr}\n<blockquote>" + "\n".join(bq) + "</blockquote>"
                             await send_fn(client, cfg, HL_TOPIC_SLOT, text, reply_markup=kb)
+                            alerts_sent += 1
+                            self.hl_oi_snapshots[coin] = {"oi_usd": round(oi_usd, 2), "mark_px": mark_px, "ts": now}
+                            self._dirty = True
+                            continue
+                # Coiled OI + Funding Divergence (OI rising >=15% on flat price +-1.5% with funding >=30% APR)
+                if (
+                    oi_usd >= snap_oi * 1.15
+                    and oi_delta >= 5_000_000.0
+                    and abs(px_move) <= 1.5
+                    and abs(funding_apr) >= 30.0
+                    and alerts_sent < 3
+                ):
+                    div_cd = f"hl_oidiv:{coin}"
+                    if not self._on_cooldown(div_cd, HL_OI_COOLDOWN_SEC, now) and not self._on_cooldown(f"hl_oi:{coin}", HL_OI_COOLDOWN_SEC, now):
+                        topic_ok = await self._ensure_slot_topic(client, cfg, group_ui, HL_TOPIC_SLOT, HL_TOPIC_TITLE)
+                        if topic_ok:
+                            self.cooldowns[div_cd] = now
+                            self._dirty = True
+                            bq_div = [
+                                f"<b>OI</b> <code>{_fmt_usd(snap_oi)} → {_fmt_usd(oi_usd)}</code> (+{_fmt_usd(oi_delta)} · {mins}m)",
+                                f"<b>Price</b> <code>{_fmt_price(mark_px)}</code> ({px_move:+.1f}%)",
+                                f"<b>Funding</b> <code>{_fmt_apr(funding_apr)}</code> (<code>{funding_hr * 100:+.4f}%/h</code>)",
+                            ]
+                            div_txt = (
+                                f"🧲 <b>OI DIVERGENCE · ${safe_coin} (+{oi_pct:.0f}% OI, flat px)</b>\n"
+                                "<blockquote>" + "\n".join(bq_div) + "</blockquote>"
+                            )
+                            await send_fn(client, cfg, HL_TOPIC_SLOT, div_txt, reply_markup=kb)
                             alerts_sent += 1
                             self.hl_oi_snapshots[coin] = {"oi_usd": round(oi_usd, 2), "mark_px": mark_px, "ts": now}
                             self._dirty = True
@@ -2974,11 +3115,12 @@ class MacroRadarsEngine:
             is_insider = bool(
                 side == "BUY"
                 and intel.get("is_fresh")
-                and 0 < n_acts <= 6
+                and 0 < n_acts <= 5
                 and 0 < n_mkts <= 2
                 and (wallet_age_sec is None or float(wallet_age_sec) <= 7 * 86400.0)
                 and 0.10 <= avg_px <= 0.75
                 and total_usd >= PM_FRESH_INSIDER_MIN_USD
+                and (conviction_pct >= 60 or total_usd >= PM_NICHE_INSIDER_MIN_USD)
             )
             is_shark = bool(
                 shark is not None
@@ -3045,6 +3187,13 @@ class MacroRadarsEngine:
             tot_book = float((clob_det or {}).get("total_usd") or 0.0)
             spread_c = float((clob_det or {}).get("spread_c") or 0.0)
             thin_warn = (0.0 < tot_book < 1_000.0) or (spread_c >= 6.0)
+            mkt_vol24 = float((meta or {}).get("volume24hr") or (meta or {}).get("volumeNum") or 0.0)
+            mkt_liq = float((meta or {}).get("liquidityNum") or (meta or {}).get("liquidity") or 0.0)
+            is_niche_insider = bool(
+                is_insider
+                and total_usd >= PM_NICHE_INSIDER_MIN_USD
+                and ((0.0 < mkt_vol24 <= PM_NICHE_MAX_VOL24_USD) or (0.0 < mkt_liq <= 250_000.0))
+            )
 
             # WHALE CLUSTER (2+ distinct non-MM wallets >= $35K in 2h)
             if side == "BUY" and cluster_fired:
@@ -3124,7 +3273,7 @@ class MacroRadarsEngine:
                 hdr = f"💰 <b>TOP SHARK EXIT · {badge}</b>"
                 player_line = f'<a href="{prof_url}">{safe_trader}</a> · Top-#{rank_v} (<b>+{_fmt_usd(pnl_v)}</b>)'
             elif is_insider:
-                hdr = f"🚨 <b>INSIDER ALERT · {badge}</b>"
+                hdr = f"🕵️ <b>FRESH INSIDER · NICHE · {badge}</b>" if is_niche_insider else f"🚨 <b>INSIDER ALERT · {badge}</b>"
                 bits_p = [f'<a href="{prof_url}">{safe_trader}</a>']
                 age_part = f", {age_txt}" if age_txt else ""
                 bits_p.append(f"New wallet ({n_acts} {tr_lbl}{age_part})")
@@ -3132,6 +3281,8 @@ class MacroRadarsEngine:
                     bits_p.append(f"<b>ALL-IN ({conviction_pct}%)</b>")
                 elif conv_short:
                     bits_p.append(conv_short)
+                if is_niche_insider and mkt_vol24 > 0.0:
+                    bits_p.append(f"Mkt 24h <code>{_fmt_usd(mkt_vol24)}</code>")
                 player_line = " · ".join(bits_p)
             elif is_shark and shark is not None:
                 rank_v = int(shark.get("rank") or 0)

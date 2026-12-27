@@ -142,6 +142,7 @@ class TraderStatsEngine:
             "bsc": {},
         }
         self.last_digest_day: str = ""
+        self.rug_cooldown_until: dict[str, float] = {}
         self._last_eval_monotonic: float = 0.0
         self._last_save_mono: float = 0.0
         self._dirty: bool = False
@@ -197,6 +198,12 @@ class TraderStatsEngine:
                     for ch in ("base", "ethereum", "bsc")
                 }
                 self.last_digest_day = str(raw.get("last_digest_day") or "")
+                now_load = time.time()
+                self.rug_cooldown_until = {
+                    str(k).strip().lower().lstrip("@"): float(v)
+                    for k, v in (raw.get("rug_cooldown_until") or {}).items()
+                    if float(v or 0.0) > now_load
+                }
                 # Одноразовый бутстрап связок китов из существующего recent_closed, если оба pair_stats пусты
                 if not self.pair_stats and not self.sol_pair_stats and self.recent_closed:
                     seen_cas: set[str] = set()
@@ -249,6 +256,12 @@ class TraderStatsEngine:
                         reverse=True,
                     )[:400]
                     self.evm_chain_pair_stats[ch_k] = dict(top_p)
+            now_save = time.time()
+            self.rug_cooldown_until = {
+                str(k).strip().lower().lstrip("@"): float(v)
+                for k, v in self.rug_cooldown_until.items()
+                if float(v or 0.0) > now_save
+            }
             tmp = self.path.with_suffix(".tmp")
             payload = {
                 "traders": self.traders,
@@ -260,7 +273,8 @@ class TraderStatsEngine:
                 "sol_pair_stats": self.sol_pair_stats,
                 "evm_chain_pair_stats": self.evm_chain_pair_stats,
                 "last_digest_day": self.last_digest_day,
-                "updated_at": int(time.time()),
+                "rug_cooldown_until": self.rug_cooldown_until,
+                "updated_at": int(now_save),
             }
             tmp.write_text(
                 json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
@@ -508,6 +522,8 @@ class TraderStatsEngine:
             hist = []
         hist.append([round(min(mult, 25.0), 2), 1 if is_rug else 0])
         rec["recent"] = hist[-10:]
+        if is_rug and len(hist) >= 2 and int(hist[-1][1]) == 1 and int(hist[-2][1]) == 1:
+            self.rug_cooldown_until[h_key] = time.time() + 7 * 86400.0
 
     def _record_pair_outcome(
         self,
@@ -982,6 +998,43 @@ class TraderStatsEngine:
 
         return _store("normal")
 
+    def is_cross_chain_fade(
+        self,
+        handle: str,
+        *,
+        flips: int = 0,
+        is_manual_muted: bool = False,
+        now_ts: float | None = None,
+    ) -> bool:
+        """True if trader is muted/flipper, on 7d 2-rug cooldown, or fades on ANY tracked chain."""
+        if is_manual_muted or int(flips or 0) >= 2:
+            return True
+        h = handle.strip().lower().lstrip("@")
+        if not h:
+            return False
+        now = float(now_ts if now_ts is not None else time.time())
+        if float(self.rug_cooldown_until.get(h) or 0.0) > now:
+            return True
+        for ch_map in (self.sol_traders, self.traders, *(self.evm_chain_traders.values())):
+            rec = ch_map.get(h) if isinstance(ch_map, dict) else None
+            if not isinstance(rec, dict):
+                continue
+            n = int(rec.get("total_calls") or 0)
+            w2 = int(rec.get("wins_2x") or 0)
+            rugs = int(rec.get("rugs") or 0)
+            if n <= 0:
+                continue
+            wr2 = w2 / n
+            rug_rate = rugs / n
+            if (
+                rugs >= 3
+                or (n >= 3 and rug_rate >= 0.35)
+                or (n >= 6 and w2 == 0)
+                or (n >= AUTO_MUTE_MIN_CALLS and wr2 <= AUTO_MUTE_MAX_WR2)
+            ):
+                return True
+        return False
+
     def get_edge_tier(
         self,
         handle: str,
@@ -992,12 +1045,11 @@ class TraderStatsEngine:
     ) -> str:
         """
         Unified 3-tier performance system (Item #17 — replaces ultra_boot / VIP / Whale labels):
-        - 'fade': manually muted, flips >= 2, (calls >= 3 and rug_rate >= 35%), rugs >= 3,
-                  (calls >= 6 and wins_2x == 0), or (calls >= 10 and wr2 <= 15%).
-        - 'proven': calls >= 5, not cold, wr2 >= 35%, avg_mult >= 2.2x, rug_rate <= 20%, flips < 2.
+        - 'fade': manually muted, flips >= 2, 7d 2-rug cooldown, or fades on ANY chain.
+        - 'proven': calls >= 5, not cold, wr2 >= 35%, avg_mult >= 2.0x, rug_rate <= 20%, flips < 2.
         - 'active': everyone else (never triggers solo microcap gambles).
         """
-        if is_manual_muted or int(flips or 0) >= 2:
+        if self.is_cross_chain_fade(handle, flips=flips, is_manual_muted=is_manual_muted):
             return "fade"
         c_low = str(chain_id or "solana").lower()
         h = handle.strip().lower().lstrip("@")
