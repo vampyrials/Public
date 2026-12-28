@@ -107,6 +107,31 @@ BOOTSTRAP_ULTRA_MIN_BALANCE_USD = 250_000.0
 BOOTSTRAP_ULTRA_MIN_PNL_ALL_WITH_BAL = 100_000.0
 
 
+def compute_sim_trade_roi(
+    peak_mult: float,
+    cur_mult: float,
+    *,
+    is_rug: bool = False,
+    lead_exited: bool = False,
+) -> float:
+    """
+    Simulated ROI (%) under the 2x-initial-out rule:
+    - If peak >= 2.0x: pull 100% initial at 2.0x, leave 0.5x moonbag running.
+      Rug after 2x => 0.0% (breakeven), alive => +0.5 * min(cur_mult, 15.0) * 100%.
+    - If peak < 2.0x: rug => -50% (Lead Exit) or -85% (held), else bounded mark-to-market.
+    """
+    pm = max(1.0, float(peak_mult or 1.0))
+    cm = max(0.0, float(cur_mult or 0.0))
+    if pm >= 2.0:
+        if is_rug:
+            return 0.0
+        return round(0.5 * min(cm, 15.0) * 100.0, 1)
+    if is_rug:
+        return -50.0 if lead_exited else -85.0
+    eff_cm = min(cm, pm) if cm > 0.0 else 0.15
+    return round(max(-85.0, min(99.0, (eff_cm - 1.0) * 100.0)), 1)
+
+
 def _safe_positive_float(val: Any) -> float:
     try:
         f = float(val)
@@ -526,6 +551,10 @@ class TraderStatsEngine:
         is_rug = self._is_rug_or_dump(entry_mcap, eff_peak, last_mcap, now_liq, checked=checked)
         if is_rug:
             rec["rugs"] = int(rec.get("rugs", 0)) + 1
+        cur_m = (last_mcap / entry_mcap) if (entry_mcap > 0.0 and last_mcap > 0.0) else 0.0
+        sim_roi = compute_sim_trade_roi(mult, cur_m, is_rug=is_rug)
+        rec["sum_sim_roi"] = round(float(rec.get("sum_sim_roi") or 0.0) + sim_roi, 1)
+        rec["sim_roi_calls"] = int(rec.get("sim_roi_calls") or 0) + 1
         rec["sum_peak_mult"] = round(float(rec.get("sum_peak_mult", 0.0)) + min(mult, 25.0), 2)
         rec["sum_buy_usd"] = round(float(rec.get("sum_buy_usd", 0.0)) + _safe_positive_float(entry.get("buy_usd")), 1)
         # Скользящая форма (последние 10 сделок): [peak_mult, is_rug] для горячей/холодной адаптации VIP
@@ -1121,15 +1150,19 @@ class TraderStatsEngine:
         wr2 = w2 / n
         rug_rate = rugs / n
         avg_mult = float(rec.get("sum_peak_mult") or 0.0) / n
+        sim_n = int(rec.get("sim_roi_calls") or 0)
+        avg_sim_roi = (float(rec.get("sum_sim_roi") or 0.0) / sim_n) if sim_n > 0 else None
         if (
             (n >= 3 and rug_rate >= 0.30)
             or (rugs >= 3 and rug_rate >= 0.25)
             or (n >= 6 and w2 == 0)
             or (n >= AUTO_MUTE_MIN_CALLS and wr2 <= AUTO_MUTE_MAX_WR2)
+            or (sim_n >= 6 and avg_sim_roi is not None and avg_sim_roi <= -25.0)
         ):
             return "fade"
+        sim_ok_proven = (sim_n < 5) or (avg_sim_roi is not None and avg_sim_roi >= 5.0)
         is_strong_evm = c_low in ("base", "bsc", "ethereum") and n >= 4 and wr2 >= 0.45 and avg_mult >= 2.0 and rug_rate <= 0.15
-        is_proven = is_strong_evm or (n >= 5 and wr2 >= 0.35 and avg_mult >= 2.0 and rug_rate <= 0.18)
+        is_proven = sim_ok_proven and (is_strong_evm or (n >= 5 and wr2 >= 0.35 and avg_mult >= 2.0 and rug_rate <= 0.18))
         if is_proven:
             recent = [x for x in (rec.get("recent") or []) if isinstance(x, list) and len(x) >= 2]
             is_cold = False
@@ -1151,6 +1184,8 @@ class TraderStatsEngine:
             agg_w3 = 0
             agg_rugs = 0
             agg_sum_m = 0.0
+            agg_sum_sim = 0.0
+            agg_sim_n = 0
             agg_recent: list[Any] = []
             for ch_k in ("base", "ethereum", "bsc"):
                 r_ch = (self.evm_chain_traders.get(ch_k) or {}).get(h_low)
@@ -1160,6 +1195,8 @@ class TraderStatsEngine:
                     agg_w3 += int(r_ch.get("wins_3x") or 0)
                     agg_rugs += int(r_ch.get("rugs") or 0)
                     agg_sum_m += float(r_ch.get("sum_peak_mult") or 0.0)
+                    agg_sum_sim += float(r_ch.get("sum_sim_roi") or 0.0)
+                    agg_sim_n += int(r_ch.get("sim_roi_calls") or 0)
                     agg_recent.extend(x for x in (r_ch.get("recent") or []) if isinstance(x, list) and len(x) >= 2)
             if agg_calls > n:
                 return {
@@ -1168,9 +1205,20 @@ class TraderStatsEngine:
                     "wins_3x": agg_w3,
                     "rugs": agg_rugs,
                     "sum_peak_mult": agg_sum_m,
+                    "sum_sim_roi": agg_sum_sim,
+                    "sim_roi_calls": agg_sim_n,
                     "recent": agg_recent[-10:],
                 }
         return rec if isinstance(rec, dict) else None
+
+    def get_sim_roi(self, handle: str, chain_id: str = "solana") -> tuple[float | None, int]:
+        rec = self._resolve_combined_rec(handle.strip().lower().lstrip("@"), str(chain_id or "solana").lower())
+        if not rec:
+            return None, 0
+        sim_n = int(rec.get("sim_roi_calls") or 0)
+        if sim_n <= 0:
+            return None, 0
+        return round(float(rec.get("sum_sim_roi") or 0.0) / sim_n, 1), sim_n
 
     def get_tier(
         self,

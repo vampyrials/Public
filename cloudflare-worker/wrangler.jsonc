@@ -21,5 +21,8 @@
       "binding": "EDGE_KV",
       "id": "7f5bcb75b4654198b7264f573670842a"
     }
-  ]
+  ],
+  "triggers": {
+    "crons": ["*/5 * * * *"]
+  }
 }

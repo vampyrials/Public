@@ -8855,15 +8855,27 @@ async def _macro_send_with_apex(
         max_usd = _extract_max_usd_k(plain)
         apr_m = re.search(r"(\d+(?:\.\d+)?)%\s*APR", plain, re.IGNORECASE)
         max_apr = float(apr_m.group(1)) if apr_m else 0.0
+        oi_m = re.search(r"(\d+(?:\.\d+)?)%\s*OI", plain, re.IGNORECASE)
+        max_oi_pct = float(oi_m.group(1)) if oi_m else 0.0
+        hdr_first = plain.splitlines()[0] if plain else ""
+        is_hl_major_hdr = bool(re.search(r"\$(?:BTC|ETH)\b", hdr_first))
         is_hl_apex = topic_slot == "hyperliquid" and (
             "WHALE CLUSTER" in plain
+            or "FRESH INSIDER CLUSTER" in plain
             or "PRIME SQUEEZE SETUP" in plain
             or "PRIME DUMP SETUP" in plain
             or ("FUNDING ARB" in plain and max_apr >= 80.0)
             or (("WHALE OPEN" in plain) and max_usd >= 3_000_000.0)
+            or (
+                any(tag in plain for tag in ("FRESH INSIDER", "DORMANT INSIDER", "ARMED FRESH"))
+                and not is_hl_major_hdr
+                and (max_usd >= 150_000.0 or max_oi_pct >= 0.50)
+            )
         )
         is_pm_apex = topic_slot == "polymarket" and (
-            ("INSIDER ALERT" in plain and max_usd >= 25_000.0)
+            "RESONANCE" in plain
+            or ("NICHE SNIPER" in plain and max_usd >= 15_000.0)
+            or ("INSIDER ALERT" in plain and max_usd >= 25_000.0)
             or ("WHALE CLUSTER" in plain and max_usd >= 50_000.0)
             or ("TOP SHARK" in plain and max_usd >= 50_000.0)
             or ("BIG POSITION" in plain and max_usd >= 50_000.0)

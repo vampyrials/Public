@@ -1144,13 +1144,13 @@ class TestSmokeAndRegressions(unittest.TestCase):
             self.assertIn("IN PROFIT (+50%)", replies[0]["text"])
             self.assertFalse(eng.pm_tracked_bets["-1001:501"]["player_exited"])
 
-            # Pass 2: player sells all shares (HTTP 200, rem=0) -> silent PLAYER EXITED reply
+            # Pass 2: player sells all shares (HTTP 200, rem=0) -> SNIPER OUT reply for insider
             state_mode["pos_http"] = 200
             state_mode["rem_shares"] = 0.0
             asyncio.run(eng._poll_pm_outcomes(fc, fcfg, None, _fake_send))
             self.assertEqual(len(replies), 2)
             self.assertEqual(replies[1]["reply_to"], 501)
-            self.assertIn("PLAYER EXITED", replies[1]["text"])
+            self.assertIn("SNIPER OUT", replies[1]["text"])
             self.assertTrue(eng.pm_tracked_bets["-1001:501"]["player_exited"])
 
             # Pass 3: win resolves at 1.0 (+150%), loss resolves at 0.0 (-100%)
@@ -9292,6 +9292,490 @@ vm.runInContext(src + '; this.handleApiPrivateSync = handleApiPrivateSync;', ctx
             "cloud_bridge.py",
             "tools/cleanup_private_insiders.py",
         ):
+            src_txt = (root / rel).read_text(encoding="utf-8")
+            tree = ast.parse(src_txt, filename=rel)
+            for node in ast.walk(tree):
+                if isinstance(node, ast.JoinedStr):
+                    for part in node.values:
+                        if isinstance(part, ast.FormattedValue):
+                            seg = ast.get_source_segment(src_txt, part.value) or ""
+                            self.assertNotIn("\\", seg, msg=f"Backslash in f-string expression in {rel}: {seg}")
+
+    def test_v128_hl_live_fresh_insiders_relay_armed_and_apex(self) -> None:
+        import ast
+        import asyncio
+        import tempfile
+        import time
+        from pathlib import Path
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, patch
+
+        import macro_radars as mr_mod
+        import main as bot_main
+        from tools.hyperliquid_insiders import (
+            CoinMarketInfo,
+            PerpPosition,
+            WalletForensicResult,
+        )
+
+        # 1. Qualification boundaries (alts vs BTC/ETH majors + APEX gate)
+        def _mk_res(coin: str, dep: float, ntl: float, oi_pct: float | None, verdict: str = "FRESH_INSIDER", pct: float = 100.0) -> WalletForensicResult:
+            return WalletForensicResult(
+                wallet="0x1111111111111111111111111111111111111111",
+                verdict=verdict,
+                deposit_usd=dep,
+                deposit_count=1,
+                source="relay_send",
+                total_notional_usd=ntl,
+                positions=[
+                    PerpPosition(
+                        coin=coin,
+                        direction="LONG",
+                        size_coins=10.0,
+                        notional_usd=ntl,
+                        entry_px=10.0,
+                        mark_px=10.0,
+                        unrealized_pnl=0.0,
+                        margin_used=ntl / 5.0,
+                        leverage=5.0,
+                        leverage_type="cross",
+                        liquidation_px=8.0,
+                        oi_impact_pct=oi_pct,
+                    )
+                ],
+                top_coin=coin,
+                top_direction="LONG",
+                top_notional_usd=ntl,
+                top_coin_notional_pct=pct,
+                top_oi_impact_pct=oi_pct,
+                total_fills=4,
+                account_age_hours=2.5,
+            )
+
+        self.assertEqual(mr_mod.qualifies_hl_fresh_insider_alert(_mk_res("HYPE", 40_000, 60_000, 0.25)), (True, False))
+        self.assertEqual(mr_mod.qualifies_hl_fresh_insider_alert(_mk_res("HYPE", 40_000, 180_000, 0.20)), (True, True))
+        self.assertEqual(mr_mod.qualifies_hl_fresh_insider_alert(_mk_res("ZRO", 20_000, 50_000, 0.60)), (True, True))
+        self.assertEqual(mr_mod.qualifies_hl_fresh_insider_alert(_mk_res("HYPE", 20_000, 40_000, 0.05)), (False, False))
+        self.assertEqual(mr_mod.qualifies_hl_fresh_insider_alert(_mk_res("BTC", 25_000, 200_000, 0.01)), (False, False))
+        self.assertEqual(mr_mod.qualifies_hl_fresh_insider_alert(_mk_res("ETH", 60_000, 300_000, 0.02)), (True, False))
+
+        # 2. Cold-start watermark safety + Relay Solver unmasking + ARMED_FRESH -> Cluster
+        with tempfile.TemporaryDirectory() as td:
+            eng = mr_mod.MacroRadarsEngine(Path(td) / "macro_state.json")
+            gui = SimpleNamespace(group_chat_id="-1001", topics={"hyperliquid": 926})
+            cfg = SimpleNamespace(telegram_bot_token="t")
+            sent: list[tuple[str, str]] = []
+
+            async def _fake_send(_client, _cfg, slot, text, **_kw):
+                sent.append((slot, text))
+                return [("-1001", 100 + len(sent), 926)]
+
+            now_s = int(time.time())
+            RELAY = "0xf70da97812cb96acdf810712aa562db8dfa3dbef"
+            ARMED_W = "0x2222222222222222222222222222222222222222"
+            SECOND_W = "0x3333333333333333333333333333333333333333"
+
+            hype_cm = {
+                "HYPE": CoinMarketInfo(
+                    coin="HYPE", mark_px=20.0, oracle_px=20.0,
+                    open_interest_coins=500_000, open_interest_usd=10_000_000,
+                    day_ntl_vlm=20_000_000, funding=0.0, max_leverage=10,
+                )
+            }
+            eng._hl_coin_markets = hype_cm
+            eng._hl_coin_markets_ts = float(now_s)
+
+            class _Resp:
+                def __init__(self, payload):
+                    self.status_code = 200
+                    self._p = payload
+                def json(self):
+                    return self._p
+
+            state_by_w = {
+                ARMED_W: {
+                    "marginSummary": {"accountValue": "60000", "totalMarginUsed": "0"},
+                    "withdrawable": "60000",
+                    "assetPositions": [],
+                },
+                SECOND_W: {
+                    "marginSummary": {"accountValue": "40000", "totalMarginUsed": "20000"},
+                    "withdrawable": "20000",
+                    "assetPositions": [{
+                        "position": {
+                            "coin": "HYPE", "szi": "4500", "entryPx": "20.0",
+                            "positionValue": "90000", "leverage": {"value": 5, "type": "cross"},
+                            "liquidationPx": "15.0", "unrealizedPnl": "0",
+                        }
+                    }],
+                },
+            }
+
+            class _FakeClient:
+                async def post(self, url, json=None, timeout=10.0):
+                    body = json or {}
+                    t = body.get("type")
+                    u = str(body.get("user") or "").lower()
+                    if t == "userNonFundingLedgerUpdates" and u == RELAY:
+                        return _Resp([
+                            {"time": (now_s - 30) * 1000, "delta": {"type": "send", "user": RELAY, "destination": ARMED_W, "token": "USDC", "usdcValue": "60000"}},
+                            {"time": (now_s - 20) * 1000, "delta": {"type": "send", "user": RELAY, "destination": SECOND_W, "token": "USDC", "usdcValue": "40000"}},
+                        ])
+                    if t == "clearinghouseState":
+                        return _Resp(state_by_w.get(u, {"marginSummary": {"accountValue": "0", "totalMarginUsed": "0"}, "assetPositions": []}))
+                    if t == "spotClearinghouseState":
+                        return _Resp({"balances": []})
+                    if t == "userFills":
+                        return _Resp([])
+                    if t == "userNonFundingLedgerUpdates":
+                        return _Resp([{"time": (now_s - 120) * 1000, "delta": {"type": "deposit", "usdc": "60000"}}])
+                    return _Resp([])
+
+            fc = _FakeClient()
+
+            async def _run() -> None:
+                # Cold start: sets watermark, 0 alerts
+                with patch.object(eng, "_arb_rpc_post", AsyncMock(return_value=hex(300_000_000))):
+                    await eng._poll_hl_fresh_insiders(fc, cfg, gui, _fake_send)
+                self.assertEqual(eng.hl_bridge_last_block, 300_000_000)
+                self.assertGreater(eng.hl_relay_last_ts, 0)
+                self.assertEqual(len(sent), 0)
+
+                # Pass 2: ARMED_W queued silently, SECOND_W fires FRESH INSIDER
+                with patch.object(eng, "_arb_rpc_post", AsyncMock(side_effect=[hex(300_000_100), []])):
+                    await eng._poll_hl_fresh_insiders(fc, cfg, gui, _fake_send)
+                self.assertIn(ARMED_W, eng.hl_armed_wallets)
+                self.assertEqual(len(sent), 1)
+                self.assertIn("FRESH INSIDER", sent[0][1])
+                self.assertIn("Relay", sent[0][1])
+
+                # ARMED_W opens concentrated HYPE LONG -> fires FRESH INSIDER CLUSTER (2nd wallet in 4h)
+                state_by_w[ARMED_W] = {
+                    "marginSummary": {"accountValue": "60000", "totalMarginUsed": "20000"},
+                    "withdrawable": "40000",
+                    "assetPositions": [{
+                        "position": {
+                            "coin": "HYPE", "szi": "4000", "entryPx": "20.0",
+                            "positionValue": "80000", "leverage": {"value": 4, "type": "cross"},
+                            "liquidationPx": "14.0", "unrealizedPnl": "0",
+                        }
+                    }],
+                }
+                await eng._poll_hl_armed_wallets(fc, cfg, gui, _fake_send)
+                self.assertNotIn(ARMED_W, eng.hl_armed_wallets)
+                self.assertEqual(len(sent), 2)
+                self.assertIn("FRESH INSIDER CLUSTER", sent[1][1])
+                self.assertIn(f"{ARMED_W}:HYPE", eng.hl_tracked_alerts)
+
+                # Save/load & export/merge round-trip
+                eng.hl_known_solvers.append("0x4444444444444444444444444444444444444444")
+                eng.hl_armed_wallets["0x5555555555555555555555555555555555555555"] = {
+                    "armed_ts": float(now_s),
+                    "expires_at": float(now_s + 1800),
+                    "deposit_usd": 55_000.0,
+                    "source": "arb_bridge2",
+                }
+                eng.save(force=True)
+                exp = eng.export_dedup_state()
+                eng2 = mr_mod.MacroRadarsEngine(Path(td) / "macro_state.json")
+                self.assertEqual(eng2.hl_bridge_last_block, 300_000_100)
+                self.assertIn("0x4444444444444444444444444444444444444444", eng2.hl_known_solvers)
+                self.assertIn("0x5555555555555555555555555555555555555555", eng2.hl_armed_wallets)
+                eng3 = mr_mod.MacroRadarsEngine(Path(td) / "macro_state_empty.json")
+                eng3.merge_dedup_state(exp)
+                self.assertEqual(eng3.hl_bridge_last_block, 300_000_100)
+                self.assertIn("HYPE:LONG", eng3.hl_recent_fresh_entries)
+
+                # _macro_send_with_apex mirroring gates
+                mirrored: list[str] = []
+
+                async def _fake_broadcast(_c, _cfg, _slot, _txt, **_kw):
+                    return [("-1001", 999, 926)]
+
+                async def _fake_mirror(_c, _cfg, **kw):
+                    mirrored.append(kw.get("title", ""))
+                    return True
+
+                with patch.object(bot_main, "broadcast_alert", _fake_broadcast), patch.object(bot_main, "_mirror_apex_signal", _fake_mirror):
+                    alt_txt, _ = mr_mod.format_hl_fresh_insider_card(_mk_res("HYPE", 40_000, 180_000, 0.25))
+                    btc_txt, _ = mr_mod.format_hl_fresh_insider_card(_mk_res("BTC", 60_000, 300_000, 0.02))
+                    await bot_main._macro_send_with_apex(fc, cfg, "hyperliquid", alt_txt)
+                    await bot_main._macro_send_with_apex(fc, cfg, "hyperliquid", btc_txt)
+                    await bot_main._macro_send_with_apex(fc, cfg, "hyperliquid", sent[1][1])
+                    await asyncio.sleep(0.05)
+                self.assertEqual(len(mirrored), 2)
+                self.assertTrue(any("$HYPE" in m for m in mirrored))
+                self.assertTrue(any("FRESH INSIDER CLUSTER" in m for m in mirrored))
+
+            asyncio.run(_run())
+
+        # 3. Python 3.11 AST f-string backslash check
+        root = Path(__file__).resolve().parent.parent
+        for rel in ("macro_radars.py", "main.py"):
+            src_txt = (root / rel).read_text(encoding="utf-8")
+            tree = ast.parse(src_txt, filename=rel)
+            for node in ast.walk(tree):
+                if isinstance(node, ast.JoinedStr):
+                    for part in node.values:
+                        if isinstance(part, ast.FormattedValue):
+                            seg = ast.get_source_segment(src_txt, part.value) or ""
+                            self.assertNotIn("\\", seg, msg=f"Backslash in f-string expression in {rel}: {seg}")
+
+    def test_v128_pm_niche_resonance_sim_ev_watchdog_and_smart_flow(self) -> None:
+        import ast
+        import asyncio
+        import json
+        import subprocess
+        import tempfile
+        import time
+        from pathlib import Path
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        import macro_radars as mr_mod
+        import main as bot_main
+        import market_pulse as mp_mod
+        from tools.pull_learning_snapshot import aggregate_setup_ev, aggregate_setup_families
+        from trader_stats import TraderStatsEngine, compute_sim_trade_roi
+
+        # 1. Polymarket Niche Sniper (Detector C)
+        self.assertEqual(
+            mr_mod.is_pm_niche_sniper(
+                {"is_mm": False, "n_mkts": 8, "conviction_pct": 65, "all_time_pnl": 45_000.0, "all_time_vol": 250_000.0},
+                total_usd=8_000.0,
+                avg_px=0.35,
+            ),
+            (True, 18.0),
+        )
+        self.assertEqual(
+            mr_mod.is_pm_niche_sniper(
+                {"is_mm": True, "n_mkts": 5, "conviction_pct": 80, "all_time_pnl": 50_000.0, "all_time_vol": 200_000.0},
+                total_usd=8_000.0,
+                avg_px=0.35,
+            ),
+            (False, 0.0),
+        )
+        self.assertEqual(
+            mr_mod.is_pm_niche_sniper(
+                {"is_mm": False, "n_mkts": 30, "conviction_pct": 65, "all_time_pnl": 45_000.0, "all_time_vol": 250_000.0},
+                total_usd=8_000.0,
+                avg_px=0.35,
+            ),
+            (False, 0.0),
+        )
+        self.assertEqual(
+            mr_mod.is_pm_niche_sniper(
+                {"is_mm": False, "n_mkts": 8, "conviction_pct": 65, "all_time_pnl": 10_000.0, "all_time_vol": 350_000.0},
+                total_usd=8_000.0,
+                avg_px=0.35,
+            ),
+            (False, 0.0),
+        )
+
+        # 2. Live _poll_pm_whales: NICHE SNIPER -> RESONANCE -> immediate SNIPER OUT + persistence
+        with tempfile.TemporaryDirectory() as td:
+            eng = mr_mod.MacroRadarsEngine(Path(td) / "macro_pm.json")
+            eng.pm_leaderboard_ts = time.time()
+            eng.pm_last_trade_ts = int(time.time()) - 10
+            gui = SimpleNamespace(group_chat_id="-1001", topics={"polymarket": 927})
+            cfg = SimpleNamespace(telegram_bot_token="t")
+            sent: list[tuple[str, int | None, bool]] = []
+
+            async def _fake_send(_c, _cfg, _slot, text, reply_to_message_id=None, disable_notification=False, **_kw):
+                sent.append((text, reply_to_message_id, disable_notification))
+                return [("-1001", 500 + len(sent), 927)]
+
+            SNIPER = "0x8a091656e5f4c6bc4fdf37b2585be0235f68e317"
+            FRESH = "0x2ddd1b144c1cb7714feb59aa0e742b95fa571e37"
+            CID = "0xcond_var_fdv"
+            now_s = int(time.time())
+            trade_batches = [
+                [{"timestamp": now_s - 5, "transaction_hash": "0xtx1", "proxy_wallet": SNIPER, "condition_id": CID, "side": "BUY", "outcome": "No", "size": 22000, "price": 0.35, "title": "Variational FDV > $800M?", "event_slug": "var-fdv", "token_id": "tok1", "name": "filthyBera"}],
+                [{"timestamp": now_s - 4, "transaction_hash": "0xtx2", "proxy_wallet": FRESH, "condition_id": CID, "side": "BUY", "outcome": "No", "size": 30000, "price": 0.35, "title": "Variational FDV > $800M?", "event_slug": "var-fdv", "token_id": "tok1", "name": "sneakycrow"}],
+                [{"timestamp": now_s - 2, "transaction_hash": "0xtx3", "proxy_wallet": SNIPER, "condition_id": CID, "side": "SELL", "outcome": "No", "size": 15000, "price": 0.55, "title": "Variational FDV > $800M?", "event_slug": "var-fdv", "token_id": "tok1", "name": "filthyBera"}],
+            ]
+            batch_idx = {"i": 0}
+
+            class _Resp:
+                def __init__(self, p):
+                    self.status_code = 200
+                    self._p = p
+                def json(self):
+                    return self._p
+
+            class _FakePmClient:
+                async def get(self, url, params=None, timeout=5.0):
+                    p = params or {}
+                    if url == mr_mod.PM_TRADES_URL:
+                        return _Resp({"data": trade_batches[batch_idx["i"]]})
+                    if url == mr_mod.PM_MARKETS_URL:
+                        return _Resp([{"endDate": "2028-01-01T00:00:00Z", "liquidityNum": 150000, "volume24hr": 80000, "question": "Variational FDV > $800M?", "slug": "var-fdv"}])
+                    if url == mr_mod.PM_CLOB_BOOK_URL:
+                        return _Resp({"bids": [{"price": "0.34", "size": "5000"}], "asks": [{"price": "0.35", "size": "5000"}]})
+                    u = str(p.get("user") or "").lower()
+                    if url == mr_mod.PM_LEADERBOARD_URL:
+                        if u == SNIPER:
+                            return _Resp({"data": {"pnl": 152000, "volume": 1200000, "rank_pnl": 400}})
+                        return _Resp({"data": {}})
+                    if url == mr_mod.PM_ACTIVITY_URL:
+                        if u == SNIPER:
+                            return _Resp({"data": [{"type": "TRADE", "condition_id": CID, "timestamp": now_s - 5000}] * 6})
+                        return _Resp({"data": [{"type": "TRADE", "condition_id": CID, "timestamp": now_s - 1000}] * 2})
+                    if url == mr_mod.PM_POSITIONS_URL:
+                        return _Resp({"data": [{"condition_id": CID, "outcome": "No", "current_value": 10500, "avg_price": 0.35}]})
+                    if url == mr_mod.PM_VALUE_URL:
+                        return _Resp({"data": {"value": 12000}})
+                    return _Resp({"data": []})
+
+            fc = _FakePmClient()
+
+            async def _run_pm() -> None:
+                batch_idx["i"] = 0
+                await eng._poll_pm_whales(fc, cfg, gui, _fake_send)
+                self.assertIn(SNIPER, eng.pm_niche_snipers)
+                self.assertEqual(len(sent), 1)
+                self.assertIn("NICHE SNIPER", sent[0][0])
+
+                batch_idx["i"] = 1
+                await eng._poll_pm_whales(fc, cfg, gui, _fake_send)
+                self.assertEqual(len(sent), 2)
+                self.assertIn("RESONANCE", sent[1][0])
+
+                batch_idx["i"] = 2
+                await eng._poll_pm_whales(fc, cfg, gui, _fake_send)
+                self.assertEqual(len(sent), 3)
+                self.assertIn("SNIPER OUT", sent[2][0])
+                self.assertIsNotNone(sent[2][1])
+                self.assertFalse(sent[2][2])
+
+                eng.save(force=True)
+                exp = eng.export_dedup_state()
+                eng2 = mr_mod.MacroRadarsEngine(Path(td) / "macro_pm.json")
+                self.assertIn(SNIPER, eng2.pm_niche_snipers)
+                self.assertIn(f"{CID}:no", eng2.pm_resonance_buys)
+                eng3 = mr_mod.MacroRadarsEngine(Path(td) / "macro_pm_empty.json")
+                eng3.merge_dedup_state(exp)
+                self.assertIn(SNIPER, eng3.pm_niche_snipers)
+                self.assertIn(f"{CID}:no", eng3.pm_resonance_buys)
+
+                mirrored: list[str] = []
+
+                async def _fb(_c, _cfg, _slot, _txt, **_kw):
+                    return [("-1001", 999, 927)]
+
+                async def _fm(_c, _cfg, **kw):
+                    mirrored.append(kw.get("title", ""))
+                    return True
+
+                with patch.object(bot_main, "broadcast_alert", _fb), patch.object(bot_main, "_mirror_apex_signal", _fm):
+                    await bot_main._macro_send_with_apex(fc, cfg, "polymarket", sent[1][0])
+                    await bot_main._macro_send_with_apex(fc, cfg, "polymarket", "🎯 <b>NICHE SNIPER</b> · <code>PM</code>\n<b>Test</b>\n<b>$20.0K</b>")
+                    await asyncio.sleep(0.05)
+                self.assertEqual(len(mirrored), 2)
+
+            asyncio.run(_run_pm())
+
+        # 3. Sim Trade EV (2x-rule) + TraderStatsEngine + pull_learning_snapshot
+        self.assertEqual(compute_sim_trade_roi(3.0, 2.0, is_rug=False), 100.0)
+        self.assertEqual(compute_sim_trade_roi(2.5, 0.05, is_rug=True), 0.0)
+        self.assertEqual(compute_sim_trade_roi(1.3, 0.1, is_rug=True), -85.0)
+        self.assertEqual(compute_sim_trade_roi(1.3, 0.1, is_rug=True, lead_exited=True), -50.0)
+
+        with tempfile.TemporaryDirectory() as td_ts:
+            tse = TraderStatsEngine(Path(td_ts) / "ts.json")
+            tse.sol_traders["bad_ev"] = {
+                "handle": "bad_ev", "total_calls": 6, "wins_2x": 2, "rugs": 1,
+                "sum_peak_mult": 12.0, "sum_sim_roi": -180.0, "sim_roi_calls": 6,
+            }
+            self.assertEqual(tse.get_edge_tier("bad_ev", "solana"), "fade")
+            self.assertEqual(tse.get_sim_roi("bad_ev", "solana"), (-30.0, 6))
+            tse.sol_traders["flat_pump"] = {
+                "handle": "flat_pump", "total_calls": 6, "wins_2x": 3, "rugs": 1,
+                "sum_peak_mult": 15.0, "sum_sim_roi": 10.0, "sim_roi_calls": 6,
+            }
+            self.assertEqual(tse.get_edge_tier("flat_pump", "solana"), "active")
+
+        old_ts = time.time() - 10 * 3600.0
+        ledger_sample = {
+            "solana:tok1": {
+                "source": "solana", "setup": "pre_pump", "chain": "solana",
+                "entry_mcap": 100_000, "cur_mcap": 200_000, "max_mult": 3.0,
+                "entry_liq": 40_000, "liq_usd": 45_000, "outcome": "win_2x", "ts": old_ts,
+            },
+        }
+        ev_rows = aggregate_setup_ev(ledger_sample)
+        fam_rows = aggregate_setup_families(ledger_sample)
+        self.assertEqual(ev_rows[0]["sim_roi_pct"], 100.0)
+        self.assertEqual(fam_rows[0]["sim_roi_pct"], 100.0)
+
+        # 4. Cloudflare Worker Dead-Man's Switch Cron Watchdog (Node VM check)
+        worker_path = Path(__file__).resolve().parent.parent / "cloudflare-worker" / "src" / "index.js"
+        js_code = f"""
+const fs = require('fs');
+const vm = require('vm');
+const src = fs.readFileSync({json.dumps(str(worker_path))}, 'utf8')
+  .replace(/export default/, 'const __default =');
+const store = {{}};
+const fetches = [];
+const kv = {{
+  async get(k, mode) {{
+    if (store[k] === undefined) return null;
+    if (mode === 'json') return typeof store[k] === 'string' ? JSON.parse(store[k]) : store[k];
+    return typeof store[k] === 'string' ? store[k] : JSON.stringify(store[k]);
+  }},
+  async put(k, v) {{ store[k] = v; }},
+}};
+const mockFetch = async (url, opts) => {{
+  fetches.push({{ url: String(url), body: opts && opts.body ? JSON.parse(opts.body) : null }});
+  return {{ ok: true, status: 204, async json() {{ return {{ ok: true }}; }}, async text() {{ return ''; }} }};
+}};
+const env = {{ EDGE_KV: kv, GH_PAT: 'tok_gh', GH_REPO: 'vampyrials/hex-oracle', TELEGRAM_BOT_TOKEN: '123:abc', OWNER_CHAT_ID: '777', GROUP_CHAT_ID: '-1006018703691' }};
+const ctx = {{ Response, Request, URL, Headers, AbortSignal, fetch: mockFetch, console, setTimeout, clearTimeout, Math, Date, JSON, Map, Set, Array, Object, String, Number, Boolean, Promise }};
+vm.createContext(ctx);
+vm.runInContext(src + '; this.handleScheduledWatchdog = handleScheduledWatchdog;', ctx);
+(async () => {{
+  store['kv:bot_heartbeat'] = {{ ts: 10000 }};
+  const r1 = await ctx.handleScheduledWatchdog(env, 10500);
+  if (r1.status !== 'healthy' || fetches.length !== 0) throw new Error('expected healthy no-op');
+  const r2 = await ctx.handleScheduledWatchdog(env, 10900);
+  if (!r2.dispatched || r2.notified) throw new Error('expected dispatch only at 15m');
+  const r3 = await ctx.handleScheduledWatchdog(env, 11100);
+  if (r3.dispatched) throw new Error('dispatch cooldown failed');
+  const r4 = await ctx.handleScheduledWatchdog(env, 11800);
+  if (!r4.notified) throw new Error('expected owner DM at 30m');
+  const tgCalls = fetches.filter(f => f.url.includes('api.telegram.org'));
+  if (tgCalls.length !== 1 || String(tgCalls[0].body.chat_id) !== '777') throw new Error('must DM OWNER only');
+  if (fetches.some(f => f.body && String(f.body.chat_id) === '-1006018703691')) throw new Error('NEVER message group!');
+  console.log('WATCHDOG_OK');
+}})().catch(e => {{ console.error(e); process.exit(1); }});
+"""
+        node_res = subprocess.run(["node", "-e", js_code], capture_output=True, text=True, check=False)
+        self.assertEqual(node_res.returncode, 0, msg=node_res.stderr or node_res.stdout)
+        self.assertIn("WATCHDOG_OK", node_res.stdout)
+
+        # 5. Market Pulse Smart Flow Rotation (excludes elysium & fade traders)
+        now_f = time.time()
+        fake_stats = SimpleNamespace(
+            active_trades={
+                "t1": {"chain_id": "solana", "entries": {"a": {"handle": "good1", "entry_ts": now_f - 600, "buy_usd": 6_000.0}}},
+                "t2": {"chain_id": "base", "entries": {"b": {"handle": "good2", "entry_ts": now_f - 600, "buy_usd": 4_000.0}}},
+                "t3": {"chain_id": "bsc", "entries": {"c": {"handle": "fade1", "entry_ts": now_f - 600, "buy_usd": 9_000.0}}},
+                "t4": {"chain_id": "elysium", "entries": {"d": {"handle": "good1", "entry_ts": now_f - 600, "buy_usd": 50_000.0}}},
+            },
+            recent_closed=[],
+            get_edge_tier=lambda h, chain_id="solana": "fade" if h == "fade1" else "proven",
+        )
+        sf = mp_mod.compute_smart_flow_rotation(fake_stats, now_ts=now_f)
+        self.assertEqual([c for c, _, _ in sf], ["SOL", "BASE"])
+        self.assertAlmostEqual(sf[0][1], 60.0, delta=0.2)
+        pulse_html = mp_mod.build_market_pulse_html({}, smart_flow_rotation=sf)
+        self.assertIn("Smart Flow 2h:", pulse_html)
+        self.assertIn("SOL 60%", pulse_html)
+        self.assertNotIn("ELY", pulse_html)
+
+        # 6. Python 3.11 AST f-string backslash check
+        root = Path(__file__).resolve().parent.parent
+        for rel in ("macro_radars.py", "main.py", "trader_stats.py", "market_pulse.py", "tools/pull_learning_snapshot.py"):
             src_txt = (root / rel).read_text(encoding="utf-8")
             tree = ast.parse(src_txt, filename=rel)
             for node in ast.walk(tree):

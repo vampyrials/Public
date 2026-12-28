@@ -22,6 +22,22 @@ import httpx
 
 DEFAULT_VAULT = Path.home() / "Documents" / "HEX-Oracle-Brain"
 REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+from trader_stats import compute_sim_trade_roi
+
+
+def _record_sim_roi(rec: dict[str, Any]) -> float:
+    em = float(rec.get("entry_mcap") or 0.0)
+    cm = float(rec.get("cur_mcap") or 0.0)
+    pm = float(rec.get("max_mult") or 1.0)
+    cur_m = (cm / em) if (em > 0.0 and cm > 0.0) else 0.0
+    return compute_sim_trade_roi(
+        pm,
+        cur_m,
+        is_rug=(str(rec.get("outcome") or "") == "rug"),
+        lead_exited=bool(rec.get("lead_exited")),
+    )
 
 
 def _load_dotenv(env_path: Path) -> dict[str, str]:
@@ -290,6 +306,7 @@ def aggregate_setup_ev(ledger: dict[str, Any], now_ts: float | None = None) -> l
         wr_pct = (wins_2x / denom * 100.0) if denom > 0 else 0.0
         hold_wr_pct = (alive / denom * 100.0) if denom > 0 else 0.0
         rug_pct = (rugs / denom * 100.0) if denom > 0 else 0.0
+        sim_roi_pct = round(sum(_record_sim_roi(x) for x in mature_items) / denom, 1) if denom > 0 else 0.0
         rows.append(
             {
                 "source": src,
@@ -307,6 +324,7 @@ def aggregate_setup_ev(ledger: dict[str, Any], now_ts: float | None = None) -> l
                 "rug_pct": rug_pct,
                 "avg_mult": avg_m,
                 "med_mult": med_m,
+                "sim_roi_pct": sim_roi_pct,
             }
         )
     rows.sort(key=lambda r: (r["count"], r["wr_pct"], r["avg_mult"]), reverse=True)
@@ -346,6 +364,7 @@ def aggregate_setup_families(ledger: dict[str, Any], now_ts: float | None = None
         alive = sum(1 for x in items if _is_hold_alive(x))
         rugs = sum(1 for x in items if str(x.get("outcome") or "") == "rug")
         mults = [float(x.get("max_mult") or 1.0) for x in items]
+        sim_roi_pct = round(sum(_record_sim_roi(x) for x in mature_items) / denom, 1) if denom > 0 else 0.0
         rows.append(
             {
                 "setup": setup_k,
@@ -361,6 +380,7 @@ def aggregate_setup_families(ledger: dict[str, Any], now_ts: float | None = None
                 "rug_pct": (rugs / denom * 100.0) if denom > 0 else 0.0,
                 "avg_mult": sum(mults) / max(n, 1),
                 "med_mult": statistics.median(mults) if mults else 1.0,
+                "sim_roi_pct": sim_roi_pct,
             }
         )
     rows.sort(key=lambda r: (r["setup"] in RETIRED_OR_NOISE_SETUPS, -r["wr_pct"], -r["count"], -r["avg_mult"]))
@@ -562,14 +582,14 @@ def build_verdicts_lines(
         for r in boost_setups[:8]:
             out.append(
                 f"- Сетап `{r['source']}/{r['setup']}` (`{r['chain']}`): **{r['count']}** сигн. · "
-                f"WR 2x+ **{r['wr_pct']:.0f}%** · Avg ATH **×{r['avg_mult']:.2f}** → кандидат в APEX"
+                f"WR 2x+ **{r['wr_pct']:.0f}%** · Avg ATH **×{r['avg_mult']:.2f}** · Sim ROI **{float(r.get('sim_roi_pct') or 0.0):+.0f}%** → кандидат в APEX"
             )
         for f in boost_families[:6]:
             ch_lbl = "+".join(c.upper() for c in f["chains"])
             out.append(
                 f"- Семейство `{f['setup']}` (`{ch_lbl}`): **{f['mature_count']}** зрелых · "
                 f"WR 2x+ **{f['wr_pct']:.0f}%** · Hold WR **{f['hold_wr_pct']:.0f}%** · "
-                f"Раги **{f['rug_pct']:.0f}%** · Avg ATH **×{f['avg_mult']:.2f}**"
+                f"Раги **{f['rug_pct']:.0f}%** · Avg ATH **×{f['avg_mult']:.2f}** · Sim ROI **{float(f.get('sim_roi_pct') or 0.0):+.0f}%**"
             )
     else:
         out.append("- _Сетапы: накапливается выборка (нужно `>= 5` сигналов на сетап для вердикта)._")
@@ -662,8 +682,8 @@ def build_scoreboard_md(
         lines.extend([
             "## Сводка по семействам сетапов (все сети)",
             "",
-            "| Сетап | Статус | Сети | Сигналов | 2x+ | 5x+ | Живые | Раги | WR 2x+ | Hold WR | Avg ATH |",
-            "|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|",
+            "| Сетап | Статус | Сети | Сигналов | 2x+ | 5x+ | Живые | Раги | WR 2x+ | Hold WR | Avg ATH | Sim ROI |",
+            "|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
         ])
         for f in fam_rows:
             st_lbl = "архив/шум" if f["setup"] in RETIRED_OR_NOISE_SETUPS else "активный"
@@ -671,7 +691,7 @@ def build_scoreboard_md(
             lines.append(
                 f"| `{f['setup']}` | {st_lbl} | `{ch_s}` | {f['count']} | {f['wins_2x']} | "
                 f"{f['wins_5x']} | {f['alive']} | {f['rugs']} | {f['wr_pct']:.0f}% | "
-                f"{f['hold_wr_pct']:.0f}% | ×{f['avg_mult']:.2f} |"
+                f"{f['hold_wr_pct']:.0f}% | ×{f['avg_mult']:.2f} | {float(f.get('sim_roi_pct') or 0.0):+.0f}% |"
             )
         lines.append("")
 
@@ -696,15 +716,15 @@ def build_scoreboard_md(
         "",
     ])
     if setup_rows:
-        lines.append("| Ветка | Сетап | Сеть | Сигналов | 2x+ | 5x+ | Живые | Раги | WR 2x+ (Hit) | Hold WR | Avg ATH | Med ATH |")
-        lines.append("|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
+        lines.append("| Ветка | Сетап | Сеть | Сигналов | 2x+ | 5x+ | Живые | Раги | WR 2x+ (Hit) | Hold WR | Avg ATH | Med ATH | Sim ROI |")
+        lines.append("|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
         for r in setup_rows:
             alive_v = int(r.get("alive", r.get("wins_2x", 0)))
             hold_wr_v = float(r.get("hold_wr_pct", r.get("wr_pct", 0.0)))
             lines.append(
                 f"| `{r['source']}` | `{r['setup']}` | `{r['chain']}` | {r['count']} | {r['wins_2x']} | "
                 f"{r['wins_5x']} | {alive_v} | {r['rugs']} | {r['wr_pct']:.0f}% | {hold_wr_v:.0f}% | "
-                f"×{r['avg_mult']:.2f} | ×{r['med_mult']:.2f} |"
+                f"×{r['avg_mult']:.2f} | ×{r['med_mult']:.2f} | {float(r.get('sim_roi_pct') or 0.0):+.0f}% |"
             )
     else:
         lines.append("_Пока 0 сигналов в `learning_ledger` — данные начнут копиться автоматически с первого нового алерта после деплоя._")

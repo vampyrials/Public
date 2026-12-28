@@ -682,6 +682,65 @@ def select_bot_top_signals(
     return top_toks, pm_candidates[:5]
 
 
+def compute_smart_flow_rotation(
+    trader_stats: Any,
+    *,
+    window_sec: float = 7200.0,
+    now_ts: float | None = None,
+) -> list[tuple[str, float, float]]:
+    """Aggregates recent non-fade whale buy USD per active chain (excludes Elysium)."""
+    if trader_stats is None:
+        return []
+    now = float(now_ts if now_ts is not None else datetime.now(timezone.utc).timestamp())
+    cutoff = now - max(60.0, float(window_sec))
+    allowed = {"solana", "base", "bsc", "ethereum"}
+    totals: dict[str, float] = {}
+    has_tier_fn = callable(getattr(trader_stats, "get_edge_tier", None))
+
+    for tr in (getattr(trader_stats, "active_trades", None) or {}).values():
+        if not isinstance(tr, dict):
+            continue
+        ch = str(tr.get("chain_id") or "").strip().lower()
+        if ch not in allowed:
+            continue
+        for ent in (tr.get("entries") or {}).values():
+            if not isinstance(ent, dict):
+                continue
+            ets = float(ent.get("entry_ts") or 0.0)
+            usd = float(ent.get("buy_usd") or 0.0)
+            if ets < cutoff or usd <= 0.0:
+                continue
+            h = str(ent.get("handle") or "").strip()
+            if h and has_tier_fn and trader_stats.get_edge_tier(h, chain_id=ch) == "fade":
+                continue
+            totals[ch] = totals.get(ch, 0.0) + usd
+
+    for rc in (getattr(trader_stats, "recent_closed", None) or []):
+        if not isinstance(rc, dict):
+            continue
+        ch = str(rc.get("chain_id") or "").strip().lower()
+        if ch not in allowed:
+            continue
+        ts_rc = float(rc.get("alert_ts") or rc.get("closed_at") or 0.0)
+        usd_rc = float(rc.get("total_buy_usd") or 0.0)
+        if ts_rc < cutoff or usd_rc <= 0.0:
+            continue
+        buyers = [str(b).strip() for b in (rc.get("buyers") or []) if b]
+        if buyers and has_tier_fn and all(trader_stats.get_edge_tier(b, chain_id=ch) == "fade" for b in buyers):
+            continue
+        totals[ch] = totals.get(ch, 0.0) + usd_rc
+
+    grand = sum(totals.values())
+    if grand < 2_000.0:
+        return []
+    out: list[tuple[str, float, float]] = []
+    for ch, usd in sorted(totals.items(), key=lambda kv: -kv[1]):
+        pct = (usd / grand) * 100.0
+        if pct >= 5.0:
+            out.append((_norm_chain_short(ch), round(pct, 1), round(usd, 1)))
+    return out
+
+
 def build_market_pulse_html(
     pools_by_chain: dict[str, list[dict[str, Any]]],
     *,
@@ -689,6 +748,7 @@ def build_market_pulse_html(
     hl_liq_magnets: list[dict[str, Any]] | None = None,
     bot_token_signals: list[dict[str, Any]] | None = None,
     bot_pm_signals: list[dict[str, Any]] | None = None,
+    smart_flow_rotation: list[tuple[str, float, float]] | None = None,
     top_carry: dict[str, Any] | None = None,
     top_carries: list[dict[str, Any]] | None = None,
     live_macro: dict[str, Any] | None = None,
@@ -751,6 +811,12 @@ def build_market_pulse_html(
             hl_b_bits.append(f"{c_hl} <code>{dom_hl}</code>")
         if hl_b_bits:
             lines.append("<b>HL Whales:</b> " + " · ".join(hl_b_bits))
+
+    # Smart Flow Rotation (non-fade whale buys, last 2h)
+    if smart_flow_rotation:
+        sf_bits = [f"<code>{html.escape(str(ch))} {float(pct):.0f}%</code>" for ch, pct, _usd in smart_flow_rotation[:4]]
+        if sf_bits:
+            lines.append("<b>Smart Flow 2h:</b> " + " · ".join(sf_bits))
 
     # Compact Top PM Smart Bet line
     pm_sigs = [x for x in (bot_pm_signals or []) if isinstance(x, dict)]
@@ -857,6 +923,7 @@ async def maybe_send_market_pulse(
         bot_token_signals, bot_pm_signals = select_bot_top_signals(
             trader_stats, macro_radars, learning_ledger=learning_ledger, active_callouts=active_callouts, now_ts=now_ts, max_tokens=20
         )
+        smart_flow = compute_smart_flow_rotation(trader_stats, now_ts=now_ts)
         regime = compute_market_regime(hl_bias, len(bot_token_signals), 0, live_macro=live_macro, chain_vols=chain_vols)
         narratives = [(nm, cnt) for nm, cnt, _ in _extract_narratives(parsed_all)]
         pm_cnt = len(getattr(macro_radars, "pm_snapshots", None) or {})
@@ -868,6 +935,7 @@ async def maybe_send_market_pulse(
             hl_liq_magnets=hl_liq_magnets,
             bot_token_signals=bot_token_signals,
             bot_pm_signals=bot_pm_signals,
+            smart_flow_rotation=smart_flow,
             top_carry=top_carry,
             top_carries=top_carries,
             live_macro=live_macro,

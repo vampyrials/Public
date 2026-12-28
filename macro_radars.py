@@ -14,6 +14,24 @@ from urllib.parse import quote
 
 import httpx
 
+from tools.hyperliquid_insiders import (
+    ARB_NATIVE_USDC_ADDR,
+    AggregatedDepositor,
+    CoinMarketInfo,
+    DEFAULT_ARB_RPCS,
+    ERC20_TRANSFER_TOPIC0,
+    HL_BRIDGE2_TOPIC,
+    MAJOR_COINS,
+    WalletForensicResult,
+    aggregate_deposits,
+    classify_hl_wallet,
+    decode_usdc_transfer_log,
+    extract_outgoing_hl_sends,
+    fmt_age_hours,
+    parse_meta_and_asset_ctxs,
+    parse_perp_positions,
+)
+
 logger = logging.getLogger("hex-oracle")
 
 HL_TOPIC_SLOT = "hyperliquid"
@@ -35,6 +53,8 @@ PM_CLOB_BOOK_URL = "https://clob.polymarket.com/book"
 
 HL_WHALES_INTERVAL_SEC = 45.0
 HL_MARKET_INTERVAL_SEC = 300.0
+HL_INSIDERS_INTERVAL_SEC = 90.0
+HL_ARMED_INTERVAL_SEC = 45.0
 PM_POLL_INTERVAL_SEC = 180.0
 PM_WHALES_INTERVAL_SEC = 45.0
 PM_OUTCOME_INTERVAL_SEC = 300.0
@@ -94,6 +114,25 @@ HL_OI_COOLDOWN_SEC = 6 * 3600.0
 HL_PREMIUM_DISLOC_PCT = 0.60
 HL_PREMIUM_COOLDOWN_SEC = 6 * 3600.0
 
+HL_FRESH_MIN_DEPOSIT_USD = 15_000.0
+HL_FRESH_ALT_MIN_NOTIONAL_USD = 35_000.0
+HL_FRESH_ALT_STRONG_NOTIONAL_USD = 75_000.0
+HL_FRESH_ALT_MIN_OI_PCT = 0.15
+HL_FRESH_ALT_APEX_NOTIONAL_USD = 150_000.0
+HL_FRESH_ALT_APEX_OI_PCT = 0.50
+HL_FRESH_MAJOR_MIN_DEPOSIT_USD = 50_000.0
+HL_FRESH_MAJOR_MIN_NOTIONAL_USD = 250_000.0
+HL_FRESH_CLUSTER_WINDOW_SEC = 4 * 3600.0
+HL_FRESH_CLUSTER_ALT_MIN_USD = 100_000.0
+HL_FRESH_CLUSTER_MAJOR_MIN_USD = 500_000.0
+HL_ARMED_WATCH_TTL_SEC = 30 * 60.0
+HL_BRIDGE_MAX_CATCHUP_BLOCKS = 12_000
+HL_FRESH_COOLDOWN_SEC = 12 * 3600.0
+HL_FRESH_COIN_COOLDOWN_SEC = 2 * 3600.0
+HL_KNOWN_BRIDGE_SOLVERS: set[str] = {
+    "0xf70da97812cb96acdf810712aa562db8dfa3dbef",  # Relay Solver
+}
+
 PM_MIN_LIQ_USD = 50_000.0
 PM_MIN_VOL24_USD = 100_000.0
 PM_MIN_PROB_DELTA = 0.14
@@ -105,6 +144,16 @@ PM_SMART_OR_FRESH_MIN_USD = 15_000.0
 PM_FRESH_INSIDER_MIN_USD = 10_000.0
 PM_NICHE_INSIDER_MIN_USD = 15_000.0
 PM_NICHE_MAX_VOL24_USD = 500_000.0
+PM_NICHE_SNIPER_MIN_USD = 5_000.0
+PM_NICHE_SNIPER_MAX_MKTS = 15
+PM_NICHE_SNIPER_MIN_PNL_USD = 10_000.0
+PM_NICHE_SNIPER_MIN_VOL_USD = 20_000.0
+PM_NICHE_SNIPER_MIN_ROI = 0.10
+PM_NICHE_SNIPER_MIN_CONV_PCT = 40
+PM_SNIPER_SELL_MIN_USD = 5_000.0
+PM_RESONANCE_WINDOW_SEC = 24 * 3600.0
+PM_RESONANCE_MIN_TOTAL_USD = 15_000.0
+PM_RESONANCE_COOLDOWN_SEC = 12 * 3600.0
 PM_SHARK_MIN_USD = 15_000.0
 PM_SHARK_SELL_MIN_USD = 20_000.0
 PM_ALLIN_CONVICTION_MIN_USD = 10_000.0
@@ -809,6 +858,199 @@ async def _fetch_hl_close_pnl(
         return 0.0, 0.0, False
 
 
+def qualifies_hl_fresh_insider_alert(res: WalletForensicResult) -> tuple[bool, bool]:
+    """Returns (should_alert, is_apex_worthy) for a freshly bridged or dormant HL insider."""
+    if res.verdict not in ("FRESH_INSIDER", "DORMANT_INSIDER"):
+        return False, False
+    coin = str(res.top_coin or "").strip().upper()
+    direction = str(res.top_direction or "").strip().upper()
+    if not coin or not direction or float(res.top_coin_notional_pct or 0.0) < 70.0:
+        return False, False
+    dep = float(res.deposit_usd or 0.0)
+    ntl = float(res.top_notional_usd or 0.0)
+    oi_pct = res.top_oi_impact_pct
+    is_alt = coin not in MAJOR_COINS
+    if is_alt:
+        should = (
+            dep >= HL_FRESH_MIN_DEPOSIT_USD
+            and ntl >= HL_FRESH_ALT_MIN_NOTIONAL_USD
+            and (
+                ntl >= HL_FRESH_ALT_STRONG_NOTIONAL_USD
+                or (oi_pct is not None and float(oi_pct) >= HL_FRESH_ALT_MIN_OI_PCT)
+            )
+        )
+        is_apex = bool(
+            should
+            and (
+                ntl >= HL_FRESH_ALT_APEX_NOTIONAL_USD
+                or (oi_pct is not None and float(oi_pct) >= HL_FRESH_ALT_APEX_OI_PCT)
+            )
+        )
+        return should, is_apex
+    should_maj = dep >= HL_FRESH_MAJOR_MIN_DEPOSIT_USD and ntl >= HL_FRESH_MAJOR_MIN_NOTIONAL_USD
+    return should_maj, False
+
+
+def _hl_fresh_route_label(source: str) -> str:
+    s = str(source or "").strip().lower()
+    if s == "relay_send":
+        return "Relay"
+    if s == "hl_forward":
+        return "HL 1-hop"
+    return "Bridge2"
+
+
+def format_hl_fresh_insider_card(
+    res: WalletForensicResult,
+    *,
+    badge: str = "",
+    armed_delay_min: float | None = None,
+    bias_line: str = "",
+) -> tuple[str, dict[str, Any]]:
+    coin = str(res.top_coin or "").strip().upper()
+    side = str(res.top_direction or "LONG").strip().upper()
+    addr = str(res.wallet or "").strip().lower()
+    safe_coin = html.escape(coin)
+    side_icon = "🟢" if side == "LONG" else "🔴"
+    if badge:
+        badge_lbl = badge.upper()
+    elif res.verdict == "DORMANT_INSIDER":
+        badge_lbl = "DORMANT INSIDER"
+    else:
+        badge_lbl = "FRESH INSIDER"
+
+    top_pos = next(
+        (p for p in (res.positions or []) if p.coin.upper() == coin),
+        res.positions[0] if res.positions else None,
+    )
+    ntl = float(res.top_notional_usd or (top_pos.notional_usd if top_pos else 0.0))
+    lev_v = int(top_pos.leverage or 0) if top_pos else 0
+    lev_t = f" {html.escape(str(top_pos.leverage_type or ''))}" if (top_pos and top_pos.leverage_type) else ""
+    ent_px = float(top_pos.entry_px or 0.0) if top_pos else 0.0
+    liq_px = float(top_pos.liquidation_px or 0.0) if (top_pos and top_pos.liquidation_px) else 0.0
+    if liq_px > 0.0 and ent_px > 0.0:
+        liq_dist = ((liq_px - ent_px) / ent_px) * 100.0
+        liq_str = f"<code>{_fmt_price(liq_px)}</code> ({liq_dist:+.0f}%)"
+    elif liq_px > 0.0:
+        liq_str = f"<code>{_fmt_price(liq_px)}</code>"
+    else:
+        liq_str = "far"
+
+    size_bits = [f"<b>Size</b> <code>{_fmt_usd(ntl)}</code>"]
+    if lev_v > 0:
+        size_bits.append(f"<code>{lev_v}x{lev_t}</code>")
+    size_bits.append(f"<code>{float(res.top_coin_notional_pct or 0.0):.0f}% book</code>")
+    if res.top_oi_impact_pct is not None and float(res.top_oi_impact_pct) >= 0.05:
+        size_bits.append(f"<code>{float(res.top_oi_impact_pct):.2f}% OI</code>")
+
+    if res.verdict == "DORMANT_INSIDER":
+        id_tag = f"dormant {float(res.prior_dormancy_days or 0.0):.0f}d"
+    else:
+        id_tag = f"age {fmt_age_hours(res.account_age_hours)}"
+    route_lbl = _hl_fresh_route_label(res.source)
+    delay_s = f" · <code>+{armed_delay_min:.0f}m to entry</code>" if armed_delay_min is not None else ""
+    scan_url = f"https://hypurrscan.io/address/{addr}#perps"
+    trade_url = f"https://app.hyperliquid.xyz/trade/{quote(coin, safe='')}"
+
+    bq_lines = [
+        " · ".join(size_bits),
+        f"<b>Entry</b> <code>{_fmt_price(ent_px)}</code> · <b>Liq</b> {liq_str}",
+        f'↳ <a href="{scan_url}"><b>{_short_addr(addr)}</b></a> · <code>{html.escape(id_tag)}</code> · <code>{int(res.total_fills or 0)} fills</code>',
+        f"↳ <b>Funded</b> <code>{_fmt_usd(float(res.deposit_usd or 0.0))}</code> via <code>{route_lbl}</code>{delay_s}",
+    ]
+    if bias_line:
+        bq_lines.append(bias_line)
+    text = (
+        f"{side_icon} <b>${safe_coin} {side}</b> · <code>HL</code> · <b>{badge_lbl}</b>\n"
+        "<blockquote>" + "\n".join(bq_lines) + "</blockquote>"
+    )
+    kb = {
+        "inline_keyboard": [
+            [
+                {"text": f"HL · {coin}", "url": trade_url},
+                {"text": "🔄 Live PnL", "callback_data": _build_hl_live_pnl_cb(addr, coin)},
+            ]
+        ]
+    }
+    return text, kb
+
+
+def format_hl_fresh_cluster_card(
+    coin: str,
+    side: str,
+    entries: list[dict[str, Any]],
+    *,
+    oi_usd: float = 0.0,
+) -> tuple[str, dict[str, Any]]:
+    coin_u = str(coin or "").strip().upper()
+    side_u = str(side or "LONG").strip().upper()
+    safe_coin = html.escape(coin_u)
+    side_icon = "🟢" if side_u == "LONG" else "🔴"
+    ordered = sorted(entries, key=lambda e: float(e.get("notional") or 0.0), reverse=True)
+    total_ntl = sum(float(e.get("notional") or 0.0) for e in ordered)
+    total_dep = sum(float(e.get("deposit_usd") or 0.0) for e in ordered)
+    oi_s = ""
+    if oi_usd > 0.0:
+        oi_pct = (total_ntl / oi_usd) * 100.0
+        if oi_pct >= 0.05:
+            oi_s = f" · <code>{oi_pct:.2f}% OI</code>"
+    w_lines: list[str] = []
+    for e in ordered[:4]:
+        ea = str(e.get("addr") or "").strip().lower()
+        rt = _hl_fresh_route_label(str(e.get("source") or ""))
+        w_lines.append(
+            f'• <a href="https://hypurrscan.io/address/{ea}#perps"><b>{_short_addr(ea)}</b></a>: '
+            f'<code>{_fmt_usd(float(e.get("notional") or 0.0))}</code> via <code>{rt}</code>'
+        )
+    bq_lines = [
+        f"<b>4h</b> <code>{len(ordered)} fresh wallets</code> · <b>Total</b> <code>{_fmt_usd(total_ntl)}</code>{oi_s}",
+        f"<b>Bridged</b> <code>{_fmt_usd(total_dep)}</code>",
+    ] + w_lines
+    text = (
+        f"🔥 <b>${safe_coin} {side_icon} {side_u}</b> · <code>HL</code> · <b>FRESH INSIDER CLUSTER</b>\n"
+        "<blockquote>" + "\n".join(bq_lines) + "</blockquote>"
+    )
+    lead_addr = str(ordered[0].get("addr") or "").strip().lower() if ordered else ""
+    trade_url = f"https://app.hyperliquid.xyz/trade/{quote(coin_u, safe='')}"
+    kb = {
+        "inline_keyboard": [
+            [
+                {"text": f"HL · {coin_u}", "url": trade_url},
+                {"text": "🔄 Live PnL", "callback_data": _build_hl_live_pnl_cb(lead_addr, coin_u)},
+            ]
+        ]
+    }
+    return text, kb
+
+
+def is_pm_niche_sniper(
+    intel: dict[str, Any],
+    *,
+    total_usd: float,
+    avg_px: float,
+) -> tuple[bool, float]:
+    """Detector C: High-calibration focused Polymarket specialist outside top volume."""
+    if not isinstance(intel, dict) or intel.get("is_mm"):
+        return False, 0.0
+    if not (0.05 <= float(avg_px or 0.0) <= 0.80) or float(total_usd or 0.0) < PM_NICHE_SNIPER_MIN_USD:
+        return False, 0.0
+    n_mkts = int(intel.get("n_mkts") or 0)
+    conv_pct = int(intel.get("conviction_pct") or 0)
+    if not (0 < n_mkts <= PM_NICHE_SNIPER_MAX_MKTS) or conv_pct < PM_NICHE_SNIPER_MIN_CONV_PCT:
+        return False, 0.0
+    pnl_raw = intel.get("all_time_pnl")
+    if pnl_raw is None:
+        return False, 0.0
+    pnl = float(pnl_raw)
+    vol = float(intel.get("all_time_vol") or 0.0)
+    if pnl < PM_NICHE_SNIPER_MIN_PNL_USD or vol < PM_NICHE_SNIPER_MIN_VOL_USD:
+        return False, 0.0
+    roi = pnl / vol
+    if roi < PM_NICHE_SNIPER_MIN_ROI:
+        return False, 0.0
+    return True, round(roi * 100.0, 1)
+
+
 class MacroRadarsEngine:
     """
     Autonomous $0-cost Hyperliquid Whale + Extremes Radar and Polymarket Odds + Whale Tape Radar.
@@ -827,6 +1069,11 @@ class MacroRadarsEngine:
         self.hl_coin_bias: dict[str, dict[str, Any]] = {}
         self.hl_tracked_alerts: dict[str, dict[str, Any]] = {}
         self.hl_outcomes: list[dict[str, Any]] = []
+        self.hl_bridge_last_block: int = 0
+        self.hl_relay_last_ts: int = 0
+        self.hl_known_solvers: list[str] = []
+        self.hl_armed_wallets: dict[str, dict[str, Any]] = {}
+        self.hl_recent_fresh_entries: dict[str, list[dict[str, Any]]] = {}
         self.pm_snapshots: dict[str, dict[str, Any]] = {}
         self.pm_leaderboard: dict[str, dict[str, Any]] = {}
         self.pm_leaderboard_ts: float = 0.0
@@ -836,6 +1083,8 @@ class MacroRadarsEngine:
         self.pm_last_alert_prob: dict[str, float] = {}
         self.pm_shock_count_24h: dict[str, list[float]] = {}
         self.pm_recent_buys: dict[str, list[dict[str, Any]]] = {}
+        self.pm_niche_snipers: dict[str, dict[str, Any]] = {}
+        self.pm_resonance_buys: dict[str, list[dict[str, Any]]] = {}
         self.pm_wallet_funders: dict[str, str] = {}
         self.pm_funder_wallets: dict[str, list[str]] = {}
         self.pm_tracked_bets: dict[str, dict[str, Any]] = {}
@@ -852,14 +1101,21 @@ class MacroRadarsEngine:
         self._last_save_mono: float = 0.0
         self._last_hl_whales_mono: float = 0.0
         self._last_hl_market_mono: float = 0.0
+        self._last_hl_insiders_mono: float = 0.0
+        self._last_hl_armed_mono: float = 0.0
         self._last_pm_mono: float = 0.0
         self._last_pm_whales_mono: float = 0.0
         self._last_pm_outcomes_mono: float = 0.0
         self._busy_hl_whales: bool = False
         self._busy_hl_market: bool = False
+        self._busy_hl_insiders: bool = False
+        self._busy_hl_armed: bool = False
         self._busy_pm: bool = False
         self._busy_pm_whales: bool = False
         self._busy_pm_outcomes: bool = False
+        self._hl_coin_markets: dict[str, CoinMarketInfo] = {}
+        self._hl_coin_markets_ts: float = 0.0
+        self._hl_fresh_profiled_ts: dict[str, float] = {}
         self._pm_exit_cursor: int = 0
         self._hl_pred_fund_cache: tuple[float, dict[str, dict[str, dict[str, Any]]]] = (0.0, {})
         self._hl_pred_fund_fail_mono: float = 0.0
@@ -897,6 +1153,31 @@ class MacroRadarsEngine:
                 self.hl_outcomes = [
                     dict(x) for x in raw["hl_outcomes"] if isinstance(x, dict) and "won" in x
                 ][-300:]
+            self.hl_bridge_last_block = int(raw.get("hl_bridge_last_block") or 0)
+            self.hl_relay_last_ts = int(raw.get("hl_relay_last_ts") or 0)
+            if isinstance(raw.get("hl_known_solvers"), list):
+                self.hl_known_solvers = [
+                    str(s).strip().lower()
+                    for s in raw["hl_known_solvers"]
+                    if isinstance(s, str) and _VALID_EVM_RE.match(s.strip())
+                ][:20]
+            if isinstance(raw.get("hl_armed_wallets"), dict):
+                now_ld_hl = time.time()
+                self.hl_armed_wallets = {
+                    str(k).strip().lower(): dict(v)
+                    for k, v in raw["hl_armed_wallets"].items()
+                    if isinstance(v, dict) and float(v.get("expires_at") or 0.0) > now_ld_hl
+                }
+            if isinstance(raw.get("hl_recent_fresh_entries"), dict):
+                now_ld_fr = time.time()
+                self.hl_recent_fresh_entries = {
+                    str(k): [
+                        dict(e) for e in v
+                        if isinstance(e, dict) and (now_ld_fr - float(e.get("ts") or 0.0)) <= HL_FRESH_CLUSTER_WINDOW_SEC
+                    ][-10:]
+                    for k, v in raw["hl_recent_fresh_entries"].items()
+                    if isinstance(v, list)
+                }
             if isinstance(raw.get("pm_snapshots"), dict):
                 self.pm_snapshots = raw["pm_snapshots"]
             if isinstance(raw.get("pm_leaderboard"), dict):
@@ -919,6 +1200,23 @@ class MacroRadarsEngine:
                 self.pm_recent_buys = {
                     str(k): [dict(x) for x in v if isinstance(x, dict)]
                     for k, v in raw["pm_recent_buys"].items()
+                    if isinstance(v, list)
+                }
+            if isinstance(raw.get("pm_niche_snipers"), dict):
+                now_ld_ns = time.time()
+                self.pm_niche_snipers = {
+                    str(k).strip().lower(): dict(v)
+                    for k, v in raw["pm_niche_snipers"].items()
+                    if isinstance(v, dict) and (now_ld_ns - float(v.get("ts") or 0.0)) <= 30 * 86400.0
+                }
+            if isinstance(raw.get("pm_resonance_buys"), dict):
+                now_ld_rb = time.time()
+                self.pm_resonance_buys = {
+                    str(k): [
+                        dict(x) for x in v
+                        if isinstance(x, dict) and (now_ld_rb - float(x.get("ts") or 0.0)) <= PM_RESONANCE_WINDOW_SEC
+                    ][-12:]
+                    for k, v in raw["pm_resonance_buys"].items()
                     if isinstance(v, list)
                 }
             if isinstance(raw.get("pm_wallet_funders"), dict):
@@ -1005,6 +1303,20 @@ class MacroRadarsEngine:
                 self.pm_recent_buys[ck] = fresh_b[-12:]
             else:
                 self.pm_recent_buys.pop(ck, None)
+        for nk in [k for k, v in self.pm_niche_snipers.items() if (now - float((v or {}).get("ts") or 0.0)) > 30 * 86400.0]:
+            self.pm_niche_snipers.pop(nk, None)
+        if len(self.pm_niche_snipers) > 150:
+            ord_ns = sorted(self.pm_niche_snipers.items(), key=lambda kv: float((kv[1] or {}).get("ts") or 0.0), reverse=True)
+            self.pm_niche_snipers = dict(ord_ns[:150])
+        for rk in list(self.pm_resonance_buys.keys()):
+            fresh_rb = [
+                b for b in (self.pm_resonance_buys.get(rk) or [])
+                if isinstance(b, dict) and (now - float(b.get("ts") or 0.0)) <= PM_RESONANCE_WINDOW_SEC
+            ]
+            if fresh_rb:
+                self.pm_resonance_buys[rk] = fresh_rb[-12:]
+            else:
+                self.pm_resonance_buys.pop(rk, None)
 
         stale_oi = [c for c, rec in self.hl_oi_snapshots.items() if (now - float((rec or {}).get("ts") or 0.0)) > 6 * 3600.0]
         for c in stale_oi:
@@ -1055,6 +1367,24 @@ class MacroRadarsEngine:
             self.hl_tracked_alerts = dict(ordered_h[:50])
         if len(self.hl_outcomes) > 300:
             self.hl_outcomes = self.hl_outcomes[-300:]
+        for wk in [k for k, v in self.hl_armed_wallets.items() if float((v or {}).get("expires_at") or 0.0) <= now]:
+            self.hl_armed_wallets.pop(wk, None)
+        if len(self.hl_armed_wallets) > 30:
+            ord_a = sorted(self.hl_armed_wallets.items(), key=lambda kv: float((kv[1] or {}).get("armed_ts") or 0.0), reverse=True)
+            self.hl_armed_wallets = dict(ord_a[:30])
+        for fk in list(self.hl_recent_fresh_entries.keys()):
+            fresh_f = [
+                e for e in (self.hl_recent_fresh_entries.get(fk) or [])
+                if isinstance(e, dict) and (now - float(e.get("ts") or 0.0)) <= HL_FRESH_CLUSTER_WINDOW_SEC
+            ]
+            if fresh_f:
+                self.hl_recent_fresh_entries[fk] = fresh_f[-10:]
+            else:
+                self.hl_recent_fresh_entries.pop(fk, None)
+        if len(self.hl_known_solvers) > 20:
+            self.hl_known_solvers = self.hl_known_solvers[-20:]
+        for pk in [k for k, ts in self._hl_fresh_profiled_ts.items() if (now - float(ts or 0.0)) > 1800.0]:
+            self._hl_fresh_profiled_ts.pop(pk, None)
 
     def save(self, force: bool = False) -> None:
         now_m = time.monotonic()
@@ -1075,6 +1405,11 @@ class MacroRadarsEngine:
             "hl_coin_bias": self.hl_coin_bias,
             "hl_tracked_alerts": self.hl_tracked_alerts,
             "hl_outcomes": self.hl_outcomes[-300:],
+            "hl_bridge_last_block": int(self.hl_bridge_last_block or 0),
+            "hl_relay_last_ts": int(self.hl_relay_last_ts or 0),
+            "hl_known_solvers": list(self.hl_known_solvers)[-20:],
+            "hl_armed_wallets": self.hl_armed_wallets,
+            "hl_recent_fresh_entries": self.hl_recent_fresh_entries,
             "pm_snapshots": self.pm_snapshots,
             "pm_leaderboard": self.pm_leaderboard,
             "pm_leaderboard_ts": self.pm_leaderboard_ts,
@@ -1084,6 +1419,8 @@ class MacroRadarsEngine:
             "pm_last_alert_prob": self.pm_last_alert_prob,
             "pm_shock_count_24h": self.pm_shock_count_24h,
             "pm_recent_buys": self.pm_recent_buys,
+            "pm_niche_snipers": dict(list(self.pm_niche_snipers.items())[-150:]),
+            "pm_resonance_buys": self.pm_resonance_buys,
             "pm_wallet_funders": dict(list(self.pm_wallet_funders.items())[-300:]),
             "pm_funder_wallets": dict(list(self.pm_funder_wallets.items())[-200:]),
             "pm_tracked_bets": self.pm_tracked_bets,
@@ -1126,10 +1463,39 @@ class MacroRadarsEngine:
             "pm_seen_txs": list(self.pm_seen_txs)[-150:],
             "pm_last_trade_ts": int(self.pm_last_trade_ts or 0),
             "pm_tracked_bets": dict(list(self.pm_tracked_bets.items())[-60:]),
+            "pm_niche_snipers": {
+                str(k): dict(v)
+                for k, v in list(self.pm_niche_snipers.items())[-150:]
+                if isinstance(v, dict) and (now - float(v.get("ts") or 0.0)) <= 30 * 86400.0
+            },
+            "pm_resonance_buys": {
+                str(k): [
+                    dict(x) for x in v
+                    if isinstance(x, dict) and (now - float(x.get("ts") or 0.0)) <= PM_RESONANCE_WINDOW_SEC
+                ][-12:]
+                for k, v in (self.pm_resonance_buys or {}).items()
+                if isinstance(v, list)
+            },
             "pm_resolved_keys": dict(rk_fresh[:300]),
             "pm_outcomes": list(self.pm_outcomes)[-150:],
             "hl_tracked_alerts": dict(list(self.hl_tracked_alerts.items())[-50:]),
             "hl_outcomes": list(self.hl_outcomes)[-150:],
+            "hl_bridge_last_block": int(self.hl_bridge_last_block or 0),
+            "hl_relay_last_ts": int(self.hl_relay_last_ts or 0),
+            "hl_known_solvers": list(self.hl_known_solvers)[-20:],
+            "hl_armed_wallets": {
+                str(k): dict(v)
+                for k, v in list(self.hl_armed_wallets.items())[-30:]
+                if isinstance(v, dict) and float(v.get("expires_at") or 0.0) > now
+            },
+            "hl_recent_fresh_entries": {
+                str(k): [
+                    dict(e) for e in v
+                    if isinstance(e, dict) and (now - float(e.get("ts") or 0.0)) <= HL_FRESH_CLUSTER_WINDOW_SEC
+                ][-10:]
+                for k, v in (self.hl_recent_fresh_entries or {}).items()
+                if isinstance(v, list)
+            },
             "hl_recent_flips": {
                 str(k): [
                     dict(e) for e in v
@@ -1291,6 +1657,100 @@ class MacroRadarsEngine:
                     self._dirty = True
             if len(self.hl_outcomes) > 300:
                 self.hl_outcomes = self.hl_outcomes[-300:]
+        try:
+            cloud_hb = int(data.get("hl_bridge_last_block") or 0)
+            if cloud_hb > int(self.hl_bridge_last_block or 0):
+                self.hl_bridge_last_block = cloud_hb
+                self._dirty = True
+        except (TypeError, ValueError):
+            pass
+        try:
+            cloud_hr = int(data.get("hl_relay_last_ts") or 0)
+            if cloud_hr > int(self.hl_relay_last_ts or 0):
+                self.hl_relay_last_ts = cloud_hr
+                self._dirty = True
+        except (TypeError, ValueError):
+            pass
+        cloud_solvers = data.get("hl_known_solvers")
+        if isinstance(cloud_solvers, list):
+            ex_s = set(self.hl_known_solvers)
+            for s in cloud_solvers:
+                sl = str(s or "").strip().lower()
+                if sl and _VALID_EVM_RE.match(sl) and sl not in ex_s:
+                    self.hl_known_solvers.append(sl)
+                    ex_s.add(sl)
+                    self._dirty = True
+            self.hl_known_solvers = self.hl_known_solvers[-20:]
+        cloud_armed = data.get("hl_armed_wallets")
+        if isinstance(cloud_armed, dict):
+            for ak, aval in cloud_armed.items():
+                if not isinstance(aval, dict):
+                    continue
+                al = str(ak or "").strip().lower()
+                if float(aval.get("expires_at") or 0.0) <= now or not _VALID_EVM_RE.match(al):
+                    continue
+                if al not in self.hl_armed_wallets:
+                    self.hl_armed_wallets[al] = dict(aval)
+                    self._dirty = True
+        cloud_fr = data.get("hl_recent_fresh_entries")
+        if isinstance(cloud_fr, dict):
+            for fk, fvals in cloud_fr.items():
+                if not isinstance(fvals, list):
+                    continue
+                cur_fe = [
+                    dict(e) for e in (self.hl_recent_fresh_entries.get(str(fk)) or [])
+                    if isinstance(e, dict) and (now - float(e.get("ts") or 0.0)) <= HL_FRESH_CLUSTER_WINDOW_SEC
+                ]
+                seen_fe = {str(e.get("addr") or "").lower() for e in cur_fe}
+                for fe in fvals:
+                    if not isinstance(fe, dict):
+                        continue
+                    fts = float(fe.get("ts") or 0.0)
+                    fa = str(fe.get("addr") or "").strip().lower()
+                    if fa and fa not in seen_fe and (now - fts) <= HL_FRESH_CLUSTER_WINDOW_SEC:
+                        cur_fe.append(dict(fe))
+                        seen_fe.add(fa)
+                        self._dirty = True
+                if cur_fe:
+                    self.hl_recent_fresh_entries[str(fk)] = cur_fe[-10:]
+        cloud_ns = data.get("pm_niche_snipers")
+        if isinstance(cloud_ns, dict):
+            for nk, nval in cloud_ns.items():
+                if not isinstance(nval, dict):
+                    continue
+                nl = str(nk or "").strip().lower()
+                nts = float(nval.get("ts") or 0.0)
+                if not nl or (now - nts) > 30 * 86400.0:
+                    continue
+                cur_n = self.pm_niche_snipers.get(nl)
+                if cur_n is None or nts > float(cur_n.get("ts") or 0.0):
+                    self.pm_niche_snipers[nl] = dict(nval)
+                    self._dirty = True
+            if len(self.pm_niche_snipers) > 150:
+                ord_ns = sorted(self.pm_niche_snipers.items(), key=lambda kv: float((kv[1] or {}).get("ts") or 0.0), reverse=True)
+                self.pm_niche_snipers = dict(ord_ns[:150])
+        cloud_rb = data.get("pm_resonance_buys")
+        if isinstance(cloud_rb, dict):
+            for rk, rvals in cloud_rb.items():
+                if not isinstance(rvals, list):
+                    continue
+                cur_rb = [
+                    dict(e) for e in (self.pm_resonance_buys.get(str(rk)) or [])
+                    if isinstance(e, dict) and (now - float(e.get("ts") or 0.0)) <= PM_RESONANCE_WINDOW_SEC
+                ]
+                seen_rb = {(str(e.get("wallet") or "").lower(), str(e.get("role") or "")) for e in cur_rb}
+                for re_it in rvals:
+                    if not isinstance(re_it, dict):
+                        continue
+                    rts = float(re_it.get("ts") or 0.0)
+                    rw = str(re_it.get("wallet") or "").strip().lower()
+                    rr = str(re_it.get("role") or "")
+                    if rw and (rw, rr) not in seen_rb and (now - rts) <= PM_RESONANCE_WINDOW_SEC:
+                        cur_rb.append(dict(re_it))
+                        seen_rb.add((rw, rr))
+                        self._dirty = True
+                if cur_rb:
+                    self.pm_resonance_buys[str(rk)] = cur_rb[-12:]
 
     async def _ensure_slot_topic(
         self,
@@ -2258,6 +2718,10 @@ class MacroRadarsEngine:
         ctxs = data[1]
         now = time.time()
         alerts_sent = 0
+        parsed_cm = parse_meta_and_asset_ctxs(data)
+        if parsed_cm:
+            self._hl_coin_markets = parsed_cm
+            self._hl_coin_markets_ts = now
 
         # Active non-delisted coins + listing check
         active_coins: list[str] = []
@@ -2902,7 +3366,7 @@ class MacroRadarsEngine:
 
         resp = await client.get(
             PM_TRADES_URL,
-            params={"limit": 200, "filterType": "CASH", "filterAmount": int(PM_FRESH_INSIDER_MIN_USD)},
+            params={"limit": 200, "filterType": "CASH", "filterAmount": int(PM_NICHE_SNIPER_MIN_USD)},
             timeout=12.0,
         )
         if resp.status_code != 200:
@@ -2996,6 +3460,11 @@ class MacroRadarsEngine:
             return
 
         sorted_trades = sorted(agg.values(), key=lambda x: x["usd"], reverse=True)
+        open_pm_bet_wallets = {
+            str(b.get("wallet") or "").lower()
+            for b in self.pm_tracked_bets.values()
+            if isinstance(b, dict) and b.get("wallet") and not b.get("resolved") and not b.get("player_exited")
+        }
         # Item #18: prefetch PM wallet intel in parallel (Sem 5) instead of serial awaits
         prefetch_targets: list[tuple[tuple[str, str, str], dict[str, Any]]] = []
         for it_p in sorted_trades:
@@ -3004,13 +3473,18 @@ class MacroRadarsEngine:
             w_p = it_p["wallet"]
             c_p = it_p["cond_id"]
             s_p = it_p["side"]
-            if float(it_p["usd"]) < PM_FRESH_INSIDER_MIN_USD or not it_p["event_slug"]:
+            if float(it_p["usd"]) < PM_NICHE_SNIPER_MIN_USD or not it_p["event_slug"]:
                 continue
             if self._on_cooldown(f"pm_whale:{w_p}:{c_p}:{s_p}", PM_COOLDOWN_SEC, now):
                 continue
             sh_p = self.pm_leaderboard.get(w_p)
-            if s_p == "SELL" and (sh_p is None or float(it_p["usd"]) < PM_SHARK_SELL_MIN_USD):
-                continue
+            if s_p == "SELL":
+                can_s = (sh_p is not None and float(it_p["usd"]) >= PM_SHARK_SELL_MIN_USD) or (
+                    (w_p in self.pm_niche_snipers or w_p in open_pm_bet_wallets)
+                    and float(it_p["usd"]) >= PM_SNIPER_SELL_MIN_USD
+                )
+                if not can_s:
+                    continue
             if (sh_p is None) or (float(it_p["usd"]) >= PM_SHARK_MIN_USD):
                 prefetch_targets.append(((w_p, c_p, it_p["outcome"]), it_p))
         intel_cache: dict[tuple[str, str, str], dict[str, Any]] = {}
@@ -3034,7 +3508,7 @@ class MacroRadarsEngine:
             if alerts_sent >= 3:
                 break
             total_usd = float(item["usd"])
-            if total_usd < PM_FRESH_INSIDER_MIN_USD:
+            if total_usd < PM_NICHE_SNIPER_MIN_USD:
                 continue
 
             wallet = item["wallet"]
@@ -3045,12 +3519,57 @@ class MacroRadarsEngine:
             if not ev_slug:
                 continue
 
+            # Immediate SNIPER OUT reply on live SELL matching an open tracked bet
+            if side == "SELL" and total_usd >= PM_SNIPER_SELL_MIN_USD:
+                out_l_sell = str(outcome or "").strip().lower()
+                matched_bet = next(
+                    (
+                        b for b in self.pm_tracked_bets.values()
+                        if isinstance(b, dict)
+                        and not b.get("resolved")
+                        and not b.get("player_exited")
+                        and str(b.get("wallet") or "").lower() == wallet
+                        and str(b.get("cond_id") or "") == cond_id
+                        and str(b.get("outcome") or "").strip().lower() == out_l_sell
+                        and int(b.get("msg_id") or 0) > 0
+                    ),
+                    None,
+                )
+                if matched_bet is not None:
+                    b_shares = float(matched_bet.get("shares") or 0.0)
+                    b_usd = float(matched_bet.get("usd") or 0.0)
+                    if (b_shares > 0.0 and float(item["shares"]) >= b_shares * 0.40) or (b_usd > 0.0 and total_usd >= b_usd * 0.40):
+                        matched_bet["player_exited"] = True
+                        self._dirty = True
+                        sell_px = max(0.01, min(0.99, total_usd / max(1e-9, float(item["shares"]))))
+                        ent_px_b = max(0.01, float(matched_bet.get("entry_px") or 0.5))
+                        est_roi_b = ((sell_px - ent_px_b) / ent_px_b) * 100.0
+                        est_pnl_b = b_usd * ((sell_px - ent_px_b) / ent_px_b) if b_usd > 0.0 else 0.0
+                        pnl_str_b = f"{'+' if est_pnl_b >= 0 else ''}{_fmt_usd(est_pnl_b)}"
+                        safe_tr_b = html.escape(str(matched_bet.get("trader_name") or item["name"] or _short_addr(wallet))[:32])
+                        s_txt = (
+                            f"🚪 <b>SNIPER OUT · {est_roi_b:+.0f}%</b> (<code>~{pnl_str_b}</code>) · "
+                            f"<b>{safe_tr_b}</b> sold <code>{_fmt_usd(total_usd)}</code> @ <code>{int(round(sell_px * 100.0))}¢</code> "
+                            f"(entry <code>{int(round(ent_px_b * 100.0))}¢</code>)"
+                        )
+                        is_stale_b = (now - float(matched_bet.get("entry_ts") or now)) > 24 * 3600.0
+                        await send_fn(
+                            client,
+                            cfg,
+                            PM_TOPIC_SLOT,
+                            s_txt,
+                            reply_to_message_id=int(matched_bet["msg_id"]),
+                            disable_notification=is_stale_b,
+                        )
+                        alerts_sent += 1
+                        continue
+
             cd_key = f"pm_whale:{wallet}:{cond_id}:{side}"
             if self._on_cooldown(cd_key, PM_COOLDOWN_SEC, now):
                 continue
 
             shark = self.pm_leaderboard.get(wallet)
-            # Only show exits from Top-Tier Sharks (>= $20K)
+            # Only show standalone exits from Top-Tier Sharks (>= $20K)
             if side == "SELL" and (shark is None or total_usd < PM_SHARK_SELL_MIN_USD):
                 continue
 
@@ -3158,12 +3677,63 @@ class MacroRadarsEngine:
                 )
             )
 
+            is_niche_sniper = False
+            sniper_roi_pct = 0.0
+            if side == "BUY":
+                is_niche_sniper, sniper_roi_pct = is_pm_niche_sniper(
+                    intel, total_usd=total_usd, avg_px=avg_px
+                )
+                if is_niche_sniper:
+                    self.pm_niche_snipers[wallet] = {
+                        "name": trader_name[:32],
+                        "pnl": round(float(all_time_pnl or 0.0), 1),
+                        "roi": sniper_roi_pct,
+                        "n_mkts": n_mkts,
+                        "ts": round(now, 1),
+                    }
+                    self._dirty = True
+
+            # Resonance tracking: Sniper / Shark + Fresh Burner on the same outcome in 24h
+            resonance_fired = False
+            res_key = f"{cond_id}:{outcome.lower()}"
+            if side == "BUY" and (is_insider or is_niche_sniper or is_shark):
+                r_role = "fresh" if is_insider else "sniper"
+                rb_rows = [
+                    b for b in (self.pm_resonance_buys.get(res_key) or [])
+                    if isinstance(b, dict)
+                    and (now - float(b.get("ts") or 0.0)) <= PM_RESONANCE_WINDOW_SEC
+                    and not (str(b.get("wallet") or "").lower() == wallet and str(b.get("role") or "") == r_role)
+                ]
+                rb_rows.append(
+                    {
+                        "wallet": wallet,
+                        "role": r_role,
+                        "name": trader_name[:28],
+                        "usd": round(total_usd, 1),
+                        "px": round(avg_px, 4),
+                        "pnl": round(float(all_time_pnl or 0.0), 1) if all_time_pnl is not None else 0.0,
+                        "ts": round(now, 1),
+                    }
+                )
+                self.pm_resonance_buys[res_key] = rb_rows[-12:]
+                self._dirty = True
+                fresh_ws = {str(b.get("wallet") or "").lower() for b in rb_rows if b.get("role") == "fresh"}
+                sniper_ws = {str(b.get("wallet") or "").lower() for b in rb_rows if b.get("role") == "sniper"}
+                has_distinct_pair = any(fw != sw for fw in fresh_ws for sw in sniper_ws)
+                rb_tot = sum(float(b.get("usd") or 0.0) for b in rb_rows)
+                if (
+                    has_distinct_pair
+                    and rb_tot >= PM_RESONANCE_MIN_TOTAL_USD
+                    and not self._on_cooldown(f"pm_res:{res_key}", PM_RESONANCE_COOLDOWN_SEC, now)
+                ):
+                    resonance_fired = True
+
             # Sniper gate: skip noisy anonymous low-conviction whales (MMs already dropped above)
-            if not (cluster_fired or is_insider or is_shark or is_all_in or is_big_pos):
+            if not (resonance_fired or cluster_fired or is_niche_sniper or is_insider or is_shark or is_all_in or is_big_pos):
                 continue
 
             mkt_solo_cd = f"pm_mkt_solo:{cond_id}"
-            if not cluster_fired and cond_id and self._on_cooldown(mkt_solo_cd, 6 * 3600.0, now):
+            if not cluster_fired and not resonance_fired and cond_id and self._on_cooldown(mkt_solo_cd, 6 * 3600.0, now):
                 continue
 
             topic_ok = await self._ensure_slot_topic(client, cfg, group_ui, PM_TOPIC_SLOT, PM_TOPIC_TITLE)
@@ -3171,7 +3741,7 @@ class MacroRadarsEngine:
                 continue
 
             self.cooldowns[cd_key] = now
-            if not cluster_fired and cond_id:
+            if not cluster_fired and not resonance_fired and cond_id:
                 self.cooldowns[mkt_solo_cd] = now
             self._dirty = True
 
@@ -3213,6 +3783,58 @@ class MacroRadarsEngine:
                 and total_usd >= PM_NICHE_INSIDER_MIN_USD
                 and ((0.0 < mkt_vol24 <= PM_NICHE_MAX_VOL24_USD) or (0.0 < mkt_liq <= 250_000.0))
             )
+
+            # RESONANCE (Sniper/Shark + Fresh Burner on the same outcome within 24h)
+            if side == "BUY" and resonance_fired:
+                rb_rows = self.pm_resonance_buys.get(res_key) or []
+                rb_tot_usd = sum(float(b.get("usd") or 0.0) for b in rb_rows)
+                self.cooldowns[f"pm_res:{res_key}"] = now
+                w_avg_px = max(
+                    0.01,
+                    min(0.99, sum(float(b["px"]) * float(b["usd"]) for b in rb_rows) / max(rb_tot_usd, 1.0)),
+                )
+                w_mult = 1.0 / w_avg_px
+                w_prof = rb_tot_usd * (w_mult - 1.0)
+                end_part_rs = f" · <b>Ends</b> {end_str}" if end_str else ""
+                rs_bar = f"<code>{_prob_bar(w_avg_px, width=5)}</code>"
+                sn_rows = [b for b in rb_rows if b.get("role") == "sniper"]
+                fr_rows = [b for b in rb_rows if b.get("role") == "fresh"]
+                sn_lead = sn_rows[-1] if sn_rows else rb_rows[-1]
+                fr_lead = fr_rows[-1] if fr_rows else rb_rows[0]
+                sn_pnl = float(sn_lead.get("pnl") or 0.0)
+                sn_pnl_s = f" (+{_fmt_usd(sn_pnl)})" if sn_pnl >= 1_000.0 else ""
+                rs_bq = [
+                    f"<b>{safe_out}</b> {rs_bar} <code>{_fmt_usd(rb_tot_usd)}</code> @ <code>{int(round(w_avg_px * 100.0))}¢</code> → <code>{w_mult:.2f}×</code>",
+                    f"<b>Profit</b> <code>+{_fmt_usd(w_prof)}</code>{end_part_rs}",
+                    f"↳ 🎯 <b>{html.escape(str(sn_lead.get('name') or _short_addr(str(sn_lead.get('wallet') or ''))))}</b> <code>{_fmt_usd(float(sn_lead.get('usd') or 0.0))}</code>{sn_pnl_s}",
+                    f"↳ 🕵️ <b>{html.escape(str(fr_lead.get('name') or _short_addr(str(fr_lead.get('wallet') or ''))))}</b> <code>{_fmt_usd(float(fr_lead.get('usd') or 0.0))}</code> (fresh)",
+                ]
+                if thin_warn:
+                    rs_bq.append("⚠️ <b>Thin book</b>")
+                rs_text = (
+                    f"⚡ <b>RESONANCE · SNIPER + FRESH</b> · <code>PM</code> · <i>{badge}</i>\n"
+                    f"<b>{safe_title}</b>\n"
+                    "<blockquote>" + "\n".join(rs_bq) + "</blockquote>"
+                )
+                rs_kb = {"inline_keyboard": [[{"text": "Market", "url": pm_url}]]}
+                rs_targets = await send_fn(client, cfg, PM_TOPIC_SLOT, rs_text, reply_markup=rs_kb, disable_notification=False)
+                self._record_pm_tracked_bet(
+                    rs_targets,
+                    kind="resonance",
+                    cond_id=cond_id,
+                    token_id=item["token_id"],
+                    wallet=str(sn_lead.get("wallet") or wallet),
+                    trader_name=str(sn_lead.get("name") or trader_name),
+                    outcome=outcome,
+                    entry_px=w_avg_px,
+                    usd=rb_tot_usd,
+                    shares=rb_tot_usd / max(0.01, w_avg_px),
+                    title=item["title"],
+                    slug=ev_slug,
+                    now=now,
+                )
+                alerts_sent += 1
+                continue
 
             # WHALE CLUSTER (2+ distinct non-MM wallets >= $35K in 2h)
             if side == "BUY" and cluster_fired:
@@ -3309,6 +3931,15 @@ class MacroRadarsEngine:
                 if is_niche_insider and mkt_vol24 > 0.0:
                     bits_p.append(f"Mkt 24h <code>{_fmt_usd(mkt_vol24)}</code>")
                 player_line = " · ".join(bits_p)
+            elif is_niche_sniper:
+                hdr = f"🎯 <b>NICHE SNIPER</b> · <code>PM</code> · <i>{badge}</i>"
+                bits_p = [
+                    f'<a href="{prof_url}">{safe_trader}</a>',
+                    f"PnL <b>+{_fmt_usd(float(all_time_pnl or 0.0))}</b> (<b>{sniper_roi_pct:.0f}% ROI</b> · {n_mkts} mkts)",
+                ]
+                if conv_short:
+                    bits_p.append(conv_short)
+                player_line = " · ".join(bits_p)
             elif is_shark and shark is not None:
                 rank_v = int(shark.get("rank") or 0)
                 pnl_v = float(shark.get("pnl") or 0.0)
@@ -3363,7 +3994,7 @@ class MacroRadarsEngine:
             if side == "BUY":
                 self._record_pm_tracked_bet(
                     w_targets,
-                    kind="insider" if is_insider else ("shark" if is_shark else ("conviction" if is_all_in else "big_pos")),
+                    kind="insider" if is_insider else ("niche_sniper" if is_niche_sniper else ("shark" if is_shark else ("conviction" if is_all_in else "big_pos"))),
                     cond_id=cond_id,
                     token_id=item["token_id"],
                     wallet=wallet,
@@ -3949,8 +4580,11 @@ class MacroRadarsEngine:
                                     est_pnl = usd * ((cur_px - entry_px) / entry_px)
                                     pnl_str = f"{'+' if est_pnl >= 0 else ''}{_fmt_usd(est_pnl)}"
                                     safe_tr = html.escape(str(bet.get("trader_name") or _short_addr(w))[:32])
+                                    is_sniper_kind = str(bet.get("kind") or "") in ("niche_sniper", "insider", "resonance")
+                                    ex_hdr = "SNIPER OUT" if is_sniper_kind else "PLAYER EXITED"
+                                    ex_quiet = True if not is_sniper_kind else ((now - float(bet.get("entry_ts") or now)) > 24 * 3600.0)
                                     txt = (
-                                        f"🚪 <b>PLAYER EXITED · {est_roi:+.0f}%</b> (<code>~{pnl_str}</code>) · "
+                                        f"🚪 <b>{ex_hdr} · {est_roi:+.0f}%</b> (<code>~{pnl_str}</code>) · "
                                         f"<b>{safe_tr}</b> trimmed ≥75% @ <code>{cur_c}¢</code> (entry <code>{entry_c}¢</code>)"
                                     )
                                     await send_fn(
@@ -3959,7 +4593,7 @@ class MacroRadarsEngine:
                                         PM_TOPIC_SLOT,
                                         txt,
                                         reply_to_message_id=msg_id,
-                                        disable_notification=True,
+                                        disable_notification=ex_quiet,
                                     )
                     except Exception:
                         pass
@@ -3968,6 +4602,528 @@ class MacroRadarsEngine:
             self.save(force=True)
         else:
             self.flush_if_dirty()
+
+    async def _arb_rpc_post(
+        self,
+        client: httpx.AsyncClient,
+        method: str,
+        params: list[Any],
+    ) -> Any:
+        urls: list[str] = []
+        env_arb = os.getenv("ARB_RPC_URL", "").strip()
+        if env_arb:
+            urls.append(env_arb)
+        pn_tok = os.getenv("PUBLICNODE_TOKEN", "").strip()
+        for base in DEFAULT_ARB_RPCS:
+            u = f"{base}/{pn_tok}" if (pn_tok and "publicnode.com" in base and not base.endswith(pn_tok)) else base
+            if u not in urls:
+                urls.append(u)
+        for u in urls:
+            try:
+                r = await client.post(
+                    u,
+                    json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params},
+                    timeout=12.0,
+                )
+                if r.status_code != 200:
+                    continue
+                data = r.json()
+                if isinstance(data, dict) and "result" in data and not data.get("error"):
+                    return data["result"]
+            except Exception as exc:
+                logger.debug("ARB RPC %s (%s) err: %s", method, u[:36], exc)
+        return None
+
+    async def _ensure_hl_coin_markets(self, client: httpx.AsyncClient) -> dict[str, CoinMarketInfo]:
+        now = time.time()
+        if self._hl_coin_markets and (now - self._hl_coin_markets_ts) < 300.0:
+            return self._hl_coin_markets
+        try:
+            r = await client.post(HL_INFO_URL, json={"type": "metaAndAssetCtxs"}, timeout=10.0)
+            if r.status_code == 200:
+                parsed = parse_meta_and_asset_ctxs(r.json())
+                if parsed:
+                    self._hl_coin_markets = parsed
+                    self._hl_coin_markets_ts = now
+        except Exception as exc:
+            logger.debug("HL coin_markets fetch err: %s", exc)
+        return self._hl_coin_markets
+
+    async def _profile_hl_depositor(
+        self,
+        client: httpx.AsyncClient,
+        dep: AggregatedDepositor,
+        coin_markets: dict[str, CoinMarketInfo],
+        *,
+        now_ts: int,
+    ) -> tuple[WalletForensicResult | None, list[dict[str, Any]]]:
+        addr = dep.wallet.lower()
+
+        async def _hl_post(body: dict[str, Any]) -> Any:
+            try:
+                r = await client.post(HL_INFO_URL, json=body, timeout=10.0)
+                if r.status_code == 200:
+                    return r.json()
+            except Exception:
+                return None
+            return None
+
+        ch_state, spot_state, fills_raw, ledger_raw = await asyncio.gather(
+            _hl_post({"type": "clearinghouseState", "user": addr}),
+            _hl_post({"type": "spotClearinghouseState", "user": addr}),
+            _hl_post({"type": "userFills", "user": addr}),
+            _hl_post({"type": "userNonFundingLedgerUpdates", "user": addr, "startTime": 0}),
+        )
+        if not isinstance(ch_state, dict):
+            return None, []
+        spot_usdc = 0.0
+        if isinstance(spot_state, dict):
+            for b in (spot_state.get("balances") or []):
+                if isinstance(b, dict) and str(b.get("coin") or "").upper() == "USDC":
+                    try:
+                        spot_usdc += float(b.get("total") or 0.0)
+                    except (TypeError, ValueError):
+                        pass
+        fills = [f for f in fills_raw if isinstance(f, dict)] if isinstance(fills_raw, list) else []
+        ledger = [x for x in ledger_raw if isinstance(x, dict)] if isinstance(ledger_raw, list) else []
+        res = classify_hl_wallet(
+            dep,
+            ch_state,
+            fills,
+            ledger,
+            coin_markets=coin_markets,
+            spot_usdc=spot_usdc,
+            now_ts=now_ts,
+            scan_hours=2.0,
+        )
+        return res, ledger
+
+    async def _emit_hl_fresh_result(
+        self,
+        client: httpx.AsyncClient,
+        cfg: Any,
+        group_ui: Any,
+        send_fn: SendAlertFn,
+        res: WalletForensicResult,
+        coin_markets: dict[str, CoinMarketInfo],
+        *,
+        now: float,
+        badge: str = "",
+        armed_delay_min: float | None = None,
+    ) -> bool:
+        should, _is_apex = qualifies_hl_fresh_insider_alert(res)
+        if not should:
+            return False
+        addr = res.wallet.lower()
+        coin = res.top_coin.upper()
+        side = res.top_direction.upper()
+        top_pos = next(
+            (p for p in (res.positions or []) if p.coin.upper() == coin),
+            res.positions[0] if res.positions else None,
+        )
+        ntl = float(res.top_notional_usd or (top_pos.notional_usd if top_pos else 0.0))
+        ent_px = float(top_pos.entry_px or 0.0) if top_pos else 0.0
+        lev_v = int(top_pos.leverage or 1) if top_pos else 1
+
+        # Record into 4h fresh cluster bucket
+        ck = f"{coin}:{side}"
+        bucket = [
+            e for e in (self.hl_recent_fresh_entries.get(ck) or [])
+            if isinstance(e, dict) and (now - float(e.get("ts") or 0.0)) <= HL_FRESH_CLUSTER_WINDOW_SEC
+        ]
+        if not any(str(e.get("addr") or "").lower() == addr for e in bucket):
+            bucket.append(
+                {
+                    "addr": addr,
+                    "notional": round(ntl, 2),
+                    "deposit_usd": round(float(res.deposit_usd or 0.0), 2),
+                    "source": str(res.source or "arb_bridge2"),
+                    "ts": round(now, 1),
+                }
+            )
+        self.hl_recent_fresh_entries[ck] = bucket[-10:]
+        self._dirty = True
+
+        topic_ok = await self._ensure_slot_topic(client, cfg, group_ui, HL_TOPIC_SLOT, HL_TOPIC_TITLE)
+        if not topic_ok:
+            return False
+
+        total_ntl = sum(float(e.get("notional") or 0.0) for e in bucket)
+        is_alt = coin not in MAJOR_COINS
+        min_cluster_usd = HL_FRESH_CLUSTER_ALT_MIN_USD if is_alt else HL_FRESH_CLUSTER_MAJOR_MIN_USD
+        if len(bucket) >= 2 and total_ntl >= min_cluster_usd and not self._on_cooldown(f"hl_fcl:{ck}", HL_POS_COOLDOWN_SEC, now):
+            self.cooldowns[f"hl_fcl:{ck}"] = now
+            self.cooldowns[f"hl_fr:{addr}:{coin}"] = now
+            self.cooldowns[f"hl_frc:{coin}:{side}"] = now
+            oi_u = float(coin_markets[coin].open_interest_usd) if coin in coin_markets else 0.0
+            cl_txt, cl_kb = format_hl_fresh_cluster_card(coin, side, bucket, oi_usd=oi_u)
+            cl_targets = await send_fn(client, cfg, HL_TOPIC_SLOT, cl_txt, reply_markup=cl_kb)
+            self._record_hl_tracked_alert(
+                addr=addr,
+                whale_name=f"Fresh {_short_addr(addr)}",
+                coin=coin,
+                side=side,
+                entry_px=ent_px,
+                notional=ntl,
+                lev=lev_v,
+                targets=cl_targets,
+                now=now,
+            )
+            logger.info("🔥 HL FRESH INSIDER CLUSTER: %s %s (%d wallets, %s)", coin, side, len(bucket), _fmt_usd(total_ntl))
+            return True
+
+        w_cd = f"hl_fr:{addr}:{coin}"
+        c_cd = f"hl_frc:{coin}:{side}"
+        if self._on_cooldown(w_cd, HL_FRESH_COOLDOWN_SEC, now) or self._on_cooldown(c_cd, HL_FRESH_COIN_COOLDOWN_SEC, now):
+            return False
+        self.cooldowns[w_cd] = now
+        self.cooldowns[c_cd] = now
+        bias_ln = self._format_hl_bias_line(coin)
+        txt, kb = format_hl_fresh_insider_card(res, badge=badge, armed_delay_min=armed_delay_min, bias_line=bias_ln)
+        targets = await send_fn(client, cfg, HL_TOPIC_SLOT, txt, reply_markup=kb)
+        self._record_hl_tracked_alert(
+            addr=addr,
+            whale_name=f"Fresh {_short_addr(addr)}",
+            coin=coin,
+            side=side,
+            entry_px=ent_px,
+            notional=ntl,
+            lev=lev_v,
+            targets=targets,
+            now=now,
+        )
+        logger.info("🕵️ HL %s: %s %s %s (%s)", badge or res.verdict, coin, side, _fmt_usd(ntl), _short_addr(addr))
+        return True
+
+    async def _poll_hl_fresh_insiders(
+        self,
+        client: httpx.AsyncClient,
+        cfg: Any,
+        group_ui: Any,
+        send_fn: SendAlertFn,
+    ) -> None:
+        now = time.time()
+        now_i = int(now)
+        blk_hex = await self._arb_rpc_post(client, "eth_blockNumber", [])
+        latest_blk = int(blk_hex, 16) if isinstance(blk_hex, str) and blk_hex.startswith("0x") else 0
+        if latest_blk <= 0:
+            return
+
+        # Cold-start safety: record watermarks and emit 0 alerts
+        if self.hl_bridge_last_block <= 0:
+            self.hl_bridge_last_block = latest_blk
+            if self.hl_relay_last_ts <= 0:
+                self.hl_relay_last_ts = now_i
+            self._dirty = True
+            return
+
+        raw_bridge_events: list[Any] = []
+        from_blk = max(self.hl_bridge_last_block + 1, latest_blk - HL_BRIDGE_MAX_CATCHUP_BLOCKS)
+        if from_blk <= latest_blk:
+            logs = await self._arb_rpc_post(
+                client,
+                "eth_getLogs",
+                [
+                    {
+                        "address": ARB_NATIVE_USDC_ADDR,
+                        "fromBlock": hex(from_blk),
+                        "toBlock": hex(latest_blk),
+                        "topics": [ERC20_TRANSFER_TOPIC0, None, HL_BRIDGE2_TOPIC],
+                    }
+                ],
+            )
+            if isinstance(logs, list):
+                for lg in logs:
+                    ev = decode_usdc_transfer_log(lg, source="arb_bridge2") if isinstance(lg, dict) else None
+                    if ev is not None:
+                        raw_bridge_events.append(ev)
+                self.hl_bridge_last_block = latest_blk
+                self._dirty = True
+
+        depositors: list[AggregatedDepositor] = aggregate_deposits(
+            raw_bridge_events, min_deposit_usd=HL_FRESH_MIN_DEPOSIT_USD
+        )
+
+        # Source B: Known Relay / Bridge Solvers outgoing HL sends
+        if self.hl_relay_last_ts <= 0:
+            self.hl_relay_last_ts = now_i
+            self._dirty = True
+        else:
+            solvers = list(HL_KNOWN_BRIDGE_SOLVERS) + [s for s in self.hl_known_solvers if s not in HL_KNOWN_BRIDGE_SOLVERS]
+            relay_start_ts = max(0, self.hl_relay_last_ts - 60)
+            max_relay_ts = self.hl_relay_last_ts
+            relay_by_dst: dict[str, dict[str, Any]] = {}
+            for solver in solvers[:5]:
+                try:
+                    rr = await client.post(
+                        HL_INFO_URL,
+                        json={"type": "userNonFundingLedgerUpdates", "user": solver, "startTime": relay_start_ts * 1000},
+                        timeout=10.0,
+                    )
+                    if rr.status_code != 200:
+                        continue
+                    l_rows = rr.json()
+                    if not isinstance(l_rows, list):
+                        continue
+                except Exception:
+                    continue
+                for s in extract_outgoing_hl_sends(solver, l_rows, since_ts=relay_start_ts):
+                    ts_s = int(s.get("timestamp") or 0)
+                    if ts_s > max_relay_ts:
+                        max_relay_ts = ts_s
+                    dst = str(s.get("destination") or "").lower()
+                    amt = float(s.get("amount_usd") or 0.0)
+                    if not dst or amt <= 0.0:
+                        continue
+                    ent = relay_by_dst.setdefault(dst, {"amt": 0.0, "cnt": 0, "ts": [], "via": solver})
+                    ent["amt"] += amt
+                    ent["cnt"] += 1
+                    ent["ts"].append(ts_s)
+            if max_relay_ts > self.hl_relay_last_ts:
+                self.hl_relay_last_ts = max_relay_ts
+                self._dirty = True
+            for dst, info in sorted(relay_by_dst.items(), key=lambda kv: -kv[1]["amt"]):
+                if info["amt"] >= HL_FRESH_MIN_DEPOSIT_USD:
+                    depositors.append(
+                        AggregatedDepositor(
+                            wallet=dst,
+                            total_deposit_usd=round(float(info["amt"]), 2),
+                            deposit_count=int(info["cnt"]),
+                            first_deposit_ts=min(info["ts"]),
+                            last_deposit_ts=max(info["ts"]),
+                            source="relay_send",
+                            via_wallet=str(info["via"]),
+                        )
+                    )
+
+        if not depositors:
+            return
+
+        top40_set = {str(w.get("addr") or "").strip().lower() for w in self.hl_whales if isinstance(w, dict)}
+        seen_batch: set[str] = set()
+        queue: list[AggregatedDepositor] = []
+        for dep in depositors:
+            wl = dep.wallet.lower()
+            if wl in seen_batch or wl in top40_set or wl in self.hl_armed_wallets:
+                continue
+            if (now - float(self._hl_fresh_profiled_ts.get(wl) or 0.0)) < 600.0:
+                continue
+            seen_batch.add(wl)
+            queue.append(dep)
+            if len(queue) >= 12:
+                break
+        if not queue:
+            return
+
+        coin_markets = await self._ensure_hl_coin_markets(client)
+        sem = asyncio.Semaphore(4)
+
+        async def _prof_task(dep: AggregatedDepositor) -> tuple[AggregatedDepositor, WalletForensicResult | None, list[dict[str, Any]]]:
+            async with sem:
+                res, ledger = await self._profile_hl_depositor(client, dep, coin_markets, now_ts=now_i)
+                return dep, res, ledger
+
+        prof_rows = await asyncio.gather(*(_prof_task(d) for d in queue), return_exceptions=True)
+        hop_queue: list[AggregatedDepositor] = []
+        alerts_sent = 0
+
+        for item in prof_rows:
+            if not isinstance(item, tuple):
+                continue
+            dep, res, ledger = item
+            wl = dep.wallet.lower()
+            self._hl_fresh_profiled_ts[wl] = now
+            if res is None:
+                continue
+            if res.verdict == "BRIDGE_SOLVER":
+                if wl not in HL_KNOWN_BRIDGE_SOLVERS and wl not in self.hl_known_solvers:
+                    self.hl_known_solvers.append(wl)
+                    self.hl_known_solvers = self.hl_known_solvers[-20:]
+                    self._dirty = True
+                sends = extract_outgoing_hl_sends(wl, ledger, since_ts=now_i - 1800)
+                by_dst_s: dict[str, list[dict[str, Any]]] = {}
+                for s in sends:
+                    by_dst_s.setdefault(s["destination"], []).append(s)
+                for dst, s_items in sorted(by_dst_s.items(), key=lambda kv: -sum(x["amount_usd"] for x in kv[1])):
+                    amt_s = sum(x["amount_usd"] for x in s_items)
+                    if amt_s >= HL_FRESH_MIN_DEPOSIT_USD and dst not in seen_batch and dst not in top40_set and dst not in self.hl_armed_wallets:
+                        seen_batch.add(dst)
+                        ts_l = [x["timestamp"] for x in s_items]
+                        hop_queue.append(
+                            AggregatedDepositor(
+                                wallet=dst,
+                                total_deposit_usd=round(amt_s, 2),
+                                deposit_count=len(s_items),
+                                first_deposit_ts=min(ts_l),
+                                last_deposit_ts=max(ts_l),
+                                source="relay_send",
+                                via_wallet=wl,
+                            )
+                        )
+                continue
+
+            if dep.source == "arb_bridge2" and not res.positions:
+                sends = extract_outgoing_hl_sends(wl, ledger, since_ts=now_i - 1800)
+                if sends:
+                    by_dst_f: dict[str, list[dict[str, Any]]] = {}
+                    for s in sends:
+                        by_dst_f.setdefault(s["destination"], []).append(s)
+                    tot_sent = sum(s["amount_usd"] for s in sends)
+                    if tot_sent >= dep.total_deposit_usd * 0.5 and len(by_dst_f) <= 4:
+                        for dst, f_items in sorted(by_dst_f.items(), key=lambda kv: -sum(x["amount_usd"] for x in kv[1])):
+                            amt_f = sum(x["amount_usd"] for x in f_items)
+                            if amt_f >= HL_FRESH_MIN_DEPOSIT_USD and dst not in seen_batch and dst not in top40_set and dst not in self.hl_armed_wallets:
+                                seen_batch.add(dst)
+                                ts_l = [x["timestamp"] for x in f_items]
+                                hop_queue.append(
+                                    AggregatedDepositor(
+                                        wallet=dst,
+                                        total_deposit_usd=round(amt_f, 2),
+                                        deposit_count=len(f_items),
+                                        first_deposit_ts=min(ts_l),
+                                        last_deposit_ts=max(ts_l),
+                                        source="hl_forward",
+                                        via_wallet=wl,
+                                        via_dormancy_days=res.prior_dormancy_days,
+                                    )
+                                )
+                        continue
+
+            if res.verdict == "ARMED_FRESH":
+                self.hl_armed_wallets[wl] = {
+                    "armed_ts": round(now, 1),
+                    "expires_at": round(now + HL_ARMED_WATCH_TTL_SEC, 1),
+                    "deposit_usd": round(float(res.deposit_usd or 0.0), 2),
+                    "idle_usdc": round(float(res.idle_usdc or 0.0), 2),
+                    "source": str(res.source or "arb_bridge2"),
+                    "via_wallet": str(res.via_wallet or ""),
+                    "is_dormant": bool(res.is_dormant_reawakened),
+                    "prior_dormancy_days": float(res.prior_dormancy_days or 0.0),
+                    "account_age_hours": res.account_age_hours,
+                    "total_fills": int(res.total_fills or 0),
+                }
+                self._dirty = True
+                logger.info("🎯 HL ARMED_FRESH queued silently: %s (%s via %s)", _short_addr(wl), _fmt_usd(res.deposit_usd), _hl_fresh_route_label(res.source))
+            elif alerts_sent < 3:
+                sent_ok = await self._emit_hl_fresh_result(client, cfg, group_ui, send_fn, res, coin_markets, now=now)
+                if sent_ok:
+                    alerts_sent += 1
+
+        if hop_queue and alerts_sent < 3:
+            hop_rows = await asyncio.gather(*(_prof_task(d) for d in hop_queue[:4]), return_exceptions=True)
+            for item in hop_rows:
+                if not isinstance(item, tuple):
+                    continue
+                _dep, res, _ledger = item
+                if res is None:
+                    continue
+                wl = res.wallet.lower()
+                self._hl_fresh_profiled_ts[wl] = now
+                if res.verdict == "ARMED_FRESH":
+                    self.hl_armed_wallets[wl] = {
+                        "armed_ts": round(now, 1),
+                        "expires_at": round(now + HL_ARMED_WATCH_TTL_SEC, 1),
+                        "deposit_usd": round(float(res.deposit_usd or 0.0), 2),
+                        "idle_usdc": round(float(res.idle_usdc or 0.0), 2),
+                        "source": str(res.source or "hl_forward"),
+                        "via_wallet": str(res.via_wallet or ""),
+                        "is_dormant": bool(res.is_dormant_reawakened),
+                        "prior_dormancy_days": float(res.prior_dormancy_days or 0.0),
+                        "account_age_hours": res.account_age_hours,
+                        "total_fills": int(res.total_fills or 0),
+                    }
+                    self._dirty = True
+                elif alerts_sent < 3:
+                    sent_ok = await self._emit_hl_fresh_result(client, cfg, group_ui, send_fn, res, coin_markets, now=now)
+                    if sent_ok:
+                        alerts_sent += 1
+
+    async def _poll_hl_armed_wallets(
+        self,
+        client: httpx.AsyncClient,
+        cfg: Any,
+        group_ui: Any,
+        send_fn: SendAlertFn,
+    ) -> None:
+        now = time.time()
+        for wk in [k for k, v in self.hl_armed_wallets.items() if float((v or {}).get("expires_at") or 0.0) <= now]:
+            self.hl_armed_wallets.pop(wk, None)
+            self._dirty = True
+        if not self.hl_armed_wallets:
+            return
+
+        coin_markets = await self._ensure_hl_coin_markets(client)
+        targets = list(self.hl_armed_wallets.items())[:15]
+        sem = asyncio.Semaphore(4)
+
+        async def _check_one(addr: str, meta: dict[str, Any]) -> tuple[str, dict[str, Any], dict[str, Any] | None]:
+            async with sem:
+                try:
+                    r = await client.post(
+                        HL_INFO_URL,
+                        json={"type": "clearinghouseState", "user": addr},
+                        timeout=8.0,
+                    )
+                    if r.status_code == 200 and isinstance(r.json(), dict):
+                        return addr, meta, r.json()
+                except Exception:
+                    pass
+                return addr, meta, None
+
+        rows = await asyncio.gather(*(_check_one(a, m) for a, m in targets), return_exceptions=True)
+        for item in rows:
+            if not isinstance(item, tuple):
+                continue
+            addr, meta, ch_state = item
+            if not isinstance(ch_state, dict):
+                continue
+            positions = parse_perp_positions(ch_state, coin_markets=coin_markets)
+            if not (1 <= len(positions) <= 2):
+                continue
+            total_ntl = sum(p.notional_usd for p in positions)
+            top_pos = positions[0]
+            top_pct = (top_pos.notional_usd / total_ntl * 100.0) if total_ntl > 0.0 else 0.0
+            if top_pct < 70.0:
+                continue
+            verdict = "DORMANT_INSIDER" if meta.get("is_dormant") else "FRESH_INSIDER"
+            synth = WalletForensicResult(
+                wallet=addr,
+                verdict=verdict,
+                reasons=["armed fresh wallet entered concentrated position"],
+                deposit_usd=float(meta.get("deposit_usd") or 0.0),
+                deposit_count=1,
+                source=str(meta.get("source") or "arb_bridge2"),
+                via_wallet=str(meta.get("via_wallet") or ""),
+                total_notional_usd=total_ntl,
+                positions=positions,
+                top_coin=top_pos.coin,
+                top_direction=top_pos.direction,
+                top_notional_usd=top_pos.notional_usd,
+                top_coin_notional_pct=round(top_pct, 1),
+                top_oi_impact_pct=top_pos.oi_impact_pct,
+                total_fills=int(meta.get("total_fills") or 0),
+                account_age_hours=meta.get("account_age_hours"),
+                prior_dormancy_days=float(meta.get("prior_dormancy_days") or 0.0),
+                is_fresh_account=not bool(meta.get("is_dormant")),
+                is_dormant_reawakened=bool(meta.get("is_dormant")),
+            )
+            should, _is_apex = qualifies_hl_fresh_insider_alert(synth)
+            if not should:
+                continue
+            delay_min = max(0.0, (now - float(meta.get("armed_ts") or now)) / 60.0)
+            self.hl_armed_wallets.pop(addr, None)
+            self._dirty = True
+            await self._emit_hl_fresh_result(
+                client,
+                cfg,
+                group_ui,
+                send_fn,
+                synth,
+                coin_markets,
+                now=now,
+                badge="ARMED FRESH",
+                armed_delay_min=delay_min,
+            )
 
     async def poll_once(
         self,
@@ -3994,6 +5150,22 @@ class MacroRadarsEngine:
                 logger.warning("Ошибка HL Market Radar: %s", exc)
             finally:
                 self._busy_hl_market = False
+
+        async def _run_hl_insiders() -> None:
+            try:
+                await self._poll_hl_fresh_insiders(client, cfg, group_ui, send_fn)
+            except Exception as exc:
+                logger.warning("Ошибка HL Fresh Insiders Radar: %s", exc)
+            finally:
+                self._busy_hl_insiders = False
+
+        async def _run_hl_armed() -> None:
+            try:
+                await self._poll_hl_armed_wallets(client, cfg, group_ui, send_fn)
+            except Exception as exc:
+                logger.warning("Ошибка HL Armed Watcher: %s", exc)
+            finally:
+                self._busy_hl_armed = False
 
         async def _run_pm_whales() -> None:
             try:
@@ -4028,6 +5200,20 @@ class MacroRadarsEngine:
             self._busy_hl_market = True
             self._last_hl_market_mono = now_m
             tasks.append(_run_hl_market())
+
+        if not self._busy_hl_insiders and (now_m - self._last_hl_insiders_mono) >= HL_INSIDERS_INTERVAL_SEC:
+            self._busy_hl_insiders = True
+            self._last_hl_insiders_mono = now_m
+            tasks.append(_run_hl_insiders())
+
+        if (
+            self.hl_armed_wallets
+            and not self._busy_hl_armed
+            and (now_m - self._last_hl_armed_mono) >= HL_ARMED_INTERVAL_SEC
+        ):
+            self._busy_hl_armed = True
+            self._last_hl_armed_mono = now_m
+            tasks.append(_run_hl_armed())
 
         if not self._busy_pm_whales and (now_m - self._last_pm_whales_mono) >= PM_WHALES_INTERVAL_SEC:
             self._busy_pm_whales = True

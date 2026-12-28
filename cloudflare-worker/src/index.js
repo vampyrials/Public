@@ -508,6 +508,7 @@ const HOT_KV_EXACT = new Set([
   "pre_dexpaid_graph_v1",
   "funding_hops_v1",
   "trader_rep_summary_v1",
+  "bot_heartbeat",
 ]);
 function isHotKvKey(key) {
   const k = String(key || "");
@@ -1448,7 +1449,9 @@ async function handleApiSync(request, env) {
   const stmts = [];
 
   if (body.heartbeat && typeof body.heartbeat === "object") {
-    stmts.push(env.DB.prepare("INSERT INTO kv_state (key, value_json, updated_at) VALUES ('bot_heartbeat', ?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at").bind(JSON.stringify({ ...body.heartbeat, ts: nowSec }), nowSec));
+    const hbObj = { ...body.heartbeat, ts: nowSec };
+    if (await putHotKv(env, "bot_heartbeat", hbObj, 3600)) hotKvSynced = true;
+    stmts.push(env.DB.prepare("INSERT INTO kv_state (key, value_json, updated_at) VALUES ('bot_heartbeat', ?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at").bind(JSON.stringify(hbObj), nowSec));
   }
   let hotKvSynced = false;
   if (body.kv && typeof body.kv === "object") {
@@ -2011,7 +2014,65 @@ async function handleApiCommandsAck(request, env) {
   return jsonResp({ ok: true, acked: ids.length });
 }
 
+async function handleScheduledWatchdog(env, nowSec = Math.floor(Date.now() / 1000)) {
+  const hb = await getKvJson(env, "bot_heartbeat", null);
+  if (!hb || !Number(hb.ts || 0)) {
+    return { status: "no_heartbeat" };
+  }
+  const ageSec = nowSec - Number(hb.ts);
+  if (ageSec < 720) {
+    return { status: "healthy", ageSec };
+  }
+  let dispatched = false;
+  let notified = false;
+  const repo = String(env.GH_REPO || "vampyrials/hex-oracle");
+  if (env.GH_PAT && env.EDGE_KV) {
+    const lastDisp = Number((await env.EDGE_KV.get("kv:watchdog_dispatch_ts")) || 0);
+    if (!lastDisp || (nowSec - lastDisp) >= 1200) {
+      try {
+        const res = await fetch(`https://api.github.com/repos/${repo}/actions/workflows/bot.yml/dispatches`, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${env.GH_PAT}`,
+            Accept: "application/vnd.github+json",
+            "User-Agent": "hex-oracle-edge-watchdog",
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ ref: "main" }),
+          signal: AbortSignal.timeout(8000),
+        });
+        if (res.ok || res.status === 204) {
+          dispatched = true;
+          await env.EDGE_KV.put("kv:watchdog_dispatch_ts", String(nowSec), { expirationTtl: 3600 });
+        }
+      } catch (err) {
+        console.error(JSON.stringify({ event: "watchdog_dispatch_error", err: String(err) }));
+      }
+    }
+  }
+  // Silent owner-only DM at >=25m stale (NEVER message GROUP_CHAT_ID)
+  if (ageSec >= 1500 && env.OWNER_CHAT_ID && env.TELEGRAM_BOT_TOKEN && env.EDGE_KV) {
+    const lastDm = Number((await env.EDGE_KV.get("kv:watchdog_dm_ts")) || 0);
+    if (!lastDm || (nowSec - lastDm) >= 3600) {
+      const mins = Math.round(ageSec / 60);
+      const dispTxt = dispatched ? "auto-restart triggered" : "check GitHub Actions";
+      await tgCall(env, "sendMessage", {
+        chat_id: String(env.OWNER_CHAT_ID),
+        text: `⚠️ <b>HEX // WATCHDOG</b> · scanner heartbeat stale <code>${mins}m</code> · ${dispTxt}`,
+        parse_mode: "HTML",
+        disable_notification: true,
+      });
+      notified = true;
+      await env.EDGE_KV.put("kv:watchdog_dm_ts", String(nowSec), { expirationTtl: 7200 });
+    }
+  }
+  return { status: "stale", ageSec, dispatched, notified };
+}
+
 export default {
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil(handleScheduledWatchdog(env));
+  },
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
     const path = url.pathname;
