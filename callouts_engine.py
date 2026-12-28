@@ -1738,6 +1738,7 @@ class CalloutsEngine:
         self._last_private_sync_mono: float = 0.0
         self._dirty_rep: bool = False
         self._board_tabs_cache: dict[str, str] = {}
+        self._board_file_ids: dict[str, str] = {}
         self._dossiers_cache: dict[str, str] = {}
 
     def seed_pinned_vips(self, fomo_dir: Any = None, cloud_pinned: list[str] | None = None) -> None:
@@ -2369,9 +2370,9 @@ class CalloutsEngine:
                     gmgn_u = html.escape(format_gmgn_token_url(ch, ca_norm), quote=True)
                     sym_lnk = f'<a href="{gmgn_u}"><b>${html.escape(ex_sym)}</b></a>'
                     if kind_e in ("silent_flip", "thesis_flip"):
-                        txt = f"🚨 <b>JEETED · {sym_lnk}</b>  {ex_buyer_html} sold <code>{expose['sold_pct']}% ({_fmt_usd(expose['sell_usd'])})</code> in <code>{expose['hold_min']}m</code> · <code>MC {mc_s}</code> ({pnl_s})"
+                        txt = f"🚨 <b>JEETED</b> · {sym_lnk} · {ex_buyer_html} sold <code>{expose['sold_pct']}% ({_fmt_usd(expose['sell_usd'])})</code> in <code>{expose['hold_min']}m</code> · MC <code>{mc_s}</code> ({pnl_s})"
                     else:
-                        txt = f"🚪 <b>OUT · {sym_lnk}</b>  {ex_buyer_html} sold <code>{expose['sold_pct']}% ({_fmt_usd(expose['sell_usd'])})</code> after <code>{expose['hold_min']}m</code> · <code>MC {mc_s}</code> ({pnl_s})"
+                        txt = f"🚪 <b>OUT</b> · {sym_lnk} · {ex_buyer_html} sold <code>{expose['sold_pct']}% ({_fmt_usd(expose['sell_usd'])})</code> after <code>{expose['hold_min']}m</code> · MC <code>{mc_s}</code> ({pnl_s})"
                     is_loud_ex = bool(expose.get("sound_on", True)) and card_age_ex <= 4 * 3600.0
                     await send_text_fn(
                         client,
@@ -2438,11 +2439,11 @@ class CalloutsEngine:
                     for x in ct_res["late_handles"][:4]
                 )
                 mult_s = f" (<b>×{ct_res['mult_vs_entry']:.1f}</b> from entry)" if ct_res["mult_vs_entry"] > 0 else ""
+                gmgn_ct_u = html.escape(format_gmgn_token_url(ch, ca_norm), quote=True)
                 ct_txt = (
-                    f"🚨 <b>CROWD TOP · EXIT-LIQ WARNING · ${html.escape(ct_res['symbol'])}</b>\n"
-                    f"<blockquote><b>{ct_res['late_count']} late KOLs</b> entered in 60m: {handles_s}\n"
-                    f"<b>Entry</b> <code>{_fmt_usd(ct_res['entry_mcap'])}</code> → <b>Late avg</b> <code>{_fmt_usd(ct_res['avg_late_mcap'])}</code>{mult_s}</blockquote>\n"
-                    "<i>Late KOLs piling in — smart money exit zone.</i>"
+                    f'🚨 <b>CROWD TOP · EXIT-LIQ WARNING</b> · <a href="{gmgn_ct_u}"><b>${html.escape(ct_res["symbol"])}</b></a>\n'
+                    f"↳ <b>{ct_res['late_count']} late KOLs</b> in 60m: {handles_s} · "
+                    f"<code>{_fmt_usd(ct_res['entry_mcap'])} → {_fmt_usd(ct_res['avg_late_mcap'])}</code>{mult_s}"
                 )
                 await send_text_fn(
                     client,
@@ -2489,11 +2490,11 @@ class CalloutsEngine:
                         f"{_buyer_links_html(bh, fomo_dir=fomo_dir, wallet=str((b_map.get(bh) or {}).get('wallet') or ''), chain=ch, bold_handle=False)} {_fmt_usd(bu)}"
                         for bh, bu in top_b
                     )
+                    gmgn_gi_u = html.escape(format_gmgn_token_url(ch, ca_norm), quote=True)
                     gi_txt = (
-                        f"🔥 <b>GROWING INTEREST · ${html.escape(eff_symbol)} · {ms_lbl}</b>\n"
-                        f"<blockquote><b>Total:</b> <code>{_fmt_usd(total_loaded)}</code> ({len(b_usd_map)} whales)\n"
-                        f"{b_str}\n"
-                        f"<b>MC:</b> <code>{_fmt_usd(em_gi)} → {_fmt_usd(now_mc_gi)}</code></blockquote>"
+                        f'🔥 <b>GROWING INTEREST · {ms_lbl}</b> · <a href="{gmgn_gi_u}"><b>${html.escape(eff_symbol)}</b></a> · '
+                        f'<code>{_fmt_usd(total_loaded)}</code> ({len(b_usd_map)} whales)\n'
+                        f'↳ {b_str} · <code>{_fmt_usd(em_gi)} → {_fmt_usd(now_mc_gi)}</code>'
                     )
                     await send_text_fn(
                         client,
@@ -2592,9 +2593,15 @@ class CalloutsEngine:
             else:
                 tag_lbl = "ADDED"
             upd_buyer_html = _buyer_links_html(h_clean, fomo_dir=fomo_dir, wallet=wallet, chain=ch, bold_handle=True)
+            gmgn_upd_u = html.escape(format_gmgn_token_url(ch, ca_norm), quote=True)
+            peak_mc_upd = max(float(active.get("peak_mcap") or 0.0), now_mc, em)
+            ath_part = ""
+            if em > 0.0 and peak_mc_upd > max(now_mc * 1.05, em * 1.15):
+                ath_part = f" · ATH <code>{_fmt_usd(peak_mc_upd)}</code> (×{peak_mc_upd / em:.1f})"
             upd_lines = [
-                f"<b>UPDATE · ${html.escape(eff_symbol)}</b>  <i>{tag_lbl}</i>",
-                f"👤 {upd_buyer_html}" + (f" · <b>{_fmt_usd(usd_val)}</b>" if usd_val >= 100 else ""),
+                f'<b>UPDATE</b> · <a href="{gmgn_upd_u}"><b>${html.escape(eff_symbol)}</b></a> · <i>{tag_lbl}</i>',
+                f"↳ {upd_buyer_html}" + (f" · <b>{_fmt_usd(usd_val)}</b>" if usd_val >= 100 else "")
+                + f" · MC <code>{_fmt_usd(now_mc)}</code> ({pnl_s}){ath_part}",
             ]
             if stealth_insider_hit:
                 upd_lines.append("🕵️ <b>STEALTH INSIDER CO-BUY</b>")
@@ -2602,11 +2609,6 @@ class CalloutsEngine:
                 q_upd = format_thesis_quote_block(thesis_text)
                 if q_upd:
                     upd_lines.append(q_upd)
-            peak_mc_upd = max(float(active.get("peak_mcap") or 0.0), now_mc, em)
-            ath_part = ""
-            if em > 0.0 and peak_mc_upd > max(now_mc * 1.05, em * 1.15):
-                ath_part = f" · ATH <code>{_fmt_usd(peak_mc_upd)}</code> (×{peak_mc_upd / em:.1f})"
-            upd_lines.append(f"<blockquote><b>MC</b> <code>{_fmt_usd(now_mc)}</code> ({pnl_s}){ath_part}</blockquote>")
             silent_upd = (not is_dip_add) and (not (reason == "consensus" and is_new_buyer))
             await send_text_fn(
                 client,
@@ -2677,11 +2679,11 @@ class CalloutsEngine:
         all_buyers_usd = _sanitize_buyers_usd_map(all_buyers_usd, mcap_val=mcap_val, liq_usd=liq_usd)
 
         reason_meta = {
-            "vip_thesis": "★ VIP THESIS",
-            "thesis": "THESIS",
-            "pinned_vip_solo": "★ VIP",
+            "vip_thesis": "★ <b>VIP THESIS</b>",
+            "thesis": "💬 <b>THESIS</b>",
+            "pinned_vip_solo": "★ <b>VIP</b>",
         }
-        r_badge = reason_meta.get(reason, "SIGNAL")
+        r_badge = reason_meta.get(reason, "<b>SIGNAL</b>")
         extra_co_tags: list[str] = []
         if is_migration:
             extra_co_tags.append("💎 DEX PAID" if (pair and is_pump) else "FLOW")
@@ -2690,20 +2692,22 @@ class CalloutsEngine:
         if zone_badge == "LATE":
             extra_co_tags.append("⚠️ LATE")
         co_tags = cap_header_tags(ch_badge, extra_co_tags, max_extra=2)
-        header_line = f"<b>{r_badge} · ${html.escape(eff_symbol)}</b>  <i>{' · '.join(co_tags)}</i>"
+        extra_co_list = co_tags[1:]
+        extra_co_s = f" <i>({' · '.join(extra_co_list)})</i>" if extra_co_list else ""
+        header_line = f"{r_badge} · <b>${html.escape(eff_symbol)}</b> · <code>{html.escape(ch_badge)}</code>{extra_co_s}"
 
         rep_part = " · ⚠️ FLIPPER" if is_flip else (f" · Rep {rep_v:+d}" if rep_v != 0 else "")
         conv_part = f" · 🔥 <b>{html.escape(conv_tag)}</b>" if conv_tag else ""
         if author_exited:
-            sitg_part = " · 🚪 <b>Exited</b>"
+            sitg_part = " · 🚪 <b>exited</b>"
         elif usd_val >= 100.0:
-            sitg_part = f" · 💰 <b>Bought {_fmt_usd(usd_val)}</b>"
+            sitg_part = f" · <b>+{_fmt_usd(usd_val)}</b>"
         elif is_real_quote:
-            sitg_part = " · ⚠️ <b>No buy tracked</b>"
+            sitg_part = " · <i>no buy tracked</i>"
         else:
             sitg_part = ""
         lead_links = _buyer_links_html(h_clean, fomo_dir=fomo_dir, wallet=wallet, chain=ch, bold_handle=True)
-        trader_line = f"{lead_links}{sitg_part}{rep_part}{conv_part}"
+        trader_line = f"↳ {lead_links}{sitg_part}{rep_part}{conv_part}"
 
         is_combo_co = len(all_buyer_keys) >= 2 and not is_real_quote
         cap_lines: list[str] = [header_line]
@@ -2737,7 +2741,7 @@ class CalloutsEngine:
                 )
                 fb_parts.append(f"{b_lnk} {_fmt_usd(bu)}" if bu >= 100.0 else b_lnk)
             tot_lbl = f" · {_fmt_usd(tot_fb_u)}" if tot_fb_u >= 100.0 else ""
-            cap_lines.append(f"💎 <b>In ({len(all_buyer_keys)}{tot_lbl}):</b> " + " · ".join(fb_parts))
+            cap_lines.append(f"↳ <b>{len(all_buyer_keys)} in{tot_lbl}:</b> " + " · ".join(fb_parts))
         if is_real_quote and flips_cnt >= 2 and 0.0 < mcap_val < 2_000_000.0:
             cap_lines.append(f"🚨 <b>Quick-flip warning</b> <i>({html.escape(h_clean)} flipped {flips_cnt}x)</i>")
         if rugger_meta is not None:
@@ -3027,6 +3031,7 @@ class CalloutsEngine:
                 "handle": disp or h_low,
                 "handle_low": h_low,
                 "chain": "",
+                "primary_chain": primary_chain if primary_chain != "ELY" else "",
                 "calls": calls,
                 "wins_2x": wins_2x,
                 "wr_pct": wr_pct,
@@ -3124,18 +3129,19 @@ class CalloutsEngine:
         total_tracked = max(len(by_handle_dir), len(agg))
 
         def _fmt_cap(title: str, subtitle: str, items: list[dict[str, Any]]) -> str:
-            lines = [f"<b>HEX // ORACLE · LIVE TRADERS</b>  <i>{title}</i>", f"<i>{subtitle}</i>"]
+            lines = [f"<b>HEX // ORACLE · LIVE TRADERS</b> · <code>{title.upper()}</code>", f"<i>{subtitle}</i>"]
             if items:
                 links: list[str] = []
                 for it in items[:8]:
                     h_disp = str(it.get("handle") or "").strip().lstrip("@")
-                    it_ch = str(it.get("chain") or "solana").lower()
+                    p_ch = str(it.get("primary_chain") or it.get("chain") or "solana").lower()
+                    it_ch = {"sol": "solana", "bnb": "bsc", "eth": "ethereum"}.get(p_ch, p_ch or "solana")
                     url = _profile_url(h_disp, fomo_dir=fomo_dir, chain=it_ch)
                     if url:
                         links.append(f'<a href="{html.escape(url, quote=True)}">@{html.escape(h_disp)}</a>')
                     else:
                         links.append(html.escape(h_disp))
-                lines.append("Wallets: " + " · ".join(links))
+                lines.append("↳ " + " · ".join(links))
             else:
                 lines.append("<i>Empty for now — auto-tracking live flow</i>")
             return "\n".join(lines)
@@ -3414,7 +3420,7 @@ class CalloutsEngine:
                     rug_pct = int(round((mult - 1.0) * 100.0))
                     rug_lbl = "RUG / -75%" if is_price_rug else "LP DRAINED"
                     rug_txt = (
-                        f'💀 <b>{rug_lbl}</b> · <a href="{g_url}"><b>${sym_disp}</b></a>  '
+                        f'💀 <b>{rug_lbl}</b> · <a href="{g_url}"><b>${sym_disp}</b></a> · '
                         f'<code>{_fmt_usd(em)} → {_fmt_usd(cur_mc)}</code> (<code>{rug_pct:+d}%</code>) · '
                         f'Liq <code>{_fmt_usd(liq_u)}</code>'
                     )
@@ -3659,11 +3665,11 @@ class CalloutsEngine:
         tab = _normalize_board_tab(tab)
         views, tabs_html = self.build_board_views(fomo_dir, trader_stats, alpha_hunter)
         self._board_tabs_cache = tabs_html
-        title_map = {"top": "TOP TRADERS", "vip": "PINNED VIP", "fade": "FADE / TOXIC"}
+        title_map = {"top": "PROVEN", "vip": "ACTIVE", "fade": "FADE"}
         mid_kpi_map = {
-            "top": ("QUALIFIED", str(len(views["top"]))),
-            "vip": ("PINNED VIP", str(len(views["vip"]))),
-            "fade": ("FLAGGED", str(len(views["fade"]))),
+            "top": ("PROVEN", str(len(views["top"]))),
+            "vip": ("ACTIVE", str(len(views["vip"]))),
+            "fade": ("FADE", str(len(views["fade"]))),
         }
         mid_lbl, mid_val = mid_kpi_map[tab]
         dir_count = len(getattr(fomo_dir, "by_handle", {}) or {}) if fomo_dir else len(self.pinned_vips)
@@ -3719,8 +3725,15 @@ class CalloutsEngine:
                     files={"photo": ("traders.png", png, "image/png")},
                     timeout=15.0,
                 )
-                if r.status_code == 200 and (r.json() or {}).get("ok"):
-                    msg_id = old_msg_id
+                if r.status_code == 200:
+                    rj = r.json() or {}
+                    if rj.get("ok"):
+                        msg_id = old_msg_id
+                        photos_res = ((rj.get("result") or {}).get("photo")) or []
+                        if isinstance(photos_res, list) and photos_res and isinstance(photos_res[-1], dict):
+                            fid_s = str(photos_res[-1].get("file_id") or "").strip()
+                            if fid_s:
+                                self._board_file_ids[tab] = fid_s
                 elif r.status_code == 400 and "message is not modified" in (r.text or "").lower():
                     msg_id = old_msg_id
             except Exception as exc:
@@ -3773,7 +3786,12 @@ class CalloutsEngine:
         if cloud_bridge is not None and cloud_bridge.is_enabled and msg_id:
             await cloud_bridge.push_private_sync(
                 client,
-                live_traders_board={"msg_id": int(msg_id), "tabs": tabs_html, "updated_at": int(time.time())},
+                live_traders_board={
+                    "msg_id": int(msg_id),
+                    "tabs": tabs_html,
+                    "file_ids": dict(self._board_file_ids),
+                    "updated_at": int(time.time()),
+                },
                 trader_dossiers=dict(list(self._dossiers_cache.items())[:120]),
             )
         self._last_board_mono = time.monotonic()

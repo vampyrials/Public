@@ -157,9 +157,10 @@ function extractCardChain(card, msg, isSol) {
     }
   }
   const textHint = `${card?.overview_html || ""} ${msg?.caption || ""} ${msg?.text || ""}`;
-  if (/<i>\s*BSC\b/i.test(textHint)) return "bsc";
-  if (/<i>\s*BASE\b/i.test(textHint)) return "base";
-  if (/<i>\s*ETH(?:EREUM)?\b/i.test(textHint)) return "ethereum";
+  if (/<code>\s*BSC\b/i.test(textHint) || /<i>\s*BSC\b/i.test(textHint)) return "bsc";
+  if (/<code>\s*BASE\b/i.test(textHint) || /<i>\s*BASE\b/i.test(textHint)) return "base";
+  if (/<code>\s*ETH(?:EREUM)?\b/i.test(textHint) || /<i>\s*ETH(?:EREUM)?\b/i.test(textHint)) return "ethereum";
+  if (/<code>\s*SOL(?:ANA)?\b/i.test(textHint) || /<i>\s*SOL(?:ANA)?\b/i.test(textHint)) return "solana";
   if (/\bBSC\b|\bBNB\b/i.test(textHint)) return "bsc";
   if (/\bBASE\b/i.test(textHint)) return "base";
   if (/\bETH(?:EREUM)?\b/i.test(textHint)) return "ethereum";
@@ -175,6 +176,29 @@ function _pairTxCount(p, tf) {
   const b = p?.txns?.[tf];
   if (!b || typeof b !== "object") return 0;
   return Math.max(0, Number(b.buys || 0)) + Math.max(0, Number(b.sells || 0));
+}
+
+function isOneSidedDexPair(p) {
+  if (!p || typeof p !== "object") return false;
+  const liqObj = p.liquidity && typeof p.liquidity === "object" ? p.liquidity : {};
+  const liq = Number(liqObj.usd || 0);
+  const qAmt = Number(liqObj.quote || 0);
+  const bAmt = Number(liqObj.base || 0);
+  const pxUsd = Number(p.priceUsd || 0);
+  const pxNat = Number(p.priceNative || 0);
+  if (
+    !Number.isFinite(liq) || liq <= 0 ||
+    !Number.isFinite(qAmt) || qAmt <= 0 ||
+    !Number.isFinite(bAmt) || bAmt <= 0 ||
+    !Number.isFinite(pxUsd) || pxUsd <= 0 ||
+    !Number.isFinite(pxNat) || pxNat <= 0
+  ) {
+    return false;
+  }
+  const qUsd = qAmt * (pxUsd / pxNat);
+  const bUsd = bAmt * pxUsd;
+  const totEst = bUsd + qUsd;
+  return totEst >= 0.5 * liq && totEst <= 2.0 * liq && (qUsd / Math.max(totEst, 1)) < 0.2;
 }
 
 function selectBestDexPair(pairs, allowedChains, caDb) {
@@ -201,7 +225,11 @@ function selectBestDexPair(pairs, allowedChains, caDb) {
     return _pairTxCount(b, "h1") - _pairTxCount(a, "h1");
   };
 
-  const activeLiquid = sane.filter(
+  // Parity with Python select_best_pair: prefer balanced liquid pools (>= $5K) over one-sided DLMM pools
+  const balancedLiquid = sane.filter((p) => _pairNum(p.liquidity, "usd") >= 5000 && !isOneSidedDexPair(p));
+  const poolSpace = balancedLiquid.length ? balancedLiquid : sane;
+
+  const activeLiquid = poolSpace.filter(
     (p) =>
       _pairNum(p.liquidity, "usd") >= 1000 &&
       (_pairTxCount(p, "h1") >= 1 ||
@@ -214,6 +242,7 @@ function selectBestDexPair(pairs, allowedChains, caDb) {
     const top = activeLiquid[0];
     const topLiq = _pairNum(top.liquidity, "usd");
     const topVolH1 = _pairNum(top.volume, "h1");
+    const topVolH24 = _pairNum(top.volume, "h24");
     const topTxH1 = _pairTxCount(top, "h1");
     const topTxM5 = _pairTxCount(top, "m5");
     if (topTxM5 === 0 && (topVolH1 < 1000 || topTxH1 === 0)) {
@@ -235,16 +264,35 @@ function selectBestDexPair(pairs, allowedChains, caDb) {
         return overrides[0];
       }
     }
+    if (topVolH1 < 500 && topVolH24 < 5000) {
+      const deadOverrides = poolSpace.filter(
+        (p) =>
+          p !== top &&
+          !isOneSidedDexPair(p) &&
+          _pairNum(p.liquidity, "usd") >= Math.max(10000, topLiq * 0.2) &&
+          _pairNum(p.volume, "h24") >= Math.max(5000, topVolH24 * 5)
+      );
+      if (deadOverrides.length) {
+        deadOverrides.sort((a, b) => {
+          const d24 = _pairNum(b.volume, "h24") - _pairNum(a.volume, "h24");
+          if (d24 !== 0) return d24;
+          const d1 = _pairNum(b.volume, "h1") - _pairNum(a.volume, "h1");
+          if (d1 !== 0) return d1;
+          return _pairNum(b.liquidity, "usd") - _pairNum(a.liquidity, "usd");
+        });
+        return deadOverrides[0];
+      }
+    }
     return top;
   }
 
-  const quietLiquid = sane.filter((p) => _pairNum(p.liquidity, "usd") >= 1000);
+  const quietLiquid = poolSpace.filter((p) => _pairNum(p.liquidity, "usd") >= 1000);
   if (quietLiquid.length) {
     quietLiquid.sort(cmpRank);
     return quietLiquid[0];
   }
-  sane.sort(cmpRank);
-  return sane[0];
+  poolSpace.sort(cmpRank);
+  return poolSpace[0];
 }
 
 function applyJupPriceOverlay(bestPair, jupEntry) {
@@ -979,11 +1027,13 @@ async function handleTelegramWebhook(request, env, ctx) {
 
       const lockedChain = extractCardChain(card, msg, isSol);
       const allowedChains = lockedChain ? [lockedChain] : (isSol ? ["solana"] : ["base", "ethereum", "bsc"]);
-      let curMc = 0, liqUsd = 0, pairCreatedAtMs = 0, resolvedChain = lockedChain || (isSol ? "solana" : ""), pairFound = false;
+      let curMc = 0, liqUsd = 0, volH1 = 0, buysPct = null, pairCreatedAtMs = 0, resolvedChain = lockedChain || (isSol ? "solana" : ""), pairFound = false;
 
       if (cacheHit && (!lockedChain || !cachedPrice.chainId || cachedPrice.chainId === lockedChain)) {
         curMc = Number(cachedPrice.curMc || 0);
         liqUsd = Number(cachedPrice.liqUsd || 0);
+        volH1 = Number(cachedPrice.volH1 || 0);
+        buysPct = cachedPrice.buysPct === null || cachedPrice.buysPct === undefined ? null : Number(cachedPrice.buysPct);
         pairCreatedAtMs = Number(cachedPrice.pairCreatedAtMs || 0);
         resolvedChain = String(cachedPrice.chainId || resolvedChain);
         pairFound = curMc > 0;
@@ -1000,6 +1050,13 @@ async function handleTelegramWebhook(request, env, ctx) {
         if (bestPair) {
           curMc = Number(bestPair.marketCap || bestPair.fdv || 0);
           liqUsd = Number(bestPair.liquidity?.usd || 0);
+          volH1 = _pairNum(bestPair.volume, "h1");
+          const txBucket = bestPair.txns?.h1 && (_pairTxCount(bestPair, "h1") > 0) ? bestPair.txns.h1 : bestPair.txns?.m5;
+          if (txBucket && typeof txBucket === "object") {
+            const bCnt = Math.max(0, Number(txBucket.buys || 0));
+            const sCnt = Math.max(0, Number(txBucket.sells || 0));
+            if (bCnt + sCnt > 0) buysPct = Math.round((bCnt / (bCnt + sCnt)) * 100);
+          }
           pairCreatedAtMs = Number(bestPair.pairCreatedAt || 0);
           resolvedChain = String(bestPair.chainId || resolvedChain).toLowerCase();
           pairFound = curMc > 0;
@@ -1033,7 +1090,7 @@ async function handleTelegramWebhook(request, env, ctx) {
       }
 
       if (pairFound && !cacheHit) {
-        touchPriceCache(caDb, { curMc, liqUsd, pairCreatedAtMs, chainId: resolvedChain });
+        touchPriceCache(caDb, { curMc, liqUsd, volH1, buysPct, pairCreatedAtMs, chainId: resolvedChain });
       }
 
       if (msgId && (pairFound || (clickedOverview && card?.overview_html))) {
@@ -1047,8 +1104,10 @@ async function handleTelegramWebhook(request, env, ctx) {
           dossierHandle: storedDossierHandle,
         }) || curMk;
         const [deltaS] = pairFound ? fmtMcDelta(curMc, entryMc) : ["", ""];
+        const volBit = volH1 >= 1000 ? ` · 1h ${fmtUsd(volH1)}` : "";
+        const buyBit = buysPct !== null && Number.isFinite(buysPct) ? ` (${Math.round(buysPct)}% B)` : "";
         const toast = pairFound
-          ? `⚡ MC ${fmtUsd(curMc)}${deltaS ? ` (${deltaS})` : ""} · Liq ${fmtUsd(liqUsd)}`
+          ? `⚡ MC ${fmtUsd(curMc)}${deltaS ? ` (${deltaS})` : ""} · Liq ${fmtUsd(liqUsd)}${volBit}${buyBit}`.slice(0, 120)
           : "Overview";
         const updatedOverviewHtml = (card?.overview_html && pairFound)
           ? patchMetricsBlockquote(card.overview_html, { curMc, liqUsd, entryMc, pairCreatedAtMs, nowMs })

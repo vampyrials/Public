@@ -82,7 +82,7 @@ def format_digest_tab_caption(
 
     if tab == "traders":
         lines = [
-            f"<b>HEX // ORACLE · TRADERS ({date_str})</b>",
+            f"<b>HEX // ORACLE · TRADERS</b> · <code>{date_str}</code>",
             "",
         ]
         multi_d = digest.get("multichain") if isinstance(digest.get("multichain"), dict) else None
@@ -154,7 +154,7 @@ def format_digest_tab_caption(
         macro_s = digest.get("macro_snap") if isinstance(digest.get("macro_snap"), dict) else {}
         pm_sum = digest.get("pm_summary") if isinstance(digest.get("pm_summary"), dict) else {}
         lines = [
-            f"<b>HEX // ORACLE · MACRO &amp; PM ({date_str})</b>",
+            f"<b>HEX // ORACLE · MACRO &amp; PM</b> · <code>{date_str}</code>",
             "",
         ]
         live_m = macro_s.get("live_macro") if isinstance(macro_s.get("live_macro"), dict) else {}
@@ -243,7 +243,7 @@ def format_digest_tab_caption(
         else "<b>24h Calls:</b> <code>0</code>"
     ]
     lines = [
-        f"<b>HEX // ORACLE · REPORT {date_str}</b>",
+        f"<b>HEX // ORACLE · REPORT</b> · <code>{date_str}</code>",
         "<blockquote>" + "\n".join(bq_lines) + "</blockquote>",
     ]
     runners = [
@@ -266,8 +266,8 @@ def format_digest_tab_caption(
             rug_tag = " rug" if is_rug else ""
             g_url = html.escape(format_gmgn_token_url(ch, addr), quote=True)
             lines.append(
-                f'{i}. <a href="{g_url}"><b>${sym}</b></a> <i>{ch_lbl}</i> <code>×{pm:.1f}</code> '
-                f'({format_usd(em)}→{format_usd(end_mc)}){rug_tag}'
+                f'{i}. <a href="{g_url}"><b>${sym}</b></a> <code>{ch_lbl}</code> <b>×{pm:.1f}</b> '
+                f'<code>{format_usd(em)}→{format_usd(end_mc)}</code>{rug_tag}'
             )
     else:
         lines.append("<i>No signals in the last 24h.</i>")

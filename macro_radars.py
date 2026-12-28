@@ -193,6 +193,8 @@ def _fmt_usd(val: float) -> str:
         return f"{sign}${av / 1_000_000_000:.2f}B"
     if av >= 1_000_000:
         return f"{sign}${av / 1_000_000:.2f}M"
+    if av >= 100_000:
+        return f"{sign}${av / 1_000:.0f}K"
     if av >= 1_000:
         return f"{sign}${av / 1_000:.1f}K"
     return f"{sign}${av:.0f}"
@@ -270,11 +272,14 @@ def _short_addr(addr: str) -> str:
     return s
 
 
-def _prob_bar(prob: float, up: bool = True, width: int = 10) -> str:
+def _prob_bar(prob: float, up: bool = True, width: int = 8) -> str:
+    _ = up
     p = max(0.0, min(1.0, float(prob or 0.0)))
-    filled = max(0, min(width, round(p * width)))
-    char = "🟩" if up else "🟥"
-    return (char * filled) + ("⬜" * (width - filled))
+    w = max(1, int(width))
+    filled = max(0, min(w, round(p * w)))
+    if 0.0 < p < 1.0:
+        filled = max(1, min(w - 1, filled))
+    return ("▓" * filled) + ("░" * (w - filled))
 
 
 _PM_CAT_CRYPTO_RE = re.compile(
@@ -1340,16 +1345,13 @@ class MacroRadarsEngine:
         if (ln + sn) <= 0 or tot <= 0.0:
             return ""
         long_pct_v = (lu / tot) * 100.0
-        g_tiles = max(0, min(5, round(long_pct_v / 100.0 * 5)))
-        if 0 < long_pct_v < 100:
-            g_tiles = max(1, min(4, g_tiles))
-        bar = ("🟩" * g_tiles) + ("🟥" * (5 - g_tiles))
+        bar_s = f"<code>{_prob_bar(long_pct_v / 100.0, width=5)}</code>"
         if lu >= su:
             dom = f"{int(round(long_pct_v))}% LONG"
         else:
             dom = f"{int(round((su / tot) * 100.0))}% SHORT"
         lbl = "Other Whales" if is_excluded else "Whales"
-        return f"🧭 <b>{lbl}:</b> {bar} {dom} ({_fmt_usd(lu)} vs {_fmt_usd(su)})"
+        return f"<b>{lbl}</b> {bar_s} <b>{dom}</b> (<code>{_fmt_usd(lu)}</code> / <code>{_fmt_usd(su)}</code>)"
 
     async def _fetch_hl_cross_funding_data(self, client: httpx.AsyncClient, coin: str) -> dict[str, float]:
         now_m = time.monotonic()
@@ -1768,12 +1770,12 @@ class MacroRadarsEngine:
                 bq_lm = [
                     f"<b>Liq</b> <code>{liq_s}</code> (<code>{dist_sgn}{abs_dist_pct:.1f}%</code> from <code>{mk_s}</code>)",
                     f"<b>Pos</b> <code>{_fmt_usd(ntl_lm)}</code> {side_lm}{ent_s}",
-                    f"<a href=\"{scan_url}\">{safe_whale}</a>{pnl_lm_s}{eq_tag}",
+                    f'↳ <a href="{scan_url}"><b>{safe_whale}</b></a>{pnl_lm_s}{eq_tag}',
                 ]
                 if orders_lm_line:
                     bq_lm.append(orders_lm_line)
                 lm_txt = (
-                    f"⚠️ <b>WHALE NEAR LIQ · ${safe_coin_lm} ({side_lm})</b>\n"
+                    f"⚠️ <b>${safe_coin_lm} {side_lm}</b> · <code>HL</code> · <b>WHALE NEAR LIQ</b>\n"
                     "<blockquote>" + "\n".join(bq_lm) + "</blockquote>"
                 )
                 kb_lm = {
@@ -1887,7 +1889,7 @@ class MacroRadarsEngine:
                             for e in fl_rows[-4:]
                         )
                         sf_txt = (
-                            f"🔥 <b>SYNC WHALE FLIP · {side_icon} {side} ${safe_coin}</b>\n"
+                            f"🔥 <b>${safe_coin} {side_icon} {side}</b> · <code>HL</code> · <b>SYNC WHALE FLIP</b>\n"
                             "<blockquote>"
                             f"<b>4h</b> <code>{len(fl_rows)} whales</code> · <b>Total</b> <code>{_fmt_usd(tot_fl)}</code>\n"
                             f"{fl_lines}"
@@ -1908,10 +1910,10 @@ class MacroRadarsEngine:
                         liq_s_fl = f"<code>{_fmt_price(liq_fl)}</code>" if liq_fl > 0.0 else "far"
                         roi_fl = float(whale.get("month_roi") or 0.0) * 100.0
                         fl_txt = (
-                            f"🔄 <b>WHALE FLIP · {prev_side}→{side} ${safe_coin}</b>\n"
+                            f"🔄 <b>${safe_coin} {prev_side}→{side}</b> · <code>HL</code> · <b>WHALE FLIP</b>\n"
                             "<blockquote>"
-                            f"<code>{_fmt_usd(notional)}</code> · <b>Entry</b> <code>{_fmt_price(ent_fl)}</code> · <b>Liq</b> {liq_s_fl}\n"
-                            f"<a href=\"{scan_url}\">{safe_whale}</a> · <b>30d</b> <code>+{_fmt_usd(float(whale.get('month_pnl') or 0.0))}</code> ({roi_fl:+.0f}%){eq_tag}"
+                            f"<b>Size</b> <code>{_fmt_usd(notional)}</code> · <b>Entry</b> <code>{_fmt_price(ent_fl)}</code> · <b>Liq</b> {liq_s_fl}\n"
+                            f'↳ <a href="{scan_url}"><b>{safe_whale}</b></a> · 30d <code>+{_fmt_usd(float(whale.get("month_pnl") or 0.0))}</code> ({roi_fl:+.0f}%){eq_tag}'
                             "</blockquote>"
                         )
                         fl_targets = await send_fn(client, cfg, HL_TOPIC_SLOT, fl_txt, reply_markup=kb)
@@ -1937,7 +1939,7 @@ class MacroRadarsEngine:
                         whale_lines,
                     ]
                     text = (
-                        f"🔥 <b>WHALE CLUSTER · {side_icon} {side} ${safe_coin}</b>\n"
+                        f"🔥 <b>${safe_coin} {side_icon} {side}</b> · <code>HL</code> · <b>WHALE CLUSTER</b>\n"
                         "<blockquote>" + "\n".join(body_lines) + "</blockquote>"
                     )
                     cl_targets = await send_fn(client, cfg, HL_TOPIC_SLOT, text, reply_markup=kb)
@@ -2015,8 +2017,9 @@ class MacroRadarsEngine:
                 tier_tag = " · 🔥 Hot 7d" if whale.get("tier") == "hot_7d" else ""
 
                 bq_lines = [
-                    f"<code>{_fmt_usd(notional)}</code>{lev_str} · <b>Entry</b> <code>{_fmt_price(ent_px_v)}</code> · <b>Liq</b> {liq_str}",
-                    f"<a href=\"{scan_url}\">{safe_whale}</a> · <b>30d</b> <code>+{_fmt_usd(float(whale.get('month_pnl') or 0.0))}</code> ({roi_pct:+.0f}%){eq_tag}{tier_tag}",
+                    f"<b>Size</b> <code>{_fmt_usd(notional)}</code>{lev_str}",
+                    f"<b>Entry</b> <code>{_fmt_price(ent_px_v)}</code> · <b>Liq</b> {liq_str}",
+                    f'↳ <a href="{scan_url}"><b>{safe_whale}</b></a> · 30d <code>+{_fmt_usd(float(whale.get("month_pnl") or 0.0))}</code> ({roi_pct:+.0f}%){eq_tag}{tier_tag}',
                 ]
                 extra_bits_hl: list[str] = []
                 if orders_line:
@@ -2036,7 +2039,7 @@ class MacroRadarsEngine:
                     bq_lines.append(bias_line)
 
                 text = (
-                    f"{side_icon} <b>{side} · ${safe_coin} · {short_act}</b>\n"
+                    f"{side_icon} <b>${safe_coin} {side}</b> · <code>HL</code> · <b>{short_act}</b>\n"
                     "<blockquote>" + "\n".join(bq_lines) + "</blockquote>"
                 )
                 sent_targets = await send_fn(client, cfg, HL_TOPIC_SLOT, text, reply_markup=kb)
@@ -2092,10 +2095,10 @@ class MacroRadarsEngine:
                         self._dirty = True
                         ms_icon = "🚀" if hit_lvl >= 75 else "📈"
                         ep_ms, mk_ms = _fmt_price_pair(ent_m, mk_m) if mk_m > 0.0 else (_fmt_price(ent_m), "—")
+                        upnl_sgn = "+" if upnl_m >= 0 else ""
                         ms_txt = (
-                            f"{ms_icon} <b>HL MILESTONE · {roe_m:+.0f}% ROE · {cur['side']} ${html.escape(coin)}</b>\n"
-                            f"<blockquote><b>Move</b> <code>{ep_ms} → {mk_ms}</code> ({px_pct_m:+.1f}%)\n"
-                            f"<b>uPnL</b> <code>{'+' if upnl_m >= 0 else ''}{_fmt_usd(upnl_m)}</code> · <b>Whale</b> {safe_whale}</blockquote>"
+                            f"{ms_icon} <b>HL MILESTONE · {roe_m:+.0f}% ROE</b> · {cur['side']} <b>${html.escape(coin)}</b> · "
+                            f"<code>{ep_ms} → {mk_ms}</code> ({px_pct_m:+.1f}%) · uPnL <code>{upnl_sgn}{_fmt_usd(upnl_m)}</code>"
                         )
                         await send_fn(
                             client,
@@ -2158,16 +2161,16 @@ class MacroRadarsEngine:
                 safe_coin = html.escape(coin)
                 trade_url = f"https://app.hyperliquid.xyz/trade/{quote(coin, safe='')}"
                 if is_liq:
-                    hdr = f"💀 <b>WHALE LIQUIDATED · {prev_side} ${safe_coin}</b>"
+                    hdr = f"💀 <b>${safe_coin} {prev_side}</b> · <code>HL</code> · <b>WHALE LIQUIDATED</b>"
                     essence = "Forced liquidation — sharp liquidity sweep."
                 elif realized_pnl > 0.0:
-                    hdr = f"💰 <b>WHALE TOOK PROFIT · {prev_side} ${safe_coin}</b>"
+                    hdr = f"💰 <b>${safe_coin} {prev_side}</b> · <code>HL</code> · <b>WHALE TOOK PROFIT</b>"
                     essence = "Trader locked in gains — potential pause or pullback."
                 elif realized_pnl < 0.0:
-                    hdr = f"✂️ <b>WHALE CUT LOSS · {prev_side} ${safe_coin}</b>"
+                    hdr = f"✂️ <b>${safe_coin} {prev_side}</b> · <code>HL</code> · <b>WHALE CUT LOSS</b>"
                     essence = "Trader cut the losing trade and exited."
                 else:
-                    hdr = f"🏁 <b>WHALE CLOSED {prev_side} · ${safe_coin}</b>"
+                    hdr = f"🏁 <b>${safe_coin} {prev_side}</b> · <code>HL</code> · <b>WHALE CLOSED</b>"
                     essence = "Large position closed fully or nearly fully."
 
                 rem_label = "closed all" if rem_ntl < 1_000.0 else f"rem. {_fmt_usd(rem_ntl)}"
@@ -2194,7 +2197,7 @@ class MacroRadarsEngine:
                 if realized_pnl != 0.0:
                     pnl_sign = "+" if realized_pnl > 0 else ""
                     bq_lines.append(f"<b>Result</b> <code>{pnl_sign}{_fmt_usd(realized_pnl)}</code> ({roe_ex:+.0f}% ROE)")
-                bq_lines.append(f"<a href=\"{scan_url}\">{safe_whale}</a>{eq_tag}")
+                bq_lines.append(f'↳ <a href="{scan_url}"><b>{safe_whale}</b></a>{eq_tag}')
 
                 if realized_pnl != 0.0 or is_liq:
                     self.hl_outcomes.append(
@@ -2374,16 +2377,16 @@ class MacroRadarsEngine:
                         warn_note = ""
                         if funding_apr > 0:
                             if whales_tot >= 500_000.0 and (100.0 - w_long_pct) >= 65.0:
-                                hdr = f"🔥 <b>PRIME DUMP SETUP · ${safe_coin}</b>"
+                                hdr = f"🔥 <b>${safe_coin}</b> · <code>HL</code> · <b>PRIME DUMP SETUP</b>"
                             else:
-                                hdr = f"⚡ <b>CROWDED LONGS · ${safe_coin}</b>"
+                                hdr = f"⚡ <b>${safe_coin}</b> · <code>HL</code> · <b>CROWDED LONGS</b>"
                                 if whales_lu > whales_su * 1.5 and whales_lu > 0:
                                     warn_note = "⚠️ Whales are still LONG"
                         else:
                             if whales_tot >= 500_000.0 and w_long_pct >= 65.0:
-                                hdr = f"🔥 <b>PRIME SQUEEZE SETUP · ${safe_coin}</b>"
+                                hdr = f"🔥 <b>${safe_coin}</b> · <code>HL</code> · <b>PRIME SQUEEZE SETUP</b>"
                             else:
-                                hdr = f"🧲 <b>SHORT SQUEEZE RISK · ${safe_coin}</b>"
+                                hdr = f"🧲 <b>${safe_coin}</b> · <code>HL</code> · <b>SHORT SQUEEZE RISK</b>"
                                 if whales_su > whales_lu * 1.5 and whales_su > 0:
                                     warn_note = "⚠️ Whales are still SHORT"
                         bq = [
@@ -2425,7 +2428,7 @@ class MacroRadarsEngine:
                         if cross_line:
                             bq.append(cross_line)
                         text = (
-                            f"⚖️ <b>BASIS DISLOCATION · ${safe_coin} ({prem_pct:+.2f}%)</b>\n"
+                            f"⚖️ <b>${safe_coin}</b> · <code>HL</code> · <b>BASIS DISLOCATION ({prem_pct:+.2f}%)</b>\n"
                             "<blockquote>" + "\n".join(bq) + "</blockquote>"
                         )
                         await send_fn(client, cfg, HL_TOPIC_SLOT, text, reply_markup=kb)
@@ -2462,7 +2465,7 @@ class MacroRadarsEngine:
                                     f"<b>OI</b> <code>{_fmt_usd(oi_usd)}</code> · <b>Vol</b> <code>{_fmt_usd(vol24)}</code>",
                                 ]
                                 fa_txt = (
-                                    f"⚡ <b>FUNDING ARB · ${safe_coin} ({best_spread:.0f}% APR)</b>\n"
+                                    f"⚡ <b>${safe_coin}</b> · <code>HL</code> · <b>FUNDING ARB ({best_spread:.0f}% APR)</b>\n"
                                     "<blockquote>" + "\n".join(bq_fa) + "</blockquote>"
                                 )
                                 await send_fn(client, cfg, HL_TOPIC_SLOT, fa_txt, reply_markup=kb)
@@ -2496,11 +2499,11 @@ class MacroRadarsEngine:
                                 f"<b>Funding</b> <code>{_fmt_apr(funding_apr)}</code> · <b>Vol</b> <code>{_fmt_usd(vol24)}</code>",
                             ]
                             if px_move >= 1.0 and funding_apr >= 5.0:
-                                oi_hdr = f"🟢 <b>OI SURGE · FRESH LONGS · ${safe_coin} (+{oi_pct:.0f}% in {mins}m)</b>"
+                                oi_hdr = f"🟢 <b>${safe_coin}</b> · <code>HL</code> · <b>OI SURGE · FRESH LONGS (+{oi_pct:.0f}% in {mins}m)</b>"
                             elif px_move <= -1.0 and funding_apr <= 5.0:
-                                oi_hdr = f"🔴 <b>OI SURGE · FRESH SHORTS · ${safe_coin} (+{oi_pct:.0f}% in {mins}m)</b>"
+                                oi_hdr = f"🔴 <b>${safe_coin}</b> · <code>HL</code> · <b>OI SURGE · FRESH SHORTS (+{oi_pct:.0f}% in {mins}m)</b>"
                             else:
-                                oi_hdr = f"📈 <b>OI SURGE · ${safe_coin} (+{oi_pct:.0f}% in {mins}m)</b>"
+                                oi_hdr = f"📈 <b>${safe_coin}</b> · <code>HL</code> · <b>OI SURGE (+{oi_pct:.0f}% in {mins}m)</b>"
                             text = f"{oi_hdr}\n<blockquote>" + "\n".join(bq) + "</blockquote>"
                             await send_fn(client, cfg, HL_TOPIC_SLOT, text, reply_markup=kb)
                             alerts_sent += 1
@@ -2527,7 +2530,7 @@ class MacroRadarsEngine:
                                 f"<b>Funding</b> <code>{_fmt_apr(funding_apr)}</code> (<code>{funding_hr * 100:+.4f}%/h</code>)",
                             ]
                             div_txt = (
-                                f"🧲 <b>OI DIVERGENCE · ${safe_coin} (+{oi_pct:.0f}% OI, flat px)</b>\n"
+                                f"🧲 <b>${safe_coin}</b> · <code>HL</code> · <b>OI DIVERGENCE (+{oi_pct:.0f}% OI, flat px)</b>\n"
                                 "<blockquote>" + "\n".join(bq_div) + "</blockquote>"
                             )
                             await send_fn(client, cfg, HL_TOPIC_SLOT, div_txt, reply_markup=kb)
@@ -3228,15 +3231,16 @@ class MacroRadarsEngine:
                     for b in cl_rows[-4:]
                 ]
                 end_part_cl = f" · <b>Ends</b> {end_str}" if end_str else ""
+                cl_bar = f"<code>{_prob_bar(w_avg_px, width=8)}</code>"
                 cl_bq = [
-                    f"<b>{safe_out}</b> · <code>{_fmt_usd(cl_tot_usd)}</code> @ <code>{int(round(w_avg_px * 100.0))}¢</code> → <code>{w_mult:.2f}×</code> (<code>+{_fmt_usd(w_prof)}</code>){end_part_cl}",
-                    f"<b>Wallets ({len(cl_rows)})</b> " + ", ".join(who_bits),
+                    f"<b>{safe_out}</b> {cl_bar} <code>{_fmt_usd(cl_tot_usd)}</code> @ <code>{int(round(w_avg_px * 100.0))}¢</code> → <code>{w_mult:.2f}×</code> (<code>+{_fmt_usd(w_prof)}</code>){end_part_cl}",
+                    f"↳ <b>{len(cl_rows)} wallets:</b> " + ", ".join(who_bits),
                 ]
                 if thin_warn:
                     cl_bq.append("⚠️ <b>Thin book</b>")
 
                 cl_text = (
-                    f"🔥 <b>WHALE CLUSTER · {badge}</b>\n"
+                    f"🔥 <b>WHALE CLUSTER</b> · <code>PM</code> · <i>{badge}</i>\n"
                     f"<b>{safe_title}</b>\n"
                     "<blockquote>" + "\n".join(cl_bq) + "</blockquote>"
                 )
@@ -3286,10 +3290,14 @@ class MacroRadarsEngine:
             if side == "SELL" and shark is not None:
                 rank_v = int(shark.get("rank") or 0)
                 pnl_v = float(shark.get("pnl") or 0.0)
-                hdr = f"💰 <b>TOP SHARK EXIT · {badge}</b>"
+                hdr = f"💰 <b>TOP SHARK EXIT</b> · <code>PM</code> · <i>{badge}</i>"
                 player_line = f'<a href="{prof_url}">{safe_trader}</a> · Top-#{rank_v} (<b>+{_fmt_usd(pnl_v)}</b>)'
             elif is_insider:
-                hdr = f"🕵️ <b>FRESH INSIDER · NICHE · {badge}</b>" if is_niche_insider else f"🚨 <b>INSIDER ALERT · {badge}</b>"
+                hdr = (
+                    f"🕵️ <b>FRESH INSIDER · NICHE</b> · <code>PM</code> · <i>{badge}</i>"
+                    if is_niche_insider
+                    else f"🚨 <b>INSIDER ALERT</b> · <code>PM</code> · <i>{badge}</i>"
+                )
                 bits_p = [f'<a href="{prof_url}">{safe_trader}</a>']
                 age_part = f", {age_txt}" if age_txt else ""
                 bits_p.append(f"New wallet ({n_acts} {tr_lbl}{age_part})")
@@ -3303,20 +3311,20 @@ class MacroRadarsEngine:
             elif is_shark and shark is not None:
                 rank_v = int(shark.get("rank") or 0)
                 pnl_v = float(shark.get("pnl") or 0.0)
-                hdr = f"🏆 <b>TOP SHARK · {badge}</b>"
+                hdr = f"🏆 <b>TOP SHARK</b> · <code>PM</code> · <i>{badge}</i>"
                 bits_p = [f'<a href="{prof_url}">{safe_trader}</a>', f"Top-#{rank_v} (<b>+{_fmt_usd(pnl_v)}</b>)"]
                 if conv_short:
                     bits_p.append(conv_short)
                 player_line = " · ".join(bits_p)
             elif is_all_in:
-                hdr = f"💎 <b>HIGH-CONVICTION BET · {badge}</b>"
+                hdr = f"💎 <b>HIGH-CONVICTION BET</b> · <code>PM</code> · <i>{badge}</i>"
                 bits_p = [f'<a href="{prof_url}">{safe_trader}</a>']
                 if pnl_tag:
                     bits_p.append(pnl_tag)
                 bits_p.append(f"<b>ALL-IN ({conviction_pct}% of wallet)</b>" if conviction_pct >= 75 else f"<b>{conviction_pct}% of wallet</b>")
                 player_line = " · ".join(bits_p)
             else:
-                hdr = f"🐋 <b>BIG POSITION · {badge}</b>"
+                hdr = f"🐋 <b>BIG POSITION</b> · <code>PM</code> · <i>{badge}</i>"
                 bits_p = [f'<a href="{prof_url}">{safe_trader}</a>']
                 if pnl_tag:
                     bits_p.append(pnl_tag)
@@ -3327,16 +3335,17 @@ class MacroRadarsEngine:
                 player_line = " · ".join(bits_p)
 
             end_part = f" · <b>Ends</b> {end_str}" if end_str else ""
+            pm_bar = f"<code>{_prob_bar(avg_px, width=8)}</code>"
             if side == "SELL":
-                bet_line = f"<b>Sold {safe_out}</b> · <code>{_fmt_usd(total_usd)}</code> @ <code>{int(round(avg_px * 100.0))}¢</code>{end_part}"
+                bet_line = f"<b>Sold {safe_out}</b> {pm_bar} <code>{_fmt_usd(total_usd)}</code> @ <code>{int(round(avg_px * 100.0))}¢</code>"
             else:
                 pos_note = f" (pos <code>{_fmt_usd(market_pos_usd)}</code>)" if market_pos_usd >= total_usd * 1.35 else ""
                 bet_line = (
-                    f"<b>{safe_out}</b> · <code>{_fmt_usd(total_usd)}</code> @ <code>{int(round(avg_px * 100.0))}¢</code> → "
-                    f"<code>{mult:.2f}×</code> (<code>+{_fmt_usd(profit_usd)}</code>){pos_note}{end_part}"
+                    f"<b>{safe_out}</b> {pm_bar} <code>{_fmt_usd(total_usd)}</code> @ <code>{int(round(avg_px * 100.0))}¢</code> → "
+                    f"<code>{mult:.2f}×</code> (<code>+{_fmt_usd(profit_usd)}</code>){pos_note}"
                 )
 
-            bq_lines = [bet_line, player_line]
+            bq_lines = [bet_line, f"↳ {player_line}{end_part}"]
             if thin_warn:
                 bq_lines.append("⚠️ <b>Thin book</b>")
 
@@ -3568,12 +3577,12 @@ class MacroRadarsEngine:
                 continue
 
             bq_lines = [
-                f"<b>{safe_out}</b> <code>{old_i}% → {new_i}%</code> (<code>{diff_pct:+d}%</code> in {mins}m)",
+                f"<b>{safe_out}</b> <code>{bar}</code> <code>{old_i}% → {new_i}%</code> (<code>{diff_pct:+d}%</code> in {mins}m)",
                 f"<b>Vol</b> <code>{_fmt_usd(vol24)}</code>/24h · <b>Ends</b> {end_str}",
             ]
 
             text = (
-                f"{arrow} <b>{hdr_txt} · {badge}</b>\n"
+                f"{arrow} <b>{hdr_txt}</b> · <code>PM</code> · <i>{badge}</i>\n"
                 f"<b>{safe_q}</b>\n"
                 "<blockquote>" + "\n".join(bq_lines) + "</blockquote>"
             )
@@ -3842,17 +3851,17 @@ class MacroRadarsEngine:
                     is_zero_shift = (str(bet.get("kind") or "") == "shift" and usd <= 0.0)
                     if not is_zero_shift:
                         if won:
-                            profit_bit = f" (+{_fmt_usd(pnl_usd)})" if usd > 0.0 else ""
-                            bet_bit = f" · Size {_fmt_usd(usd)}" if usd > 0.0 else ""
+                            profit_bit = f" · <code>+{_fmt_usd(pnl_usd)}</code>" if usd > 0.0 else ""
+                            bet_bit = f" ({_fmt_usd(usd)})" if usd > 0.0 else ""
                             txt = (
-                                f"<b>RESOLVED · WON +{roi_pct:.0f}%</b>{profit_bit}\n"
-                                f"<blockquote><b>{bet_out_esc}</b> @ <code>{entry_c}¢</code> ({mult:.2f}×){bet_bit}\n{bet_title_esc}</blockquote>"
+                                f"✅ <b>RESOLVED · WON +{roi_pct:.0f}%</b>{profit_bit} · <b>{bet_out_esc}</b> @ <code>{entry_c}¢</code> ({mult:.2f}×){bet_bit}\n"
+                                f"↳ {bet_title_esc}"
                             )
                         else:
-                            loss_bit = f" (-{_fmt_usd(usd)})" if usd > 0.0 else ""
+                            loss_bit = f" · <code>-{_fmt_usd(usd)}</code>" if usd > 0.0 else ""
                             txt = (
-                                f"<b>RESOLVED · LOST</b>{loss_bit}\n"
-                                f"<blockquote><b>{bet_out_esc}</b> @ <code>{entry_c}¢</code>\n{bet_title_esc}</blockquote>"
+                                f"✖️ <b>RESOLVED · LOST</b>{loss_bit} · <b>{bet_out_esc}</b> @ <code>{entry_c}¢</code>\n"
+                                f"↳ {bet_title_esc}"
                             )
                         await send_fn(
                             client,
@@ -3875,10 +3884,9 @@ class MacroRadarsEngine:
                 ms_sent.extend([m_v for m_v in (40, 100) if m_v not in ms_sent])
                 bet["milestones_sent"] = ms_sent
                 paper_pnl = usd * ((cur_px - entry_px) / entry_px)
-                pnl_bit = f" (+{_fmt_usd(paper_pnl)} paper)" if usd > 0.0 else ""
+                pnl_bit = f" · <code>+{_fmt_usd(paper_pnl)} paper</code>" if usd > 0.0 else ""
                 txt = (
-                    f"🚀 <b>DOUBLED (+{roi_now:.0f}%)</b>{pnl_bit}\n"
-                    f"<blockquote><b>Entry:</b> {entry_c}¢ → <b>Now:</b> {cur_c}¢ ({cur_px / entry_px:.2f}x)</blockquote>"
+                    f"🚀 <b>DOUBLED (+{roi_now:.0f}%)</b> · <code>{entry_c}¢ → {cur_c}¢</code> ({cur_px / entry_px:.2f}×){pnl_bit}"
                 )
                 await send_fn(
                     client,
@@ -3893,10 +3901,9 @@ class MacroRadarsEngine:
                 ms_sent.append(40)
                 bet["milestones_sent"] = ms_sent
                 paper_pnl = usd * ((cur_px - entry_px) / entry_px)
-                pnl_bit = f" (+{_fmt_usd(paper_pnl)} paper)" if usd > 0.0 else ""
+                pnl_bit = f" · <code>+{_fmt_usd(paper_pnl)} paper</code>" if usd > 0.0 else ""
                 txt = (
-                    f"📈 <b>IN PROFIT (+{roi_now:.0f}%)</b>{pnl_bit}\n"
-                    f"<blockquote><b>Entry:</b> {entry_c}¢ → <b>Now:</b> {cur_c}¢</blockquote>"
+                    f"📈 <b>IN PROFIT (+{roi_now:.0f}%)</b> · <code>{entry_c}¢ → {cur_c}¢</code>{pnl_bit}"
                 )
                 await send_fn(
                     client,
@@ -3942,8 +3949,8 @@ class MacroRadarsEngine:
                                     pnl_str = f"{'+' if est_pnl >= 0 else ''}{_fmt_usd(est_pnl)}"
                                     safe_tr = html.escape(str(bet.get("trader_name") or _short_addr(w))[:32])
                                     txt = (
-                                        f"🚪 <b>PLAYER EXITED · {est_roi:+.0f}%</b> (~{pnl_str})\n"
-                                        f"<blockquote><b>{safe_tr}</b> closed/trimmed ≥75% around {cur_c}¢ (entry {entry_c}¢) while market is still open.</blockquote>"
+                                        f"🚪 <b>PLAYER EXITED · {est_roi:+.0f}%</b> (<code>~{pnl_str}</code>) · "
+                                        f"<b>{safe_tr}</b> trimmed ≥75% @ <code>{cur_c}¢</code> (entry <code>{entry_c}¢</code>)"
                                     )
                                     await send_fn(
                                         client,

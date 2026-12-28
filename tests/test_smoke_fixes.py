@@ -1042,7 +1042,7 @@ class TestSmokeAndRegressions(unittest.TestCase):
             self.assertIn("HIGH-CONVICTION BET", joined)
             self.assertIn("65% of wallet", joined)
             self.assertIn("BIG POSITION", joined)
-            self.assertIn("$114.0K", joined)
+            self.assertIn("$114K", joined)
             self.assertEqual([b["text"] for b in sent_alerts[0][3]["inline_keyboard"][0]], ["Market"])
 
             # Run market scanner: seed 30m-old 34% snapshot -> jump to 52% triggers silent BIG ODDS SHIFT
@@ -2972,7 +2972,7 @@ class TestSmokeAndRegressions(unittest.TestCase):
             # Only w_win passes; w_lose (PnL -$55K) and w_bond (86c <1.25x) are filtered!
             self.assertEqual(len(sent), 1)
             self.assertIn("SharkWin", sent[0])
-            self.assertIn("PnL <b>+$142.0K</b> (#412)", sent[0])
+            self.assertIn("PnL <b>+$142K</b> (#412)", sent[0])
             self.assertNotIn("DegenLoser", sent[0])
             self.assertNotIn("BondWhale", sent[0])
             self.assertNotIn("thinks it HAPPENS", sent[0])
@@ -2990,9 +2990,11 @@ class TestSmokeAndRegressions(unittest.TestCase):
             eng = mr.MacroRadarsEngine(Path(tmp) / "macro_state.json")
             eng.hl_coin_bias["BTC"] = {"long_n": 5, "short_n": 11, "long_usd": 11_700_000.0, "short_usd": 179_300_000.0}
             line = eng._format_hl_bias_line("BTC")
-            self.assertIn("🧭 <b>Whales:</b>", line)
+            self.assertIn("<b>Whales</b>", line)
             self.assertIn("94% SHORT", line)
-            self.assertEqual(line.count("🟩") + line.count("🟥"), 5)
+            self.assertEqual(line.count("▓") + line.count("░"), 5)
+            self.assertNotIn("🟩", line)
+            self.assertNotIn("🟥", line)
 
     def test_fomo_dedup_persists_x_milestones_and_pullback_across_restarts(self) -> None:
         from pathlib import Path
@@ -7156,7 +7158,7 @@ class TestSmokeAndRegressions(unittest.TestCase):
             f"<code>{ca_sol}</code>"
         )
         patched = patch_metrics_blockquote_live(base_html, 100_000.0, 22_000.0, entry_mcap=50_000.0, age_min=None)
-        self.assertIn("<code>$100.0K</code> (<b>×2.0</b>)", patched)
+        self.assertIn("<code>$100K</code> (<b>×2.0</b>)", patched)
         self.assertIn("<b>Age</b> <code>12m</code>", patched)
         self.assertIn("<code>$22.0K</code>", patched)
         self.assertIn("⚠️ Top-10 24%", patched)
@@ -7305,7 +7307,7 @@ class TestSmokeAndRegressions(unittest.TestCase):
         self.assertEqual(upd_n, 1)
         cap_posts = [(u, b) for u, b in tg_posts if "/editMessageCaption" in u]
         self.assertEqual(len(cap_posts), 1)
-        self.assertIn("$112.0K", cap_posts[0][1]["caption"])
+        self.assertIn("$112K", cap_posts[0][1]["caption"])
         self.assertIn("+12%", cap_posts[0][1]["caption"])
         self.assertEqual(cap_posts[0][1]["reply_markup"]["inline_keyboard"][0][1]["text"], "$112K +12%")
         self.assertEqual(len(co_pushed), 1)
@@ -7788,7 +7790,7 @@ class TestSmokeAndRegressions(unittest.TestCase):
         self.assertEqual(upd_hy, 1)
         cap_edits = [(u, b) for u, b in tg_posts_hy if "/editMessageCaption" in u]
         self.assertEqual(len(cap_edits), 1)
-        self.assertIn("$115.0K", cap_edits[0][1]["caption"])
+        self.assertIn("$115K", cap_edits[0][1]["caption"])
         self.assertIn("+15%", cap_edits[0][1]["caption"])
 
         # 7. check_flipper_on_sell with cur_mcap=0.0 sets has_pnl=False, avoids false silent_flip, and prints — instead of (+0%)
@@ -8361,6 +8363,246 @@ class TestSmokeAndRegressions(unittest.TestCase):
             watched = main._get_watched_sol_wallets(limit=250)
         wd_count = sum(1 for v in watched.values() if v.get("role") == "winner_dev")
         self.assertEqual(wd_count, 5)
+
+    def test_v12_obsidian_terminal_ui_redesign_and_optimization(self) -> None:
+        import ast
+        import inspect
+        import io
+        import json
+        import re
+        import subprocess
+        from PIL import Image
+
+        from callouts_engine import CalloutsEngine
+        import chart_renderer
+        import digest_ui
+        from formatting_ui import build_metrics_blockquote, format_terminal_bar, format_usd
+        import macro_radars as mr
+        import main as bot_main
+        import market_pulse
+
+        # 1. format_usd 100% parity with Cloudflare Worker fmtUsd & chart_renderer
+        test_vals = [0, 850, 12_500, 80_000, 100_000, 245_000, 1_250_000, 2_400_000_000]
+        expected = ["$0", "$850", "$12.5K", "$80.0K", "$100K", "$245K", "$1.25M", "$2.40B"]
+        for v, exp in zip(test_vals, expected):
+            self.assertEqual(format_usd(v), exp)
+            self.assertEqual(mr._fmt_usd(v), exp)
+            if v > 0:
+                self.assertEqual(chart_renderer._fmt_compact_usd(v), exp)
+
+        # 2. Monochrome block bar helper + macro_radars _prob_bar / _format_hl_bias_line
+        self.assertEqual(len(format_terminal_bar(62, width=8)), 8)
+        self.assertEqual(format_terminal_bar(0, width=5), "░░░░░")
+        self.assertEqual(format_terminal_bar(100, width=5), "▓▓▓▓▓")
+        self.assertEqual(format_terminal_bar(1, width=5), "▓░░░░")
+        self.assertEqual(mr._prob_bar(0.65, width=8).count("▓") + mr._prob_bar(0.65, width=8).count("░"), 8)
+        self.assertNotIn("🟩", mr._prob_bar(0.65))
+        self.assertNotIn("⬜", mr._prob_bar(0.65))
+
+        # 3. All 4 Obsidian Terminal PNG renderers produce valid PNGs at exact target dimensions
+        base_ts = 1_766_880_000
+        candles_ok = [
+            [base_ts + i * 60, 0.001 + i * 0.00012, 0.0012 + i * 0.00015, 0.00095 + i * 0.0001, 0.00112 + i * 0.00013, 1200 + i * 350]
+            for i in range(18)
+        ]
+        # Outlier wick test + 4-candle minimal test + negative delta test
+        candles_wick = [list(c) for c in candles_ok]
+        candles_wick[7][2] = 0.012
+        candles_min4 = candles_ok[:4]
+        for label, cset, entry_mc in [("ok", candles_ok, 180_000), ("wick", candles_wick, 180_000), ("min4", candles_min4, 400_000)]:
+            png = chart_renderer.render_token_chart_png(
+                "OBSIDIAN", "5m", cset, 320_000.0, cset[-1][4], entry_mcap=entry_mc, network="solana", liq_usd=64_000.0, age_min=45.0
+            )
+            self.assertIsNotNone(png, msg=label)
+            im = Image.open(io.BytesIO(png))
+            self.assertEqual(im.size, (960, 480))
+
+        self.assertIsNone(chart_renderer.render_token_splash_png("NO", 1000))
+
+        pulse_png = chart_renderer.render_market_pulse_png(
+            slot_label="13:00 MSK",
+            regime={"label": "RISK-ON", "color_key": "emerald"},
+            chain_vols={
+                "SOL": {"vol_24h": 2_400_000_000, "change_1d": 22.0, "ok": True},
+                "BASE": {"vol_24h": 920_000_000, "change_1d": -8.0, "ok": True},
+                "BSC": {"vol_24h": 1_150_000_000, "change_1d": 11.0, "ok": True},
+                "ETH": {"vol_24h": 1_650_000_000, "change_1d": 4.0, "ok": True},
+            },
+            hl_coin_bias={
+                "BTC": {"long_usd": 62_000_000, "short_usd": 28_000_000},
+                "ETH": {"long_usd": 19_000_000, "short_usd": 31_000_000},
+                "SOL": {"long_usd": 24_000_000, "short_usd": 9_000_000},
+            },
+            hl_liq_magnets=[
+                {"coin": "BTC", "side": "SHORT", "notional": 8_200_000, "liq_px": 99_400, "dist_pct": 4.2},
+            ],
+            bot_token_signals=[
+                {"symbol": "PEPE", "chain": "SOL", "peak_mult": 5.4},
+                {"symbol": "DEGEN", "chain": "BASE", "peak_mult": 2.9},
+            ],
+            top_carries=[{"coin": "HYPE", "spread_apr": 58.0, "short_v": "HL", "long_v": "Bin"}],
+            live_macro={
+                "majors": {
+                    "BTC": {"mark_px": 95_400, "chg_24h": 3.4},
+                    "ETH": {"mark_px": 3_420, "chg_24h": 1.8},
+                    "SOL": {"mark_px": 218.5, "chg_24h": -1.2},
+                },
+                "btc_d": 57.2,
+                "fng_value": 68,
+            },
+            hot_narratives=[("AI / Agents", 7)],
+            pm_snapshots_count=180,
+        )
+        self.assertEqual(Image.open(io.BytesIO(pulse_png)).size, (960, 600))
+
+        dig_png = chart_renderer.render_digest_card_png(
+            "28.12.2026",
+            {
+                "total_tokens": 12,
+                "green_count": 8,
+                "rugs": 4,
+                "avg_peak_mult": 3.1,
+                "pm_summary": {"wins": 4, "losses": 1, "open": 3},
+                "top_runners": [
+                    {"symbol": "WIF", "chain_id": "solana", "peak_mult": 6.2, "entry_mcap": 110_000, "peak_mcap": 682_000, "is_rug": False},
+                    {"symbol": "BAD", "chain_id": "base", "peak_mult": 1.8, "entry_mcap": 80_000, "peak_mcap": 144_000, "last_mcap": 12_000, "is_rug": True},
+                ],
+                "solana": {"total_tokens": 7},
+                "multichain": {"total_tokens": 5},
+            },
+        )
+        self.assertEqual(Image.open(io.BytesIO(dig_png)).size, (960, 580))
+
+        dig_empty_png = chart_renderer.render_digest_card_png("28.12.2026", {"total_tokens": 0, "top_runners": []})
+        self.assertEqual(Image.open(io.BytesIO(dig_empty_png)).size, (960, 580))
+
+        tr_png = chart_renderer.render_live_traders_table(
+            [
+                {"handle": "SolAlpha", "primary_chain": "SOL", "calls": 10, "wins_2x": 6, "avg_mult": 3.4, "status": "PROVEN"},
+                {"handle": "BaseGuy", "primary_chain": "BASE", "calls": 5, "wins_2x": 3, "avg_mult": 2.2, "status": "ACTIVE"},
+            ],
+            tab_title="PROVEN",
+            total_tracked=120,
+            pinned_count=8,
+            tab_kind="top",
+        )
+        self.assertEqual(Image.open(io.BytesIO(tr_png)).size, (960, 580))
+
+        # 4. Cloudflare Worker JS parity: isOneSidedDexPair, selectBestDexPair, extractCardChain <code>BSC</code>, fmtUsd parity
+        js_path = Path(__file__).resolve().parent.parent / "cloudflare-worker" / "src" / "index.js"
+        worker_script = (
+            "const fs = require('fs'); const vm = require('vm');\n"
+            "const src = fs.readFileSync(process.argv[1], 'utf8').replace(/export default[\\s\\S]*$/, '');\n"
+            "const ctx = { URL, Date, Math, Number, String, Boolean, Array, Object, Map, Set, JSON, RegExp, console, TextEncoder, crypto: {}, fetch: () => {} };\n"
+            "vm.createContext(ctx);\n"
+            "vm.runInContext(src, ctx);\n"
+            "const vals = [0, 850, 12500, 80000, 100000, 245000, 1250000, 2400000000];\n"
+            "const exps = ['$0', '$850', '$12.5K', '$80.0K', '$100K', '$245K', '$1.25M', '$2.40B'];\n"
+            "vals.forEach((v, i) => { if (ctx.fmtUsd(v) !== exps[i]) throw new Error('fmtUsd ' + v + ' -> ' + ctx.fmtUsd(v)); });\n"
+            "const ca = 'So11111111111111111111111111111111111111112'.toLowerCase();\n"
+            "const oneSided = { chainId: 'solana', dexId: 'meteora', baseToken: { address: ca }, marketCap: 900000, priceUsd: '1', priceNative: '0.01', liquidity: { usd: 100000, base: 92000, quote: 80 }, volume: { h1: 50000, h24: 100000 }, txns: { h1: { buys: 20, sells: 10 }, m5: { buys: 3, sells: 1 } } };\n"
+            "const balanced = { chainId: 'solana', dexId: 'raydium', baseToken: { address: ca }, marketCap: 250000, priceUsd: '1', priceNative: '0.01', liquidity: { usd: 40000, base: 20000, quote: 200 }, volume: { h1: 30000, h24: 80000 }, txns: { h1: { buys: 25, sells: 15 }, m5: { buys: 5, sells: 2 } } };\n"
+            "if (!ctx.isOneSidedDexPair(oneSided)) throw new Error('should detect one-sided DLMM');\n"
+            "if (ctx.isOneSidedDexPair(balanced)) throw new Error('should not flag balanced pool');\n"
+            "const chosen = ctx.selectBestDexPair([oneSided, balanced], ['solana'], ca);\n"
+            "if (!chosen || chosen.dexId !== 'raydium') throw new Error('selectBestDexPair picked one-sided: ' + JSON.stringify(chosen));\n"
+            "if (ctx.extractCardChain({ overview_html: '<b>2 WHALES</b> · <code>BSC</code>' }, null, false) !== 'bsc') throw new Error('code BSC');\n"
+            "if (ctx.extractCardChain({ overview_html: '<b>VIP</b> · <code>BASE</code>' }, null, false) !== 'base') throw new Error('code BASE');\n"
+            "console.log('WORKER_V12_OK');\n"
+        )
+        proc = subprocess.run(["node", "-e", worker_script, str(js_path)], capture_output=True, text=True, check=False)
+        self.assertEqual(proc.returncode, 0, msg=proc.stdout + "\n" + proc.stderr)
+        self.assertIn("WORKER_V12_OK", proc.stdout)
+
+        # 5. CalloutsEngine build_board_views adds primary_chain (excluding ELY) while keeping chain == ""
+        eng = CalloutsEngine()
+        ts_stub = types.SimpleNamespace(
+            traders={"ely_only": {"handle": "ElyOnly", "total_calls": 6, "wins_2x": 3, "rugs": 0, "sum_peak_mult": 16.0}},
+            sol_traders={},
+            evm_chain_traders={"base": {"base_ace": {"handle": "BaseAce", "total_calls": 8, "wins_2x": 4, "rugs": 0, "sum_peak_mult": 24.0}}},
+        )
+        views, tabs = eng.build_board_views(None, ts_stub, None)
+        by_h = {r["handle_low"]: r for r in views["top"]}
+        self.assertEqual(by_h["base_ace"]["chain"], "")
+        self.assertEqual(by_h["base_ace"]["primary_chain"], "BASE")
+        self.assertEqual(by_h["ely_only"]["primary_chain"], "")
+        self.assertIn("<code>PROVEN</code>", tabs["top"])
+
+        # 6. _mirror_apex_signal supports photo_bytes & stores is_photo=True in D1 card sync; format_launch_check_telegram has zero norm_chain bug
+        self.assertNotIn("norm_chain", inspect.getsource(bot_main.format_launch_check_telegram))
+        pushed_apex_cards: list[dict[str, Any]] = []
+        sent_apex_photo = AsyncMock(return_value=4321)
+        sent_apex_msg = AsyncMock(return_value=9999)
+
+        class _FakeApexBridge:
+            is_enabled = True
+            async def push_sync(self, _cl, **kw):
+                if kw.get("cards"):
+                    pushed_apex_cards.extend(kw["cards"])
+                return True
+
+        sol_ca = "So11111111111111111111111111111111111111112"
+        bot_main._APEX_MIRROR_SEEN.clear()
+        with (
+            patch.object(bot_main, "_GROUP_UI", SimpleNamespace(group_chat_id="-1001", topics={"combo": 1141})),
+            patch.object(bot_main, "_CLOUD_BRIDGE", _FakeApexBridge()),
+            patch.object(bot_main, "send_telegram_photo", sent_apex_photo),
+            patch.object(bot_main, "send_telegram_message", sent_apex_msg),
+            patch.object(bot_main, "_spawn_bg", side_effect=lambda coro: asyncio.get_running_loop().create_task(coro)),
+        ):
+            async def _run_apex():
+                ok = await bot_main._mirror_apex_signal(
+                    None,
+                    SimpleNamespace(telegram_bot_token="t"),
+                    source="SOLANA",
+                    dedup_key=sol_ca,
+                    title="$TEST · 3 WALLETS",
+                    body_lines=["<b>MC</b> <code>$420K</code> · <b>Age</b> <code>45m</code> · <b>Liq</b> <code>$80.0K</code>"],
+                    ca=sol_ca,
+                    chain="solana",
+                    entry_mcap=420_000.0,
+                    liq_usd=80_000.0,
+                    age_min=45.0,
+                    photo_bytes=b"\x89PNG\r\n\x1a\nfake",
+                )
+                await asyncio.sleep(0.02)
+                return ok
+
+            self.assertTrue(asyncio.run(_run_apex()))
+        sent_apex_photo.assert_awaited_once()
+        sent_apex_msg.assert_not_awaited()
+        self.assertTrue(pushed_apex_cards and pushed_apex_cards[0]["is_photo"] is True)
+
+        # 7. Python 3.11 f-string safety: zero backslashes inside JoinedStr FormattedValue expressions
+        py_files = ["chart_renderer.py", "formatting_ui.py", "main.py", "callouts_engine.py", "macro_radars.py", "digest_ui.py", "market_pulse.py", "telegram_io.py"]
+        for pf in py_files:
+            src_txt = (Path(__file__).resolve().parent.parent / pf).read_text(encoding="utf-8")
+            tree = ast.parse(src_txt, filename=pf)
+            for node in ast.walk(tree):
+                if isinstance(node, ast.FormattedValue):
+                    seg = ast.get_source_segment(src_txt, node.value) or ""
+                    self.assertNotIn("\\", seg, msg=f"Backslash inside f-string in {pf}:{node.lineno}: {seg}")
+
+        # 8. Strict global UI invariants across redesigned outputs
+        bq_clean = build_metrics_blockquote(240_000, 62_000, age_min=42)
+        self.assertEqual(len(bq_clean.splitlines()), 1)
+        mp_html = market_pulse.build_market_pulse_html(
+            {},
+            bot_token_signals=[{"chain": "SOL", "symbol": "PEPE", "ca": sol_ca, "peak_mult": 4.2, "entry_mcap": 120_000}],
+            regime={"label": "RISK-ON"},
+            slot_label="13:00 MSK",
+        )
+        dig_html = digest_ui.format_digest_tab_caption(
+            "coins",
+            {"date_str": "28.12.2026", "total_tokens": 1, "green_count": 1, "rugs": 0, "avg_peak_mult": 4.2,
+             "top_runners": [{"symbol": "PEPE", "chain_id": "solana", "token_address": sol_ca, "peak_mult": 4.2, "entry_mcap": 120_000, "peak_mcap": 504_000}]},
+        )
+        for sample in (bq_clean, mp_html, dig_html, tabs["top"]):
+            self.assertIsNone(re.search(r"\[[SAB]\]", sample))
+            self.assertIsNone(re.search(r"\bSNIPER?\b", sample, re.IGNORECASE))
+            self.assertNotIn("fomo.family", sample)
+            no_tags = re.sub(r"<a\b[^>]*>.*?</a>", "", sample, flags=re.DOTALL)
+            self.assertIsNone(re.search(r"(?<![A-Za-z0-9_])@[A-Za-z0-9_]{2,}", no_tags))
 
 
 if __name__ == "__main__":

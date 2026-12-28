@@ -703,7 +703,7 @@ def build_market_pulse_html(
     tok_sigs = [x for x in (bot_token_signals or []) if isinstance(x, dict)][:15]
     reg = regime if isinstance(regime, dict) else compute_market_regime(hl_coin_bias, len(tok_sigs), 0, live_macro=live_macro)
     reg_lbl = html.escape(str(reg.get("label") or "NEUTRAL"))
-    lines: list[str] = [f"<b>HEX // ORACLE · PULSE {html.escape(slot_label)}</b> · <code>{reg_lbl}</code>"]
+    lines: list[str] = [f"<b>HEX // ORACLE · PULSE</b> · <code>{html.escape(slot_label)}</code> · <code>{reg_lbl}</code>"]
 
     # Compact live macro line
     lm = live_macro if isinstance(live_macro, dict) else {}
@@ -732,7 +732,7 @@ def build_market_pulse_html(
                 if ta else f"<b>${sym_e}</b>"
             )
             mc_s = f" · <code>{_fmt_usd_short(float(it.get('entry_mcap') or 0.0))}</code>" if float(it.get("entry_mcap") or 0.0) > 0 else ""
-            sig_lines.append(f"{i}. {sym_html} <i>{html.escape(ch_raw)}</i> <b>×{float(it.get('peak_mult') or 0.0):.1f}</b>{mc_s}")
+            sig_lines.append(f"{i}. {sym_html} <code>{html.escape(ch_raw)}</code> <b>×{float(it.get('peak_mult') or 0.0):.1f}</b>{mc_s}")
         lines.append(f"<blockquote><b>TOP CALLS 24H ({len(tok_sigs)})</b>\n" + "\n".join(sig_lines) + "</blockquote>")
 
     # Compact HL Whales Bias line

@@ -36,9 +36,21 @@ def format_usd(value: float | None) -> str:
         return f"{sign}${av / 1_000_000_000:.2f}B"
     if av >= 1_000_000:
         return f"{sign}${av / 1_000_000:.2f}M"
+    if av >= 100_000:
+        return f"{sign}${av / 1_000:.0f}K"
     if av >= 1_000:
         return f"{sign}${av / 1_000:.1f}K"
     return f"{sign}${av:.0f}"
+
+
+def format_terminal_bar(pct: float, width: int = 8) -> str:
+    """Monochrome terminal block gauge using ▓/░ characters."""
+    p = max(0.0, min(100.0, float(pct or 0.0)))
+    w = max(1, int(width))
+    filled = max(0, min(w, int(round(p / 100.0 * w))))
+    if 0.0 < p < 100.0:
+        filled = max(1, min(w - 1, filled))
+    return ("▓" * filled) + ("░" * (w - filled))
 
 
 def format_pct(value: float | None) -> str:
