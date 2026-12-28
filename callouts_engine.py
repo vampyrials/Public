@@ -3133,12 +3133,21 @@ class CalloutsEngine:
                     rec["chain_calls"][chain_lbl] = rec["chain_calls"].get(chain_lbl, 0) + c
 
         if trader_stats is not None:
-            _ingest_map(getattr(trader_stats, "traders", None), "ELY")
             _ingest_map(getattr(trader_stats, "sol_traders", None), "SOL")
             evm_maps = getattr(trader_stats, "evm_chain_traders", None)
             if isinstance(evm_maps, dict):
                 for ck, mp in evm_maps.items():
+                    if str(ck or "").strip().lower() in ("elysium", "ely"):
+                        continue
                     _ingest_map(mp, _chain_label(ck))
+
+        def _is_eng_fade(h_low: str) -> bool:
+            if trader_stats is None or not hasattr(trader_stats, "is_cross_chain_fade"):
+                return False
+            try:
+                return bool(trader_stats.is_cross_chain_fade(h_low))
+            except Exception:
+                return False
 
         def _row_from_handle(h_low: str, *, is_vip_override: bool | None = None) -> dict[str, Any]:
             rec = agg.get(h_low) or {}
@@ -3176,18 +3185,47 @@ class CalloutsEngine:
                 "status": "OK",
             }
 
-        # 1) Top Traders — ranked by real tracked 2x win rate & avg peak (no synthetic handles)
+        # 0) Compute Fade / Toxic set FIRST so PROVEN / ACTIVE / FADE are strictly disjoint
+        fade_handles: set[str] = set()
+        for h_low, info in self.rep_summary.items():
+            hl = _norm_handle(h_low)
+            if _is_synthetic_handle(hl):
+                continue
+            flips_i = int(info.get("flipper_cnt") or 0)
+            rep_i = int(info.get("rep_sum") or 0)
+            rec_a = agg.get(hl) or {}
+            c_a = int(rec_a.get("calls") or 0)
+            w2_a = int(rec_a.get("wins_2x") or 0)
+            wr_a = (w2_a * 100.0 / c_a) if c_a > 0 else 0.0
+            is_high_wr_clean = bool(c_a >= 5 and wr_a >= 35.0 and not _is_eng_fade(hl))
+            if flips_i > 0 or (rep_i <= -2 and not is_high_wr_clean):
+                fade_handles.add(hl)
+        for h_low, rec in agg.items():
+            calls = int(rec["calls"])
+            wins_2x = int(rec["wins_2x"])
+            rugs = int(rec["rugs"])
+            wr_pct = (wins_2x * 100.0 / calls) if calls > 0 else 0.0
+            if (
+                (_is_eng_fade(h_low) and calls >= 3)
+                or (calls >= 6 and wins_2x == 0)
+                or (rugs >= 2 and wr_pct < 20.0)
+            ):
+                fade_handles.add(h_low)
+
+        # 1) Top Traders (PROVEN) — active chains only, earned 2x+ WR, low rugs, non-fade
         top_rows: list[dict[str, Any]] = []
         for h_low, rec in agg.items():
+            if h_low in fade_handles or _is_eng_fade(h_low):
+                continue
             calls = int(rec["calls"])
             wins_2x = int(rec["wins_2x"])
             rugs = int(rec["rugs"])
             if calls < 5 or wins_2x < 1:
                 continue
-            if rugs > max(1, int(calls * 0.12)):
+            if rugs > max(1, int(calls * 0.15)):
                 continue
             row = _row_from_handle(h_low)
-            if row["flips"] > 0 or row["rep"] <= -2:
+            if row["flips"] > 0 or (row["rep"] <= -2 and row["wr_pct"] < 35.0):
                 continue
             row["status"] = "HOT" if (row["wr_pct"] >= 35.0 or row["avg_mult"] >= 2.5) else "PROVEN"
             top_rows.append(row)
@@ -3205,7 +3243,7 @@ class CalloutsEngine:
             seen_fb: set[str] = set()
             for h_low in list(self.pinned_vips) + list(self.rep_summary.keys()):
                 hl = _norm_handle(h_low)
-                if _is_synthetic_handle(hl) or hl in seen_fb:
+                if _is_synthetic_handle(hl) or hl in seen_fb or hl in fade_handles or _is_eng_fade(hl):
                     continue
                 row = _row_from_handle(hl)
                 if row["flips"] > 0 or row["rep"] < 0:
@@ -3215,36 +3253,23 @@ class CalloutsEngine:
                 seen_fb.add(hl)
             top_rows.sort(key=lambda r: (r["avg_mult"], r["pnl_7d"], r["rep"], r["calls"]), reverse=True)
 
-        # 2) Pinned VIP — active call-makers first (by avg peak & calls), then 7d PnL
+        # 2) Pinned VIP (ACTIVE) — exclude cross-chain fade & flippers so VIP tab stays clean
         vip_rows: list[dict[str, Any]] = []
         for h_low in self.pinned_vips:
             hl = _norm_handle(h_low)
-            if _is_synthetic_handle(hl):
+            if _is_synthetic_handle(hl) or hl in fade_handles or _is_eng_fade(hl):
                 continue
             row = _row_from_handle(hl, is_vip_override=True)
-            row["status"] = "FLIP" if row["flips"] > 0 else "VIP"
+            if row["flips"] > 0:
+                continue
+            row["status"] = "VIP"
             vip_rows.append(row)
         vip_rows.sort(
             key=lambda r: (1 if r["calls"] > 0 else 0, r["avg_mult"], r["calls"], r["pnl_7d"], r["rep"]),
             reverse=True,
         )
 
-        # 3) Fade / Toxic — caught flippers + real 0-win / high-rug exit liquidity
-        fade_handles: set[str] = set()
-        for h_low, info in self.rep_summary.items():
-            hl = _norm_handle(h_low)
-            if _is_synthetic_handle(hl):
-                continue
-            if int(info.get("flipper_cnt") or 0) > 0 or int(info.get("rep_sum") or 0) <= -2:
-                fade_handles.add(hl)
-        for h_low, rec in agg.items():
-            calls = int(rec["calls"])
-            wins_2x = int(rec["wins_2x"])
-            rugs = int(rec["rugs"])
-            wr_pct = (wins_2x * 100.0 / calls) if calls > 0 else 0.0
-            if (calls >= 6 and wins_2x == 0) or (rugs >= 2 and wr_pct < 20.0):
-                fade_handles.add(h_low)
-
+        # 3) Fade / Toxic — build rows strictly from fade_handles
         fade_rows: list[dict[str, Any]] = []
         for hl in fade_handles:
             row = _row_from_handle(hl)
@@ -3901,7 +3926,6 @@ class CalloutsEngine:
         if trader_stats is not None:
             tracked_set: set[str] = set()
             for mp in (
-                getattr(trader_stats, "traders", None),
                 getattr(trader_stats, "sol_traders", None),
                 *((getattr(trader_stats, "evm_chain_traders", None) or {}).values()),
             ):
@@ -4209,7 +4233,10 @@ class CalloutsEngine:
         send_doc_fn: Callable[..., Awaitable[int | None]],
     ) -> None:
         self.reconcile_outcomes(trader_stats)
-        self.prune_fade_pinned_vips(trader_stats)
+        evicted_vips = self.prune_fade_pinned_vips(trader_stats)
+        if evicted_vips:
+            # Flush pruned pinned_vips immediately through the single private sync path below
+            self._last_private_sync_mono = 0.0
 
         # Item #14: keep in-memory caches strictly bounded across multi-day shifts
         if len(self._exposed_flippers) > 500:

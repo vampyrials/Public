@@ -673,6 +673,39 @@ function patchHlLivePnlMarkup(curMk, coin, data, nextBtn) {
   return { inline_keyboard: [row0.map((b) => ({ ...b })), [{ ...nextBtn }]] };
 }
 
+function decodePmTokenIdB64u(b64u) {
+  if (typeof b64u !== "string" || !/^[A-Za-z0-9_-]{1,46}$/.test(b64u)) return "";
+  try {
+    let b64 = b64u.replace(/-/g, "+").replace(/_/g, "/");
+    while (b64.length % 4) b64 += "=";
+    const bin = atob(b64);
+    if (!bin.length || bin.length > 32) return "";
+    let hex = "";
+    for (let i = 0; i < bin.length; i++) {
+      hex += bin.charCodeAt(i).toString(16).padStart(2, "0");
+    }
+    return BigInt("0x" + hex).toString(10);
+  } catch {
+    return "";
+  }
+}
+
+function patchPmLiveOddsMarkup(curMk, data, nextBtn) {
+  const rows = Array.isArray(curMk?.inline_keyboard) ? curMk.inline_keyboard : [];
+  const row0 = Array.isArray(rows[0]) ? rows[0] : [];
+  let replaced = false;
+  const nextRow0 = row0.map((b) => {
+    if (String(b?.callback_data || "").startsWith("pmo:")) {
+      replaced = true;
+      return { ...nextBtn };
+    }
+    return { ...b };
+  });
+  if (!replaced) nextRow0.push({ ...nextBtn });
+  const restRows = rows.slice(1).map((r) => (Array.isArray(r) ? r.map((b) => ({ ...b })) : [])).filter((r) => r.length > 0);
+  return { inline_keyboard: [nextRow0, ...restRows] };
+}
+
 function safeJsonParse(raw, fallback = null) {
   if (!raw || typeof raw !== "string") return fallback;
   try {
@@ -1432,6 +1465,68 @@ async function handleTelegramWebhook(request, env, ctx) {
         return jsonResp({ ok: true });
       } catch {
         await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: "⏳ HL API busy — retry in a moment" });
+        return jsonResp({ ok: true });
+      }
+    }
+
+    // 5b-pm. Instant Polymarket Live Odds button: pmo:<b64u>:<entry_c>
+    if (data.startsWith("pmo:")) {
+      if (!isOwner) {
+        const waitSec = checkActionCooldown("pmo:" + cardKey + ":" + fromId, 10_000, Date.now());
+        if (waitSec > 0) {
+          await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: `Updated recently · wait ${waitSec}s` });
+          return jsonResp({ ok: true });
+        }
+      }
+      const rest = data.slice(4);
+      const sep = rest.indexOf(":");
+      const b64u = sep >= 0 ? rest.slice(0, sep).trim() : rest.trim();
+      const entryC = sep >= 0 ? Number(rest.slice(sep + 1)) : 0;
+      const tokenId = decodePmTokenIdB64u(b64u);
+      if (!tokenId) {
+        await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: "Invalid PM token" });
+        return jsonResp({ ok: true });
+      }
+      try {
+        const res = await fetch(`https://clob.polymarket.com/midpoint?token_id=${encodeURIComponent(tokenId)}`, {
+          headers: { "Accept": "application/json", "User-Agent": "hex-oracle-edge/3.0" },
+          signal: AbortSignal.timeout(3000),
+        });
+        if (!res.ok) {
+          await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: "⏳ PM API busy — retry in a moment" });
+          return jsonResp({ ok: true });
+        }
+        const j = await res.json();
+        const mid = Number(j?.mid || 0);
+        if (!Number.isFinite(mid) || mid <= 0 || mid >= 1) {
+          await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: "⏳ PM API busy — retry in a moment" });
+          return jsonResp({ ok: true });
+        }
+        const curC = Math.round(mid * 100);
+        const validEntry = Number.isFinite(entryC) && entryC > 0 && entryC < 100;
+        const deltaC = validEntry ? curC - Math.round(entryC) : 0;
+        const roiPct = validEntry ? Math.round(((curC - entryC) / entryC) * 100) : 0;
+        const nextBtn =
+          deltaC > 0
+            ? { text: "🟢 " + curC + "¢ (+" + deltaC + "¢ · +" + roiPct + "%) · 🔄", callback_data: data, style: "success" }
+            : deltaC < 0
+              ? { text: "🔴 " + curC + "¢ (" + deltaC + "¢ · " + roiPct + "%) · 🔄", callback_data: data, style: "danger" }
+              : { text: "⚪ " + curC + "¢ (0¢) · 🔄", callback_data: data };
+        if (msgId) {
+          await tgCall(env, "editMessageReplyMarkup", {
+            chat_id: chatId,
+            message_id: msgId,
+            reply_markup: patchPmLiveOddsMarkup(msg?.reply_markup, data, nextBtn),
+          });
+        }
+        const deltaSign = deltaC > 0 ? "+" : "";
+        const toast = validEntry
+          ? `⚡ Live ${curC}¢ (${deltaSign}${deltaC}¢ · ×${(1 / mid).toFixed(2)})`
+          : `⚡ Live ${curC}¢ (×${(1 / mid).toFixed(2)})`;
+        await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: toast });
+        return jsonResp({ ok: true });
+      } catch {
+        await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: "⏳ PM API busy — retry in a moment" });
         return jsonResp({ ok: true });
       }
     }

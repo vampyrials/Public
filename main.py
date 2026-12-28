@@ -9535,13 +9535,16 @@ async def _macro_send_with_apex(
     reply_markup: dict[str, Any] | None = None,
     disable_notification: bool = False,
     reply_to_message_id: int | None = None,
+    photo_bytes: bytes | None = None,
 ) -> list[tuple[str, int, int | None]]:
+    eff_text = _trim_caption_html(text, limit=1000) if photo_bytes else text
     targets = await broadcast_alert(
         client,
         cfg,
         topic_slot,
-        text,
+        eff_text,
         reply_markup=reply_markup,
+        photo_bytes=photo_bytes,
         disable_notification=disable_notification,
         reply_to_message_id=reply_to_message_id,
     )
@@ -9613,6 +9616,7 @@ async def _macro_send_with_apex(
                     title=head,
                     body_lines=b_lines,
                     markup=reply_markup,
+                    photo_bytes=photo_bytes,
                 )
             )
     return targets
@@ -9937,7 +9941,9 @@ async def main() -> None:
             logger.info("☁️ Cloudflare Edge + D1 Bridge активен (%s) — Webhook-очередь включена", _CLOUD_BRIDGE.base_url)
             await _CLOUD_BRIDGE.sync_edge_mutes_into_local(client, fomo_radar, _GROUP_UI, callouts_engine=_CALLOUTS, macro_radars=_MACRO_RADARS, watchdog_state=_WATCHDOG_PERSIST, on_learning_ledger=_merge_learning_ledger, on_apex_seen=_merge_apex_seen, on_pre_chart=_PRE_CHART.merge_state)
             if _CALLOUTS is not None and _TRADER_STATS is not None and hasattr(_CALLOUTS, "prune_fade_pinned_vips"):
-                _CALLOUTS.prune_fade_pinned_vips(_TRADER_STATS)
+                evicted_boot = _CALLOUTS.prune_fade_pinned_vips(_TRADER_STATS)
+                if evicted_boot:
+                    _spawn_bg(_CLOUD_BRIDGE.push_private_sync(client, pinned_vips=sorted(_CALLOUTS.pinned_vips)))
             if _CALLOUTS is not None and _FOMO_DIR is not None and hasattr(_CALLOUTS, "insider_hunter"):
                 purged_n = _CALLOUTS.insider_hunter.purge_public_insiders(fomo_dir=_FOMO_DIR, pinned_vips=_CALLOUTS.pinned_vips)
                 if purged_n:
@@ -10242,7 +10248,7 @@ async def main() -> None:
                     stop_event,
                     _get_watched_sol_wallets,
                     lambda ev: _handle_solana_shadow_ws_buy(client, cfg, fomo_radar, stats, ev),
-                    max_wallets=250,
+                    max_wallets=320,
                     on_sell=lambda ev: _handle_solana_shadow_ws_sell(client, cfg, fomo_radar, stats, ev),
                     on_dev_launch=None,
                     on_funding_hop=_handle_solana_funding_hop,

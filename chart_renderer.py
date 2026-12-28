@@ -2367,3 +2367,656 @@ def render_market_pulse_png(
     draw.text((W - 64 - frw, H - 52), "HEX // ORACLE", font=f_mono, fill=TEXT_DIM)
 
     return _finalize_ss(img, 960, 600)
+
+
+def _fmt_perp_px(v: float) -> str:
+    if not isinstance(v, (int, float)) or not math.isfinite(v) or v <= 0.0:
+        return "$0"
+    if v >= 1000.0:
+        return f"${v:,.0f}"
+    if v >= 10.0:
+        return f"${v:.2f}"
+    if v >= 1.0:
+        return f"${v:.3f}"
+    return f"${v:.4f}"
+
+
+def _clean_mono_label(text: str, max_len: int = 80) -> str:
+    """Strips emojis/non-BMP glyphs that render as □ while keeping ASCII, ¢, ×, ·, —, …."""
+    out_chars: list[str] = []
+    for ch in str(text or ""):
+        cp = ord(ch)
+        if (
+            (0x0020 <= cp <= 0x007E)
+            or cp in (0x00A2, 0x00B7, 0x00D7, 0x2013, 0x2014, 0x2018, 0x2019, 0x201C, 0x201D, 0x2026)
+            or (0x0400 <= cp <= 0x04FF)
+        ):
+            out_chars.append(ch)
+        elif ch in ("\n", "\r", "\t"):
+            out_chars.append(" ")
+    cleaned = " ".join("".join(out_chars).split()).strip()
+    if len(cleaned) > max_len:
+        cut = cleaned[:max_len].rfind(" ")
+        cleaned = cleaned[: cut if cut >= max_len - 18 else max_len].rstrip() + "…"
+    return cleaned
+
+
+def render_hl_perp_card_png(
+    coin: str,
+    side: str,
+    candles: list[list[float]],
+    *,
+    entry_px: float,
+    cur_px: float = 0.0,
+    liq_px: float = 0.0,
+    tp_px: float = 0.0,
+    sl_px: float = 0.0,
+    notional_usd: float = 0.0,
+    leverage: int = 1,
+    equity_pct: float = 0.0,
+    badge: str = "WHALE OPEN",
+    funding_apr: float | None = None,
+    oi_pct: float | None = None,
+    bias_text: str = "",
+    liq_magnet_px: float = 0.0,
+    tf_label: str = "15m",
+) -> bytes | None:
+    """Pure monochrome Liquid Chrome Hyperliquid perp chart (1920x960 -> 960x480 PNG)."""
+    if (
+        not candles
+        or len(candles) < 4
+        or not isinstance(entry_px, (int, float))
+        or not math.isfinite(entry_px)
+        or entry_px <= 0.0
+    ):
+        return None
+
+    parsed: list[list[float]] = []
+    for row in candles:
+        if not isinstance(row, (list, tuple)) or len(row) < 6:
+            continue
+        try:
+            ts_r, o_r, h_r, l_r, c_r, v_r = [float(row[i]) for i in range(6)]
+        except (TypeError, ValueError):
+            continue
+        if not all(math.isfinite(x) for x in (ts_r, o_r, h_r, l_r, c_r, v_r)):
+            continue
+        if o_r <= 0.0 or h_r <= 0.0 or l_r <= 0.0 or c_r <= 0.0:
+            continue
+        parsed.append([ts_r, o_r, max(h_r, o_r, c_r), min(l_r, o_r, c_r), c_r, max(0.0, v_r)])
+    if len(parsed) < 4:
+        return None
+    parsed = parsed[-48:]
+
+    cur_v = float(cur_px) if (isinstance(cur_px, (int, float)) and math.isfinite(cur_px) and cur_px > 0.0) else parsed[-1][4]
+    entry_v = float(entry_px)
+    liq_v = float(liq_px) if (isinstance(liq_px, (int, float)) and math.isfinite(liq_px) and liq_px > 0.0) else 0.0
+    tp_v = float(tp_px) if (isinstance(tp_px, (int, float)) and math.isfinite(tp_px) and tp_px > 0.0) else 0.0
+    sl_v = float(sl_px) if (isinstance(sl_px, (int, float)) and math.isfinite(sl_px) and sl_px > 0.0) else 0.0
+    mag_v = float(liq_magnet_px) if (isinstance(liq_magnet_px, (int, float)) and math.isfinite(liq_magnet_px) and liq_magnet_px > 0.0) else 0.0
+    notional_v = float(notional_usd) if (isinstance(notional_usd, (int, float)) and math.isfinite(notional_usd) and notional_usd > 0.0) else 0.0
+    eq_v = float(equity_pct) if (isinstance(equity_pct, (int, float)) and math.isfinite(equity_pct) and equity_pct > 0.0) else 0.0
+
+    is_long = not str(side or "").strip().upper().startswith("S")
+    side_up = "LONG" if is_long else "SHORT"
+    try:
+        lev_i = max(1, int(leverage or 1))
+    except (TypeError, ValueError):
+        lev_i = 1
+    coin_clean = _clean_symbol_text(str(coin or "PERP").upper(), 12)
+    badge_clean = _clean_mono_label(str(badge or "WHALE OPEN").upper(), 24)
+    tf_clean = _clean_mono_label(str(tf_label or "15m"), 10) or "15m"
+
+    W, H = 1920, 960
+    img = _make_liquid_bg(W, H, "chart_mono")
+    _draw_liquid_glass_card(img, 36, 26, W - 36, 134, radius=16, accent=None, tint_alpha=232, blur_radius=16)
+    _draw_liquid_glass_card(img, 36, 156, W - 36, H - 30, radius=16, accent=None, tint_alpha=236, blur_radius=16)
+    draw = ImageDraw.Draw(img)
+
+    f_title = _get_font("bold", 50)
+    f_mono_lg = _get_font("mono", 44)
+    f_mono = _get_font("mono", 24)
+    f_mono_sm = _get_font("mono", 21)
+    f_badge = _get_font("bold", 20)
+    f_micro = _get_font("bold", 18)
+
+    # Header right: notional USD + optional ~XX% EQ frosted pill
+    right_edge = W - 70
+    right_start = right_edge
+    eq_txt = f"~{int(round(eq_v))}% EQ" if eq_v >= 10.0 else ""
+    eq_pw = (int(draw.textlength(eq_txt, font=f_mono_sm)) + 32) if eq_txt else 0
+    if eq_pw:
+        right_start -= eq_pw
+        _draw_liquid_pill(
+            img, draw, right_start, 58, eq_txt, f_mono_sm, (186, 190, 196),
+            style="frosted", height=42, pad_x=16, text_color=TEXT_HI,
+        )
+        draw = ImageDraw.Draw(img)
+    if notional_v > 0.0:
+        not_txt = _fmt_compact_usd(notional_v)
+        not_w = int(draw.textlength(not_txt, font=f_mono_lg))
+        gap_r = 18 if eq_pw else 0
+        right_start = right_start - gap_r - not_w
+        draw.text((right_start, 54), not_txt, font=f_mono_lg, fill=TEXT_HI)
+
+    # Header left: frosted HL capsule + $COIN + monochrome side capsule + badge
+    px = 70
+    hl_w = _draw_liquid_pill(
+        img, draw, px, 57, "HL", f_mono_sm, (196, 200, 206),
+        style="frosted", height=44, pad_x=18, text_color=TEXT_HI,
+    )
+    draw = ImageDraw.Draw(img)
+    sym_x = px + hl_w + 20
+    sym_txt = _fit_text_width(draw, f"${coin_clean}", f_title, max(180, right_start - sym_x - 240))
+    draw.text((sym_x, 49), sym_txt, font=f_title, fill=TEXT_HI)
+    sym_w = int(draw.textlength(sym_txt, font=f_title))
+
+    side_x = sym_x + sym_w + 22
+    side_txt = f"{side_up} {lev_i}x"
+    side_acc = (238, 240, 244) if is_long else (66, 70, 76)
+    side_w = _draw_liquid_pill(
+        img, draw, side_x, 58, side_txt, f_mono_sm, side_acc,
+        style="jewel", height=42, pad_x=18,
+    )
+    draw = ImageDraw.Draw(img)
+
+    badge_x = side_x + side_w + 20
+    avail_badge = right_start - 24 - badge_x
+    if badge_clean and avail_badge >= 110:
+        b_fit = _fit_text_width(draw, badge_clean, f_badge, avail_badge)
+        draw.text((badge_x, 67), b_fit, font=f_badge, fill=TEXT_MID)
+
+    # Main recessed plot & volume well
+    plot_l, plot_r = 74, W - 238
+    plot_t, plot_b = 198, H - 224
+    vol_t, vol_b = H - 196, H - 96
+    plot_w = plot_r - plot_l
+    plot_h = plot_b - plot_t
+
+    _draw_liquid_recess(img, 58, 178, plot_r + 12, vol_b + 8, radius=12, dark_alpha=234)
+    draw = ImageDraw.Draw(img)
+    draw.line([(62, vol_t - 12), (plot_r + 8, vol_t - 12)], fill=(48, 52, 58, 255), width=2)
+    draw.text((plot_l + 6, vol_t - 1), "VOL", font=f_micro, fill=TEXT_DIM)
+
+    # Y-scale: always include candles, entry_px, cur_px; optional levels only if in [lo*0.72, hi*1.35]
+    c_lo = min(x[3] for x in parsed)
+    c_hi = max(x[2] for x in parsed)
+    lo_val = min(c_lo, cur_v, entry_v)
+    hi_val = max(c_hi, cur_v, entry_v)
+    for opt_px in (liq_v, tp_v, sl_v, mag_v):
+        if opt_px > 0.0 and c_lo * 0.72 <= opt_px <= c_hi * 1.35:
+            lo_val = min(lo_val, opt_px)
+            hi_val = max(hi_val, opt_px)
+
+    if hi_val <= lo_val * 1.001:
+        lo_val *= 0.99
+        hi_val *= 1.01
+    pad_y = (hi_val - lo_val) * 0.12
+    y_min = max(1e-9, lo_val - pad_y)
+    y_max = hi_val + pad_y
+
+    def y_of(v: float) -> int:
+        frac = (v - y_min) / max(y_max - y_min, 1e-9)
+        return int(round(plot_b - max(0.0, min(1.0, frac)) * plot_h))
+
+    yc = max(plot_t + 22, min(plot_b - 22, y_of(cur_v)))
+
+    # Right-axis ticks (pure monochrome)
+    for val in _nice_ticks(y_min, y_max, count=5, use_log=False):
+        yy = y_of(val)
+        if plot_t + 10 <= yy <= plot_b - 10 and abs(yy - yc) >= 48:
+            draw.text((plot_r + 26, yy - 12), _fmt_perp_px(val), font=f_mono_sm, fill=TEXT_DIM)
+
+    # Candles + volume bars
+    n = len(parsed)
+    eff_slots = max(n, 20)
+    slot_w = plot_w / eff_slots
+    start_slot = eff_slots - n
+    body_w = max(14, min(60, int(slot_w * 0.72)))
+    if body_w % 2 == 1:
+        body_w += 1
+    max_vol = max((x[5] for x in parsed), default=1.0) or 1.0
+
+    for i, (_ts, o, h, l, c, v) in enumerate(parsed):
+        cx = int(plot_l + (start_slot + i + 0.5) * slot_w)
+        is_up = c >= o
+        yh = y_of(min(h, y_max))
+        yl = y_of(max(l, y_min))
+        y_o, y_c = y_of(o), y_of(c)
+        top_y, bot_y = min(y_o, y_c), max(y_o, y_c)
+        if (bot_y - top_y) < 8:
+            mid_y = (top_y + bot_y) // 2
+            top_y = mid_y - 4
+            bot_y = top_y + 8
+        x0 = cx - body_w // 2
+        x1 = cx + body_w // 2
+        _draw_liquid_candle(
+            img, draw, x0, top_y, x1, bot_y, cx, yh, yl,
+            (236, 240, 244) if is_up else (148, 152, 158),
+            wick_w=3, is_latest=(i == n - 1), is_up=is_up,
+        )
+        vh = max(6, int((v / max_vol) * (vol_b - vol_t - 6)))
+        v_top = vol_b - vh
+        v_bot = vol_b - 2
+        v_rad = min(2, max(1, body_w // 12))
+        if is_up:
+            draw.rounded_rectangle([x0, v_top, x1, v_bot], radius=v_rad, fill=(208, 212, 218, 165))
+        else:
+            draw.rounded_rectangle([x0, v_top, x1, v_bot], radius=v_rad, fill=(72, 76, 82, 170))
+            if body_w >= 8:
+                draw.line([(x0 + v_rad, v_top + 1), (x1 - v_rad, v_top + 1)], fill=(138, 142, 148, 130), width=1)
+
+    draw = ImageDraw.Draw(img)
+    placed_rects: list[tuple[int, int, int, int]] = []
+
+    def _pct_lbl(target_v: float) -> str:
+        pct = (target_v - entry_v) / entry_v * 100.0
+        return f"{pct:+.0f}%" if abs(pct) >= 1.0 else f"{pct:+.1f}%"
+
+    def _place_level_pill(
+        lbl: str,
+        x_pref: int,
+        y_pref: int,
+        accent: tuple[int, int, int],
+        *,
+        style: str = "frosted",
+        text_color: tuple[int, int, int] = TEXT_HI,
+        align_right: bool = False,
+        force: bool = False,
+    ) -> None:
+        nonlocal draw
+        ph = 34
+        pw = int(draw.textlength(lbl, font=f_mono_sm)) + 28
+        px_p = (x_pref - pw) if align_right else x_pref
+        px_p = max(plot_l + 8, min(plot_r - pw - 8, px_p))
+        chosen_y: int | None = None
+        for dy in (0, -40, 40, -80, 80, -120, 120):
+            cand_y = max(plot_t + 6, min(plot_b - ph - 6, y_pref + dy))
+            cand_r = (px_p, cand_y, px_p + pw, cand_y + ph)
+            if not any(_rects_overlap(cand_r, ex, pad=6) for ex in placed_rects):
+                chosen_y = cand_y
+                break
+        if chosen_y is None:
+            if not force:
+                return
+            chosen_y = max(plot_t + 6, min(plot_b - ph - 6, y_pref))
+        real_w = _draw_liquid_pill(
+            img, draw, px_p, chosen_y, lbl, f_mono_sm, accent,
+            style=style, height=ph, pad_x=14, text_color=text_color,
+        )
+        draw = ImageDraw.Draw(img)
+        placed_rects.append((px_p, chosen_y, px_p + real_w, chosen_y + ph))
+
+    # Latest candle ▲ (LONG) or ▼ (SHORT) chrome marker
+    cx_last = int(plot_l + (start_slot + n - 0.5) * slot_w)
+    tri_h, tri_hw = 22, 13
+    if is_long:
+        yl_last = y_of(max(parsed[-1][3], y_min))
+        tip_y = max(plot_t + 10, min(plot_b - tri_h - 6, yl_last + 10))
+        base_y = tip_y + tri_h
+        draw.polygon([(cx_last, tip_y + 3), (cx_last - tri_hw, base_y + 3), (cx_last + tri_hw, base_y + 3)], fill=(8, 9, 11, 200))
+        draw.polygon([(cx_last, tip_y), (cx_last - tri_hw, base_y), (cx_last + tri_hw, base_y)], fill=(236, 238, 242, 255), outline=(140, 144, 150, 235))
+        draw.polygon([(cx_last, tip_y + 2), (cx_last - tri_hw + 3, base_y - 2), (cx_last, base_y - 2)], fill=(252, 253, 254, 255))
+        placed_rects.append((cx_last - tri_hw - 4, tip_y - 4, cx_last + tri_hw + 4, base_y + 4))
+    else:
+        yh_last = y_of(min(parsed[-1][2], y_max))
+        tip_y = max(plot_t + tri_h + 6, min(plot_b - 10, yh_last - 10))
+        base_y = tip_y - tri_h
+        draw.polygon([(cx_last, tip_y + 3), (cx_last - tri_hw, base_y + 3), (cx_last + tri_hw, base_y + 3)], fill=(8, 9, 11, 200))
+        draw.polygon([(cx_last, tip_y), (cx_last - tri_hw, base_y), (cx_last + tri_hw, base_y)], fill=(214, 218, 224, 255), outline=(120, 124, 130, 235))
+        draw.polygon([(cx_last, tip_y - 2), (cx_last - tri_hw + 3, base_y + 2), (cx_last, base_y + 2)], fill=(246, 248, 250, 255))
+        placed_rects.append((cx_last - tri_hw - 4, base_y - 4, cx_last + tri_hw + 4, tip_y + 4))
+
+    # ENTRY dashed line + plaque
+    ye = y_of(entry_v)
+    _draw_dashed_hline(draw, plot_l, plot_r, ye, (206, 210, 216), dash=12, gap=9, width=2)
+    _place_level_pill(f"ENTRY {_fmt_perp_px(entry_v)}", plot_l + 10, ye - 42, (206, 210, 216), style="frosted", text_color=TEXT_HI, force=True)
+
+    # LIQ dashed line + plaque (or edge pill if out of range)
+    if liq_v > 0.0:
+        lp_s = _pct_lbl(liq_v)
+        if y_min <= liq_v <= y_max:
+            y_liq = y_of(liq_v)
+            _draw_dashed_hline(draw, plot_l, plot_r, y_liq, (140, 144, 150), dash=8, gap=6, width=2)
+            _place_level_pill(f"LIQ {_fmt_perp_px(liq_v)} ({lp_s})", plot_l + 10, y_liq - 17, (68, 72, 78), style="jewel", force=True)
+        else:
+            arrow = "▼" if liq_v < y_min else "▲"
+            ey = (plot_b - 42) if liq_v < y_min else (plot_t + 8)
+            _place_level_pill(f"{arrow} LIQ {_fmt_perp_px(liq_v)} ({lp_s})", plot_l + 10, ey, (68, 72, 78), style="jewel", force=True)
+
+    # TP / SL dashed lines + plaques (collision-checked)
+    if tp_v > 0.0 and y_min <= tp_v <= y_max:
+        y_tp = y_of(tp_v)
+        _draw_dashed_hline(draw, plot_l, plot_r, y_tp, (226, 230, 234), dash=10, gap=8, width=2)
+        _place_level_pill(f"TP {_fmt_perp_px(tp_v)} ({_pct_lbl(tp_v)})", plot_l + 10, y_tp - 40, (226, 230, 234), style="frosted", text_color=TEXT_HI)
+    if sl_v > 0.0 and y_min <= sl_v <= y_max:
+        y_sl = y_of(sl_v)
+        _draw_dashed_hline(draw, plot_l, plot_r, y_sl, (124, 128, 134), dash=6, gap=6, width=2)
+        _place_level_pill(f"SL {_fmt_perp_px(sl_v)} ({_pct_lbl(sl_v)})", plot_l + 10, y_sl + 8, (124, 128, 134), style="frosted", text_color=TEXT_MID)
+
+    # MAGNET level pill if in range (collision-checked, right-aligned inside plot)
+    if mag_v > 0.0 and y_min <= mag_v <= y_max:
+        y_mag = y_of(mag_v)
+        _draw_dashed_hline(draw, plot_l, plot_r, y_mag, (164, 168, 174), dash=4, gap=8, width=2)
+        _place_level_pill(f"MAGNET {_fmt_perp_px(mag_v)}", plot_r - 12, y_mag - 40, (164, 168, 174), style="frosted", text_color=TEXT_HI, align_right=True)
+
+    # Live price dashed line + sharp monochrome right-axis pointer tag
+    in_profit = (cur_v >= entry_v) if is_long else (cur_v <= entry_v)
+    _draw_dashed_hline(draw, plot_l, plot_r, yc, (242, 244, 248), dash=6, gap=7, width=2)
+    pill_tip = plot_r + 12
+    pill_l, pill_r_ax = plot_r + 28, W - 54
+    p_w, p_h = pill_r_ax - pill_l, 44
+    _paste_shadow_rect(img, pill_l, yc - p_h // 2 + 4, pill_r_ax, yc + p_h // 2 + 6, 8, alpha=130, blur=6, scale=2)
+    draw = ImageDraw.Draw(img)
+    ptr_acc = (240, 242, 246) if in_profit else (72, 76, 82)
+    ptr_fill = (242, 244, 248, 252) if in_profit else (142, 146, 152, 240)
+    draw.polygon([(pill_tip, yc), (pill_l + 6, yc - p_h // 2 + 7), (pill_l + 6, yc + p_h // 2 - 7)], fill=ptr_fill)
+    pt_fit = _fit_text_width(draw, _fmt_perp_px(cur_v), f_mono_sm, p_w - 22)
+    _draw_liquid_pill(
+        img, draw, pill_l, yc - p_h // 2, pt_fit, f_mono_sm, ptr_acc,
+        style="jewel", height=p_h, radius=8, fixed_w=p_w, shadow=False,
+    )
+
+    # Footer context string + watermark
+    draw = ImageDraw.Draw(img)
+    wm_txt = "HEX // ORACLE"
+    wm_w = int(draw.textlength(wm_txt, font=f_mono_sm))
+    wm_x = W - 66 - wm_w
+    ctx_bits = [tf_clean]
+    if funding_apr is not None and math.isfinite(funding_apr):
+        ctx_bits.append(f"Fund {funding_apr:+.0f}% APR")
+    if oi_pct is not None and math.isfinite(oi_pct):
+        ctx_bits.append(f"OI {oi_pct:.1f}%")
+    if bias_text:
+        b_cl = _clean_mono_label(bias_text, 44)
+        if b_cl:
+            ctx_bits.append(b_cl)
+    ctx_str = _fit_text_width(draw, "  ·  ".join(ctx_bits), f_mono_sm, max(120, wm_x - 36 - 74))
+    draw.text((74, vol_b + 24), ctx_str, font=f_mono_sm, fill=TEXT_DIM)
+    draw.text((wm_x, vol_b + 24), wm_txt, font=f_mono_sm, fill=TEXT_DIM)
+
+    return _finalize_ss(img, 960, 480)
+
+
+def render_pm_odds_card_png(
+    question: str,
+    outcome: str,
+    history_pts: list[tuple[float, float]],
+    *,
+    entry_px: float,
+    bet_usd: float = 0.0,
+    badge: str = "NICHE SNIPER",
+    trader_tag: str = "",
+    fill_tag: str = "",
+    ends_tag: str = "",
+    liq_usd: float = 0.0,
+    vol24_usd: float = 0.0,
+    smart_yes_usd: float = 0.0,
+    smart_no_usd: float = 0.0,
+    interval_label: str = "24H",
+) -> bytes | None:
+    """Pure monochrome Liquid Chrome Polymarket odds curve (1920x960 -> 960x480 PNG)."""
+    if (
+        not history_pts
+        or len(history_pts) < 4
+        or not isinstance(entry_px, (int, float))
+        or not math.isfinite(entry_px)
+        or not (0.0 < entry_px < 1.0)
+    ):
+        return None
+
+    pts: list[tuple[float, float]] = []
+    for item in history_pts:
+        if not isinstance(item, (list, tuple)) or len(item) < 2:
+            continue
+        try:
+            ts_v, p_v = float(item[0]), float(item[1])
+        except (TypeError, ValueError):
+            continue
+        if not math.isfinite(ts_v) or not math.isfinite(p_v) or not (0.0 <= p_v <= 1.0):
+            continue
+        pts.append((ts_v, p_v))
+    if len(pts) < 4:
+        return None
+    if all(t > 0.0 for t, _ in pts):
+        pts.sort(key=lambda pair: pair[0])
+
+    cur_p = pts[-1][1]
+    entry_v = float(entry_px)
+    bet_v = float(bet_usd) if (isinstance(bet_usd, (int, float)) and math.isfinite(bet_usd) and bet_usd > 0.0) else 0.0
+    liq_v = float(liq_usd) if (isinstance(liq_usd, (int, float)) and math.isfinite(liq_usd) and liq_usd > 0.0) else 0.0
+    vol_v = float(vol24_usd) if (isinstance(vol24_usd, (int, float)) and math.isfinite(vol24_usd) and vol24_usd > 0.0) else 0.0
+    sy_v = float(smart_yes_usd) if (isinstance(smart_yes_usd, (int, float)) and math.isfinite(smart_yes_usd) and smart_yes_usd > 0.0) else 0.0
+    sn_v = float(smart_no_usd) if (isinstance(smart_no_usd, (int, float)) and math.isfinite(smart_no_usd) and smart_no_usd > 0.0) else 0.0
+
+    outcome_up = _clean_mono_label(str(outcome or "YES").upper(), 12) or "YES"
+    badge_clean = _clean_mono_label(str(badge or "NICHE SNIPER").upper(), 24) or "SIGNAL"
+    q_clean = _clean_mono_label(str(question or ""), 180)
+    iv_clean = _clean_mono_label(str(interval_label or "24H").upper(), 10) or "24H"
+    entry_cents = max(0, min(100, int(round(entry_v * 100.0))))
+    cur_cents = max(0, min(100, int(round(cur_p * 100.0))))
+    mult_v = 1.0 / entry_v
+
+    W, H = 1920, 960
+    img = _make_liquid_bg(W, H, "chart_mono")
+    _draw_liquid_glass_card(img, 36, 26, W - 36, 174, radius=16, accent=None, tint_alpha=232, blur_radius=16)
+    _draw_liquid_glass_card(img, 36, 194, W - 36, H - 30, radius=16, accent=None, tint_alpha=236, blur_radius=16)
+    draw = ImageDraw.Draw(img)
+
+    f_q = _get_font("bold", 29)
+    f_mono_lg = _get_font("mono", 48)
+    f_mono = _get_font("mono", 24)
+    f_mono_sm = _get_font("mono", 21)
+    f_badge = _get_font("bold", 19)
+
+    # Header right: bold tabular "YES 34¢" + payout pill "x2.94" + optional bet size
+    right_edge = W - 70
+    top_right_txt = f"{outcome_up} {cur_cents}¢"
+    tr_w = int(draw.textlength(top_right_txt, font=f_mono_lg))
+    mult_txt = f"x{mult_v:.2f}"
+    mult_pw = int(draw.textlength(mult_txt, font=f_mono_sm)) + 32
+    bet_txt = _fmt_compact_usd(bet_v) if bet_v > 0.0 else ""
+    bet_w = int(draw.textlength(bet_txt, font=f_mono)) if bet_txt else 0
+    sub_right_w = mult_pw + ((16 + bet_w) if bet_w else 0)
+    right_col_w = max(tr_w, sub_right_w, 200)
+    right_col_x = right_edge - right_col_w
+
+    draw.text((right_edge - tr_w, 46), top_right_txt, font=f_mono_lg, fill=TEXT_HI)
+    m_x = right_edge - mult_pw
+    _draw_liquid_pill(
+        img, draw, m_x, 110, mult_txt, f_mono_sm, (236, 238, 242),
+        style="jewel", height=36, pad_x=16,
+    )
+    draw = ImageDraw.Draw(img)
+    if bet_txt:
+        draw.text((m_x - 16 - bet_w, 114), bet_txt, font=f_mono, fill=TEXT_MID)
+
+    # Header left: frosted PM pill + badge pill + interval pill + 2-line wrapped question
+    px = 70
+    pm_w = _draw_liquid_pill(
+        img, draw, px, 42, "PM", f_badge, (196, 200, 206),
+        style="frosted", height=34, pad_x=16, text_color=TEXT_HI,
+    )
+    draw = ImageDraw.Draw(img)
+    px2 = px + pm_w + 14
+    b_w = _draw_liquid_pill(
+        img, draw, px2, 42, badge_clean, f_badge, (176, 180, 186),
+        style="frosted", height=34, pad_x=16, text_color=TEXT_HI,
+    )
+    draw = ImageDraw.Draw(img)
+    px3 = px2 + b_w + 14
+    iv_need = int(draw.textlength(iv_clean, font=f_badge)) + 28
+    if px3 + iv_need < right_col_x - 24:
+        _draw_liquid_pill(
+            img, draw, px3, 42, iv_clean, f_badge, (148, 152, 158),
+            style="frosted", height=34, pad_x=14, text_color=TEXT_MID,
+        )
+        draw = ImageDraw.Draw(img)
+
+    q_max_w = max(320, right_col_x - 70 - 32)
+    q_lines, _ = _wrap_text_lines(draw, q_clean, f_q, q_max_w, max_lines=2)
+    qy = 92
+    for ln in q_lines:
+        draw.text((70, qy), ln, font=f_q, fill=TEXT_HI)
+        qy += 38
+
+    # Plot well
+    plot_l, plot_r = 74, W - 220
+    plot_t, plot_b = 216, H - 174
+    plot_w = plot_r - plot_l
+    plot_h = plot_b - plot_t
+    _draw_liquid_recess(img, 58, 206, plot_r + 12, plot_b + 10, radius=12, dark_alpha=234)
+    draw = ImageDraw.Draw(img)
+
+    # Auto-scaled Y range in [0, 1] with min span 0.20, padded 12%
+    p_vals = [p for _t, p in pts] + [entry_v]
+    lo_raw, hi_raw = min(p_vals), max(p_vals)
+    if (hi_raw - lo_raw) < 0.20:
+        mid_p = (lo_raw + hi_raw) * 0.5
+        lo_raw = mid_p - 0.10
+        hi_raw = mid_p + 0.10
+    pad_p = (hi_raw - lo_raw) * 0.12
+    y_min = max(0.0, lo_raw - pad_p)
+    y_max = min(1.0, hi_raw + pad_p)
+    if (y_max - y_min) < 0.20:
+        if y_min <= 0.0:
+            y_max = min(1.0, 0.20)
+        elif y_max >= 1.0:
+            y_min = max(0.0, 0.80)
+
+    def y_of(v: float) -> int:
+        frac = (v - y_min) / max(y_max - y_min, 1e-9)
+        return int(round(plot_b - max(0.0, min(1.0, frac)) * plot_h))
+
+    ts_span = (pts[-1][0] - pts[0][0]) if (all(t > 0.0 for t, _ in pts)) else 0.0
+    use_ts_x = ts_span > 0.0
+    x_lo_pt, x_hi_pt = plot_l + 6, plot_r - 12
+    span_x_px = max(1, x_hi_pt - x_lo_pt)
+    xy_pts: list[tuple[int, int]] = []
+    n = len(pts)
+    for idx, (t_v, p_v) in enumerate(pts):
+        fx = ((t_v - pts[0][0]) / ts_span) if use_ts_x else (idx / max(1, n - 1))
+        xx = int(round(x_lo_pt + max(0.0, min(1.0, fx)) * span_x_px))
+        yy = max(plot_t + 6, min(plot_b - 6, y_of(p_v)))
+        xy_pts.append((xx, yy))
+
+    # Subtle dashed 50¢ reference line if inside [y_min, y_max]
+    if y_min <= 0.50 <= y_max:
+        y50 = y_of(0.50)
+        _draw_dashed_hline(draw, plot_l, plot_r, y50, (96, 100, 106), dash=8, gap=10, width=2)
+        if abs(y50 - y_of(entry_v)) > 26:
+            draw.text((plot_r - 58, y50 - 28), "50¢", font=f_mono_sm, fill=TEXT_DIM)
+
+    # Monochrome translucent polygon fill under curve + crisp chrome polyline
+    fill_layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    fd = ImageDraw.Draw(fill_layer)
+    poly_pts = list(xy_pts) + [(xy_pts[-1][0], plot_b), (xy_pts[0][0], plot_b)]
+    fd.polygon(poly_pts, fill=(216, 220, 228, 38))
+    img.alpha_composite(fill_layer)
+
+    draw = ImageDraw.Draw(img)
+    draw.line(xy_pts, fill=(242, 246, 252, 255), width=5, joint="curve")
+
+    # Dashed ENTRY line + plaque
+    ye = y_of(entry_v)
+    _draw_dashed_hline(draw, plot_l, plot_r, ye, (192, 196, 202), dash=12, gap=9, width=2)
+    e_lbl = f"ENTRY {entry_cents}¢"
+    e_top = (ye - 44) if (ye - 44 >= plot_t + 6) else min(plot_b - 42, ye + 10)
+    _draw_liquid_pill(
+        img, draw, plot_l + 10, e_top, e_lbl, f_mono_sm, (196, 200, 206),
+        style="frosted", height=34, pad_x=14, text_color=TEXT_HI,
+    )
+    draw = ImageDraw.Draw(img)
+
+    # Chrome ▲ marker on latest point
+    lx_pt, ly_pt = xy_pts[-1]
+    tri_h, tri_hw = 22, 13
+    tip_y = max(plot_t + 8, min(plot_b - tri_h - 6, ly_pt + 10))
+    base_y = tip_y + tri_h
+    draw.polygon([(lx_pt, tip_y + 3), (lx_pt - tri_hw, base_y + 3), (lx_pt + tri_hw, base_y + 3)], fill=(8, 9, 11, 200))
+    draw.polygon([(lx_pt, tip_y), (lx_pt - tri_hw, base_y), (lx_pt + tri_hw, base_y)], fill=(236, 238, 242, 255), outline=(140, 144, 150, 235))
+    draw.polygon([(lx_pt, tip_y + 2), (lx_pt - tri_hw + 3, base_y - 2), (lx_pt, base_y - 2)], fill=(252, 253, 254, 255))
+
+    # Right-axis cent ticks + live odds pointer tag
+    yc = max(plot_t + 22, min(plot_b - 22, xy_pts[-1][1]))
+    span_p = y_max - y_min
+    step_p = 0.05 if span_p <= 0.25 else (0.10 if span_p <= 0.55 else 0.20)
+    t_val = math.ceil(y_min / step_p) * step_p
+    while t_val <= y_max:
+        yy = y_of(t_val)
+        if plot_t + 10 <= yy <= plot_b - 10 and abs(yy - yc) >= 44:
+            draw.text((plot_r + 28, yy - 12), f"{int(round(t_val * 100))}¢", font=f_mono_sm, fill=TEXT_DIM)
+        t_val += step_p
+
+    _draw_dashed_hline(draw, plot_l, plot_r, yc, (240, 242, 246), dash=6, gap=7, width=2)
+    pill_tip = plot_r + 12
+    pill_l, pill_r_ax = plot_r + 28, W - 54
+    p_w, p_h = pill_r_ax - pill_l, 44
+    in_fav = cur_p >= entry_v
+    _paste_shadow_rect(img, pill_l, yc - p_h // 2 + 4, pill_r_ax, yc + p_h // 2 + 6, 8, alpha=130, blur=6, scale=2)
+    draw = ImageDraw.Draw(img)
+    ptr_acc = (240, 242, 246) if in_fav else (70, 74, 80)
+    ptr_fill = (242, 244, 248, 252) if in_fav else (142, 146, 152, 240)
+    draw.polygon([(pill_tip, yc), (pill_l + 6, yc - p_h // 2 + 7), (pill_l + 6, yc + p_h // 2 - 7)], fill=ptr_fill)
+    _draw_liquid_pill(
+        img, draw, pill_l, yc - p_h // 2, f"{cur_cents}¢", f_mono_sm, ptr_acc,
+        style="jewel", height=p_h, radius=8, fixed_w=p_w, shadow=False,
+    )
+
+    # Bottom UTC time ticks
+    draw = ImageDraw.Draw(img)
+    if all(t > 1_000_000_000 for t, _ in pts):
+        t_fmt = "%d %b" if ts_span > 36.0 * 3600.0 else "%H:%M"
+        t_indices: list[int] = []
+        for raw_i in (0, n // 3, (2 * n) // 3, n - 1):
+            if 0 <= raw_i < n and raw_i not in t_indices:
+                t_indices.append(raw_i)
+        prev_end = -1000
+        for idx in t_indices:
+            lbl = datetime.fromtimestamp(pts[idx][0], tz=timezone.utc).strftime(t_fmt)
+            cx = xy_pts[idx][0]
+            tw = int(draw.textlength(lbl, font=f_mono_sm))
+            tx = max(plot_l, min(plot_r - tw, cx - tw // 2))
+            if tx >= prev_end + 36:
+                draw.line([(cx, plot_b + 10), (cx, plot_b + 16)], fill=TEXT_DIM, width=2)
+                draw.text((tx, plot_b + 20), lbl, font=f_mono_sm, fill=TEXT_DIM)
+                prev_end = tx + tw
+
+    # Footer strip (H-148..H-44)
+    foot_top = H - 122
+    draw.line([(70, foot_top), (W - 70, foot_top)], fill=(48, 52, 58, 255), width=2)
+    wm_txt = "HEX // ORACLE"
+    wm_w = int(draw.textlength(wm_txt, font=f_mono_sm))
+    wm_x = W - 66 - wm_w
+
+    meta_bits: list[str] = []
+    for raw_tag in (trader_tag, fill_tag, ends_tag):
+        cl_tag = _clean_mono_label(raw_tag, 42)
+        if cl_tag:
+            meta_bits.append(cl_tag)
+    if liq_v > 0.0:
+        meta_bits.append(f"Liq {_fmt_compact_usd(liq_v)}")
+    if vol_v > 0.0:
+        meta_bits.append(f"24h {_fmt_compact_usd(vol_v)}")
+    meta_str = _fit_text_width(draw, "  ·  ".join(meta_bits), f_mono_sm, max(160, wm_x - 36 - 74))
+    if meta_str:
+        draw.text((74, H - 104), meta_str, font=f_mono_sm, fill=TEXT_MID)
+
+    # Optional sleek monochrome dual bar for Smart YES / NO flow
+    smart_tot = sy_v + sn_v
+    if smart_tot > 0.0:
+        yes_frac = sy_v / smart_tot
+        yes_pct = int(round(yes_frac * 100.0))
+        no_pct = 100 - yes_pct
+        s_lbl = f"SMART YES {yes_pct}% / NO {no_pct}%"
+        draw.text((74, H - 68), s_lbl, font=f_mono_sm, fill=TEXT_DIM)
+        s_lbl_w = int(draw.textlength(s_lbl, font=f_mono_sm))
+        bx0 = 74 + s_lbl_w + 22
+        bx1 = min(wm_x - 42, bx0 + 360)
+        if bx1 - bx0 >= 80:
+            _draw_liquid_dual_bar(img, bx0, H - 63, bx1, H - 49, yes_frac, (232, 236, 240), (76, 80, 86))
+            draw = ImageDraw.Draw(img)
+
+    draw.text((wm_x, H - 68), wm_txt, font=f_mono_sm, fill=TEXT_DIM)
+
+    return _finalize_ss(img, 960, 480)

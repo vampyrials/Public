@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 from datetime import datetime, timezone
 import html
+import inspect
 import json
 import logging
 import os
@@ -13,6 +15,8 @@ from typing import Any, Awaitable, Callable
 from urllib.parse import quote
 
 import httpx
+
+from chart_renderer import render_hl_perp_card_png, render_pm_odds_card_png
 
 from tools.hyperliquid_insiders import (
     ARB_NATIVE_USDC_ADDR,
@@ -423,6 +427,177 @@ def _format_hours_to_end(raw: Any, now_ts: float | None = None) -> str:
     return ""
 
 
+async def _send_macro_card(
+    send_fn: SendAlertFn,
+    client: httpx.AsyncClient,
+    cfg: Any,
+    slot: str,
+    text: str,
+    *,
+    reply_markup: dict[str, Any] | None = None,
+    disable_notification: bool = False,
+    reply_to_message_id: int | None = None,
+    photo_bytes: bytes | None = None,
+) -> Any:
+    """Signature-safe send wrapper so legacy test mocks without photo_bytes keep passing."""
+    kw: dict[str, Any] = {}
+    try:
+        sig = inspect.signature(send_fn)
+        params = sig.parameters
+        has_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+    except (TypeError, ValueError):
+        params = {}
+        has_varkw = True
+    if reply_markup is not None and (has_varkw or "reply_markup" in params):
+        kw["reply_markup"] = reply_markup
+    if disable_notification and (has_varkw or "disable_notification" in params):
+        kw["disable_notification"] = True
+    if reply_to_message_id is not None and (has_varkw or "reply_to_message_id" in params):
+        kw["reply_to_message_id"] = reply_to_message_id
+    if photo_bytes is not None and (has_varkw or "photo_bytes" in params):
+        kw["photo_bytes"] = photo_bytes
+    return await send_fn(client, cfg, slot, text, **kw)
+
+
+def compute_hl_liq_magnet_zone(
+    whale_positions: dict[str, dict[str, dict[str, Any]]],
+    coin: str,
+    mark_px: float,
+) -> dict[str, Any] | None:
+    """Detects tight cluster of whale liquidations within 3-9% of mark price."""
+    mk = float(mark_px or 0.0)
+    c_u = str(coin or "").strip().upper()
+    if mk <= 0.0 or not c_u or not isinstance(whale_positions, dict):
+        return None
+    below: list[tuple[float, float]] = []
+    above: list[tuple[float, float]] = []
+    for pos_map in whale_positions.values():
+        if not isinstance(pos_map, dict):
+            continue
+        p = pos_map.get(c_u)
+        if not isinstance(p, dict):
+            continue
+        liq_p = float(p.get("liq_px") or 0.0)
+        ntl = abs(float(p.get("notional") or 0.0))
+        if liq_p <= 0.0 or ntl <= 0.0:
+            continue
+        dist_pct = (liq_p - mk) / mk * 100.0
+        if -9.0 <= dist_pct <= -3.0:
+            below.append((liq_p, ntl))
+        elif 3.0 <= dist_pct <= 9.0:
+            above.append((liq_p, ntl))
+    min_tot = HL_LIQ_MAGNET_MAJOR_MIN_USD if c_u in HL_MAJOR_COINS else HL_LIQ_MAGNET_MIN_USD
+    best: dict[str, Any] | None = None
+    for side_lbl, rows in (("below", below), ("above", above)):
+        if len(rows) < 2:
+            continue
+        tot_ntl = sum(n for _, n in rows)
+        if tot_ntl < min_tot:
+            continue
+        w_px = sum(lp * n for lp, n in rows) / max(tot_ntl, 1.0)
+        if w_px <= 0.0:
+            continue
+        spread_pct = max(abs(lp - w_px) / w_px * 100.0 for lp, _ in rows)
+        if spread_pct > 3.0:
+            continue
+        cand = {
+            "side": side_lbl,
+            "liq_px": w_px,
+            "dist_pct": (w_px - mk) / mk * 100.0,
+            "count": len(rows),
+            "notional_usd": tot_ntl,
+            "spread_pct": round(spread_pct, 2),
+        }
+        if best is None or tot_ntl > best["notional_usd"]:
+            best = cand
+    return best
+
+
+def encode_pm_odds_callback(token_id: str, entry_px: float) -> str:
+    """Encodes numeric <=256-bit Polymarket token_id into compact pmo:<b64u>:<entry_c> (<=51B)."""
+    tid = str(token_id or "").strip()
+    if not tid.isdigit():
+        return ""
+    try:
+        n = int(tid)
+        if n <= 0 or n.bit_length() > 256:
+            return ""
+        b_len = max(1, (n.bit_length() + 7) // 8)
+        raw_b = n.to_bytes(b_len, byteorder="big")
+        b64u = base64.urlsafe_b64encode(raw_b).decode("ascii").rstrip("=")
+        ent_c = max(0, min(99, int(round(float(entry_px or 0.0) * 100.0))))
+        cb = f"pmo:{b64u}:{ent_c}"
+        return cb if len(cb.encode("utf-8")) <= 64 else ""
+    except Exception:
+        return ""
+
+
+def compute_pm_book_fill(
+    asks: list[tuple[float, float]],
+    target_usd: float = 10_000.0,
+    max_slip_c: float = 3.0,
+) -> dict[str, Any]:
+    """Walks sorted asks to report real fill depth within +max_slip_c and VWAP slippage."""
+    if not asks:
+        return {"fill_usd_3c": 0.0, "vwap_c": 0.0, "slip_c": 0.0, "is_thin": True, "tag": ""}
+    sorted_asks = sorted((float(p), float(s)) for p, s in asks if float(p) > 0.0 and float(s) > 0.0)
+    if not sorted_asks:
+        return {"fill_usd_3c": 0.0, "vwap_c": 0.0, "slip_c": 0.0, "is_thin": True, "tag": ""}
+    best_ask = sorted_asks[0][0]
+    cap_px = best_ask + max(0.001, float(max_slip_c) / 100.0)
+    fill_usd = 0.0
+    filled_target_usd = 0.0
+    filled_target_sh = 0.0
+    for px, sz in sorted_asks:
+        if px > cap_px:
+            break
+        lvl_usd = px * sz
+        fill_usd += lvl_usd
+        if filled_target_usd < target_usd:
+            take_usd = min(lvl_usd, target_usd - filled_target_usd)
+            filled_target_usd += take_usd
+            filled_target_sh += take_usd / px
+    vwap_px = (filled_target_usd / filled_target_sh) if filled_target_sh > 0.0 else best_ask
+    slip_c = max(0.0, (vwap_px - best_ask) * 100.0)
+    is_thin = fill_usd < target_usd
+    if is_thin:
+        tag = f"⚠️ Thin book ({_fmt_usd(fill_usd)} ≤ +{int(round(max_slip_c))}¢)"
+    else:
+        tgt_lbl = _fmt_usd(target_usd).replace(".0", "")
+        tag = f"Fill {tgt_lbl} ≤ {vwap_px * 100.0:.0f}¢ (+{slip_c:.1f}¢)"
+    return {
+        "fill_usd_3c": round(fill_usd, 1),
+        "vwap_c": round(vwap_px * 100.0, 2),
+        "slip_c": round(slip_c, 2),
+        "is_thin": is_thin,
+        "tag": tag,
+    }
+
+
+def format_pm_resolution_tag(end_date_iso: str, now_ts: float | None = None) -> str:
+    """Compact resolution countdown highlighting fast-turnaround capital vs long lockups."""
+    raw = str(end_date_iso or "").strip()
+    if not raw:
+        return ""
+    try:
+        dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        now = float(now_ts if now_ts is not None else time.time())
+        rem_sec = dt.timestamp() - now
+        if rem_sec <= 0.0:
+            return ""
+        rem_h = rem_sec / 3600.0
+        rem_d = rem_h / 24.0
+        if rem_h < 48.0:
+            return f"⏱ {max(1, int(round(rem_h)))}h"
+        if rem_d <= 120.0:
+            return f"⏱ {int(round(rem_d))}d"
+        return f"🗓 {max(1, int(round(rem_d / 30.0)))}mo"
+    except Exception:
+        return ""
+
+
 async def _fetch_clob_details(
     client: httpx.AsyncClient,
     token_id: str,
@@ -471,12 +646,15 @@ async def _fetch_clob_details(
         ask_pct = 100 - bid_pct
         safe_out = html.escape(_pm_outcome_ru(outcome_label))
         thin_tag = " · ⚠️ Thin book" if total_5c < 500.0 else ""
+        fill_info = compute_pm_book_fill(asks, target_usd=10_000.0, max_slip_c=3.0)
         out["bid_usd"] = bid_5c
         out["ask_usd"] = ask_5c
         out["spread_c"] = spread_c
         out["bid_pct"] = bid_pct
         out["best_ask"] = best_ask
         out["total_usd"] = total_5c
+        out["fill_usd_3c"] = fill_info["fill_usd_3c"]
+        out["fill_tag"] = fill_info["tag"]
         out["line"] = (
             f"📖 <b>Book ({safe_out}):</b> <code>{bid_pct}% Bid {_fmt_usd(bid_5c)}</code> / "
             f"<code>{ask_pct}% Ask {_fmt_usd(ask_5c)}</code> · Spread <code>{spread_c:.1f}¢</code>{thin_tag}"
@@ -1119,6 +1297,8 @@ class MacroRadarsEngine:
         self._pm_exit_cursor: int = 0
         self._hl_pred_fund_cache: tuple[float, dict[str, dict[str, dict[str, Any]]]] = (0.0, {})
         self._hl_pred_fund_fail_mono: float = 0.0
+        self._hl_candle_cache: dict[str, tuple[float, list[list[float]]]] = {}
+        self._pm_series_cache: dict[str, tuple[float, list[tuple[float, float]], str]] = {}
 
         self.load()
 
@@ -1778,6 +1958,111 @@ class MacroRadarsEngine:
         await self._ensure_slot_topic(client, cfg, group_ui, HL_TOPIC_SLOT, HL_TOPIC_TITLE)
         await self._ensure_slot_topic(client, cfg, group_ui, PM_TOPIC_SLOT, PM_TOPIC_TITLE)
 
+    async def _fetch_hl_candles(
+        self,
+        client: httpx.AsyncClient,
+        coin: str,
+        interval: str = "15m",
+        hours: int = 12,
+    ) -> list[list[float]]:
+        c_u = str(coin or "").strip().upper()
+        if not c_u or client is None or not hasattr(client, "post"):
+            return []
+        ck = f"{c_u}:{interval}:{hours}"
+        now_m = time.monotonic()
+        cached = self._hl_candle_cache.get(ck)
+        if cached and (now_m - cached[0]) < 90.0:
+            return cached[1]
+        now_ms = int(time.time() * 1000)
+        start_ms = now_ms - int(hours) * 3600 * 1000
+        try:
+            r = await client.post(
+                HL_INFO_URL,
+                json={"type": "candleSnapshot", "req": {"coin": c_u, "interval": interval, "startTime": start_ms, "endTime": now_ms}},
+                timeout=6.0,
+            )
+            if r.status_code != 200:
+                return []
+            raw = r.json()
+            if not isinstance(raw, list):
+                return []
+            out: list[list[float]] = []
+            for row in raw:
+                if not isinstance(row, dict):
+                    continue
+                try:
+                    t_s = float(row.get("t") or 0.0) / 1000.0
+                    o_v = float(row.get("o"))
+                    h_v = float(row.get("h"))
+                    l_v = float(row.get("l"))
+                    c_v = float(row.get("c"))
+                    v_v = float(row.get("v") or 0.0)
+                except (TypeError, ValueError):
+                    continue
+                if o_v > 0.0 and h_v > 0.0 and l_v > 0.0 and c_v > 0.0:
+                    out.append([t_s, o_v, h_v, l_v, c_v, max(0.0, v_v)])
+            if len(self._hl_candle_cache) > 80:
+                self._hl_candle_cache.clear()
+            if out:
+                self._hl_candle_cache[ck] = (now_m, out)
+            return out
+        except Exception:
+            return []
+
+    async def _fetch_pm_odds_series(
+        self,
+        client: httpx.AsyncClient,
+        token_id: str,
+        *,
+        invert_for_no: bool = False,
+    ) -> tuple[list[tuple[float, float]], str]:
+        tid = str(token_id or "").strip()
+        if not tid or client is None or not hasattr(client, "get"):
+            return ([], "24H")
+        ck = f"{tid}:{'N' if invert_for_no else 'Y'}"
+        now_m = time.monotonic()
+        cached = self._pm_series_cache.get(ck)
+        if cached and (now_m - cached[0]) < 90.0:
+            return (cached[1], cached[2])
+        for iv, lbl in (("1d", "24H"), ("1w", "7D")):
+            try:
+                r = await client.get(
+                    PM_PRICES_HISTORY_URL,
+                    params={"token_id": tid, "interval": iv},
+                    timeout=5.0,
+                )
+                if r.status_code != 200:
+                    continue
+                rows = (r.json() or {}).get("data") or []
+                if not isinstance(rows, list):
+                    continue
+                pts: list[tuple[float, float]] = []
+                for idx_pt, pt in enumerate(rows):
+                    if not isinstance(pt, dict):
+                        continue
+                    try:
+                        px = float(pt.get("price"))
+                        ts_v = float(pt.get("timestamp") or idx_pt)
+                    except (TypeError, ValueError):
+                        continue
+                    if 0.0 <= px <= 1.0:
+                        adj_px = (1.0 - px) if invert_for_no else px
+                        pts.append((ts_v, adj_px))
+                if len(pts) >= 6 or (iv == "1w" and len(pts) >= 4):
+                    if len(pts) > 80:
+                        step = max(1, len(pts) // 80)
+                        sampled = pts[::step]
+                        if sampled[-1] != pts[-1]:
+                            sampled.append(pts[-1])
+                        pts = sampled
+                    if len(self._pm_series_cache) > 80:
+                        self._pm_series_cache.clear()
+                    self._pm_series_cache[ck] = (now_m, pts, lbl)
+                    return (pts, lbl)
+            except Exception:
+                continue
+        return ([], "24H")
+
     def _format_hl_bias_line(
         self,
         coin: str,
@@ -2355,7 +2640,22 @@ class MacroRadarsEngine:
                             f"{fl_lines}"
                             "</blockquote>"
                         )
-                        sf_targets = await send_fn(client, cfg, HL_TOPIC_SLOT, sf_txt, reply_markup=kb)
+                        sf_png = None
+                        try:
+                            sf_candles = await self._fetch_hl_candles(client, coin, interval="15m", hours=12)
+                            if sf_candles:
+                                sf_mag = compute_hl_liq_magnet_zone(self.hl_whale_positions, coin, float(self._hl_mark_prices.get(coin) or sf_candles[-1][4]))
+                                sf_png = await asyncio.to_thread(
+                                    render_hl_perp_card_png, coin, side, sf_candles,
+                                    entry_px=float(cur.get("entry_px") or sf_candles[-1][4]),
+                                    cur_px=float(self._hl_mark_prices.get(coin) or sf_candles[-1][4]),
+                                    notional_usd=tot_fl, leverage=int(cur.get("lev") or 1),
+                                    badge="SYNC WHALE FLIP",
+                                    liq_magnet_px=(float(sf_mag["liq_px"]) if sf_mag else 0.0),
+                                )
+                        except Exception:
+                            sf_png = None
+                        sf_targets = await _send_macro_card(send_fn, client, cfg, HL_TOPIC_SLOT, sf_txt, reply_markup=kb, photo_bytes=sf_png)
                         self._record_hl_tracked_alert(
                             addr=addr, whale_name=whale_label, coin=coin, side=side,
                             entry_px=float(cur.get("entry_px") or 0.0), notional=notional,
@@ -2376,7 +2676,23 @@ class MacroRadarsEngine:
                             f'↳ <a href="{scan_url}"><b>{safe_whale}</b></a> · 30d <code>+{_fmt_usd(float(whale.get("month_pnl") or 0.0))}</code> ({roi_fl:+.0f}%){eq_tag}'
                             "</blockquote>"
                         )
-                        fl_targets = await send_fn(client, cfg, HL_TOPIC_SLOT, fl_txt, reply_markup=kb)
+                        fl_png = None
+                        try:
+                            fl_candles = await self._fetch_hl_candles(client, coin, interval="15m", hours=12)
+                            if fl_candles:
+                                fl_mag = compute_hl_liq_magnet_zone(self.hl_whale_positions, coin, float(self._hl_mark_prices.get(coin) or fl_candles[-1][4]))
+                                fl_png = await asyncio.to_thread(
+                                    render_hl_perp_card_png, coin, side, fl_candles,
+                                    entry_px=ent_fl,
+                                    cur_px=float(self._hl_mark_prices.get(coin) or fl_candles[-1][4]),
+                                    liq_px=liq_fl, notional_usd=notional,
+                                    leverage=int(cur.get("lev") or 1),
+                                    badge="WHALE FLIP",
+                                    liq_magnet_px=(float(fl_mag["liq_px"]) if fl_mag else 0.0),
+                                )
+                        except Exception:
+                            fl_png = None
+                        fl_targets = await _send_macro_card(send_fn, client, cfg, HL_TOPIC_SLOT, fl_txt, reply_markup=kb, photo_bytes=fl_png)
                         self._record_hl_tracked_alert(
                             addr=addr, whale_name=whale_label, coin=coin, side=side,
                             entry_px=ent_fl, notional=notional,
@@ -2402,7 +2718,22 @@ class MacroRadarsEngine:
                         f"🔥 <b>${safe_coin} {side_icon} {side}</b> · <code>HL</code> · <b>WHALE CLUSTER</b>\n"
                         "<blockquote>" + "\n".join(body_lines) + "</blockquote>"
                     )
-                    cl_targets = await send_fn(client, cfg, HL_TOPIC_SLOT, text, reply_markup=kb)
+                    cl_png = None
+                    try:
+                        cl_candles = await self._fetch_hl_candles(client, coin, interval="15m", hours=12)
+                        if cl_candles:
+                            cl_mag = compute_hl_liq_magnet_zone(self.hl_whale_positions, coin, float(self._hl_mark_prices.get(coin) or cl_candles[-1][4]))
+                            cl_png = await asyncio.to_thread(
+                                render_hl_perp_card_png, coin, side, cl_candles,
+                                entry_px=float(cur.get("entry_px") or cl_candles[-1][4]),
+                                cur_px=float(self._hl_mark_prices.get(coin) or cl_candles[-1][4]),
+                                notional_usd=total_ntl, leverage=int(cur.get("lev") or 1),
+                                badge="WHALE CLUSTER",
+                                liq_magnet_px=(float(cl_mag["liq_px"]) if cl_mag else 0.0),
+                            )
+                    except Exception:
+                        cl_png = None
+                    cl_targets = await _send_macro_card(send_fn, client, cfg, HL_TOPIC_SLOT, text, reply_markup=kb, photo_bytes=cl_png)
                     self._record_hl_tracked_alert(
                         addr=addr,
                         whale_name=whale_label,
@@ -2497,12 +2828,40 @@ class MacroRadarsEngine:
                     bq_lines.append(" · ".join(extra_bits_hl))
                 if bias_line:
                     bq_lines.append(bias_line)
+                hl_mk_now = float(self._hl_mark_prices.get(coin) or ent_px_v)
+                hl_mag = compute_hl_liq_magnet_zone(self.hl_whale_positions, coin, hl_mk_now)
+                if hl_mag:
+                    bq_lines.append(
+                        f"🧲 <b>Liq Magnet</b> <code>{_fmt_price(hl_mag['liq_px'])}</code> "
+                        f"({hl_mag['dist_pct']:+.1f}% · {hl_mag['count']}w {_fmt_usd(hl_mag['notional_usd'])})"
+                    )
 
                 text = (
                     f"{side_icon} <b>${safe_coin} {side}</b> · <code>HL</code> · <b>{short_act}</b>\n"
                     "<blockquote>" + "\n".join(bq_lines) + "</blockquote>"
                 )
-                sent_targets = await send_fn(client, cfg, HL_TOPIC_SLOT, text, reply_markup=kb)
+                hl_png = None
+                try:
+                    hl_candles = await self._fetch_hl_candles(client, coin, interval="15m", hours=12)
+                    if hl_candles:
+                        bias_plain = re.sub(r"<[^>]+>", "", bias_line).strip() if bias_line else ""
+                        hl_png = await asyncio.to_thread(
+                            render_hl_perp_card_png, coin, side, hl_candles,
+                            entry_px=ent_px_v,
+                            cur_px=float(self._hl_mark_prices.get(coin) or hl_candles[-1][4]),
+                            liq_px=liq_px_v,
+                            tp_px=float((orders_info or {}).get("tp_px") or 0.0),
+                            sl_px=float((orders_info or {}).get("sl_px") or 0.0),
+                            notional_usd=notional,
+                            leverage=int(cur.get("lev") or 1),
+                            equity_pct=margin_share_pct,
+                            badge=short_act,
+                            bias_text=bias_plain,
+                            liq_magnet_px=(float(hl_mag["liq_px"]) if hl_mag else 0.0),
+                        )
+                except Exception:
+                    hl_png = None
+                sent_targets = await _send_macro_card(send_fn, client, cfg, HL_TOPIC_SLOT, text, reply_markup=kb, photo_bytes=hl_png)
                 if action_tag in ("NEW", "FLIP"):
                     self._record_hl_tracked_alert(
                         addr=addr,
@@ -3757,11 +4116,14 @@ class MacroRadarsEngine:
             safe_trader = html.escape(trader_name[:32])
             safe_out = html.escape(out_label)
 
-            # Item #11 + #18: Dropped 2 unused 5s HTTP calls (_fetch_pm_24h_trend, _fetch_pm_holders_skew)
-            clob_det, meta = await asyncio.gather(
+            # Item #11 + #18: fetch CLOB book + Gamma meta + 24h/7d odds history in parallel ($0)
+            clob_det, meta, pm_series_res = await asyncio.gather(
                 _fetch_clob_details(client, item["token_id"], outcome_label=out_label),
                 self._fetch_pm_market_meta_fallback(client, cond_id),
+                self._fetch_pm_odds_series(client, item["token_id"], invert_for_no=False),
             )
+            pm_series_pts, pm_series_iv = pm_series_res if isinstance(pm_series_res, tuple) else ([], "24H")
+            fill_tag = str((clob_det or {}).get("fill_tag") or "")
             raw_end_w = (meta or {}).get("endDate")
             if raw_end_w:
                 try:
@@ -3773,6 +4135,7 @@ class MacroRadarsEngine:
                 except Exception:
                     pass
             end_str = _format_end_countdown(raw_end_w, now_ts=now)
+            ends_tag = format_pm_resolution_tag(raw_end_w, now_ts=now)
             tot_book = float((clob_det or {}).get("total_usd") or 0.0)
             spread_c = float((clob_det or {}).get("spread_c") or 0.0)
             thin_warn = (0.0 < tot_book < 1_000.0) or (spread_c >= 6.0)
@@ -3811,13 +4174,30 @@ class MacroRadarsEngine:
                 ]
                 if thin_warn:
                     rs_bq.append("⚠️ <b>Thin book</b>")
+                elif fill_tag:
+                    rs_bq.append(html.escape(fill_tag))
                 rs_text = (
                     f"⚡ <b>RESONANCE · SNIPER + FRESH</b> · <code>PM</code> · <i>{badge}</i>\n"
                     f"<b>{safe_title}</b>\n"
                     "<blockquote>" + "\n".join(rs_bq) + "</blockquote>"
                 )
-                rs_kb = {"inline_keyboard": [[{"text": "Market", "url": pm_url}]]}
-                rs_targets = await send_fn(client, cfg, PM_TOPIC_SLOT, rs_text, reply_markup=rs_kb, disable_notification=False)
+                rs_row = [{"text": "Market", "url": pm_url}]
+                rs_cb = encode_pm_odds_callback(item["token_id"], w_avg_px)
+                if rs_cb:
+                    rs_row.append({"text": "🔄 Live Odds", "callback_data": rs_cb})
+                rs_kb = {"inline_keyboard": [rs_row]}
+                rs_png = None
+                try:
+                    if pm_series_pts:
+                        rs_png = await asyncio.to_thread(
+                            render_pm_odds_card_png, item["title"], out_label, pm_series_pts,
+                            entry_px=w_avg_px, bet_usd=rb_tot_usd, badge="RESONANCE",
+                            trader_tag=f"{len(rb_rows)} wallets", fill_tag=fill_tag, ends_tag=ends_tag,
+                            liq_usd=mkt_liq, vol24_usd=mkt_vol24, interval_label=pm_series_iv,
+                        )
+                except Exception:
+                    rs_png = None
+                rs_targets = await _send_macro_card(send_fn, client, cfg, PM_TOPIC_SLOT, rs_text, reply_markup=rs_kb, disable_notification=False, photo_bytes=rs_png)
                 self._record_pm_tracked_bet(
                     rs_targets,
                     kind="resonance",
@@ -3861,18 +4241,31 @@ class MacroRadarsEngine:
                 ]
                 if thin_warn:
                     cl_bq.append("⚠️ <b>Thin book</b>")
+                elif fill_tag:
+                    cl_bq.append(html.escape(fill_tag))
 
                 cl_text = (
                     f"🔥 <b>WHALE CLUSTER</b> · <code>PM</code> · <i>{badge}</i>\n"
                     f"<b>{safe_title}</b>\n"
                     "<blockquote>" + "\n".join(cl_bq) + "</blockquote>"
                 )
-                cl_kb = {
-                    "inline_keyboard": [
-                        [{"text": "Market", "url": pm_url}]
-                    ]
-                }
-                cl_targets = await send_fn(client, cfg, PM_TOPIC_SLOT, cl_text, reply_markup=cl_kb, disable_notification=False)
+                cl_row = [{"text": "Market", "url": pm_url}]
+                cl_cb = encode_pm_odds_callback(item["token_id"], w_avg_px)
+                if cl_cb:
+                    cl_row.append({"text": "🔄 Live Odds", "callback_data": cl_cb})
+                cl_kb = {"inline_keyboard": [cl_row]}
+                cl_png = None
+                try:
+                    if pm_series_pts:
+                        cl_png = await asyncio.to_thread(
+                            render_pm_odds_card_png, item["title"], out_label, pm_series_pts,
+                            entry_px=w_avg_px, bet_usd=cl_tot_usd, badge="WHALE CLUSTER",
+                            trader_tag=f"{len(cl_rows)} whales", fill_tag=fill_tag, ends_tag=ends_tag,
+                            liq_usd=mkt_liq, vol24_usd=mkt_vol24, interval_label=pm_series_iv,
+                        )
+                except Exception:
+                    cl_png = None
+                cl_targets = await _send_macro_card(send_fn, client, cfg, PM_TOPIC_SLOT, cl_text, reply_markup=cl_kb, disable_notification=False, photo_bytes=cl_png)
                 self._record_pm_tracked_bet(
                     cl_targets,
                     kind="cluster",
@@ -3980,17 +4373,34 @@ class MacroRadarsEngine:
                 ]
             if thin_warn:
                 bq_lines.append("⚠️ <b>Thin book</b>")
+            elif fill_tag and side == "BUY":
+                bq_lines.append(html.escape(fill_tag))
 
             text = (
                 f"{hdr}\n<b>{safe_title}</b>\n"
                 "<blockquote>" + "\n".join(bq_lines) + "</blockquote>"
             )
-            kb = {
-                "inline_keyboard": [
-                    [{"text": "Market", "url": pm_url}]
-                ]
-            }
-            w_targets = await send_fn(client, cfg, PM_TOPIC_SLOT, text, reply_markup=kb, disable_notification=False)
+            pm_row = [{"text": "Market", "url": pm_url}]
+            pm_cb = encode_pm_odds_callback(item["token_id"], avg_px) if side == "BUY" else ""
+            if pm_cb:
+                pm_row.append({"text": "🔄 Live Odds", "callback_data": pm_cb})
+            kb = {"inline_keyboard": [pm_row]}
+            pm_png = None
+            try:
+                if pm_series_pts and side == "BUY":
+                    pm_badge = (
+                        "FRESH INSIDER" if is_insider
+                        else ("NICHE SNIPER" if is_niche_sniper else ("TOP SHARK" if is_shark else ("ALL-IN" if is_all_in else "BIG POSITION")))
+                    )
+                    pm_png = await asyncio.to_thread(
+                        render_pm_odds_card_png, item["title"], out_label, pm_series_pts,
+                        entry_px=avg_px, bet_usd=total_usd, badge=pm_badge,
+                        trader_tag=trader_name[:20], fill_tag=fill_tag, ends_tag=ends_tag,
+                        liq_usd=mkt_liq, vol24_usd=mkt_vol24, interval_label=pm_series_iv,
+                    )
+            except Exception:
+                pm_png = None
+            w_targets = await _send_macro_card(send_fn, client, cfg, PM_TOPIC_SLOT, text, reply_markup=kb, disable_notification=False, photo_bytes=pm_png)
             if side == "BUY":
                 self._record_pm_tracked_bet(
                     w_targets,
@@ -4509,12 +4919,14 @@ class MacroRadarsEngine:
                     any_resolved = True
                 continue
 
-            # 2. Profit milestones while open (+40% / +100% 2x)
+            # 2. Profit milestones while open (+40% / +100% 2x) + silent ±12¢ odds shift reply
             roi_now = ((cur_px - entry_px) / entry_px) * 100.0
             ms_sent = list(bet.get("milestones_sent") or [])
+            ms_fired_now = False
             if roi_now >= 100.0 and 100 not in ms_sent:
                 ms_sent.extend([m_v for m_v in (40, 100) if m_v not in ms_sent])
                 bet["milestones_sent"] = ms_sent
+                ms_fired_now = True
                 paper_pnl = usd * ((cur_px - entry_px) / entry_px)
                 pnl_bit = f" · <code>+{_fmt_usd(paper_pnl)} paper</code>" if usd > 0.0 else ""
                 txt = (
@@ -4532,6 +4944,7 @@ class MacroRadarsEngine:
             elif roi_now >= 40.0 and 40 not in ms_sent:
                 ms_sent.append(40)
                 bet["milestones_sent"] = ms_sent
+                ms_fired_now = True
                 paper_pnl = usd * ((cur_px - entry_px) / entry_px)
                 pnl_bit = f" · <code>+{_fmt_usd(paper_pnl)} paper</code>" if usd > 0.0 else ""
                 txt = (
@@ -4546,6 +4959,29 @@ class MacroRadarsEngine:
                     disable_notification=True,
                 )
                 self._dirty = True
+
+            delta_c_now = cur_c - entry_c
+            if (
+                not ms_fired_now
+                and not ms_sent
+                and not bet.get("odds_shift_12c_sent")
+                and abs(delta_c_now) >= 12
+                and str(bet.get("kind") or "") != "shift"
+            ):
+                bet["odds_shift_12c_sent"] = True
+                self._dirty = True
+                sh_ico = "📈" if delta_c_now > 0 else "📉"
+                sh_txt = (
+                    f"{sh_ico} <b>ODDS {delta_c_now:+d}¢</b> · <code>{entry_c}¢ → {cur_c}¢</code> ({roi_now:+.0f}%)"
+                )
+                await send_fn(
+                    client,
+                    cfg,
+                    PM_TOPIC_SLOT,
+                    sh_txt,
+                    reply_to_message_id=msg_id,
+                    disable_notification=True,
+                )
 
             # 3. Player exited check (ONLY mark exited when API returns 200 valid list!)
             if bk in exit_check_keys:
@@ -4757,7 +5193,20 @@ class MacroRadarsEngine:
             self.cooldowns[f"hl_frc:{coin}:{side}"] = now
             oi_u = float(coin_markets[coin].open_interest_usd) if coin in coin_markets else 0.0
             cl_txt, cl_kb = format_hl_fresh_cluster_card(coin, side, bucket, oi_usd=oi_u)
-            cl_targets = await send_fn(client, cfg, HL_TOPIC_SLOT, cl_txt, reply_markup=cl_kb)
+            cl_f_png = None
+            try:
+                cl_f_c = await self._fetch_hl_candles(client, coin, interval="15m", hours=12)
+                if cl_f_c:
+                    cl_f_png = await asyncio.to_thread(
+                        render_hl_perp_card_png, coin, side, cl_f_c,
+                        entry_px=(ent_px if ent_px > 0.0 else cl_f_c[-1][4]),
+                        cur_px=float(self._hl_mark_prices.get(coin) or cl_f_c[-1][4]),
+                        notional_usd=total_ntl, leverage=lev_v,
+                        badge="FRESH CLUSTER",
+                    )
+            except Exception:
+                cl_f_png = None
+            cl_targets = await _send_macro_card(send_fn, client, cfg, HL_TOPIC_SLOT, cl_txt, reply_markup=cl_kb, photo_bytes=cl_f_png)
             self._record_hl_tracked_alert(
                 addr=addr,
                 whale_name=f"Fresh {_short_addr(addr)}",
@@ -4780,7 +5229,24 @@ class MacroRadarsEngine:
         self.cooldowns[c_cd] = now
         bias_ln = self._format_hl_bias_line(coin)
         txt, kb = format_hl_fresh_insider_card(res, badge=badge, armed_delay_min=armed_delay_min, bias_line=bias_ln)
-        targets = await send_fn(client, cfg, HL_TOPIC_SLOT, txt, reply_markup=kb)
+        fr_png = None
+        try:
+            fr_candles = await self._fetch_hl_candles(client, coin, interval="15m", hours=12)
+            if fr_candles:
+                fr_liq_px = float(getattr(top_pos, "liq_px", 0.0) or 0.0) if top_pos else 0.0
+                fr_oi_pct = float(res.top_oi_impact_pct or 0.0)
+                fr_png = await asyncio.to_thread(
+                    render_hl_perp_card_png, coin, side, fr_candles,
+                    entry_px=(ent_px if ent_px > 0.0 else fr_candles[-1][4]),
+                    cur_px=float(self._hl_mark_prices.get(coin) or fr_candles[-1][4]),
+                    liq_px=fr_liq_px, notional_usd=ntl, leverage=lev_v,
+                    badge=(badge or res.verdict.replace("_", " ")),
+                    oi_pct=(fr_oi_pct if fr_oi_pct > 0.0 else None),
+                    bias_text=(re.sub(r"<[^>]+>", "", bias_ln).strip() if bias_ln else ""),
+                )
+        except Exception:
+            fr_png = None
+        targets = await _send_macro_card(send_fn, client, cfg, HL_TOPIC_SLOT, txt, reply_markup=kb, photo_bytes=fr_png)
         self._record_hl_tracked_alert(
             addr=addr,
             whale_name=f"Fresh {_short_addr(addr)}",
@@ -4834,7 +5300,7 @@ class MacroRadarsEngine:
             )
             if isinstance(logs, list):
                 for lg in logs:
-                    ev = decode_usdc_transfer_log(lg, source="arb_bridge2") if isinstance(lg, dict) else None
+                    ev = decode_usdc_transfer_log(lg) if isinstance(lg, dict) else None
                     if ev is not None:
                         raw_bridge_events.append(ev)
                 self.hl_bridge_last_block = latest_blk

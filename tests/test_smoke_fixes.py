@@ -1514,6 +1514,8 @@ class TestSmokeAndRegressions(unittest.TestCase):
             },
             sol_traders={
                 "ace_sol": {"handle": "AceSol", "total_calls": 8, "wins_2x": 4, "rugs": 0, "sum_peak_mult": 34.0},
+                "exit_liq": {"handle": "ExitLiq", "total_calls": 12, "wins_2x": 0, "rugs": 0, "sum_peak_mult": 12.0},
+                "rug_farm": {"handle": "RugFarm", "total_calls": 20, "wins_2x": 2, "rugs": 3, "sum_peak_mult": 25.0},
             },
             evm_chain_traders={
                 "base": {"base_pro": {"handle": "BasePro", "total_calls": 6, "wins_2x": 2, "rugs": 0, "sum_peak_mult": 15.0}},
@@ -8518,7 +8520,7 @@ class TestSmokeAndRegressions(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, msg=proc.stdout + "\n" + proc.stderr)
         self.assertIn("WORKER_V12_OK", proc.stdout)
 
-        # 5. CalloutsEngine build_board_views adds primary_chain (excluding ELY) while keeping chain == ""
+        # 5. CalloutsEngine build_board_views excludes archived Elysium (ELY) and keeps chain == ""
         eng = CalloutsEngine()
         ts_stub = types.SimpleNamespace(
             traders={"ely_only": {"handle": "ElyOnly", "total_calls": 6, "wins_2x": 3, "rugs": 0, "sum_peak_mult": 16.0}},
@@ -8529,7 +8531,7 @@ class TestSmokeAndRegressions(unittest.TestCase):
         by_h = {r["handle_low"]: r for r in views["top"]}
         self.assertEqual(by_h["base_ace"]["chain"], "")
         self.assertEqual(by_h["base_ace"]["primary_chain"], "BASE")
-        self.assertEqual(by_h["ely_only"]["primary_chain"], "")
+        self.assertNotIn("ely_only", by_h)
         self.assertIn("<code>PROVEN</code>", tabs["top"])
 
         # 6. _mirror_apex_signal supports photo_bytes & stores is_photo=True in D1 card sync; format_launch_check_telegram has zero norm_chain bug
@@ -10382,6 +10384,257 @@ const waitCtx = { waitUntil(p) { if (p && p.catch) p.catch(() => {}); } };
         # 5. Python 3.11 AST f-string backslash check across all edited files
         root = Path(__file__).resolve().parent.parent
         for rel in ("formatting_ui.py", "chart_renderer.py", "cloud_bridge.py", "fomo_tracker.py", "scam_firewall.py", "callouts_engine.py", "main.py"):
+            src_txt = (root / rel).read_text(encoding="utf-8")
+            tree = ast.parse(src_txt, filename=rel)
+            for node in ast.walk(tree):
+                if isinstance(node, ast.JoinedStr):
+                    for part in node.values:
+                        if isinstance(part, ast.FormattedValue):
+                            seg = ast.get_source_segment(src_txt, part.value) or ""
+                            self.assertNotIn("\\", seg, msg=f"Backslash in f-string expression in {rel}: {seg}")
+
+    def test_v131_hotfixes_board_clean_and_hl_pm_chrome_cards_buffs(self) -> None:
+        import ast
+        import asyncio
+        import io
+        import subprocess
+        import tempfile
+        import time
+        from pathlib import Path
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, patch
+
+        from PIL import Image
+
+        import chart_renderer
+        import macro_radars as mr_mod
+        import main as bot_main
+        from callouts_engine import CalloutsEngine
+        from tools.hyperliquid_insiders import decode_usdc_transfer_log
+
+        # 1. Hotfix 1: HL Fresh Insiders calls decode_usdc_transfer_log(lg) without invalid source= kwarg
+        mr_src = Path("macro_radars.py").read_text(encoding="utf-8")
+        self.assertNotIn('decode_usdc_transfer_log(lg, source="arb_bridge2")', mr_src)
+        sample_log = {
+            "address": mr_mod.ARB_NATIVE_USDC_ADDR,
+            "topics": [
+                mr_mod.ERC20_TRANSFER_TOPIC0,
+                "0x" + "0" * 24 + "1" * 40,
+                mr_mod.HL_BRIDGE2_TOPIC,
+            ],
+            "data": hex(25_000 * 1_000_000),
+            "blockNumber": hex(123),
+            "logIndex": hex(1),
+            "transactionHash": "0x" + "a" * 64,
+        }
+        dep_ev = decode_usdc_transfer_log(sample_log)
+        self.assertIsNotNone(dep_ev)
+        self.assertEqual(dep_ev.source, "arb_bridge2")
+        self.assertAlmostEqual(dep_ev.amount_usd, 25_000.0, places=2)
+
+        # 2. Hotfix 2: Helius WS max_wallets=320 (matches _get_watched_sol_wallets default)
+        main_src = Path("main.py").read_text(encoding="utf-8")
+        self.assertIn("max_wallets=320", main_src)
+
+        # 3. Hotfix 3: Clean LIVE TRADERS board (no Elysium, disjoint VIP/FADE, @bystevenr rescued, @technologically evicted)
+        eng = CalloutsEngine()
+        eng.pinned_vips = {"bystevenr", "technologically", "clean_vip"}
+        eng.rep_summary = {
+            "bystevenr": {"rep_sum": -2385, "flipper_cnt": 0},
+            "technologically": {"rep_sum": -1941, "flipper_cnt": 0},
+            "ely_only": {"rep_sum": 100, "flipper_cnt": 0},
+        }
+        ts_clean = SimpleNamespace(
+            traders={"ely_only": {"handle": "ElyOnly", "total_calls": 10, "wins_2x": 5, "rugs": 0, "sum_peak_mult": 25.0}},
+            sol_traders={
+                "bystevenr": {"handle": "bystevenr", "total_calls": 62, "wins_2x": 34, "rugs": 5, "sum_peak_mult": 173.6},
+                "technologically": {"handle": "technologically", "total_calls": 48, "wins_2x": 10, "rugs": 20, "sum_peak_mult": 80.0},
+                "pimop": {"handle": "pimop", "total_calls": 6, "wins_2x": 1, "rugs": 2, "sum_peak_mult": 18.0},
+                "clean_vip": {"handle": "clean_vip", "total_calls": 10, "wins_2x": 6, "rugs": 0, "sum_peak_mult": 30.0},
+            },
+            evm_chain_traders={},
+            is_cross_chain_fade=lambda h: h.lower() in ("technologically", "pimop"),
+        )
+        views, _ = eng.build_board_views(None, ts_clean, None)
+        top_set = {r["handle_low"] for r in views["top"]}
+        vip_set = {r["handle_low"] for r in views["vip"]}
+        fade_set = {r["handle_low"] for r in views["fade"]}
+        self.assertNotIn("ely_only", top_set | vip_set | fade_set)
+        self.assertIn("bystevenr", top_set)
+        self.assertIn("bystevenr", vip_set)
+        self.assertNotIn("bystevenr", fade_set)
+        self.assertNotIn("technologically", top_set | vip_set)
+        self.assertIn("technologically", fade_set)
+        self.assertNotIn("pimop", top_set | vip_set)
+        self.assertIn("pimop", fade_set)
+        self.assertEqual((top_set | vip_set) & fade_set, set())
+
+        # maintenance_tick pushes pruned pinned_vips back to cloud_bridge
+        pushed_vips: list[list[str]] = []
+        fake_cb = SimpleNamespace(
+            is_enabled=True,
+            push_private_sync=AsyncMock(side_effect=lambda _c, **kw: pushed_vips.append(kw.get("pinned_vips"))),
+        )
+        with tempfile.TemporaryDirectory() as td:
+            eng2 = CalloutsEngine(Path(td) / "co.json")
+            eng2.pinned_vips = {"technologically", "clean_vip"}
+            eng2._last_board_mono = time.monotonic()
+            eng2._last_reprice_mono = time.monotonic()
+            asyncio.run(eng2.maintenance_tick(
+                client=None, cfg=SimpleNamespace(telegram_bot_token="t"), group_ui=None,
+                fomo_dir=None, trader_stats=ts_clean, alpha_hunter=None, cloud_bridge=fake_cb,
+                send_photo_fn=AsyncMock(), send_doc_fn=AsyncMock(),
+            ))
+        self.assertEqual(pushed_vips, [["clean_vip"]])
+
+        # 4. Liquid Chrome HL & PM PNG cards: exact (960, 480) + pure monochrome RGB spread <= 18
+        t0 = 1_766_940_000.0
+        hl_candles = [
+            [t0 + i * 900.0, 140.0 + i * 0.4, 141.0 + i * 0.4, 139.2 + i * 0.4, 140.3 + i * 0.4, 5000.0 + i * 200.0]
+            for i in range(18)
+        ]
+        hl_png = chart_renderer.render_hl_perp_card_png(
+            "SOL", "LONG", hl_candles,
+            entry_px=143.0, cur_px=147.0, liq_px=132.0, tp_px=154.0, sl_px=139.0,
+            notional_usd=1_250_000.0, leverage=10, equity_pct=42.0, badge="FRESH INSIDER",
+            funding_apr=24.0, oi_pct=0.8, bias_text="Whales 74% LONG", liq_magnet_px=138.0,
+        )
+        pm_pts = [(t0 + i * 3600.0, 0.30 + (i % 5) * 0.02 + i * 0.005) for i in range(20)]
+        pm_png = chart_renderer.render_pm_odds_card_png(
+            "Will Fed cut rates in January 2027?", "YES", pm_pts,
+            entry_px=0.34, bet_usd=42_000.0, badge="NICHE SNIPER",
+            trader_tag="PnL +$48K (38% ROI)", fill_tag="Fill $10K ≤ 36¢ (+1.2¢)",
+            ends_tag="⏱ 4d", liq_usd=210_000.0, vol24_usd=480_000.0,
+            smart_yes_usd=78_000.0, smart_no_usd=22_000.0,
+        )
+        for raw_png in (hl_png, pm_png):
+            self.assertIsNotNone(raw_png)
+            im = Image.open(io.BytesIO(raw_png)).convert("RGB")
+            self.assertEqual(im.size, (960, 480))
+            for y in range(0, im.height, 8):
+                for x in range(0, im.width, 8):
+                    r, g, b = im.getpixel((x, y))
+                    self.assertLessEqual(max(r, g, b) - min(r, g, b), 18)
+
+        # 5. Pure HL/PM buffs: liq magnet, book fill, resolution tag, pmo: callback <= 64B, ±12¢ shift reply
+        w_pos = {
+            "0x1": {"HYPE": {"liq_px": 18.8, "notional": 800_000.0}},
+            "0x2": {"HYPE": {"liq_px": 19.0, "notional": 700_000.0}},
+        }
+        mag = mr_mod.compute_hl_liq_magnet_zone(w_pos, "HYPE", 20.0)
+        self.assertIsNotNone(mag)
+        self.assertEqual(mag["side"], "below")
+        self.assertEqual(mag["count"], 2)
+        self.assertIsNone(mr_mod.compute_hl_liq_magnet_zone(w_pos, "HYPE", 30.0))
+
+        fill_ok = mr_mod.compute_pm_book_fill([(0.34, 20000.0), (0.35, 25000.0)], target_usd=10_000.0, max_slip_c=3.0)
+        self.assertFalse(fill_ok["is_thin"])
+        self.assertIn("Fill $10K", fill_ok["tag"])
+        fill_thin = mr_mod.compute_pm_book_fill([(0.34, 5000.0), (0.45, 50000.0)], target_usd=10_000.0, max_slip_c=3.0)
+        self.assertTrue(fill_thin["is_thin"])
+        self.assertIn("Thin book", fill_thin["tag"])
+
+        self.assertEqual(mr_mod.format_pm_resolution_tag("2026-12-30T00:00:00Z", now_ts=1798500000.0), "⏱ 25h")
+        big_tid = "1291454874125024564913411658636854434792972068510027777552181749936579562639"
+        cb_pm = mr_mod.encode_pm_odds_callback(big_tid, 0.34)
+        self.assertTrue(cb_pm.startswith("pmo:"))
+        self.assertLessEqual(len(cb_pm.encode("utf-8")), 64)
+
+        # Silent ±12¢ odds shift reply in _poll_pm_outcomes
+        with tempfile.TemporaryDirectory() as td:
+            mr = mr_mod.MacroRadarsEngine(Path(td) / "mr.json")
+            mr.pm_tracked_bets["b1"] = {
+                "cond_id": "cid1", "token_id": big_tid, "wallet": "", "trader_name": "Sniper",
+                "outcome": "Yes", "entry_px": 0.34, "usd": 10_000.0, "shares": 29411.0,
+                "title": "Test PM", "slug": "test-pm", "msg_id": 123, "kind": "niche_sniper",
+                "entry_ts": time.time() - 3600.0, "milestones_sent": [], "resolved": False,
+            }
+            sent_pm_sh: list[tuple[str, bool]] = []
+            async def _fake_get_pm(url, params=None, **_kw):
+                return SimpleNamespace(status_code=200, json=lambda: [{"closed": False, "outcomes": '["Yes","No"]', "outcomePrices": '["0.47","0.53"]'}])
+            async def _fake_send_pm(_c, _cfg, _slot, txt, reply_to_message_id=None, disable_notification=False, **_kw):
+                sent_pm_sh.append((txt, disable_notification))
+                return []
+            asyncio.run(mr._poll_pm_outcomes(SimpleNamespace(get=_fake_get_pm), SimpleNamespace(), None, _fake_send_pm))
+            self.assertEqual(len(sent_pm_sh), 1)
+            self.assertTrue(sent_pm_sh[0][1])
+            self.assertIn("ODDS +13¢", sent_pm_sh[0][0])
+
+        # _macro_send_with_apex forwards photo_bytes to both broadcast_alert & _mirror_apex_signal
+        bc_mock = AsyncMock(return_value=[("-1001", 55, 927)])
+        ap_mock = AsyncMock(return_value=True)
+        with (
+            patch.object(bot_main, "broadcast_alert", bc_mock),
+            patch.object(bot_main, "_mirror_apex_signal", ap_mock),
+            patch.object(bot_main, "_spawn_bg", side_effect=lambda coro: asyncio.create_task(coro)),
+        ):
+            async def _run_ap():
+                await bot_main._macro_send_with_apex(None, SimpleNamespace(), "polymarket", "⚡ <b>RESONANCE</b>\n<b>Q</b>\n<b>$25.0K</b>", photo_bytes=b"\x89PNGtest")
+                await asyncio.sleep(0.01)
+            asyncio.run(_run_ap())
+        self.assertEqual(bc_mock.await_args.kwargs.get("photo_bytes"), b"\x89PNGtest")
+        self.assertEqual(ap_mock.await_args.kwargs.get("photo_bytes"), b"\x89PNGtest")
+
+        # 6. Cloudflare Worker Node VM test: decodePmTokenIdB64u round-trip + instant pmo: handler (0 KV/D1 writes)
+        js_pm = f"""
+const fs = require('fs');
+const vm = require('vm');
+const crypto = require('crypto');
+let src = fs.readFileSync('cloudflare-worker/src/index.js', 'utf8');
+src = src.replace(/export default (\\{{[\\s\\S]*\\}});?\\s*$/, (_, body) => 'globalThis.__WORKER__ = ' + body + ';');
+const tgCalls = [];
+let d1Writes = 0;
+let kvWrites = 0;
+const fakeEnv = {{
+  TG_WEBHOOK_SECRET: 's', API_SECRET: 'a', TELEGRAM_BOT_TOKEN: 't',
+  OWNER_CHAT_ID: '100', GROUP_CHAT_ID: '-1001',
+  EDGE_KV: {{ async get() {{ return null; }}, async put() {{ kvWrites++; }}, async delete() {{}} }},
+  DB: {{ prepare() {{ return {{ bind() {{ return this; }}, async first() {{ return null; }}, async all() {{ return {{ results: [] }}; }}, async run() {{ d1Writes++; }} }}; }} }},
+}};
+const fakeFetch = async (url, init) => {{
+  const u = String(url);
+  if (u.includes('api.telegram.org')) {{
+    tgCalls.push({{ method: u.split('/').pop(), body: JSON.parse(init.body || '{{}}') }});
+    return {{ ok: true, status: 200, async json() {{ return {{ ok: true, result: {{}} }}; }} }};
+  }}
+  if (u.includes('clob.polymarket.com/midpoint')) {{
+    if (!u.includes('{big_tid}')) throw new Error('Bad decoded token_id in URL: ' + u);
+    return {{ ok: true, status: 200, async json() {{ return {{ mid: '0.48' }}; }} }};
+  }}
+  return {{ ok: false, status: 404, async json() {{ return {{}}; }} }};
+}};
+const ctx = {{
+  URL, Date, Math, Number, String, Boolean, Array, Object, Map, Set, JSON, RegExp, console, TextEncoder,
+  BigInt, atob: (s) => Buffer.from(s, 'base64').toString('binary'),
+  Promise, AbortSignal, Response, setTimeout, clearTimeout, fetch: fakeFetch,
+  crypto: {{ subtle: {{ async digest(a, d) {{ return crypto.createHash('sha256').update(Buffer.from(d)).digest(); }}, timingSafeEqual(a, b) {{ return Buffer.from(a).equals(Buffer.from(b)); }} }} }},
+}};
+vm.runInNewContext(src, ctx);
+(async () => {{
+  const cb = '{cb_pm}';
+  const dec = ctx.decodePmTokenIdB64u(cb.slice(4).split(':')[0]);
+  if (dec !== '{big_tid}') throw new Error('Round-trip mismatch: ' + dec);
+  const req = {{
+    url: 'https://edge.test/telegram/webhook', method: 'POST',
+    headers: {{ get: (h) => h === 'X-Telegram-Bot-Api-Secret-Token' ? 's' : '' }},
+    async json() {{
+      return {{ callback_query: {{ id: 'q1', data: cb, from: {{ id: 555 }}, message: {{ chat: {{ id: -1001, type: 'supergroup' }}, message_id: 77, reply_markup: {{ inline_keyboard: [[{{ text: 'Market', url: 'https://polymarket.com' }}, {{ text: '🔄 Live Odds', callback_data: cb }}]] }} }} }} }};
+    }},
+  }};
+  await ctx.__WORKER__.fetch(req, fakeEnv, {{ waitUntil() {{}} }});
+  const ed = tgCalls.find(c => c.method === 'editMessageReplyMarkup');
+  if (!ed || !ed.body.reply_markup.inline_keyboard[0][1].text.includes('48¢ (+14¢ · +41%)')) throw new Error('Bad pmo edit: ' + JSON.stringify(ed));
+  if (d1Writes !== 0 || kvWrites !== 0) throw new Error('Unexpected writes: d1=' + d1Writes + ' kv=' + kvWrites);
+  console.log('V131_WORKER_PMO_OK');
+}})().catch(e => {{ console.error(e); process.exit(1); }});
+"""
+        res_js = subprocess.run(["node", "-e", js_pm], capture_output=True, text=True, check=False)
+        self.assertEqual(res_js.returncode, 0, msg=res_js.stdout + "\n" + res_js.stderr)
+        self.assertIn("V131_WORKER_PMO_OK", res_js.stdout)
+
+        # 7. Python 3.11 AST f-string backslash check
+        root = Path(__file__).resolve().parent.parent
+        for rel in ("macro_radars.py", "chart_renderer.py", "callouts_engine.py", "main.py"):
             src_txt = (root / rel).read_text(encoding="utf-8")
             tree = ast.parse(src_txt, filename=rel)
             for node in ast.walk(tree):
