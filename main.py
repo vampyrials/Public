@@ -1753,16 +1753,21 @@ async def _mirror_apex_signal(
             return False
     now_ts = time.time()
     dk_raw = str(dedup_key or "").strip()
-    dk_stripped = dk_raw[3:] if dk_raw.lower().startswith("co:") else dk_raw
-    is_ca_key = bool(
-        (dk_stripped.lower().startswith("0x") and len(dk_stripped) == 42)
-        or (_VALID_SOL_MINT_RE.match(dk_stripped) and len(dk_stripped) >= 32)
-    )
-    dk = f"ca:{dk_stripped.lower()}" if is_ca_key else f"{source}:{dk_raw}".lower()
+    if ca_clean_chk and _is_valid_token_address(ca_clean_chk):
+        dk = f"ca:{ca_clean_chk.lower()}"
+    else:
+        dk_stripped = dk_raw[3:] if dk_raw.lower().startswith("co:") else dk_raw
+        is_ca_key = bool(
+            (dk_stripped.lower().startswith("0x") and len(dk_stripped) == 42)
+            or (_VALID_SOL_MINT_RE.match(dk_stripped) and len(dk_stripped) >= 32)
+        )
+        dk = f"ca:{dk_stripped.lower()}" if is_ca_key else f"{source}:{dk_raw}".lower()
     last_ts = float(_APEX_MIRROR_SEEN.get(dk) or 0.0)
     if last_ts > 0.0 and (now_ts - last_ts) < 12 * 3600.0:
         return False
     _APEX_MIRROR_SEEN[dk] = now_ts
+    global _DEDUP_PUSH_URGENT
+    _DEDUP_PUSH_URGENT = True
     if len(_APEX_MIRROR_SEEN) > 400:
         for k_old in sorted(_APEX_MIRROR_SEEN, key=_APEX_MIRROR_SEEN.get)[:150]:
             _APEX_MIRROR_SEEN.pop(k_old, None)
@@ -9527,6 +9532,80 @@ async def _maintenance_loop(
             pass
 
 
+def _parse_usd_token_val(num_s: str, suf: str) -> float:
+    val_u = float(num_s)
+    s_up = str(suf or "").upper()
+    if s_up == "B":
+        return val_u * 1_000_000_000.0
+    if s_up == "M":
+        return val_u * 1_000_000.0
+    if s_up == "K":
+        return val_u * 1_000.0
+    return val_u
+
+
+def _extract_macro_trade_usd(topic_slot: str, plain: str) -> float:
+    """Extracts ACTUAL position/bet size (never 30d PnL, wallet equity, whales bias, or PM profit)."""
+    txt = str(plain or "")
+    if topic_slot == "hyperliquid":
+        best_hl = 0.0
+        for m_hl in re.finditer(r"\b(?:Size|Notional|Total)\s+\$([0-9]+(?:\.[0-9]+)?)\s*([KMB])", txt, re.IGNORECASE):
+            val = _parse_usd_token_val(m_hl.group(1), m_hl.group(2))
+            if val > best_hl:
+                best_hl = val
+        return best_hl
+    if topic_slot == "polymarket":
+        bet_matches = re.findall(r"\$([0-9]+(?:\.[0-9]+)?)\s*([KMB])\s*@\s*\d+¢", txt)
+        if bet_matches:
+            return max(_parse_usd_token_val(n, s) for n, s in bet_matches)
+        best_pm = 0.0
+        skip_markers = ("profit", "pnl", "top-#", "wallet", "mkt 24h", "fill ", "thin book", "book (", "ends ")
+        for ln in txt.splitlines():
+            ln_l = ln.lower()
+            if any(mk in ln_l for mk in skip_markers):
+                continue
+            for m_pm in re.finditer(r"\$([0-9]+(?:\.[0-9]+)?)\s*([KMB])", ln):
+                val = _parse_usd_token_val(m_pm.group(1), m_pm.group(2))
+                if val > best_pm:
+                    best_pm = val
+        return best_pm
+    return 0.0
+
+
+def _build_macro_apex_dedup_key(
+    topic_slot: str,
+    plain: str,
+    reply_markup: dict[str, Any] | None = None,
+) -> str:
+    """Builds canonical 12h APEX dedup key per (coin, side) on HL or per market slug/question on PM."""
+    lines = [ln.strip() for ln in str(plain or "").splitlines() if ln.strip()]
+    head_plain = lines[0] if lines else topic_slot.upper()
+    if topic_slot == "hyperliquid":
+        m_coin = re.search(r"\$([A-Za-z0-9_.\-]{1,16})\b", head_plain)
+        m_side = re.search(r"\b(LONG|SHORT)\b", head_plain, re.IGNORECASE)
+        if m_coin and m_side:
+            return f"hl:{m_coin.group(1).lower()}:{m_side.group(1).lower()}"
+        if m_coin and "FUNDING ARB" in head_plain.upper():
+            return f"hl:arb:{m_coin.group(1).lower()}"
+        return head_plain[:40].lower()
+    if topic_slot == "polymarket":
+        if isinstance(reply_markup, dict):
+            for row in reply_markup.get("inline_keyboard") or []:
+                if not isinstance(row, list):
+                    continue
+                for btn in row:
+                    u = str((btn or {}).get("url") or "")
+                    m_sl = re.search(r"polymarket\.com/event/([^/?#]+)", u, re.IGNORECASE)
+                    if m_sl:
+                        return f"pm:{m_sl.group(1).lower()[:56]}"
+        if len(lines) >= 2:
+            q_norm = re.sub(r"\s+", " ", lines[1].lower()).strip()
+            if q_norm:
+                return f"pm:{q_norm[:56]}"
+        return f"pm:{head_plain[:40].lower()}"
+    return head_plain[:40].lower()
+
+
 async def _macro_send_with_apex(
     client: httpx.AsyncClient,
     cfg: Config,
@@ -9550,27 +9629,13 @@ async def _macro_send_with_apex(
     )
     if targets and not reply_to_message_id:
         plain = html.unescape(re.sub(r"<[^>]+>", "", text))
-        def _extract_max_usd_k(s: str) -> float:
-            best_v = 0.0
-            for m_u in re.finditer(r"\$([0-9]+(?:\.[0-9]+)?)\s*([KMB])", s):
-                val_u = float(m_u.group(1))
-                suf_u = m_u.group(2)
-                if suf_u == "B":
-                    val_u *= 1_000_000_000.0
-                elif suf_u == "M":
-                    val_u *= 1_000_000.0
-                elif suf_u == "K":
-                    val_u *= 1_000.0
-                if val_u > best_v:
-                    best_v = val_u
-            return best_v
-        max_usd = _extract_max_usd_k(plain)
+        max_usd = _extract_macro_trade_usd(topic_slot, plain)
         apr_m = re.search(r"(\d+(?:\.\d+)?)%\s*APR", plain, re.IGNORECASE)
         max_apr = float(apr_m.group(1)) if apr_m else 0.0
         oi_m = re.search(r"(\d+(?:\.\d+)?)%\s*OI", plain, re.IGNORECASE)
         max_oi_pct = float(oi_m.group(1)) if oi_m else 0.0
         hdr_first = plain.splitlines()[0] if plain else ""
-        is_hl_major_hdr = bool(re.search(r"\$(?:BTC|ETH)\b", hdr_first))
+        is_hl_major_hdr = bool(re.search(r"\$(?:BTC|ETH|SOL)\b", hdr_first))
         is_hl_apex = topic_slot == "hyperliquid" and (
             "WHALE CLUSTER" in plain
             or "FRESH INSIDER CLUSTER" in plain
@@ -9599,7 +9664,6 @@ async def _macro_send_with_apex(
                 for ln in text.splitlines()
                 if ln.strip()
             ]
-            head_plain = html.unescape(re.sub(r"<[^>]+>", "", raw_lines[0])) if raw_lines else topic_slot.upper()
             head = raw_lines[0] if raw_lines else topic_slot.upper()
             b_lines: list[str] = []
             for ln in raw_lines[1:]:
@@ -9612,7 +9676,7 @@ async def _macro_send_with_apex(
                     client,
                     cfg,
                     source=topic_slot.upper(),
-                    dedup_key=head_plain[:40],
+                    dedup_key=_build_macro_apex_dedup_key(topic_slot, plain, reply_markup),
                     title=head,
                     body_lines=b_lines,
                     markup=reply_markup,

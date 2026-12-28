@@ -10644,6 +10644,130 @@ vm.runInNewContext(src, ctx);
                             seg = ast.get_source_segment(src_txt, part.value) or ""
                             self.assertNotIn("\\", seg, msg=f"Backslash in f-string expression in {rel}: {seg}")
 
+    def test_v132_apex_no_duplicates_trade_size_parsing_and_kv_merge(self) -> None:
+        import ast
+        import asyncio
+        import subprocess
+        import time
+        from pathlib import Path
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, patch
+
+        import main as bot_main
+
+        # 1. Exact position/bet size extraction (never PnL, equity, bias, or PM profit)
+        hl_small_big_pnl = (
+            "🟢 $BTC LONG · HL · WHALE OPEN\n"
+            "Size $400K · 10x cross\n"
+            "Entry $88,000 · Liq $79,000 (-10%)\n"
+            "↳ #11 0x007d · 30d +$5.2M (+45%) · Acct $12.0M\n"
+            "Whales ▓▓▓░░ 75% LONG ($18.0M/$6.0M)"
+        )
+        hl_real_35m = hl_small_big_pnl.replace("Size $400K", "Size $3.5M")
+        self.assertEqual(bot_main._extract_macro_trade_usd("hyperliquid", hl_small_big_pnl), 400_000.0)
+        self.assertEqual(bot_main._extract_macro_trade_usd("hyperliquid", hl_real_35m), 3_500_000.0)
+
+        pm_small_big_profit = (
+            "🏆 TOP SHARK · PM · Politics\n"
+            "Will Fed cut rates in January?\n"
+            "YES ▓▓░░░ $18.0K @ 40¢ → 2.50×\n"
+            "Profit +$27.0K · Ends 30d\n"
+            "↳ Whale · Top-#3 (+$1.5M) · Wallet $250K"
+        )
+        pm_real_60k = pm_small_big_profit.replace("$18.0K @ 40¢", "$60.0K @ 40¢")
+        self.assertEqual(bot_main._extract_macro_trade_usd("polymarket", pm_small_big_profit), 18_000.0)
+        self.assertEqual(bot_main._extract_macro_trade_usd("polymarket", pm_real_60k), 60_000.0)
+
+        # 2. _macro_send_with_apex gates + canonical dedup (no SOL solo fresh, no dup across labels, distinct PM markets kept)
+        apex_sent: list[str] = []
+        old_seen = dict(bot_main._APEX_MIRROR_SEEN)
+        old_gui = bot_main._GROUP_UI
+        old_urgent = bot_main._DEDUP_PUSH_URGENT
+        try:
+            bot_main._APEX_MIRROR_SEEN.clear()
+            bot_main._DEDUP_PUSH_URGENT = False
+            bot_main._GROUP_UI = SimpleNamespace(group_chat_id="-1001", topics={"combo": 2061, "hyperliquid": 926, "polymarket": 927}, send_to_dm=False)
+            with (
+                patch.object(bot_main, "broadcast_alert", new=AsyncMock(return_value=[("-1001", 10, 926)])),
+                patch.object(bot_main, "send_telegram_message", new=AsyncMock(side_effect=lambda _c, _cfg, txt, **_kw: apex_sent.append(txt) or 99)),
+                patch.object(bot_main, "_spawn_bg", side_effect=lambda coro: asyncio.create_task(coro)),
+            ):
+                async def _run_dedup():
+                    cfg = SimpleNamespace(telegram_bot_token="t")
+                    # Routine BTC WHALE OPEN ($400K Size, +$5.2M 30d PnL) -> blocked
+                    await bot_main._macro_send_with_apex(None, cfg, "hyperliquid", hl_small_big_pnl)
+                    # Solo SOL FRESH INSIDER -> blocked (major coin)
+                    sol_fr = "🕵️ <b>$SOL LONG</b> · <code>HL</code> · <b>FRESH INSIDER</b>\n<b>Size</b> <code>$250K</code> · 0.05% OI"
+                    await bot_main._macro_send_with_apex(None, cfg, "hyperliquid", sol_fr)
+                    # Real HYPE FRESH INSIDER -> mirrored once; same HYPE LONG as WHALE CLUSTER -> deduplicated!
+                    hype_fr = "🕵️ <b>$HYPE LONG</b> · <code>HL</code> · <b>FRESH INSIDER</b>\n<b>Size</b> <code>$180K</code> · 0.25% OI"
+                    hype_cl = "🔥 <b>$HYPE 🟢 LONG</b> · <code>HL</code> · <b>WHALE CLUSTER</b>\n<b>2h</b> <code>2 whales</code> · <b>Total</b> <code>$420K</code>"
+                    await bot_main._macro_send_with_apex(None, cfg, "hyperliquid", hype_fr)
+                    await asyncio.sleep(0.01)
+                    await bot_main._macro_send_with_apex(None, cfg, "hyperliquid", hype_cl)
+
+                    # PM TOP SHARK ($18K @ 40¢) -> blocked
+                    await bot_main._macro_send_with_apex(None, cfg, "polymarket", pm_small_big_profit)
+                    # Same PM market arriving as NICHE SNIPER then RESONANCE -> only 1 APEX msg
+                    mk_a = {"inline_keyboard": [[{"text": "Market", "url": "https://polymarket.com/event/fed-cut-jan"}]]}
+                    mk_b = {"inline_keyboard": [[{"text": "Market", "url": "https://polymarket.com/event/eu-tariffs-2027"}]]}
+                    pm_a1 = "🎯 <b>NICHE SNIPER</b> · <code>PM</code> · <i>Politics</i>\n<b>Will Fed cut?</b>\n<b>YES</b> <code>$20.0K</code> @ <code>40¢</code>"
+                    pm_a2 = "⚡ <b>RESONANCE · SNIPER + FRESH</b> · <code>PM</code> · <i>Politics</i>\n<b>Will Fed cut?</b>\n<b>YES</b> <code>$35.0K</code> @ <code>41¢</code>"
+                    pm_b1 = "⚡ <b>RESONANCE · SNIPER + FRESH</b> · <code>PM</code> · <i>Politics</i>\n<b>EU tariffs?</b>\n<b>YES</b> <code>$30.0K</code> @ <code>50¢</code>"
+                    await bot_main._macro_send_with_apex(None, cfg, "polymarket", pm_a1, reply_markup=mk_a)
+                    await asyncio.sleep(0.01)
+                    await bot_main._macro_send_with_apex(None, cfg, "polymarket", pm_a2, reply_markup=mk_a)
+                    await bot_main._macro_send_with_apex(None, cfg, "polymarket", pm_b1, reply_markup=mk_b)
+
+                    # Explicit `ca` overrides `gi:` prefix so GROWING INTEREST never duplicates SOLANA card
+                    ca_tok = "ApexDedupMint111111111111111111111111111111"
+                    ok1 = await bot_main._mirror_apex_signal(None, cfg, source="SOLANA", dedup_key=ca_tok, title="$DEDUP", body_lines=["ok"], ca=ca_tok, chain="solana", entry_mcap=500_000.0, liq_usd=80_000.0, age_min=60.0)
+                    ok2 = await bot_main._mirror_apex_signal(None, cfg, source="GROWING INTEREST", dedup_key=f"gi:{ca_tok.lower()}:100k", title="$DEDUP · $100K+", body_lines=["ok"], ca=ca_tok, chain="solana", entry_mcap=500_000.0, liq_usd=80_000.0, age_min=60.0)
+                    await asyncio.sleep(0.02)
+                    return (ok1, ok2)
+
+                ok1, ok2 = asyncio.run(_run_dedup())
+                self.assertEqual((ok1, ok2), (True, False))
+                self.assertTrue(bot_main._DEDUP_PUSH_URGENT)
+                self.assertEqual(len(apex_sent), 4)
+        finally:
+            bot_main._APEX_MIRROR_SEEN.clear()
+            bot_main._APEX_MIRROR_SEEN.update(old_seen)
+            bot_main._GROUP_UI = old_gui
+            bot_main._DEDUP_PUSH_URGENT = old_urgent
+
+        # 3. Worker JS mergeDedupStateForKv merges apex_seen timestamps & prunes >12h entries
+        now_s = int(time.time())
+        js_check = (
+            "const fs = require('fs'); const vm = require('vm');\n"
+            "let src = fs.readFileSync('cloudflare-worker/src/index.js', 'utf8').replace(/export default \\{[\\s\\S]*$/, '');\n"
+            "const ctx = { URL, Date, Math, Number, String, Boolean, Array, Object, Map, Set, JSON, RegExp, console, TextEncoder, crypto: {}, fetch: () => {} };\n"
+            "vm.runInNewContext(src, ctx);\n"
+            f"const now = {now_s};\n"
+            "const m = ctx.mergeDedupStateForKv(\n"
+            "  { apex_seen: { 'hl:hype:long': now - 600, 'old:stale': now - 50000 } },\n"
+            "  { apex_seen: { 'pm:fed-cut': now - 120, 'hl:hype:long': now - 1200 } },\n"
+            "  now\n"
+            ");\n"
+            "if (m.apex_seen['hl:hype:long'] !== now - 600) throw new Error('Did not keep newer ts');\n"
+            "if (m.apex_seen['pm:fed-cut'] !== now - 120) throw new Error('Missing incoming key');\n"
+            "if ('old:stale' in m.apex_seen) throw new Error('Stale key not pruned');\n"
+            "console.log('V132_APEX_MERGE_OK');\n"
+        )
+        res_js = subprocess.run(["node", "-e", js_check], capture_output=True, text=True, check=False)
+        self.assertEqual(res_js.returncode, 0, msg=res_js.stdout + "\n" + res_js.stderr)
+        self.assertIn("V132_APEX_MERGE_OK", res_js.stdout)
+
+        # 4. Python 3.11 AST check
+        src_m = Path("main.py").read_text(encoding="utf-8")
+        tree_m = ast.parse(src_m, filename="main.py")
+        for node in ast.walk(tree_m):
+            if isinstance(node, ast.JoinedStr):
+                for part in node.values:
+                    if isinstance(part, ast.FormattedValue):
+                        seg = ast.get_source_segment(src_m, part.value) or ""
+                        self.assertNotIn("\\", seg, msg=f"Backslash in f-string expression: {seg}")
+
 
 if __name__ == "__main__":
     unittest.main()

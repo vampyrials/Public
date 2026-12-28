@@ -830,11 +830,35 @@ function mergeLearningLedger(existingLedger, incomingLedger) {
   return capped;
 }
 
+function mergeApexSeen(existingMap, incomingMap, nowSec = Math.floor(Date.now() / 1000)) {
+  const out = {};
+  const cutoff = Number(nowSec || 0) - 12 * 3600;
+  const take = (src) => {
+    if (!src || typeof src !== "object") return;
+    for (const [k, v] of Object.entries(src)) {
+      const ts = Number(v || 0);
+      if (!Number.isFinite(ts) || ts <= 0 || ts < cutoff) continue;
+      const ks = String(k);
+      if (!out[ks] || ts > out[ks]) out[ks] = ts;
+    }
+  };
+  take(existingMap);
+  take(incomingMap);
+  const entries = Object.entries(out);
+  if (entries.length <= 250) return out;
+  entries.sort((a, b) => b[1] - a[1]);
+  const capped = {};
+  for (let i = 0; i < 250; i++) capped[entries[i][0]] = entries[i][1];
+  return capped;
+}
+
 function mergeDedupStateForKv(existingState, incomingState, nowSec = Math.floor(Date.now() / 1000)) {
   if (!incomingState || typeof incomingState !== "object") return incomingState;
   const merged = Object.assign({}, incomingState);
   const existingLedger = existingState && typeof existingState === "object" ? existingState.learning_ledger : null;
   merged.learning_ledger = mergeLearningLedger(existingLedger, incomingState.learning_ledger);
+  const existingApex = existingState && typeof existingState === "object" ? existingState.apex_seen : null;
+  merged.apex_seen = mergeApexSeen(existingApex, incomingState.apex_seen, nowSec);
   const exTs = existingState && typeof existingState === "object" ? Number(existingState.saved_ts || 0) : 0;
   const inTs = Number(incomingState.saved_ts || 0);
   merged.saved_ts = Math.max(exTs, inTs, Number(nowSec || 0));
@@ -899,6 +923,7 @@ async function getFresherDedupState(env) {
   const older = d1Ts >= kvTs ? kvVal : d1Val;
   const out = Object.assign({}, newer);
   out.learning_ledger = mergeLearningLedger(older.learning_ledger, newer.learning_ledger);
+  out.apex_seen = mergeApexSeen(older.apex_seen, newer.apex_seen);
   out.saved_ts = Math.max(kvTs, d1Ts);
   return out;
 }
