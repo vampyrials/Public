@@ -35,7 +35,6 @@ class TestSmokeAndRegressions(unittest.TestCase):
             "evm_wss_radar",
             "solana_explorer",
             "fomo_tracker",
-            "backstage_radar",
             "alpha_hunter",
             "trader_stats",
             "callouts_engine",
@@ -62,34 +61,6 @@ class TestSmokeAndRegressions(unittest.TestCase):
         self.assertGreaterEqual(parsed, 8.0)
         self.assertLessEqual(parsed, 15.0)
 
-    def test_03_web_intel_run_ai_audit_calls_quant_forensics(self) -> None:
-        import web_intel
-
-        async def _run() -> str:
-            cfg = types.SimpleNamespace(
-                enable_ai_audit=True,
-                openai_api_key="test-key",
-                openai_base_url="https://example.invalid/v1",
-                openai_model="m1",
-                openai_fallback_model="m2",
-            )
-            stats = types.SimpleNamespace(last_model_used="-")
-            pair = {
-                "chainId": "elysium",
-                "dexId": "uniswap",
-                "baseToken": {"address": "0x1111111111111111111111111111111111111111", "symbol": "TST", "name": "Test"},
-                "liquidity": {"usd": 50000},
-                "marketCap": 200000,
-                "volume": {"h1": 25000, "m5": 5000},
-                "priceChange": {"m5": 10, "h1": 25},
-                "txns": {"h1": {"buys": 20, "sells": 10}, "m5": {"buys": 5, "sells": 2}},
-            }
-            with patch.object(web_intel, "call_llm_with_fallback", new=AsyncMock(return_value="Clean narrative.")) as mock_llm:
-                res = await web_intel.run_ai_audit(None, cfg, {}, pair, {}, 30.0, stats, "")
-                mock_llm.assert_awaited_once()
-                return res
-
-        self.assertEqual(asyncio.run(_run()), "Clean narrative.")
 
     def test_04_main_heavy_bundle_and_dos_regex_safety(self) -> None:
         import main
@@ -113,22 +84,6 @@ class TestSmokeAndRegressions(unittest.TestCase):
         out = re.sub(r"<blockquote>[\s\S]*?</blockquote>", lambda _m: dos_html, sample, count=1)
         self.assertIn(r"\1 \g<0>", out)
 
-    def test_05_alpha_hunter_get_elysium_first_funder_unwraps_dict(self) -> None:
-        from alpha_hunter import AlphaHunter
-
-        target = "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-        funder = "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-        with tempfile.TemporaryDirectory() as tmp:
-            ah = AlphaHunter(Path(tmp) / "alpha.json")
-            fake_resp = {
-                "status": "1",
-                "result": [
-                    {"from": funder, "to": target, "value": "1000000000000000000"},
-                ],
-            }
-            with patch.object(ah, "_explorer_get", new=AsyncMock(return_value=fake_resp)):
-                got = asyncio.run(ah.get_elysium_first_funder(None, target))
-            self.assertEqual(got, funder)
 
     def test_06_callouts_pinned_vips_dedup_reconcile_and_utf8_cb(self) -> None:
         from callouts_engine import CalloutsEngine
@@ -201,88 +156,6 @@ class TestSmokeAndRegressions(unittest.TestCase):
         # Second reconcile after handover must apply 0 duplicate deltas
         self.assertEqual(eng2.reconcile_outcomes(ts_obj), 0)
 
-    def test_07_fomo_tracker_poll_new_exits_no_stale_loop_vars(self) -> None:
-        from fomo_tracker import ERC20_TRANSFER_TOPIC, ElysiumFomoRadar, V4_POOL_MANAGER_ADDR
-
-        tok_a = "0x1111111111111111111111111111111111111111"
-        tok_b = "0x2222222222222222222222222222222222222222"
-        dev_a = "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-        dev_b = "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-        tx_a = "0x" + "1" * 64
-        tx_b = "0x" + "2" * 64
-        swap_topic = "0xc42079f94a6350d7e6235f29174924f928cc2ac818eb64fed8004e115fbcca67"
-
-        def _pad(addr: str) -> str:
-            return "0x" + "0" * 24 + addr[2:]
-
-        with tempfile.TemporaryDirectory() as tmp:
-            radar = ElysiumFomoRadar(Path(tmp) / "state.json")
-            radar.last_exit_block = 99
-            radar.last_block = 100
-            radar.tracked_alerts = {
-                tok_a: {
-                    "chain": "elysium",
-                    "symbol": "TOKA",
-                    "alerted_at_ts": time.time(),
-                    "creator_wallet": dev_a,
-                    "buyers_wallets": {dev_a: "DevHolderA"},
-                    "total_supply_raw": 1000,
-                    "dev_dump_alerted_txs": [],
-                    "exited_handles": set(),
-                },
-                tok_b: {
-                    "chain": "elysium",
-                    "symbol": "TOKB",
-                    "alerted_at_ts": time.time(),
-                    "creator_wallet": dev_b,
-                    "buyers_wallets": {dev_b: "DevHolderB"},
-                    "total_supply_raw": 1000,
-                    "dev_dump_alerted_txs": [],
-                    "exited_handles": set(),
-                },
-            }
-            queried_balances: list[tuple[str, str]] = []
-
-            async def _fake_rpc(_client, method, params):
-                if method == "eth_blockNumber":
-                    return hex(100)
-                if method == "eth_getLogs":
-                    return [
-                        {
-                            "transactionHash": tx_a,
-                            "address": tok_a,
-                            "topics": [ERC20_TRANSFER_TOPIC, _pad(dev_a), _pad(V4_POOL_MANAGER_ADDR)],
-                            "data": hex(100),
-                        },
-                        {
-                            "transactionHash": tx_b,
-                            "address": tok_b,
-                            "topics": [ERC20_TRANSFER_TOPIC, _pad(dev_b), _pad(V4_POOL_MANAGER_ADDR)],
-                            "data": hex(100),
-                        },
-                    ]
-                if method == "eth_getTransactionReceipt":
-                    return {"logs": [{"topics": [swap_topic]}]}
-                return None
-
-            async def _fake_bal(_client, token_addr, wallet_addr):
-                queried_balances.append((token_addr, wallet_addr))
-                return 500
-
-            with (
-                patch.object(radar, "_rpc_call", side_effect=_fake_rpc),
-                patch.object(radar, "_get_decimals", new=AsyncMock(return_value=0)),
-                patch.object(radar, "_get_token_balance_raw", side_effect=_fake_bal),
-                patch.object(radar, "save_state", return_value=None),
-            ):
-                exits = asyncio.run(radar.poll_new_exits(None))
-
-            self.assertEqual(len(exits), 2)
-            by_tok = {e["token_address"]: e for e in exits}
-            self.assertEqual(by_tok[tok_a]["also_buyer_handle"], "DevHolderA")
-            self.assertEqual(by_tok[tok_b]["also_buyer_handle"], "DevHolderB")
-            self.assertIn((tok_a, dev_a), queried_balances)
-            self.assertIn((tok_b, dev_b), queried_balances)
 
     def test_08_market_pulse_prevents_concurrent_duplicates(self) -> None:
         import market_pulse
@@ -383,10 +256,6 @@ class TestSmokeAndRegressions(unittest.TestCase):
         ca = "0xdddddddddddddddddddddddddddddddddddddddd"
         with tempfile.TemporaryDirectory() as tmp:
             ah = AlphaHunter(Path(tmp) / "alpha.json")
-            with patch.object(ah, "_explorer_get", new=AsyncMock(return_value=None)):
-                res = asyncio.run(ah._is_human_cadence(None, w))
-            self.assertIsNone(res)
-
             ah.evm_winner_devs[w] = {"chain": "base", "symbol": "WIN", "peak_mcap": 1_000_000.0}
             ah.record_rugger_dev(w, ca, "RUG", "dev_dump")
             self.assertNotIn(w, ah.evm_winner_devs)
@@ -702,15 +571,13 @@ class TestSmokeAndRegressions(unittest.TestCase):
             cfg = types.SimpleNamespace(enable_fomo_radar=True)
             stats = types.SimpleNamespace(paused=False)
             mint = "7EYnhQoR9YM3N7UoaKRoA44Uy8JeaZV3qyouov87awMs"
-            with patch.object(main, "_evaluate_solana_migration", new=AsyncMock()) as mock_eval:
-                asyncio.run(
-                    main._handle_pumpportal_migration(
-                        None, cfg, radar, stats, {"mint": mint, "pool": "pumpswap", "signature": "sig1"}
-                    )
+            self.assertFalse(hasattr(main, "_evaluate_solana_migration"))
+            asyncio.run(
+                main._handle_pumpportal_migration(
+                    None, cfg, radar, stats, {"mint": mint, "pool": "pumpswap", "signature": "sig1"}
                 )
-                mock_eval.assert_not_called()
+            )
             self.assertIn(mint.lower(), radar.recent_sol_migrations)
-            self.assertNotIn(mint.lower(), main._INFLIGHT_SOL_MIGRATIONS)
 
     def test_config_defaults_elysium_rpc_off_evm_wss_on(self) -> None:
         import os
@@ -2687,43 +2554,8 @@ class TestSmokeAndRegressions(unittest.TestCase):
         self.assertEqual(launches_seen[0]["mint"], new_mint)
         self.assertEqual(launches_seen[0]["prev_token"], old_mint)
 
-        # 5. _handle_solana_winner_dev_launch blocks stale (>30m) token AND prev_token
-        async def _run_stale_launch_check() -> None:
-            fake_cfg = types.SimpleNamespace(enable_fomo_radar=True, helius_api_key="k")
-            fake_stats = types.SimpleNamespace(paused=False)
-            fake_radar = types.SimpleNamespace(
-                is_token_muted=lambda _m: False,
-                mark_ws_event_seen=lambda _k: True,
-                tracked_alerts={},
-                alerted_milestones={},
-            )
-            stale_pair = {
-                "chainId": "solana",
-                "baseToken": {"address": new_mint, "symbol": "AGED"},
-                "marketCap": 38_700.0,
-                "liquidity": {"usd": 13_900.0},
-                "pairCreatedAt": int((time.time() - 27 * 3600) * 1000),
-            }
-            send_mock = AsyncMock(return_value=[])
-            with (
-                patch.object(bot_main, "_ALPHA_HUNTER", None),
-                patch.object(bot_main.asyncio, "sleep", new=AsyncMock()),
-                patch.object(bot_main, "fetch_dex_token_cached", new=AsyncMock(return_value={"pairs": [stale_pair]})),
-                patch.object(bot_main, "_send_solana_alert_card", new=send_mock),
-            ):
-                # Same prev_token -> skipped before DexScreener fetch
-                await bot_main._handle_solana_winner_dev_launch(
-                    None, fake_cfg, fake_radar, fake_stats,
-                    {"mint": old_mint, "wallet": dev, "prev_symbol": "FROGBOY", "prev_token": old_mint},
-                )
-                # Aged 27h token -> skipped by 30m freshness gate
-                await bot_main._handle_solana_winner_dev_launch(
-                    None, fake_cfg, fake_radar, fake_stats,
-                    {"mint": new_mint, "wallet": dev, "prev_symbol": "FROGBOY", "prev_token": old_mint},
-                )
-            self.assertEqual(send_mock.await_count, 0)
-
-        asyncio.run(_run_stale_launch_check())
+        # 5. _handle_solana_winner_dev_launch retired & deleted in v11
+        self.assertFalse(hasattr(bot_main, "_handle_solana_winner_dev_launch"))
 
         # 6. get_winner_dev with exclude_token does not self-reference the same token
         from pathlib import Path
@@ -5421,93 +5253,6 @@ class TestSmokeAndRegressions(unittest.TestCase):
         }
         self.assertIsNone(classify_evm_stealth_transfer_out(burn_rcpt, tok_evm, wal_evm))
 
-    def test_v6_backstage_radar_anatomy_and_clusters(self) -> None:
-        from unittest import mock
-        import backstage_radar as br
-
-        radar = br.BackstageRadar()
-        ca = "0x4444444444444444444444444444444444444444"
-        t0 = 1_800_000_000.0
-        radar.record_mcap_sample(ca, 100_000.0, t0)
-        mv_dump = radar.detect_sharp_move(ca, 70_000.0, 100_000.0, t0 + 180.0)
-        self.assertIsNotNone(mv_dump)
-        self.assertEqual(mv_dump["kind"], "dump")
-        # mark_anatomy_sent enforces 12m cooldown
-        radar.mark_anatomy_sent(ca, t0 + 180.0)
-        self.assertIsNone(radar.detect_sharp_move(ca, 120_000.0, 100_000.0, t0 + 240.0))
-        radar.record_mcap_sample(ca, 95_000.0, t0 + 900.0)
-        mv_imp = radar.detect_sharp_move(ca, 130_000.0, 100_000.0, t0 + 1000.0)
-        self.assertIsNotNone(mv_imp)
-        self.assertEqual(mv_imp["kind"], "impulse")
-
-        trades_dump = [
-            {"kind": "sell", "wallet": "0xsmart1", "usd": 1_800.0, "ts": t0 + 100.0, "tx": "0x1"},
-            {"kind": "sell", "wallet": "0xret1", "usd": 900.0, "ts": t0 + 110.0, "tx": "0x2"},
-        ]
-        v_dump = radar.analyze_candle_trades(trades_dump, "dump", known_smart={"0xsmart1": "Lead"}, now_ts=t0 + 180.0)
-        self.assertEqual(v_dump["verdict"], "insider_dump")
-
-        trades_abs = [
-            {"kind": "sell", "wallet": f"0xs{i}", "usd": 400.0, "ts": t0 + 60.0, "tx": f"0xs{i}"}
-            for i in range(5)
-        ] + [
-            {"kind": "buy", "wallet": "0xsmart2", "usd": 1_200.0, "ts": t0 + 150.0, "tx": "0xb1"},
-        ]
-        v_abs = radar.analyze_candle_trades(trades_abs, "dump", known_smart={"0xsmart2": "@whale"}, now_ts=t0 + 180.0)
-        self.assertEqual(v_abs["verdict"], "dip_absorbed")
-
-        trades_chop = [
-            {"kind": "sell", "wallet": f"0xr{i}", "usd": 200.0, "ts": t0 + 60.0, "tx": f"0xr{i}"}
-            for i in range(6)
-        ]
-        self.assertIsNone(radar.analyze_candle_trades(trades_chop, "dump", known_smart={}, now_ts=t0 + 180.0))
-
-        # Mocked EVM fresh-nonce cluster
-        fresh_trades = [
-            {"kind": "buy", "wallet": f"0x00000000000000000000000000000000000000a{i}", "usd": 650.0, "ts": t0 + 10.0 * i, "tx": f"0xt{i}"}
-            for i in range(3)
-        ]
-
-        async def _fake_post(_url, json=None, **_kw):
-            # Single JSON-RPC batch: odd ids = eth_getTransactionCount, even ids = eth_getCode
-            res_list = []
-            for req in (json or []):
-                rid = req["id"]
-                if req["method"] == "eth_getTransactionCount":
-                    res_list.append({"jsonrpc": "2.0", "id": rid, "result": "0x3"})
-                else:
-                    res_list.append({"jsonrpc": "2.0", "id": rid, "result": "0x"})
-            return types.SimpleNamespace(status_code=200, json=lambda: res_list)
-
-        with mock.patch.object(br, "fetch_pool_trades_cached", new=mock.AsyncMock(return_value=fresh_trades)):
-            cl = asyncio.run(
-                radar.check_midchart_cluster(
-                    types.SimpleNamespace(post=_fake_post),
-                    "base",
-                    ca,
-                    "0xpool",
-                    exclude_wallets=set(),
-                    known_insider_funders=set(),
-                    evm_rpc_url="https://base-rpc.publicnode.com",
-                    now_ts=t0 + 60.0,
-                )
-            )
-        self.assertIsNotNone(cl)
-        self.assertEqual(cl["kind"], "fresh_cluster")
-        html_out = br.format_backstage_reply_html("fresh_cluster", "TST", "base", ca, 120_000.0, 100_000.0, cl)
-        self.assertIn("FRESH WALLETS", html_out)
-        self.assertNotIn("<blockquote>", html_out)
-        self.assertNotIn("SNIPE", html_out.upper())
-        for kind_k, expected_lbl, payload_k in (
-            ("insider_dump", "DUMPING", {"total_sell_usd": 2500.0, "top2_sell_share": 0.6, "smart_sellers": ["Lead"]}),
-            ("dip_absorbed", "DIP BOUGHT", {"recent_3m_buy_usd": 2200.0, "recent_3m_sell_usd": 1100.0, "smart_buyers": ["@whale"]}),
-            ("smart_impulse", "PUMPING", {"buy_ratio": 0.72, "total_buy_usd": 6500.0, "unique_buyers": 9, "smart_buyers": ["@whale"]}),
-            ("funder_cluster", "BUNDLED WALLETS", {"funder": "Funder1111111111111111111111111111111111111", "wallets": ["w1", "w2", "w3"], "total_usd": 2100.0, "matched_known": True}),
-        ):
-            rendered_k = br.format_backstage_reply_html(kind_k, "TST", "solana", "7EYnhQoR9YM3N7UoaKRoA44Uy8JeaZV3qyouov87awMs", 120_000.0, 100_000.0, payload_k)
-            self.assertIn(expected_lbl, rendered_k)
-            self.assertNotIn("<blockquote>", rendered_k)
-            self.assertNotIn("SNIPE", rendered_k.upper())
 
     def test_v6_shared_funder_promotion_evm_miner_and_apex_gate(self) -> None:
         from unittest import mock
@@ -7066,21 +6811,6 @@ class TestSmokeAndRegressions(unittest.TestCase):
             }
         self.assertFalse(cb.is_shadow_only("solana", "combo", "solana", bad_ledger, now_ts=now_cb))
 
-        # 8. NarrativeMetaRadar suppresses younger/thinner clone & emits single leader on >=3 CAs in 30m
-        mr = sf.NarrativeMetaRadar()
-        t0 = time.time()
-        mr.record_buy("solana", "LeadMint1111111111111111111111111111111111", "ZORBLE", "Zorble", "w1", 200_000.0, 60_000.0, 90.0, ts=t0)
-        is_cl, l_rec = mr.is_meta_clone("solana", "CloneMint111111111111111111111111111111111", "ZORBLE", "Zorble Clone", 15_000.0, 10.0, ts=t0 + 60)
-        self.assertTrue(is_cl and l_rec["symbol"] == "ZORBLE")
-        mr.record_buy("base", "0x1111111111111111111111111111111111111111", "ZORBLE2", "Zorble Two", "w2", 80_000.0, 30_000.0, 20.0, ts=t0 + 120)
-        self.assertIsNone(mr.check_meta_leader("ZORBLE", ts=t0 + 120))
-        mr.record_buy("bsc", "0x2222222222222222222222222222222222222222", "ZORBLE3", "Zorble Three", "w3", 90_000.0, 35_000.0, 15.0, ts=t0 + 180)
-        ldr = mr.check_meta_leader("ZORBLE", ts=t0 + 180)
-        self.assertIsNotNone(ldr)
-        self.assertEqual(ldr["symbol"], "ZORBLE")
-        self.assertEqual(ldr["cluster_count"], 3)
-        self.assertIsNone(mr.check_meta_leader("ZORBLE", ts=t0 + 240))  # cooldown
-
         # 9. MacroRadarsEngine: HL WHALE FLIP / SYNC WHALE FLIP + OI DIVERGENCE (1-row buttons, <code>%/h</code>)
         with tempfile.TemporaryDirectory() as td:
             me = MacroRadarsEngine(Path(td) / "macro.json")
@@ -8417,6 +8147,220 @@ class TestSmokeAndRegressions(unittest.TestCase):
         )
         self.assertIn("57% 2x", dg_tr)
         self.assertIn("67% 2x", dg_tr)
+
+    def test_v11_ultra_lean_core(self) -> None:
+        from datetime import datetime, timezone
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, patch
+        import alpha_hunter
+        import fomo_tracker
+        import main
+        import scam_firewall as sf
+        import trader_stats
+        import web_intel
+
+        # 1. Dead/retired modules & symbols are genuinely gone
+        self.assertFalse((ROOT / "backstage_radar.py").exists())
+        self.assertFalse(hasattr(sf, "NarrativeMetaRadar"))
+        self.assertFalse(hasattr(main, "process_fomo_radar_buys"))
+        self.assertFalse(hasattr(main, "process_fomo_radar_exits"))
+        self.assertFalse(hasattr(main, "process_fomo_radar_lp_removals"))
+        self.assertFalse(hasattr(main, "_evaluate_solana_migration"))
+        self.assertFalse(hasattr(main, "_send_enriched_thesis_reply"))
+        self.assertFalse(hasattr(main, "_maybe_emit_meta_leader"))
+        self.assertFalse(hasattr(main, "_handle_solana_winner_dev_launch"))
+        self.assertFalse(hasattr(web_intel, "run_ai_audit"))
+        self.assertFalse(hasattr(web_intel, "_translate_thesis_to_ru"))
+        self.assertFalse(hasattr(fomo_tracker.ElysiumFomoRadar, "poll_new_exits"))
+        self.assertFalse(hasattr(alpha_hunter.AlphaHunter, "poll_winner_dev_launches"))
+
+        # 2. Jupiter v2 toporganicscore/24h survivor discovery filters strictly
+        with tempfile.TemporaryDirectory() as tmp:
+            ah = alpha_hunter.AlphaHunter(Path(tmp) / "alpha.json")
+            now_dt = datetime.now(timezone.utc)
+            old_iso = datetime.fromtimestamp(now_dt.timestamp() - 6 * 3600.0, tz=timezone.utc).isoformat()
+            new_iso = datetime.fromtimestamp(now_dt.timestamp() - 30 * 60.0, tz=timezone.utc).isoformat()
+            m_good = "7EYnhQoR9YM3N7UoaKRoA44Uy8JeaZV3qyouov87awMs"
+            m_young = "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin"
+            m_loworg = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
+
+            async def _fake_get(url: str, **_kw):
+                if "geckoterminal" in url:
+                    return SimpleNamespace(status_code=200, json=lambda: {"data": []})
+                return SimpleNamespace(
+                    status_code=200,
+                    json=lambda: [
+                        {"id": m_young, "symbol": "YNG", "organicScore": 85, "mcap": 500_000, "liquidity": 60_000, "stats24h": {"priceChange": 400}, "firstPool": {"createdAt": new_iso}},
+                        {"id": m_loworg, "symbol": "LOW", "organicScore": 42, "mcap": 500_000, "liquidity": 60_000, "stats24h": {"priceChange": 400}, "firstPool": {"createdAt": old_iso}},
+                        {"id": m_good, "symbol": "ORGWIN", "organicScore": 78, "mcap": 650_000, "liquidity": 80_000, "stats24h": {"priceChange": 350}, "firstPool": {"createdAt": old_iso}},
+                    ],
+                )
+
+            analyzed: list[str] = []
+
+            async def _fake_analyze(mint, **_kw):
+                analyzed.append(mint)
+                ah.sol_analyzed_winners[mint.lower()] = time.time()
+                return 1
+
+            fake_cli = SimpleNamespace(get=_fake_get)
+            with (
+                patch("solana_explorer.has_helius_budget", return_value=True),
+                patch.object(ah, "analyze_solana_winner_token", side_effect=_fake_analyze),
+            ):
+                cnt = asyncio.run(ah.discover_solana_from_geckoterminal_trending(fake_cli, "helius-key", None, min_interval_sec=0.0))
+            self.assertEqual(cnt, 1)
+            self.assertEqual(analyzed, [m_good])
+
+        # 3. _handle_solana_shadow_ws_buy routes 2+ proven shadow wallets at midcap through shadow_swing_combo
+        with tempfile.TemporaryDirectory() as tmp:
+            fdir = fomo_tracker.FomoDirectory(Path(tmp) / "kols.json")
+            radar = fomo_tracker.ElysiumFomoRadar(fdir, state_path=Path(tmp) / "state.json")
+            cfg = SimpleNamespace(enable_fomo_radar=True, helius_api_key="hk", telegram_chat_id="-1")
+            stats = SimpleNamespace(paused=False, alerts_sent=0)
+            mint = "6mfa9HkjJAKo3nBWhyffauGRXw5G1ayAVfyerL96pump"
+            w1 = "AGarnq3u68TjwS78VELeDeTACFToU5p4xErtYJCZ6fEo"
+            w2 = "4Nd1mBQtrMJVYVfKf2PJy9NZUZdTAsp7D4xWLs4gDB4T"
+            lbl1 = f"Shadow {w1[:5]}..{w1[-4:]}"
+            now_t = time.time()
+            radar.token_buyers[mint.lower()] = {lbl1: 900.0}
+            radar.record_buyer_ts(mint.lower(), lbl1, now_t - 60.0)
+            radar._proven_shadow_buyers = {mint.lower(): {lbl1}}
+            bp_mid = {
+                "chainId": "solana",
+                "dexId": "raydium",
+                "pairAddress": "PairMid1111111111111111111111111111111111",
+                "baseToken": {"address": mint, "symbol": "SWING", "name": "Swing Winner"},
+                "liquidity": {"usd": 55_000.0},
+                "marketCap": 800_000.0,
+                "pairCreatedAt": int((now_t - 4 * 3600.0) * 1000.0),
+                "volume": {"m5": 18_000.0, "h1": 140_000.0},
+                "txns": {"m5": {"buys": 16, "sells": 8}, "h1": {"buys": 120, "sells": 60}},
+                "priceChange": {"m5": 4.0, "h1": 18.0},
+            }
+            captured_setups: list[str] = []
+
+            async def _fake_send_card(*_a, **kw):
+                captured_setups.append(str(kw.get("setup") or ""))
+                return [("-1", 777, 1142)]
+
+            fake_ah = SimpleNamespace(
+                sol_shadow_wallets={w1: {"wins": [{}, {}]}, w2: {"wins": [{}, {}]}},
+                sol_early_candidates={},
+                format_shadow_track_record=lambda _w: "2/2 alive",
+            )
+            fake_snap = {"ok": True, "people_top10_pct": 14.0, "creator_pct": 1.0, "top1_pct": 3.0}
+            # Trip legacy insider_onchain breaker to prove shadow_swing_combo is NOT blocked by it
+            cb_mock = SimpleNamespace(
+                evaluate_setup=lambda _src, setup, _ch, _led, **_kw: {"shadow_only": setup == "insider_onchain", "reason": "legacy"}
+            )
+            with (
+                patch.object(main, "_ALPHA_HUNTER", fake_ah),
+                patch.object(main, "_CALLOUTS", None),
+                patch.object(main, "_CIRCUIT_BREAKER", cb_mock),
+                patch.object(main, "_LEARNING_LEDGER", {}),
+                patch.object(main, "_INSIDER_CONFIRM_WAIT_SEC", 0.0),
+                patch.object(main, "fetch_dex_token_cached", new=AsyncMock(return_value={"pairs": [bp_mid]})),
+                patch.object(main, "fetch_solana_deep_snapshot", new=AsyncMock(return_value=fake_snap)),
+                patch.object(main, "check_chain_dex_paid", new=AsyncMock(return_value={"is_paid": False})),
+                patch.object(main, "detect_solana_bundles", new=AsyncMock(return_value={"pct": 2.0})),
+                patch.object(main, "evaluate_solana_firewall", return_value=(True, "")),
+                patch.object(main, "_render_live_chart_for_pair", new=AsyncMock(return_value=None)),
+                patch.object(main, "_send_solana_alert_card", side_effect=_fake_send_card),
+                patch.object(main, "_record_learning_alert"),
+                patch.object(main, "_spawn_bg"),
+            ):
+                asyncio.run(
+                    main._handle_solana_shadow_ws_buy(
+                        None, cfg, radar, stats,
+                        {"mint": mint, "wallet": w2, "sol_amount": 3.0, "usd_est": 600.0, "insider_tier": "shadow_2plus"},
+                    )
+                )
+            self.assertEqual(captured_setups, ["shadow_swing_combo"])
+
+            # Dead volume fails check_entry_volume_quality cleanly
+            captured_setups.clear()
+            radar.alerted_milestones.clear()
+            bp_dead = dict(bp_mid, volume={"m5": 50.0, "h1": 200.0}, txns={"m5": {"buys": 1, "sells": 0}, "h1": {"buys": 2, "sells": 1}})
+            with (
+                patch.object(main, "_ALPHA_HUNTER", fake_ah),
+                patch.object(main, "_CALLOUTS", None),
+                patch.object(main, "_CIRCUIT_BREAKER", cb_mock),
+                patch.object(main, "_LEARNING_LEDGER", {}),
+                patch.object(main, "_INSIDER_CONFIRM_WAIT_SEC", 0.0),
+                patch.object(main, "fetch_dex_token_cached", new=AsyncMock(return_value={"pairs": [bp_dead]})),
+                patch.object(main, "fetch_solana_deep_snapshot", new=AsyncMock(return_value=fake_snap)) as mock_snap,
+                patch.object(main, "_send_solana_alert_card", side_effect=_fake_send_card),
+            ):
+                asyncio.run(
+                    main._handle_solana_shadow_ws_buy(
+                        None, cfg, radar, stats,
+                        {"mint": mint, "wallet": w2, "sol_amount": 3.0, "usd_est": 600.0, "insider_tier": "shadow_2plus"},
+                    )
+                )
+            self.assertEqual(captured_setups, [])
+            mock_snap.assert_not_awaited()
+
+        # 4. trader_stats.evaluate_active_trades shares live_pair cache when force=False and refreshes when force=True
+        with tempfile.TemporaryDirectory() as tmp:
+            ts_eng = trader_stats.TraderStatsEngine(Path(tmp) / "ts.json")
+            ca_c = "0x1234567890abcdef1234567890abcdef12345678"
+            ts_eng.active_trades[f"base:{ca_c}"] = {
+                "chain_id": "base",
+                "token_address": ca_c,
+                "raw_address": ca_c,
+                "symbol": "CACHE",
+                "alerted": True,
+                "alert_finalized": False,
+                "alert_mcap": 100_000.0,
+                "entry_mcap": 100_000.0,
+                "peak_mcap": 100_000.0,
+                "last_mcap": 100_000.0,
+                "last_liq": 30_000.0,
+                "alert_ts": time.time() - 600.0,
+                "entries": {},
+            }
+            cached_pair = {
+                "chainId": "base",
+                "baseToken": {"address": ca_c, "symbol": "CACHE"},
+                "liquidity": {"usd": 40_000.0},
+                "marketCap": 150_000.0,
+            }
+            fresh_pair = {
+                "chainId": "base",
+                "baseToken": {"address": ca_c, "symbol": "CACHE"},
+                "liquidity": {"usd": 45_000.0},
+                "marketCap": 180_000.0,
+            }
+            web_intel.put_cached_live_pair("base", ca_c, cached_pair)
+            http_cli = SimpleNamespace(get=AsyncMock(return_value=SimpleNamespace(status_code=200, json=lambda: {"pairs": [fresh_pair]})))
+            ts_eng._last_eval_monotonic = 0.0
+            asyncio.run(ts_eng.evaluate_active_trades(http_cli, force=False))
+            http_cli.get.assert_not_awaited()
+            self.assertEqual(ts_eng.active_trades[f"base:{ca_c}"]["last_mcap"], 150_000.0)
+            asyncio.run(ts_eng.evaluate_active_trades(http_cli, force=True))
+            http_cli.get.assert_awaited_once()
+            self.assertEqual(ts_eng.active_trades[f"base:{ca_c}"]["last_mcap"], 180_000.0)
+            self.assertEqual(web_intel.get_cached_live_pair("base", ca_c, max_age_sec=10.0)["marketCap"], 180_000.0)
+
+        # 5. _get_watched_sol_wallets caps winner_dev slots at <= 5
+        devs = {}
+        # Generate 8 valid distinct Solana-length base58 keys
+        alphabet = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+        for i in range(8):
+            pk = (alphabet[i + 1] * 44)
+            devs[pk.lower()] = {"raw_wallet": pk, "symbol": f"D{i}", "peak_mult": 5.0, "peak_mcap": 500_000.0}
+        fake_ah_cap = SimpleNamespace(sol_winner_dev_wallets=lambda: devs, sol_shadow_wallets={}, sol_early_candidates={})
+        with (
+            patch.object(main, "_ALPHA_HUNTER", fake_ah_cap),
+            patch.object(main, "_FOMO_DIR", None),
+            patch.object(main, "_TRADER_STATS", None),
+            patch.object(main, "_CALLOUTS", None),
+            patch.object(main, "_GROUP_UI", None),
+        ):
+            watched = main._get_watched_sol_wallets(limit=250)
+        wd_count = sum(1 for v in watched.values() if v.get("role") == "winner_dev")
+        self.assertEqual(wd_count, 5)
 
 
 if __name__ == "__main__":

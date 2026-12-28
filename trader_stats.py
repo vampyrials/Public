@@ -22,6 +22,18 @@ try:
 except Exception:
     _is_ignored_token_ext = None
 
+try:
+    from web_intel import (
+        get_cached_live_pair as _get_cached_live_pair,
+        put_cached_live_pair as _put_cached_live_pair,
+    )
+except Exception:
+    def _get_cached_live_pair(chain: str, ca: str, max_age_sec: float = 10.0) -> dict[str, Any] | None:
+        return None
+
+    def _put_cached_live_pair(chain: str, ca: str, pair: dict[str, Any]) -> None:
+        return None
+
 _FALLBACK_IGNORED_SYMBOLS: set[str] = {
     "USDC",
     "USDT",
@@ -666,9 +678,34 @@ class TraderStatsEngine:
                 ck = (chain_l, base_addr)
                 if liq > live_best.get(ck, (-1.0, 0.0))[0]:
                     live_best[ck] = (liq, mc)
+                    _put_cached_live_pair(chain_l, base_addr, p)
 
-        for i in range(0, len(unique_addrs), 5):
-            chunk_low = unique_addrs[i : i + 5]
+        # Reuse fresh shared live_pair cache on periodic sweeps (skip when force=True)
+        addrs_to_fetch: list[str] = []
+        if not force:
+            for a in unique_addrs:
+                exp_chains = {
+                    str(self.active_trades[tk].get("chain_id") or "elysium").lower()
+                    for tk in addr_to_keys.get(a, [])
+                }
+                all_hit = True
+                for ch_e in exp_chains:
+                    cached_p = _get_cached_live_pair(ch_e, a, max_age_sec=45.0)
+                    if isinstance(cached_p, dict):
+                        liq_c = _safe_positive_float((cached_p.get("liquidity") or {}).get("usd"))
+                        mc_c = _safe_positive_float(cached_p.get("marketCap") or cached_p.get("fdv"))
+                        if mc_c > 0.0 and is_sane_mcap_for_liq(mc_c, liq_c):
+                            live_best[(ch_e, a)] = (liq_c, mc_c)
+                            fetched_addrs.add(a)
+                            continue
+                    all_hit = False
+                if not all_hit:
+                    addrs_to_fetch.append(a)
+        else:
+            addrs_to_fetch = list(unique_addrs)
+
+        for i in range(0, len(addrs_to_fetch), 5):
+            chunk_low = addrs_to_fetch[i : i + 5]
             chunk_raw = [addr_to_raw.get(a, a) for a in chunk_low]
             try:
                 resp = await client.get(

@@ -469,10 +469,6 @@ class AlphaHunter:
     def lookup_shadow(self, wallet: str) -> dict[str, Any] | None:
         return self.shadow_wallets.get(wallet.lower())
 
-    async def _explorer_get(self, client: httpx.AsyncClient, params: dict[str, Any]) -> Any:
-        # Elysium explorer is retired (v10); kept as a no-op stub for backward test compatibility.
-        _ = (client, params)
-        return None
 
     async def _batch_is_eoa(self, client: httpx.AsyncClient, addrs: list[str]) -> dict[str, bool]:
         """Fail-closed batch eth_getCode с мягким pacing и ретраем при RPC rate-limit (-32017 / 429)."""
@@ -527,557 +523,11 @@ class AlphaHunter:
                     await asyncio.sleep(0.6 * (attempt + 1))
         return out
 
-    async def _is_human_cadence(self, client: httpx.AsyncClient, wallet: str) -> bool | None:
-        """
-        Fail-closed анти-бот фильтр: проверяет последние 50 tx кошелька.
-        Возвращает None при сбое Explorer API (не банить человека навсегда!),
-        False только при подтверждённой бот-частоте (>=40 tx за <6ч или >=25 tx за <2ч).
-        """
-        res = await self._explorer_get(
-            client,
-            {
-                "module": "account",
-                "action": "txlist",
-                "address": wallet,
-                "page": 1,
-                "offset": 50,
-                "sort": "desc",
-            },
-        )
-        if not isinstance(res, dict):
-            return None
-        status = str(res.get("status") or "")
-        msg = str(res.get("message") or "").lower()
-        txs = res.get("result")
-        if status != "1":
-            if "no transactions found" in msg:
-                return True
-            return None
-        if not isinstance(txs, list):
-            return None
-        if len(txs) < 25:
-            return True
-        try:
-            newest = int(txs[0].get("timeStamp") or 0)
-            oldest = int(txs[-1].get("timeStamp") or 0)
-            if newest <= 0 or oldest <= 0:
-                return None
-            span_s = max(0, newest - oldest)
-            if len(txs) >= 40 and span_s < 6 * 3600:
-                return False
-            if len(txs) >= 25 and span_s < 2 * 3600:
-                return False
-            return True
-        except Exception:
-            return None
 
-    async def analyze_winner_token(
-        self,
-        client: httpx.AsyncClient,
-        token_address: str,
-        symbol: str,
-        peak_mcap: float,
-        peak_mult: float,
-        fomo_dir: Any = None,
-        on_winner_analyzed: Any = None,
-    ) -> dict[str, Any]:
-        """
-        Разбирает токен-победитель на Elysium:
-        - отсекает стейблкоины/мостовые/инфра-токены и зрелые 1x монеты;
-        - запоминает его дева (если >= 4x или свежий запуск >= $400K при >= 2x);
-        - находит ранних EOA-покупателей вне FOMO и повышает повторяющихся в SHADOW SMART.
-        """
-        ca = token_address.lower()
-        if not ca.startswith("0x") or len(ca) != 42:
-            return {"skipped": True}
-        if is_ignored_token(ca, symbol):
-            return {"skipped": True}
-        # Жёсткий порог реального роста: не впускаем зрелые 1x монеты, стейблы и $500M+ мажоры
-        if peak_mult < 2.0 or peak_mcap > 500_000_000.0:
-            return {"skipped": True}
-        if peak_mult < 2.5 and peak_mcap < 400_000.0:
-            return {"skipped": True}
 
-        already_dev_recorded = any(
-            str(d.get("token_address") or "").lower() == ca for d in self.winner_devs.values()
-        )
-        dev_only_upgrade = (
-            ca in self.analyzed_winners
-            and not already_dev_recorded
-            and peak_mult >= 4.0
-        )
-        if ca in self.analyzed_winners and not dev_only_upgrade:
-            return {"skipped": True}
 
-        async with self._get_analyze_lock():
-            already_dev_recorded = any(
-                str(d.get("token_address") or "").lower() == ca for d in self.winner_devs.values()
-            )
-            dev_only_upgrade = (
-                ca in self.analyzed_winners
-                and not already_dev_recorded
-                and peak_mult >= 4.0
-            )
-            if ca in self.analyzed_winners and not dev_only_upgrade:
-                return {"skipped": True}
 
-            if dev_only_upgrade:
-                creation_res = await self._explorer_get(
-                    client,
-                    {"module": "contract", "action": "getcontractcreation", "contractaddresses": ca},
-                )
-                tx_res = None
-                holders_res = None
-            else:
-                creation_res, tx_res, holders_res = await asyncio.gather(
-                    self._explorer_get(
-                        client,
-                        {"module": "contract", "action": "getcontractcreation", "contractaddresses": ca},
-                    ),
-                    self._explorer_get(
-                        client,
-                        {
-                            "module": "account",
-                            "action": "tokentx",
-                            "contractaddress": ca,
-                            "page": 1,
-                            "offset": 150,
-                            "sort": "asc",
-                        },
-                    ),
-                    self._explorer_get(
-                        client,
-                        {
-                            "module": "token",
-                            "action": "tokenholderlist",
-                            "contractaddress": ca,
-                            "page": 1,
-                            "offset": 50,
-                        },
-                    ),
-                    return_exceptions=True,
-                )
 
-            got_creation = isinstance(creation_res, dict) and isinstance(creation_res.get("result"), list) and bool(creation_res["result"])
-            got_txs = isinstance(tx_res, dict) and isinstance(tx_res.get("result"), list) and bool(tx_res["result"])
-            # НЕ помечаем токен проанализированным при полном отказе Explorer API!
-            if not got_creation and not got_txs:
-                return {"skipped": True, "api_error": True}
-
-            creator = ""
-            factory = ""
-            creation_ts = 0
-            if got_creation:
-                c0 = creation_res["result"][0] or {}
-                creator = str(c0.get("contractCreator") or "").lower()
-                factory = str(c0.get("contractFactory") or "").lower()
-                try:
-                    creation_ts = int(c0.get("timestamp") or 0)
-                except Exception:
-                    creation_ts = 0
-                if factory.startswith("0x") and len(factory) == 42 and factory not in IGNORED_FACTORIES:
-                    self.known_factories.add(factory)
-
-            top_holders: set[str] = set()
-            if isinstance(holders_res, dict) and isinstance(holders_res.get("result"), list):
-                for h in holders_res["result"]:
-                    if not isinstance(h, dict):
-                        continue
-                    ha = str(h.get("TokenHolderAddress") or "").lower()
-                    if ha.startswith("0x") and len(ha) == 42:
-                        top_holders.add(ha)
-
-            # Собираем ранних получателей токена из первых 150 ненулевых трансферов (первые ~30 мин жизни)
-            early_order: list[str] = []
-            seen_early: set[str] = set()
-            first_ts: int | None = None
-            excluded_early = (
-                set(BURN_AND_SYSTEM_ADDRS)
-                | IGNORED_PROTOCOL_DEPLOYERS
-                | IGNORED_FACTORIES
-                | {ca, creator, factory}
-            )
-            if got_txs:
-                for tx in tx_res["result"]:
-                    if not isinstance(tx, dict):
-                        continue
-                    try:
-                        ts = int(tx.get("timeStamp") or 0)
-                    except Exception:
-                        ts = 0
-                    if ts > 0 and first_ts is None:
-                        first_ts = ts
-                    if first_ts and ts > 0 and (ts - first_ts) > 1800:
-                        break
-                    try:
-                        raw_val = int(tx.get("value") or 0)
-                    except Exception:
-                        raw_val = 0
-                    if raw_val <= 0:
-                        continue
-                    to_addr = str(tx.get("to") or "").lower()
-                    if (
-                        not to_addr.startswith("0x")
-                        or len(to_addr) != 42
-                        or to_addr in excluded_early
-                        or to_addr in seen_early
-                    ):
-                        continue
-                    seen_early.add(to_addr)
-                    early_order.append(to_addr)
-
-            # Проверяем EOA fail-closed одним батчем (включая creator)
-            to_check = list(early_order[:45])
-            if creator.startswith("0x") and len(creator) == 42:
-                to_check.append(creator)
-            is_eoa_map = await self._batch_is_eoa(client, to_check)
-
-            now_ts = int(time.time())
-            launch_ref_ts = creation_ts or (first_ts or 0)
-            is_fresh_launch = bool(launch_ref_ts > 0 and (now_ts - launch_ref_ts) <= 7 * 86400)
-
-            added_dev = False
-            qualifies_dev = (peak_mult >= 4.0) or (peak_mcap >= 400_000.0 and peak_mult >= 2.0 and is_fresh_launch)
-            if (
-                creator
-                and creator not in BURN_AND_SYSTEM_ADDRS
-                and creator not in IGNORED_PROTOCOL_DEPLOYERS
-                and factory not in IGNORED_FACTORIES
-                and is_eoa_map.get(creator) is True
-                and qualifies_dev
-            ):
-                prev_d = self.winner_devs.get(creator)
-                if not prev_d or peak_mcap > float(prev_d.get("peak_mcap") or 0.0):
-                    self.winner_devs[creator] = {
-                        "symbol": symbol,
-                        "token_address": ca,
-                        "peak_mcap": round(peak_mcap, 1),
-                        "peak_mult": round(peak_mult, 2),
-                        "factory": factory if factory not in IGNORED_FACTORIES else "",
-                        "added_at": now_ts,
-                    }
-                    added_dev = True
-
-            promoted_shadows: list[str] = []
-            if not dev_only_upgrade and got_txs:
-                # Берём максимум 20 ранних EOA (строго fail-closed is_eoa_map.get(a) is True)
-                early_eoas = [a for a in early_order[:45] if is_eoa_map.get(a) is True]
-                early_eoas.sort(key=lambda a: (0 if a in top_holders else 1))
-                early_eoas = early_eoas[:20]
-
-                win_entry = {
-                    "symbol": symbol,
-                    "token_address": ca,
-                    "peak_mult": round(peak_mult, 2),
-                    "peak_mcap": round(peak_mcap, 1),
-                }
-
-                for w in early_eoas:
-                    # Нам нужны СКРЫТЫЕ кошельки вне базы FOMO
-                    if fomo_dir is not None and fomo_dir.lookup_wallet(w):
-                        continue
-                    cand = self.early_candidates.setdefault(w, {"wins": [], "updated_at": now_ts})
-                    # Помним и уважаем rejected_bot: не тратим Explorer-вызовы и не повышаем отклонённых ботов
-                    if cand.get("rejected_bot"):
-                        continue
-                    wins = cand.setdefault("wins", [])
-                    if any(str(x.get("token_address") or "").lower() == ca for x in wins):
-                        continue
-                    wins.append(win_entry)
-                    cand["updated_at"] = now_ts
-
-                    if len(wins) >= 2:
-                        if w not in self.shadow_wallets:
-                            is_human = await self._is_human_cadence(client, w)
-                            if is_human is None:
-                                continue
-                            if not is_human or await self._is_fast_scalper(client, w):
-                                cand["rejected_bot"] = True
-                                continue
-                            promoted_shadows.append(w)
-                        self.shadow_wallets[w] = {
-                            "wins": list(wins[-6:]),
-                            "promoted_at": now_ts,
-                        }
-
-            self.analyzed_winners[ca] = time.time()
-            self.save()
-            if on_winner_analyzed is not None and creator and not dev_only_upgrade and got_txs:
-                early_list = [a for a in early_order[:25] if is_eoa_map.get(a) is True]
-                try:
-                    on_winner_analyzed("elysium", creator, ca, symbol, early_list, peak_mcap, peak_mult)
-                except TypeError:
-                    try:
-                        on_winner_analyzed("elysium", creator, ca, symbol, early_list)
-                    except Exception as exc:
-                        logger.debug("on_winner_analyzed elysium error: %s", exc)
-                except Exception as exc:
-                    logger.debug("on_winner_analyzed elysium error: %s", exc)
-            if added_dev or promoted_shadows:
-                logger.info(
-                    "🕵️ AlphaHunter разобрал $%s (%.1fx, $%.0f): dev_added=%s, новых Shadow=%d (всего Shadow=%d, Devs=%d)",
-                    symbol,
-                    peak_mult,
-                    peak_mcap,
-                    added_dev,
-                    len(promoted_shadows),
-                    len(self.shadow_wallets),
-                    len(self.winner_devs),
-                )
-            return {"added_dev": added_dev, "promoted_shadows": promoted_shadows}
-
-    async def _verify_erc20_token(self, client: httpx.AsyncClient, addr: str) -> tuple[bool, str]:
-        """Одним batch eth_call (totalSupply + symbol) проверяет, что контракт — живой ERC-20 и не стейбл/инфра."""
-        ca = addr.lower()
-        if not ca.startswith("0x") or len(ca) != 42 or is_ignored_token(ca):
-            return False, ""
-        batch = [
-            {"jsonrpc": "2.0", "id": 1, "method": "eth_call", "params": [{"to": ca, "data": "0x18160ddd"}, "latest"]},
-            {"jsonrpc": "2.0", "id": 2, "method": "eth_call", "params": [{"to": ca, "data": "0x95d89b41"}, "latest"]},
-        ]
-        try:
-            r = await client.post(
-                ELYSIUM_RPC_URL,
-                json=batch,
-                headers={"Content-Type": "application/json", "User-Agent": "launch-check/0.1"},
-                timeout=8.0,
-            )
-            if r.status_code != 200:
-                return False, ""
-            payload = r.json()
-            if not isinstance(payload, list):
-                return False, ""
-            by_id = {item.get("id"): item.get("result") for item in payload if isinstance(item, dict)}
-            sup_raw = _parse_hex_uint(by_id.get(1))
-            sym = _decode_abi_string(str(by_id.get(2) or ""))
-            if sup_raw is None or sup_raw <= 0:
-                return False, sym
-            if is_ignored_token(ca, sym):
-                return False, sym
-            return True, sym
-        except Exception:
-            return False, ""
-
-    async def _extract_minted_token_from_tx(self, client: httpx.AsyncClient, tx_hash: str) -> str | None:
-        try:
-            r = await client.post(
-                ELYSIUM_RPC_URL,
-                json={"jsonrpc": "2.0", "id": 1, "method": "eth_getTransactionReceipt", "params": [tx_hash]},
-                headers={"Content-Type": "application/json", "User-Agent": "launch-check/0.1"},
-                timeout=10.0,
-            )
-            if r.status_code != 200:
-                return None
-            payload = r.json()
-            rcpt = payload.get("result") if isinstance(payload, dict) else None
-            if not isinstance(rcpt, dict):
-                return None
-            c_addr = str(rcpt.get("contractAddress") or "").lower()
-            if (
-                c_addr.startswith("0x")
-                and len(c_addr) == 42
-                and c_addr not in BURN_AND_SYSTEM_ADDRS
-                and not is_ignored_token(c_addr)
-            ):
-                return c_addr
-            for lg in rcpt.get("logs") or []:
-                if not isinstance(lg, dict):
-                    continue
-                topics = lg.get("topics") or []
-                # Строго len(topics) == 3 (ERC-20 Transfer(0x0, to, amount)), НЕ 4-topic ERC-721 LP NFT!
-                if (
-                    len(topics) == 3
-                    and str(topics[0]).lower() == ERC20_TRANSFER_TOPIC
-                    and str(topics[1]).lower() == ZERO_TOPIC
-                ):
-                    amt = _parse_hex_uint(lg.get("data"))
-                    if amt is None or amt <= 0:
-                        continue
-                    addr = str(lg.get("address") or "").lower()
-                    if (
-                        addr.startswith("0x")
-                        and len(addr) == 42
-                        and addr not in BURN_AND_SYSTEM_ADDRS
-                        and not is_ignored_token(addr)
-                    ):
-                        return addr
-        except Exception:
-            pass
-        return None
-
-    async def _is_fast_scalper(self, client: httpx.AsyncClient, wallet: str) -> bool:
-        """Отсекает микро-скальпер ботов, которые массово покупают и льют токены за <15 минут (3+ быстрых флипа)."""
-        res = await self._explorer_get(
-            client,
-            {
-                "module": "account",
-                "action": "tokentx",
-                "address": wallet,
-                "page": 1,
-                "offset": 20,
-                "sort": "desc",
-            },
-        )
-        txs = res.get("result") if isinstance(res, dict) else None
-        if not isinstance(txs, list) or not txs:
-            return False
-        w_low = wallet.lower()
-        by_tok: dict[str, list[tuple[int, str]]] = {}
-        for tx in txs:
-            if not isinstance(tx, dict):
-                continue
-            ca = str(tx.get("contractAddress") or "").lower()
-            try:
-                ts = int(tx.get("timeStamp") or 0)
-            except Exception:
-                ts = 0
-            if not ca or ts <= 0:
-                continue
-            direction = "B" if str(tx.get("to") or "").lower() == w_low else "S"
-            by_tok.setdefault(ca, []).append((ts, direction))
-        fast_flips = 0
-        for evs in by_tok.values():
-            buys = [ts for ts, d in evs if d == "B"]
-            sells = [ts for ts, d in evs if d == "S"]
-            if buys and sells:
-                min_b = min(buys)
-                if any(0 <= (s - min_b) <= 900 for s in sells):
-                    fast_flips += 1
-        return fast_flips >= 3
-
-    async def poll_winner_dev_launches(self, client: httpx.AsyncClient) -> list[dict[str, Any]]:
-        """Раз в 60 сек ПАРАЛЛЕЛЬНО проверяет до 16 Winner-девов (offset=15) на новые верифицированные ERC-20 деплои."""
-        if not self.winner_devs:
-            return []
-        now_mono = time.monotonic()
-        if now_mono - self._last_dev_poll_mono < 30.0:
-            return []
-        self._last_dev_poll_mono = now_mono
-
-        devs_list = [
-            (d, m)
-            for d, m in self.winner_devs.items()
-            if d not in IGNORED_PROTOCOL_DEPLOYERS
-            and not is_ignored_token(str(m.get("token_address") or ""), str(m.get("symbol") or ""))
-        ]
-        if not devs_list:
-            return []
-
-        batch_size = min(16, len(devs_list))
-        start = self._dev_poll_cursor % len(devs_list)
-        selected = [devs_list[(start + i) % len(devs_list)] for i in range(batch_size)]
-        self._dev_poll_cursor = (start + batch_size) % len(devs_list)
-
-        known_prev_tokens = {
-            str(m.get("token_address") or "").lower()
-            for m in self.winner_devs.values()
-            if m.get("token_address")
-        }
-        now_ts = time.time()
-
-        async def _scan_one_dev(dev_addr: str, meta: dict[str, Any]) -> list[dict[str, Any]]:
-            found: list[dict[str, Any]] = []
-            res = await self._explorer_get(
-                client,
-                {
-                    "module": "account",
-                    "action": "txlist",
-                    "address": dev_addr,
-                    "page": 1,
-                    "offset": 15,
-                    "sort": "desc",
-                },
-            )
-            txs = res.get("result") if isinstance(res, dict) else None
-            if not isinstance(txs, list):
-                return found
-
-            prev_token = str(meta.get("token_address") or "").lower()
-            dev_factory = str(meta.get("factory") or "").lower()
-            seen_in_dev: set[str] = set()
-
-            for tx in txs:
-                if not isinstance(tx, dict):
-                    continue
-                if str(tx.get("isError") or "0") != "0":
-                    continue
-                if str(tx.get("from") or "").lower() != dev_addr:
-                    continue
-                try:
-                    tx_ts = int(tx.get("timeStamp") or 0)
-                except Exception:
-                    tx_ts = 0
-                # Ловим только свежие деплои за последние 2 часа
-                if tx_ts <= 0 or (now_ts - tx_ts) > 7200.0:
-                    continue
-
-                tx_hash = str(tx.get("hash") or "").lower()
-                to_addr = str(tx.get("to") or "").lower()
-                direct_ca = str(tx.get("contractAddress") or "").lower()
-
-                if to_addr in IGNORED_FACTORIES:
-                    continue
-
-                new_ca: str | None = None
-                if not to_addr and direct_ca.startswith("0x") and len(direct_ca) == 42:
-                    new_ca = direct_ca
-                elif to_addr and (
-                    (dev_factory and to_addr == dev_factory and dev_factory not in IGNORED_FACTORIES)
-                    or (to_addr in self.known_factories and to_addr not in IGNORED_FACTORIES)
-                ):
-                    new_ca = await self._extract_minted_token_from_tx(client, tx_hash)
-
-                if (
-                    not new_ca
-                    or new_ca == prev_token
-                    or new_ca in known_prev_tokens
-                    or new_ca in self.analyzed_winners
-                    or new_ca in self.alerted_dev_deploys
-                    or new_ca in seen_in_dev
-                    or is_ignored_token(new_ca)
-                ):
-                    continue
-
-                # Проверяем через RPC, что это реальный ERC-20 с ненулевым totalSupply и не стейбл/инфра
-                is_erc20, tok_sym = await self._verify_erc20_token(client, new_ca)
-                if not is_erc20:
-                    continue
-
-                seen_in_dev.add(new_ca)
-                found.append(
-                    {
-                        "dev_addr": dev_addr,
-                        "prev_symbol": str(meta.get("symbol") or "TOKEN"),
-                        "prev_mcap": float(meta.get("peak_mcap") or 0.0),
-                        "prev_mult": float(meta.get("peak_mult") or 0.0),
-                        "new_token_address": new_ca,
-                        "new_symbol": tok_sym,
-                        "tx_hash": tx_hash,
-                    }
-                )
-            return found
-
-        per_dev_results = await asyncio.gather(
-            *(_scan_one_dev(d, m) for d, m in selected),
-            return_exceptions=True,
-        )
-
-        launches: list[dict[str, Any]] = []
-        dirty = False
-        for item_list in per_dev_results:
-            if not isinstance(item_list, list):
-                continue
-            for launch in item_list:
-                new_ca = str(launch["new_token_address"]).lower()
-                if new_ca in self.alerted_dev_deploys:
-                    continue
-                self.alerted_dev_deploys[new_ca] = now_ts
-                dirty = True
-                launches.append(launch)
-
-        if dirty:
-            self.save()
-        return launches
 
     def record_rugger_dev(
         self,
@@ -1279,51 +729,6 @@ class AlphaHunter:
         """Возвращает проверенных Solana winner-девов для Helius WS мониторинга."""
         return dict(self.sol_winner_devs)
 
-    async def get_elysium_first_funder(self, client: httpx.AsyncClient, wallet_addr: str) -> str:
-        """Находит первого EOA-спонсора кошелька на Elysium через txlist (sort=asc&offset=5)."""
-        w_clean = str(wallet_addr or "").strip().lower()
-        if not w_clean.startswith("0x") or len(w_clean) != 42:
-            return ""
-        try:
-            res = await self._explorer_get(
-                client,
-                {
-                    "module": "account",
-                    "action": "txlist",
-                    "address": w_clean,
-                    "startblock": "0",
-                    "endblock": "99999999",
-                    "page": "1",
-                    "offset": "5",
-                    "sort": "asc",
-                },
-            )
-            rows = res.get("result") if isinstance(res, dict) else (res if isinstance(res, list) else None)
-            if not isinstance(rows, list):
-                return ""
-            for tx in rows:
-                if not isinstance(tx, dict):
-                    continue
-                to_a = str(tx.get("to") or "").strip().lower()
-                from_a = str(tx.get("from") or "").strip().lower()
-                if to_a != w_clean or not from_a or from_a == w_clean:
-                    continue
-                if (
-                    from_a == "0x0000000000000000000000000000000000000000"
-                    or from_a in IGNORED_PROTOCOL_DEPLOYERS
-                    or from_a in IGNORED_FACTORIES
-                    or from_a in self.known_factories
-                ):
-                    continue
-                try:
-                    val_wei = int(str(tx.get("value") or "0"), 10)
-                except Exception:
-                    val_wei = 0
-                if val_wei > 0:
-                    return from_a
-        except Exception as exc:
-            logger.debug("get_elysium_first_funder error: %s", exc)
-        return ""
 
     def promote_private_shadow_wallet(
         self,
@@ -1515,100 +920,6 @@ class AlphaHunter:
             out += f", {rugs} rug"
         return out
 
-    async def discover_from_geckoterminal_trending(
-        self,
-        client: httpx.AsyncClient,
-        fomo_dir: Any = None,
-        min_interval_sec: float = 1800.0,
-        on_winner_analyzed: Any = None,
-    ) -> int:
-        """
-        Бесплатная ($0) подпитка AlphaHunter из живого GeckoTerminal trending_pools Elysium:
-        находит свежие (<7д) ракеты от $150K FDV (даже если FOMO их пропустил) и учит новых Shadow-инсайдеров и Winner-девов.
-        """
-        now_m = time.monotonic()
-        if (now_m - self._last_gt_trending_mono) < min_interval_sec:
-            return 0
-        self._last_gt_trending_mono = now_m
-
-        try:
-            r = await client.get(
-                "https://api.geckoterminal.com/api/v2/networks/elysium/trending_pools",
-                params={"page": 1},
-                headers={"Accept": "application/json", "User-Agent": "hex-oracle/12.0"},
-                timeout=10.0,
-            )
-            if r.status_code != 200:
-                return 0
-            pools = (r.json() or {}).get("data") or []
-        except Exception as exc:
-            logger.debug("GeckoTerminal trending_pools error: %s", exc)
-            return 0
-
-        now_ts = time.time()
-        scanned = 0
-        for p in pools:
-            if scanned >= 2:
-                break
-            if not isinstance(p, dict):
-                continue
-            attrs = p.get("attributes") or {}
-            rel = (p.get("relationships") or {}).get("base_token") or {}
-            bt_id = str(((rel.get("data") or {}).get("id")) or "").strip().lower()
-            if not bt_id.startswith("elysium_0x"):
-                continue
-            ca = bt_id[len("elysium_"):]
-            if len(ca) != 42 or ca in self.analyzed_winners:
-                continue
-            raw_name = str(attrs.get("name") or "")
-            sym = raw_name.split("/")[0].strip() if "/" in raw_name else raw_name.strip()
-            if not sym or is_ignored_token(ca, sym):
-                continue
-            try:
-                fdv = float(attrs.get("market_cap_usd") or attrs.get("fdv_usd") or 0.0)
-                liq = float(attrs.get("reserve_in_usd") or 0.0)
-            except Exception:
-                continue
-            if fdv < 150_000.0 or (liq > 0.0 and liq < 15_000.0):
-                continue
-            pc_obj = attrs.get("price_change_percentage") or {}
-            try:
-                chg_h24 = float(pc_obj.get("h24") or 0.0)
-                chg_h6 = float(pc_obj.get("h6") or 0.0)
-            except (TypeError, ValueError):
-                chg_h24, chg_h6 = 0.0, 0.0
-            best_chg = max(chg_h24, chg_h6)
-            if best_chg < 80.0:
-                continue
-            est_mult = round(max(2.0, 1.0 + best_chg / 100.0), 1)
-            created_str = str(attrs.get("pool_created_at") or "").strip()
-            if created_str:
-                try:
-                    dt = datetime.fromisoformat(created_str.replace("Z", "+00:00"))
-                    if (now_ts - dt.timestamp()) > 7 * 86400.0:
-                        continue
-                except Exception:
-                    pass
-            eff_fomo_dir = None if isinstance(fomo_dir, set) else fomo_dir
-            res = await self.analyze_winner_token(
-                client=client,
-                token_address=ca,
-                symbol=sym,
-                peak_mcap=fdv,
-                peak_mult=est_mult,
-                fomo_dir=eff_fomo_dir,
-                on_winner_analyzed=on_winner_analyzed,
-            )
-            if not res.get("skipped"):
-                scanned += 1
-                logger.info(
-                    "🔥 GeckoTerminal AlphaHunter: проанализирована ракета $%s (FDV $%.0fK) → dev=%s, new_shadow=%d",
-                    sym,
-                    fdv / 1000.0,
-                    res.get("added_dev"),
-                    len(res.get("promoted_shadows") or []),
-                )
-        return scanned
 
     async def analyze_solana_winner_token(
         self,
@@ -1825,6 +1136,75 @@ class AlphaHunter:
             if mint.lower() in self.sol_analyzed_winners:
                 scanned += 1
                 logger.info("🔥 GeckoTerminal SOL AlphaHunter: $%s (FDV $%.0fK) → +%d Shadow SOL", sym, fdv / 1000.0, promoted)
+
+        # v11: Supplement with Jupiter v2 toporganicscore/24h ($0, 1 GET) for cleaner organic Solana survivors
+        if scanned < 5 and has_helius_budget(40):
+            try:
+                rj = await client.get(
+                    "https://lite-api.jup.ag/tokens/v2/toporganicscore/24h",
+                    params={"limit": 30},
+                    headers={"Accept": "application/json", "User-Agent": "hex-oracle/12.0"},
+                    timeout=8.0,
+                )
+                jup_tokens = rj.json() if rj.status_code == 200 else []
+            except Exception as exc:
+                logger.debug("Jupiter toporganicscore/24h error: %s", exc)
+                jup_tokens = []
+            if isinstance(jup_tokens, list):
+                for tok in jup_tokens:
+                    if scanned >= 5 or not has_helius_budget(40):
+                        break
+                    if not isinstance(tok, dict):
+                        continue
+                    mint = str(tok.get("id") or "").strip()
+                    sym = str(tok.get("symbol") or "").strip()
+                    if not mint or not sym or not _SOL_B58_RE.match(mint) or mint.lower() in self.sol_analyzed_winners:
+                        continue
+                    if is_ignored_token(mint, sym):
+                        continue
+                    try:
+                        org_score = float(tok.get("organicScore") or 0.0)
+                        fdv = float(tok.get("mcap") or tok.get("fdv") or 0.0)
+                        liq = float(tok.get("liquidity") or 0.0)
+                        chg_24h = float((tok.get("stats24h") or {}).get("priceChange") or 0.0)
+                        chg_6h = float((tok.get("stats6h") or {}).get("priceChange") or 0.0)
+                    except (TypeError, ValueError):
+                        continue
+                    if org_score < 60.0 or fdv < max(350_000.0, SOL_WINNER_MIN_PEAK_MCAP) or liq < 35_000.0:
+                        continue
+                    est_mult = round(1.0 + max(chg_24h, chg_6h) / 100.0, 2)
+                    if est_mult < SOL_WINNER_MIN_PEAK_MULT:
+                        continue
+                    fp_created = str((tok.get("firstPool") or {}).get("createdAt") or "").strip()
+                    if fp_created:
+                        try:
+                            dt = datetime.fromisoformat(fp_created.replace("Z", "+00:00"))
+                            pool_age_s = now_ts - dt.timestamp()
+                            if pool_age_s < 3 * 3600.0 or pool_age_s > 7 * 86400.0:
+                                continue
+                        except Exception:
+                            pass
+                    promoted = await self.analyze_solana_winner_token(
+                        client=client,
+                        mint=mint,
+                        symbol=sym,
+                        peak_mcap=fdv,
+                        peak_mult=est_mult,
+                        helius_api_key=helius_api_key,
+                        fomo_dir=fomo_dir,
+                        on_winner_analyzed=on_winner_analyzed,
+                        cur_mcap=fdv,
+                        cur_liq=liq,
+                    )
+                    if mint.lower() in self.sol_analyzed_winners:
+                        scanned += 1
+                        logger.info(
+                            "🔥 Jupiter Organic AlphaHunter: $%s (score=%.0f, FDV $%.0fK) → +%d Shadow SOL",
+                            sym,
+                            org_score,
+                            fdv / 1000.0,
+                            promoted,
+                        )
         return scanned
 
     async def _batch_is_eoa_rpc(self, client: httpx.AsyncClient, rpc_url: str, addrs: list[str]) -> dict[str, bool]:

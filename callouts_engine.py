@@ -1416,12 +1416,9 @@ class PrivateInsiderHunter:
                 except Exception:
                     funder = ""
                     trace_status = "rpc_error"
-            elif chain == "elysium" and alpha_hunter is not None:
-                try:
-                    funder = await alpha_hunter.get_elysium_first_funder(client, w_key)
-                except Exception:
-                    funder = ""
-                    trace_status = "rpc_error"
+            elif chain == "elysium":
+                # Elysium retired in v10
+                funder = ""
             if funder:
                 self._traced_wallets.add(w_key)
                 rec["funder"] = funder
