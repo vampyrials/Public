@@ -18,31 +18,34 @@ logger = logging.getLogger("hex-oracle")
 GECKOTERMINAL_OHLCV_URL = (
     "https://api.geckoterminal.com/api/v2/networks/{network}/pools/{pool}/ohlcv/{timeframe}"
 )
+GECKOTERMINAL_TRADES_URL = (
+    "https://api.geckoterminal.com/api/v2/networks/{network}/pools/{pool}/trades"
+)
 _VALID_EVM_POOL_RE = re.compile(r"^0x(?:[0-9a-f]{40}|[0-9a-f]{64})$")
 _VALID_SOL_POOL_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
 
-# Liquid Glass Palette — midnight OLED canvas, luminous silk refractions, crisp crystal ink
-BG = (4, 7, 16)              # #040710 deep midnight canvas
-STUDIO_TOP = (8, 14, 30)     # #080E1E deep sapphire zenith
-STUDIO_BOT = (3, 6, 14)      # #03060E midnight floor
-PLOT_BG = (6, 10, 20)        # #060A14 dark crystal chart well
-PANEL = (18, 26, 44)         # #121A2C fallback panel
-PANEL_ALT = (26, 36, 58)     # #1A243A zebra tint fallback
-BORDER = (68, 88, 126)       # #44587E glass rim fallback
-BORDER_HI = (156, 184, 228)  # #9CB8E4 specular silver edge
-GRID = (36, 52, 82)          # #243452 delicate crystal grid
-TEXT_HI = (248, 250, 255)    # #F8FAFF pure ice-white
-TEXT_MID = (186, 200, 226)   # #BAC8E2 crisp silver-glass
-TEXT_DIM = (132, 150, 182)   # #8496B6 legible frosted slate
-X_BLUE = (56, 189, 248)      # #38BDF8 luminous sapphire-cyan
-EMA_COL = (150, 222, 255)    # #96DEFF glowing EMA-7 filament
-EMERALD = (16, 232, 162)     # #10E8A2 liquid emerald
-EMERALD_DIM = (10, 92, 72)   # #0A5C48 deep emerald tint
-CRIMSON = (255, 76, 112)     # #FF4C70 liquid ruby-crimson
-CRIMSON_DIM = (104, 24, 46)  # #68182E deep ruby tint
-GOLD = (251, 194, 48)        # #FBC230 liquid bullion gold
-INDIGO = (139, 92, 246)      # #8B5CF6 royal violet silk
-CYAN = X_BLUE                # unified accent
+# Pure Black & White Monochrome Liquid Metal / Chrome / Mercury Palette (0% color saturation)
+BG = (5, 5, 7)               # #050507 pure obsidian canvas
+STUDIO_TOP = (12, 13, 16)    # #0C0D10 brushed carbon zenith
+STUDIO_BOT = (4, 4, 6)       # #040406 matte onyx floor
+PLOT_BG = (6, 6, 8)          # #060608 dark obsidian chart well
+PANEL = (13, 14, 17)         # #0D0E11 forged dark-chrome plate
+PANEL_ALT = (19, 21, 25)     # #131519 raised chrome row sheen
+BORDER = (58, 62, 70)        # #3A3E46 gunmetal bezel
+BORDER_HI = (232, 236, 242)  # #E8ECF2 mirror-chrome edge
+GRID = (26, 28, 34)          # #1A1C22 subtle hairline divider
+TEXT_HI = (246, 248, 252)    # #F6F8FC pure chrome-white
+TEXT_MID = (172, 178, 188)   # #ACB2BC brushed silver
+TEXT_DIM = (104, 110, 120)   # #686E78 smoked pewter
+X_BLUE = (200, 206, 216)     # #C8CED8 satin chrome
+EMA_COL = (180, 186, 196)    # #B4BAC4 mercury silver
+EMERALD = (236, 240, 246)    # #ECF0F6 brushed liquid-chrome white (up / positive)
+EMERALD_DIM = (84, 88, 98)   # #545862 muted silver
+CRIMSON = (146, 152, 164)    # #9298A4 brushed pewter-chrome (down / negative)
+CRIMSON_DIM = (42, 46, 54)   # #2A2E36 smoked gunmetal
+GOLD = (206, 210, 218)       # #CED2DA satin platinum (ENTRY line)
+INDIGO = (164, 170, 180)     # #A4AAB4 pewter silver
+CYAN = X_BLUE                # unified liquid-chrome accent
 
 _FONT_CACHE: dict[tuple[str, int], ImageFont.FreeTypeFont | ImageFont.ImageFont] = {}
 
@@ -335,37 +338,32 @@ _FRESNEL_CACHE: dict[str, Image.Image] = {}
 
 
 def _get_fresnel_map(accent: tuple[int, int, int] | None = None) -> Image.Image:
-    """Cached 64x64 directional 360° Fresnel specular rim map (bright TL/BR arcs, prismatic mid-arcs)."""
-    key = "base" if accent is None else f"{accent[0]},{accent[1]},{accent[2]}"
-    hit = _FRESNEL_CACHE.get(key)
+    """Cached 64x64 pure monochrome Liquid Chrome / Mercury specular rim map (0% color saturation)."""
+    _ = accent
+    hit = _FRESNEL_CACHE.get("chrome_mono")
     if hit is not None:
         return hit
     n = 64
-    mid_rgb = (168, 200, 242) if accent is None else _lerp_rgb((168, 200, 242), _tint_rgb(accent, 1.25), 0.42)
+    gunmetal = (44, 47, 54)
+    mercury = (166, 172, 182)
+    chrome_hi = (250, 252, 255)
     pix: list[tuple[int, int, int, int]] = []
     for y in range(n):
         ny = y / (n - 1)
         for x in range(n):
             nx = x / (n - 1)
-            # Strongest specular reflection on top-left (key light) and bottom-right (bounce rim)
-            d_tl = max(0.0, 1.0 - math.hypot(nx, ny) * 1.12)
-            d_br = max(0.0, 1.0 - math.hypot(1.0 - nx, 1.0 - ny) * 1.22)
-            # Soft cool cyan/violet chromatic dispersion along opposing flanks
-            d_tr = max(0.0, 1.0 - math.hypot(1.0 - nx, ny) * 1.35)
-            d_bl = max(0.0, 1.0 - math.hypot(nx, 1.0 - ny) * 1.35)
-            spec = min(1.0, (d_tl ** 1.45) * 1.05 + (d_br ** 1.65) * 0.78)
-            mid_mix = min(1.0, (d_tr + d_bl) * 0.55)
-            base_rgb = _lerp_rgb(mid_rgb, (206, 232, 255), d_tr * 0.45)
-            if d_bl > 0.0:
-                base_rgb = _lerp_rgb(base_rgb, (196, 178, 255), d_bl * 0.35)
-            rgb = _lerp_rgb(base_rgb, (255, 255, 255), spec)
-            alpha = _clamp_c(54 + spec * 186 + mid_mix * 28)
+            d_tl = max(0.0, 1.0 - math.hypot(nx, ny) * 1.28)
+            d_br = max(0.0, 1.0 - math.hypot(1.0 - nx, 1.0 - ny) * 1.34)
+            spec = min(1.0, (d_tl ** 1.65) * 1.15 + (d_br ** 1.85) * 0.88)
+            diag = nx * 0.65 + (1.0 - ny) * 0.35
+            band = max(0.0, 1.0 - abs(diag - 0.50) * 3.4)
+            base_rgb = _lerp_rgb(gunmetal, mercury, band * 0.68)
+            rgb = _lerp_rgb(base_rgb, chrome_hi, spec)
+            alpha = _clamp_c(72 + spec * 172 + band * 30)
             pix.append((rgb[0], rgb[1], rgb[2], alpha))
     img = Image.new("RGBA", (n, n))
     img.putdata(pix)
-    if len(_FRESNEL_CACHE) > 24:
-        _FRESNEL_CACHE.pop(next(iter(_FRESNEL_CACHE)), None)
-    _FRESNEL_CACHE[key] = img
+    _FRESNEL_CACHE["chrome_mono"] = img
     return img
 
 
@@ -467,8 +465,9 @@ def _make_liquid_bg(
     secondary: tuple[int, int, int] = EMERALD,
     tertiary: tuple[int, int, int] = INDIGO,
 ) -> Image.Image:
-    """Cached flowing aurora silk wallpaper engineered to shine & refract through Liquid Glass."""
-    key = ("liquid", w, h, theme_key, primary, secondary, tertiary)
+    """Pure monochrome obsidian & brushed liquid-chrome/mercury backdrop (zero color tint)."""
+    _ = (primary, secondary, tertiary)
+    key = ("mono_chrome_v1", w, h, theme_key)
     cached = _BG_CACHE.get(key)
     if cached is not None:
         return cached.copy()
@@ -476,75 +475,58 @@ def _make_liquid_bg(
     sw, sh = max(64, w // 4), max(64, h // 4)
     base = _vertical_grad_rgba(sw, sh, (*STUDIO_TOP, 255), (*STUDIO_BOT, 255))
 
-    # Rich soft ambient fluid pools positioned beneath card edges & centers
-    pools = [
-        (0.16, 0.18, 0.34, 0.42, primary, 118),
-        (0.84, 0.24, 0.36, 0.44, secondary, 108),
-        (0.46, 0.84, 0.42, 0.40, tertiary, 112),
-        (0.82, 0.82, 0.28, 0.32, _lerp_rgb(primary, (110, 232, 255), 0.5), 86),
-    ]
-    for fx, fy, frx, fry, rgb, alpha in pools:
+    for fx, fy, frx, fry, rgb, alpha in (
+        (0.18, 0.14, 0.44, 0.48, (72, 76, 84), 30),
+        (0.84, 0.86, 0.38, 0.42, (52, 56, 64), 24),
+    ):
         layer = Image.new("RGBA", (sw, sh), (0, 0, 0, 0))
         ld = ImageDraw.Draw(layer)
         cx, cy = fx * sw, fy * sh
         rx, ry = frx * sw, fry * sh
-        ld.ellipse([cx - rx, cy - ry, cx + rx, cy + ry], fill=(*rgb, _clamp_c(alpha)))
-        layer = layer.filter(ImageFilter.GaussianBlur(radius=max(10.0, min(sw, sh) * 0.13)))
+        ld.ellipse([cx - rx, cy - ry, cx + rx, cy + ry], fill=(*rgb, alpha))
+        layer = layer.filter(ImageFilter.GaussianBlur(radius=max(12.0, min(sw, sh) * 0.16)))
         base.alpha_composite(layer)
 
-    # Sweeping luminous aurora silk ribbons crossing BEHIND glass cards & borders
-    ribbon_defs = [
+    # 2 sweeping pure liquid-mercury ribbons (monochrome silver/chrome)
+    mercury_ribbons = [
         (
-            [(-0.08, 0.72), (0.20, 0.24), (0.50, 0.58), (0.82, 0.16), (1.08, 0.36)],
-            primary,
-            max(18, int(sh * 0.22)),
-            115,
-            max(10, int(sh * 0.055)),
+            [(-0.08, 0.68), (0.24, 0.28), (0.56, 0.48), (0.86, 0.18), (1.08, 0.32)],
+            (200, 206, 216),
+            max(12, int(sh * 0.11)),
+            24,
+            max(12, int(sh * 0.065)),
         ),
         (
-            [(-0.06, 0.26), (0.28, 0.64), (0.60, 0.28), (0.90, 0.72), (1.08, 0.54)],
-            tertiary,
-            max(16, int(sh * 0.20)),
-            105,
-            max(9, int(sh * 0.05)),
-        ),
-        (
-            [(-0.05, 0.90), (0.34, 0.76), (0.66, 0.44), (1.06, 0.10)],
-            secondary,
-            max(12, int(sh * 0.14)),
-            112,
-            max(7, int(sh * 0.038)),
+            [(-0.06, 0.22), (0.30, 0.60), (0.64, 0.34), (1.06, 0.72)],
+            (176, 182, 192),
+            max(10, int(sh * 0.09)),
+            18,
+            max(11, int(sh * 0.06)),
         ),
     ]
-    for ctrl_norm, col, rw, alpha, blur_r in ribbon_defs:
+    for ctrl_norm, col, rw, alpha, blur_r in mercury_ribbons:
         pts = _catmull_pts([(px * sw, py * sh) for px, py in ctrl_norm], steps=10)
         rib = Image.new("RGBA", (sw, sh), (0, 0, 0, 0))
         rd = ImageDraw.Draw(rib)
         rd.line(pts, fill=(*col, alpha), width=rw, joint="curve")
-        # Bright caustic silk filament running down the center of the ribbon
-        core_col = _lerp_rgb(col, (205, 244, 255), 0.55)
-        rd.line(pts, fill=(*core_col, _clamp_c(alpha * 0.82)), width=max(3, rw // 6), joint="curve")
+        rd.line(pts, fill=(236, 240, 246, _clamp_c(alpha * 0.65)), width=max(2, rw // 6), joint="curve")
         rib = rib.filter(ImageFilter.GaussianBlur(radius=blur_r))
         base.alpha_composite(rib)
 
-    # 2 crisp softly defocused liquid bokeh orbs for subtle depth
-    for bx, by, br, bc, ba in (
-        (0.11, 0.09, 0.11, _tint_rgb(primary, 1.35), 54),
-        (0.90, 0.88, 0.10, _tint_rgb(secondary, 1.35), 48),
-    ):
-        orb = Image.new("RGBA", (sw, sh), (0, 0, 0, 0))
-        rad = br * min(sw, sh)
-        ImageDraw.Draw(orb).ellipse(
-            [bx * sw - rad, by * sh - rad, bx * sw + rad, by * sh + rad],
-            fill=(*bc, ba),
-        )
-        orb = orb.filter(ImageFilter.GaussianBlur(radius=max(6.0, rad * 0.45)))
-        base.alpha_composite(orb)
-
-    # Gentle edge vignette keeps glass contrast dramatic on both dark & AMOLED Telegram
     bg = base.resize((w, h), Image.Resampling.BICUBIC)
+
+    # Subtle brushed-titanium horizontal micro-grain
+    grain = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    gd = ImageDraw.Draw(grain)
+    for y in range(0, h, 4):
+        if (y // 4) % 3 == 0:
+            gd.line([(0, y), (w, y)], fill=(224, 228, 236, 6), width=1)
+        elif (y // 4) % 5 == 0:
+            gd.line([(0, y), (w, y)], fill=(0, 0, 0, 8), width=1)
+    bg.alpha_composite(grain)
+
     frame_l = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-    ImageDraw.Draw(frame_l).rounded_rectangle([10, 10, w - 11, h - 11], radius=38, outline=(255, 255, 255, 34), width=2)
+    ImageDraw.Draw(frame_l).rounded_rectangle([10, 10, w - 11, h - 11], radius=18, outline=(212, 218, 228, 30), width=2)
     bg.alpha_composite(frame_l)
 
     if len(_BG_CACHE) >= 16:
@@ -560,96 +542,55 @@ def _draw_liquid_glass_card(
     x1: int,
     y1: int,
     *,
-    radius: int = 32,
+    radius: int = 16,
     accent: tuple[int, int, int] | None = None,
-    tint_alpha: int = 158,
-    blur_radius: int = 24,
-    refract: bool = True,
+    tint_alpha: int = 232,
+    blur_radius: int = 16,
+    refract: bool = False,
     shadow: bool = True,
 ) -> None:
-    """True optical Liquid Glass slab: real backdrop blur, convex-lens rim refraction, glare, 360° Fresnel rim."""
+    """Forged Dark Chrome Plate: pure monochrome carbon-titanium surface with crisp chrome bezel."""
+    _ = (refract, accent)
     x0 = max(0, min(canvas.width - 2, int(x0)))
     y0 = max(0, min(canvas.height - 2, int(y0)))
     x1 = max(x0 + 16, min(canvas.width, int(x1)))
     y1 = max(y0 + 16, min(canvas.height, int(y1)))
     cw, ch = x1 - x0, y1 - y0
-    r = min(radius, cw // 2, ch // 2)
+    r = min(min(radius, 16), cw // 2, ch // 2)
 
-    # A. Airy floating shadow + subtle translucent caustic spill beneath
     if shadow:
-        _paste_shadow_rect(canvas, x0 + 6, y0 + 14, x1 - 4, y1 + 20, r, alpha=118, blur=26, scale=4)
-        _paste_shadow_rect(canvas, x0 + 2, y0 + 5, x1 - 2, y1 + 9, r, alpha=86, blur=9, scale=4)
-    if accent is not None:
-        _paste_glow(canvas, (x0 + x1) * 0.5, y1 - 8, cw * 0.38, 36, accent, alpha=26, blur=20, scale=4)
+        _paste_shadow_rect(canvas, x0 + 3, y0 + 10, x1 - 2, y1 + 14, r, alpha=132, blur=18, scale=4)
+        _paste_shadow_rect(canvas, x0 + 1, y0 + 3, x1 - 1, y1 + 5, r, alpha=90, blur=6, scale=4)
 
-    # B. Real frosted backdrop blur
     bg_crop = canvas.crop((x0, y0, x1, y1)).convert("RGBA")
     bw_s, bh_s = max(8, cw // 4), max(8, ch // 4)
-    frosted = (
+    plate = (
         bg_crop.resize((bw_s, bh_s), Image.Resampling.BILINEAR)
-        .filter(ImageFilter.GaussianBlur(radius=max(2.0, blur_radius / 4.0)))
+        .filter(ImageFilter.GaussianBlur(radius=max(1.5, blur_radius / 5.0)))
         .resize((cw, ch), Image.Resampling.BICUBIC)
     )
 
-    # C. Optical convex-lens rim refraction (magnified, brighter, richer beveled perimeter)
-    outer_mask = _rounded_mask(cw, ch, r)
-    if refract and cw >= 64 and ch >= 64:
-        ix = max(4, int(cw * 0.032))
-        iy = max(4, int(ch * 0.032))
-        lens_src = bg_crop.crop((ix, iy, cw - ix, ch - iy)).resize((cw, ch), Image.Resampling.BICUBIC)
-        l_sw, l_sh = max(8, cw // 2), max(8, ch // 2)
-        lens_blur = (
-            lens_src.resize((l_sw, l_sh), Image.Resampling.BILINEAR)
-            .filter(ImageFilter.GaussianBlur(radius=max(1.5, blur_radius / 10.0)))
-            .resize((cw, ch), Image.Resampling.BILINEAR)
-        )
-        rgb_part = lens_blur.convert("RGB")
-        rgb_part = ImageEnhance.Brightness(rgb_part).enhance(1.42)
-        rgb_part = ImageEnhance.Color(rgb_part).enhance(1.25)
-        refr_rgba = rgb_part.convert("RGBA")
+    top_a = max(218, min(238, tint_alpha if tint_alpha >= 200 else 232))
+    bot_a = min(248, top_a + 12)
+    glaze = _vertical_grad_rgba(cw, ch, (17, 18, 22, top_a), (9, 10, 12, bot_a))
+    plate.alpha_composite(glaze)
 
-        bevel_w = min(14, max(8, min(cw, ch) // 18))
-        inner_rm = Image.new("L", (cw, ch), 0)
-        ImageDraw.Draw(inner_rm).rounded_rectangle(
-            [bevel_w, bevel_w, cw - 1 - bevel_w, ch - 1 - bevel_w],
-            radius=max(2, r - bevel_w),
-            fill=255,
-        )
-        ring_mask = ImageChops.subtract(outer_mask, inner_rm).filter(ImageFilter.GaussianBlur(radius=2.5))
-        frosted.paste(refr_rgba, (0, 0), ring_mask)
-
-    # D. Smoked liquid crystal glaze + faint accent refraction + curved upper-left specular glare
-    top_a = max(90, tint_alpha - 24)
-    bot_a = min(220, tint_alpha + 26)
-    glaze = _vertical_grad_rgba(cw, ch, (22, 30, 48, top_a), (8, 12, 22, bot_a))
-    frosted.alpha_composite(glaze)
-
-    if accent is not None:
-        caustic = Image.new("RGBA", (max(8, cw // 4), max(8, ch // 4)), (0, 0, 0, 0))
-        ImageDraw.Draw(caustic).ellipse(
-            [-caustic.width * 0.22, -caustic.height * 0.45, caustic.width * 0.72, caustic.height * 0.58],
-            fill=(*accent, 22),
-        )
-        caustic = caustic.filter(ImageFilter.GaussianBlur(radius=max(3.0, min(caustic.width, caustic.height) * 0.28)))
-        frosted.alpha_composite(caustic.resize((cw, ch), Image.Resampling.BILINEAR))
-
-    # Curved liquid specular glare across upper-left glass surface
+    # Tight monochrome chrome specular reflection across upper-left edge
     gl_sw, gl_sh = max(8, cw // 4), max(8, ch // 4)
     glare = Image.new("RGBA", (gl_sw, gl_sh), (0, 0, 0, 0))
-    ImageDraw.Draw(glare).ellipse(
-        [-gl_sw * 0.16, -gl_sh * 0.58, gl_sw * 0.88, gl_sh * 0.42],
-        fill=(255, 255, 255, 28),
+    ImageDraw.Draw(glare).polygon(
+        [(0, 0), (int(gl_sw * 0.56), 0), (0, int(gl_sh * 0.48))],
+        fill=(236, 240, 246, 18),
     )
-    glare = glare.filter(ImageFilter.GaussianBlur(radius=max(3.0, min(gl_sw, gl_sh) * 0.20)))
-    frosted.alpha_composite(glare.resize((cw, ch), Image.Resampling.BILINEAR))
+    glare = glare.filter(ImageFilter.GaussianBlur(radius=max(2.5, min(gl_sw, gl_sh) * 0.14)))
+    plate.alpha_composite(glare.resize((cw, ch), Image.Resampling.BILINEAR))
 
-    # Clip to clean rounded silhouette and composite onto canvas
+    outer_mask = _rounded_mask(cw, ch, r)
     clipped = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
-    clipped.paste(frosted, (0, 0), outer_mask)
+    clipped.paste(plate, (0, 0), outer_mask)
     canvas.alpha_composite(clipped, (x0, y0))
 
-    # E. Directional 360° Fresnel specular glass rim
-    _draw_fresnel_rim(canvas, x0, y0, x1, y1, r, border_w=2, meniscus_w=6, accent=accent, intensity=1.0)
+    _draw_fresnel_rim(canvas, x0, y0, x1, y1, r, border_w=2, meniscus_w=2, accent=None, intensity=0.90)
 
 
 def _draw_liquid_recess(
@@ -659,27 +600,21 @@ def _draw_liquid_recess(
     x1: int,
     y1: int,
     *,
-    radius: int = 22,
-    dark_alpha: int = 182,
+    radius: int = 12,
+    dark_alpha: int = 232,
 ) -> None:
-    """Recessed dark crystal channel with real backdrop blur, inner overhang shadow, and bottom specular lip."""
+    """Machined dark obsidian recessed well with inner dark shadow bevel and subtle silver lip."""
     x0 = max(0, min(canvas.width - 2, int(x0)))
     y0 = max(0, min(canvas.height - 2, int(y0)))
     x1 = max(x0 + 8, min(canvas.width, int(x1)))
     y1 = max(y0 + 6, min(canvas.height, int(y1)))
     cw, ch = x1 - x0, y1 - y0
-    r = min(radius, cw // 2, ch // 2)
+    r = min(min(radius, 14), cw // 2, ch // 2)
 
-    bg_crop = canvas.crop((x0, y0, x1, y1)).convert("RGBA")
-    well = (
-        bg_crop.resize((max(4, cw // 4), max(4, ch // 4)), Image.Resampling.BILINEAR)
-        .filter(ImageFilter.GaussianBlur(radius=3.5))
-        .resize((cw, ch), Image.Resampling.BICUBIC)
-    )
-    well.alpha_composite(_vertical_grad_rgba(cw, ch, (5, 8, 17, dark_alpha), (9, 14, 26, max(80, dark_alpha - 10))))
-    sh_h = min(22, ch // 3)
+    well = _vertical_grad_rgba(cw, ch, (7, 8, 11, max(216, dark_alpha)), (10, 12, 16, max(212, dark_alpha - 4)))
+    sh_h = min(14, ch // 3)
     if sh_h >= 4:
-        well.alpha_composite(_vertical_grad_rgba(cw, sh_h, (0, 0, 0, 120), (0, 0, 0, 0)), (0, 0))
+        well.alpha_composite(_vertical_grad_rgba(cw, sh_h, (0, 0, 0, 128), (0, 0, 0, 0)), (0, 0))
     mask = _rounded_mask(cw, ch, r)
     clipped = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
     clipped.paste(well, (0, 0), mask)
@@ -687,11 +622,11 @@ def _draw_liquid_recess(
 
     rim = Image.new("RGBA", (cw, ch), (0, 0, 0, 0))
     rd = ImageDraw.Draw(rim)
-    rd.rounded_rectangle([0, 0, cw - 1, ch - 1], radius=r, outline=(255, 255, 255, 32), width=1)
+    rd.rounded_rectangle([0, 0, cw - 1, ch - 1], radius=r, outline=(66, 74, 90, 96), width=1)
     if cw > 12 and ch > 10:
-        rd.rounded_rectangle([1, 1, cw - 2, ch - 2], radius=max(1, r - 1), outline=(0, 0, 0, 130), width=1)
+        rd.rounded_rectangle([1, 1, cw - 2, ch - 2], radius=max(1, r - 1), outline=(0, 0, 0, 165), width=1)
     if cw > r * 2 + 16:
-        rd.line([(r + 6, ch - 1), (cw - r - 6, ch - 1)], fill=(220, 236, 255, 76), width=1)
+        rd.line([(r + 6, ch - 1), (cw - r - 6, ch - 1)], fill=(208, 210, 214, 48), width=1)
     canvas.alpha_composite(rim, (x0, y0))
 
 
@@ -712,50 +647,46 @@ def _draw_liquid_pill(
     fixed_w: int = 0,
     shadow: bool = True,
 ) -> int:
-    """Sleek Apple full-capsule Liquid Glass pill ('frosted' translucent crystal or 'jewel' droplet)."""
+    """Machined monochrome chrome plaque ('frosted' gunmetal or 'jewel' brushed chrome-white / smoked dark)."""
     tw = int(draw.textlength(text, font=font))
     pw = max(fixed_w, tw + pad_x * 2)
-    r = (height // 2) if radius is None else min(radius, pw // 2, height // 2)
+    r = min(8, height // 3) if radius is None else min(min(radius, 8), pw // 2, height // 2)
     x_cl = max(0, min(canvas.width - pw, int(x)))
     y_cl = max(0, min(canvas.height - height, int(y)))
 
     if shadow:
-        _paste_shadow_rect(canvas, x_cl + 1, y_cl + 5, x_cl + pw - 1, y_cl + height + 8, r, alpha=100, blur=9, scale=2)
+        _paste_shadow_rect(canvas, x_cl + 1, y_cl + 4, x_cl + pw - 1, y_cl + height + 6, r, alpha=110, blur=6, scale=2)
 
     mask = _rounded_mask(pw, height, r)
     if style == "jewel":
         lum = 0.299 * accent[0] + 0.587 * accent[1] + 0.114 * accent[2]
-        _paste_glow(canvas, x_cl + pw * 0.5, y_cl + height * 0.65, pw * 0.52, height * 0.58, accent, alpha=48, blur=10, scale=2)
-        top_c = (*_tint_rgb(accent, 1.18 if lum > 145 else 1.04), 244)
-        bot_c = (*_tint_rgb(accent, 0.72 if lum > 145 else 0.58), 252)
-        body = _vertical_grad_rgba(pw, height, top_c, bot_c)
-        # Curved liquid meniscus specular sheen across top 40%
-        sh_h = max(4, int(height * 0.44))
-        sh_a = 94 if lum > 145 else 54
-        body.alpha_composite(_vertical_grad_rgba(pw, sh_h, (255, 255, 255, sh_a), (255, 255, 255, 2)), (0, 0))
-        clipped = Image.new("RGBA", (pw, height), (0, 0, 0, 0))
-        clipped.paste(body, (0, 0), mask)
-        canvas.alpha_composite(clipped, (x_cl, y_cl))
-        _draw_fresnel_rim(canvas, x_cl, y_cl, x_cl + pw, y_cl + height, r, border_w=1, meniscus_w=4, accent=accent, intensity=0.92)
-        fg = text_color if text_color is not None else ((6, 12, 20) if lum > 145 else (255, 255, 255))
+        if lum >= 175:
+            top_c = (244, 246, 250, 252)
+            bot_c = (202, 208, 218, 255)
+            body = _vertical_grad_rgba(pw, height, top_c, bot_c)
+            clipped = Image.new("RGBA", (pw, height), (0, 0, 0, 0))
+            clipped.paste(body, (0, 0), mask)
+            canvas.alpha_composite(clipped, (x_cl, y_cl))
+            pd = ImageDraw.Draw(canvas)
+            pd.rounded_rectangle([x_cl, y_cl, x_cl + pw - 1, y_cl + height - 1], radius=r, outline=(255, 255, 255, 190), width=1)
+            fg = (6, 7, 9)
+        else:
+            top_c = (34, 37, 44, 248)
+            bot_c = (20, 22, 27, 252)
+            body = _vertical_grad_rgba(pw, height, top_c, bot_c)
+            clipped = Image.new("RGBA", (pw, height), (0, 0, 0, 0))
+            clipped.paste(body, (0, 0), mask)
+            canvas.alpha_composite(clipped, (x_cl, y_cl))
+            pd = ImageDraw.Draw(canvas)
+            pd.rounded_rectangle([x_cl, y_cl, x_cl + pw - 1, y_cl + height - 1], radius=r, outline=(196, 202, 212, 210), width=2)
+            fg = (246, 248, 252)
     else:
-        # Real cropped & blurred backdrop behind pill + colored liquid crystal glaze
-        bg_crop = canvas.crop((x_cl, y_cl, x_cl + pw, y_cl + height)).convert("RGBA")
-        body = (
-            bg_crop.resize((max(4, pw // 4), max(4, height // 4)), Image.Resampling.BILINEAR)
-            .filter(ImageFilter.GaussianBlur(radius=3.0))
-            .resize((pw, height), Image.Resampling.BICUBIC)
-        )
-        t_top = (*_lerp_rgb((24, 34, 54), accent, 0.28), 160)
-        t_bot = (*_lerp_rgb((10, 15, 28), accent, 0.20), 186)
-        body.alpha_composite(_vertical_grad_rgba(pw, height, t_top, t_bot))
-        sh_h = max(4, int(height * 0.46))
-        body.alpha_composite(_vertical_grad_rgba(pw, sh_h, (255, 255, 255, 42), (255, 255, 255, 0)), (0, 0))
+        body = _vertical_grad_rgba(pw, height, (24, 26, 32, 236), (14, 15, 19, 242))
         clipped = Image.new("RGBA", (pw, height), (0, 0, 0, 0))
         clipped.paste(body, (0, 0), mask)
         canvas.alpha_composite(clipped, (x_cl, y_cl))
-        _draw_fresnel_rim(canvas, x_cl, y_cl, x_cl + pw, y_cl + height, r, border_w=2, meniscus_w=4, accent=accent, intensity=0.95)
-        fg = text_color if text_color is not None else _tint_rgb(accent, 1.28)
+        _draw_fresnel_rim(canvas, x_cl, y_cl, x_cl + pw, y_cl + height, r, border_w=1, meniscus_w=1, accent=None, intensity=0.82)
+        fg = text_color if text_color is not None else TEXT_HI
 
     d_now = ImageDraw.Draw(canvas)
     bbox = d_now.textbbox((0, 0), text, font=font)
@@ -775,29 +706,27 @@ def _draw_liquid_bar(
     frac: float,
     color: tuple[int, int, int],
     *,
-    min_px: int = 14,
+    min_px: int = 12,
     glow: bool = True,
 ) -> None:
-    """Frosted recessed liquid glass channel filled with glowing fluid + meniscus streak + tip glow."""
+    """Machined dark channel filled with brushed metallic bar and crisp specular edge."""
+    _ = glow
     tw, th = x1 - x0, y1 - y0
     if tw < 8 or th < 4:
         return
-    r = th // 2
-    _draw_liquid_recess(canvas, x0, y0, x1, y1, radius=r, dark_alpha=172)
+    r = min(6, th // 2)
+    _draw_liquid_recess(canvas, x0, y0, x1, y1, radius=r, dark_alpha=228)
     f = max(0.0, min(1.0, float(frac)))
     if f <= 0.0:
         return
     fw = max(min(tw, max(th, min_px)), int(round(f * tw)))
-    if glow and fw >= 10:
-        _paste_glow(canvas, x0 + fw * 0.55, (y0 + y1) * 0.5, fw * 0.50, th * 1.15, color, alpha=44, blur=9, scale=2)
-        _paste_glow(canvas, x0 + fw - r * 0.7, (y0 + y1) * 0.5, max(12, th * 0.9), th * 0.95, _tint_rgb(color, 1.35), alpha=68, blur=8, scale=2)
     mask = _rounded_mask(fw, th, r)
-    tube = _vertical_grad_rgba(fw, th, (*_tint_rgb(color, 1.28), 245), (*_tint_rgb(color, 0.58), 255))
+    tube = _vertical_grad_rgba(fw, th, (*_tint_rgb(color, 1.12), 245), (*_tint_rgb(color, 0.72), 255))
     td = ImageDraw.Draw(tube)
-    inset = max(3, r // 2)
+    inset = max(2, r // 2)
     if fw > inset * 2 + 4:
-        td.rounded_rectangle([inset, max(1, th // 6), fw - inset, max(2, th // 3 + 1)], radius=2, fill=(255, 255, 255, 148))
-    td.rounded_rectangle([0, 0, fw - 1, th - 1], radius=r, outline=(255, 255, 255, 92), width=1)
+        td.line([(inset, 1), (fw - inset, 1)], fill=(255, 255, 255, 110), width=1)
+    td.rounded_rectangle([0, 0, fw - 1, th - 1], radius=r, outline=(255, 255, 255, 42), width=1)
     clipped = Image.new("RGBA", (fw, th), (0, 0, 0, 0))
     clipped.paste(tube, (0, 0), mask)
     canvas.alpha_composite(clipped, (x0, y0))
@@ -813,26 +742,26 @@ def _draw_liquid_dual_bar(
     left_col: tuple[int, int, int],
     right_col: tuple[int, int, int],
 ) -> None:
-    """Dual liquid glass fluid tube (emerald vs ruby) with glowing crystal meniscus seam."""
+    """Brushed dual metallic ratio bar (jade vs rose-crimson) with crisp silver divider seam."""
     tw, th = x1 - x0, y1 - y0
     if tw < 16 or th < 6:
         return
-    r = th // 2
-    _draw_liquid_recess(canvas, x0, y0, x1, y1, radius=r, dark_alpha=172)
+    r = min(6, th // 2)
+    _draw_liquid_recess(canvas, x0, y0, x1, y1, radius=r, dark_alpha=228)
     lf = max(0.0, min(1.0, float(left_frac)))
     split = int(round(lf * tw))
     strip = Image.new("RGBA", (tw, th), (0, 0, 0, 0))
     if split > 0:
-        l_img = _vertical_grad_rgba(split, th, (*_tint_rgb(left_col, 1.28), 245), (*_tint_rgb(left_col, 0.56), 255))
+        l_img = _vertical_grad_rgba(split, th, (*_tint_rgb(left_col, 1.12), 246), (*_tint_rgb(left_col, 0.72), 255))
         strip.paste(l_img, (0, 0))
     if split < tw:
-        r_img = _vertical_grad_rgba(tw - split, th, (*_tint_rgb(right_col, 1.18), 245), (*_tint_rgb(right_col, 0.54), 255))
+        r_img = _vertical_grad_rgba(tw - split, th, (*_tint_rgb(right_col, 1.10), 246), (*_tint_rgb(right_col, 0.70), 255))
         strip.paste(r_img, (split, 0))
     sd = ImageDraw.Draw(strip)
     if tw > r * 2 + 8:
-        sd.rounded_rectangle([r, max(1, th // 6), tw - r, max(2, th // 3 + 1)], radius=2, fill=(255, 255, 255, 134))
+        sd.line([(r, 1), (tw - r, 1)], fill=(255, 255, 255, 92), width=1)
     if 6 <= split <= tw - 6:
-        sd.rectangle([split - 2, 0, split + 2, th], fill=(255, 255, 255, 240))
+        sd.rectangle([split - 1, 0, split + 1, th], fill=(228, 234, 244, 230))
     mask = _rounded_mask(tw, th, r)
     clipped = Image.new("RGBA", (tw, th), (0, 0, 0, 0))
     clipped.paste(strip, (0, 0), mask)
@@ -846,24 +775,18 @@ def _draw_liquid_bead(
     r: int,
     halo_rgb: tuple[int, int, int] = EMERALD,
 ) -> None:
-    """Crystal refractive glass droplet bead for the Fear & Greed liquid gauge."""
-    _paste_glow(canvas, cx, cy, r * 1.8, r * 1.8, halo_rgb, alpha=118, blur=10, scale=2)
-    _paste_glow(canvas, cx, cy + r * 0.45, r * 1.1, r * 0.9, (0, 2, 10), alpha=142, blur=6, scale=2)
+    """Liquid-chrome spherical mercury drop indicator with restrained specular glint."""
+    _paste_glow(canvas, cx, cy + r * 0.35, r * 1.2, r * 1.0, (0, 0, 0), alpha=155, blur=6, scale=2)
     d = r * 2
     sph = Image.new("RGBA", (d, d), (0, 0, 0, 0))
     sd = ImageDraw.Draw(sph)
-    # Translucent refracted crystal body tinted gently with local spectrum color
-    sd.ellipse([0, 0, d - 1, d - 1], fill=(*_lerp_rgb(halo_rgb, (242, 248, 255), 0.72), 232))
-    sd.ellipse([2, 2, d - 3, d - 3], fill=(*_lerp_rgb(halo_rgb, (255, 255, 255), 0.86), 245))
-    # Subtle lower chromatic bounce
-    sd.arc([2, 2, d - 3, d - 3], start=25, end=155, fill=(*_tint_rgb(halo_rgb, 0.82), 185), width=max(2, r // 4))
-    # Crisp bright curved top-left meniscus reflection
+    sd.ellipse([0, 0, d - 1, d - 1], fill=(108, 118, 134, 255))
+    sd.ellipse([1, 1, d - 2, d - 2], fill=(*_lerp_rgb(halo_rgb, (218, 226, 238), 0.78), 255))
+    sd.ellipse([3, 3, d - 4, d - 4], fill=(238, 242, 248, 250))
+    sd.arc([2, 2, d - 3, d - 3], start=20, end=160, fill=(76, 84, 98, 210), width=max(2, r // 4))
     hr = max(2, r // 3)
     sd.ellipse([r - hr - r // 3, r - hr - r // 3, r + hr - r // 3, r + hr - r // 3], fill=(255, 255, 255, 255))
-    # Tiny bottom-right caustic sparkle
-    sd.ellipse([r + r // 3, r + r // 3, r + r // 3 + 3, r + r // 3 + 3], fill=(255, 255, 255, 215))
-    # Crisp white-ice Fresnel rim
-    sd.ellipse([0, 0, d - 1, d - 1], outline=(255, 255, 255, 240), width=2)
+    sd.ellipse([0, 0, d - 1, d - 1], outline=(232, 238, 246, 220), width=1)
     canvas.alpha_composite(sph, (int(cx - r), int(cy - r)))
 
 
@@ -881,31 +804,34 @@ def _draw_liquid_candle(
     *,
     wick_w: int = 3,
     is_latest: bool = False,
+    is_up: bool = True,
 ) -> None:
-    """Sculpted liquid-crystal candlestick with soft micro-shadow, luminous wick, and curved specular facet."""
+    """Pure monochrome liquid-chrome candlestick: solid brushed-white UP vs dark chrome-outlined DOWN."""
+    _ = color
     bw = x1 - x0
     bh = bot_y - top_y
     if bw < 2 or bh < 2:
         return
-    rad = min(7, max(2, bw // 6))
-    if is_latest:
-        _paste_glow(canvas, cx, (top_y + bot_y) * 0.5, max(24, bw * 1.25), max(32, bh * 0.78), color, alpha=92, blur=14, scale=2)
-    draw.rounded_rectangle([x0 + 2, top_y + 4, x1 + 2, bot_y + 4], radius=rad, fill=(0, 2, 10, 108))
-    wick_col = (*_tint_rgb(color, 1.24), 240)
-    draw.line([(cx, yh), (cx, yl)], fill=wick_col, width=wick_w)
-
-    mask = _rounded_mask(bw, bh, rad)
-    vgrad = _vertical_grad_rgba(bw, bh, (*_tint_rgb(color, 1.30), 236), (*_tint_rgb(color, 0.62), 248))
-    if bw >= 10:
-        facet_w = max(3, bw // 2)
-        f_img = _horizontal_grad_rgba(facet_w, bh, (255, 255, 255, 84), (255, 255, 255, 0))
-        vgrad.alpha_composite(f_img, (0, 0))
-    clipped = Image.new("RGBA", (bw, bh), (0, 0, 0, 0))
-    clipped.paste(vgrad, (0, 0), mask)
-    canvas.alpha_composite(clipped, (x0, top_y))
-    draw.rounded_rectangle([x0, top_y, x1 - 1, bot_y - 1], radius=rad, outline=(255, 255, 255, 132), width=1)
-    if bw >= 8:
-        draw.line([(x0 + rad, top_y + 1), (x1 - rad, top_y + 1)], fill=(255, 255, 255, 195), width=1)
+    rad = min(2, max(1, bw // 12))
+    if is_up:
+        if is_latest:
+            _paste_glow(canvas, cx, (top_y + bot_y) * 0.5, max(18, bw * 1.0), max(24, bh * 0.6), (230, 234, 242), alpha=22, blur=10, scale=2)
+        draw.line([(cx, yh), (cx, yl)], fill=(220, 226, 236, 245), width=wick_w)
+        mask = _rounded_mask(bw, bh, rad)
+        vgrad = _vertical_grad_rgba(bw, bh, (248, 250, 253, 252), (204, 210, 220, 255))
+        clipped = Image.new("RGBA", (bw, bh), (0, 0, 0, 0))
+        clipped.paste(vgrad, (0, 0), mask)
+        canvas.alpha_composite(clipped, (x0, top_y))
+        if bw >= 6:
+            draw.line([(x0 + rad, top_y + 1), (x1 - rad - 1, top_y + 1)], fill=(255, 255, 255, 190), width=1)
+    else:
+        draw.line([(cx, yh), (cx, yl)], fill=(154, 162, 176, 235), width=wick_w)
+        mask = _rounded_mask(bw, bh, rad)
+        vgrad = _vertical_grad_rgba(bw, bh, (26, 28, 34, 248), (15, 17, 21, 255))
+        clipped = Image.new("RGBA", (bw, bh), (0, 0, 0, 0))
+        clipped.paste(vgrad, (0, 0), mask)
+        canvas.alpha_composite(clipped, (x0, top_y))
+        draw.rounded_rectangle([x0, top_y, x1 - 1, bot_y - 1], radius=rad, outline=(156, 164, 176, 235), width=2)
 
 
 def _draw_area_and_ema(
@@ -915,7 +841,7 @@ def _draw_area_and_ema(
     plot_b: int,
     accent_col: tuple[int, int, int],
 ) -> None:
-    """Soft gradient glow area under close curve + luminous layered EMA(7) spline."""
+    """Ultra-subtle brushed area fade under close curve + inlaid liquid-silver EMA(7) wire."""
     if len(close_pts) >= 2:
         min_x = max(0, min(p[0] for p in close_pts))
         max_x = min(canvas.width, max(p[0] for p in close_pts) + 1)
@@ -925,24 +851,24 @@ def _draw_area_and_ema(
         md = ImageDraw.Draw(mask)
         poly = [(p[0] - min_x, p[1] - min_y) for p in close_pts] + [(close_pts[-1][0] - min_x, bh), (close_pts[0][0] - min_x, bh)]
         md.polygon(poly, fill=255)
-        grad = _vertical_grad_rgba(bw, bh, (*accent_col, 48), (*accent_col, 2))
+        grad = _vertical_grad_rgba(bw, bh, (*accent_col, 24), (*accent_col, 0))
         area = Image.new("RGBA", (bw, bh), (0, 0, 0, 0))
         area.paste(grad, (0, 0), mask)
         canvas.alpha_composite(area, (min_x, min_y))
     if len(ema_pts) >= 2:
-        min_x = max(0, min(p[0] for p in ema_pts) - 18)
-        min_y = max(0, min(p[1] for p in ema_pts) - 18)
-        max_x = min(canvas.width, max(p[0] for p in ema_pts) + 18)
-        max_y = min(canvas.height, max(p[1] for p in ema_pts) + 18)
+        min_x = max(0, min(p[0] for p in ema_pts) - 12)
+        min_y = max(0, min(p[1] for p in ema_pts) - 12)
+        max_x = min(canvas.width, max(p[0] for p in ema_pts) + 12)
+        max_y = min(canvas.height, max(p[1] for p in ema_pts) + 12)
         bw, bh = max(4, max_x - min_x), max(4, max_y - min_y)
         glow_l = Image.new("RGBA", (bw, bh), (0, 0, 0, 0))
         gd = ImageDraw.Draw(glow_l)
         loc = [(p[0] - min_x, p[1] - min_y) for p in ema_pts]
-        gd.line(loc, fill=(*EMA_COL, 95), width=11, joint="curve")
-        glow_l = glow_l.filter(ImageFilter.GaussianBlur(radius=5))
+        gd.line(loc, fill=(*EMA_COL, 38), width=7, joint="curve")
+        glow_l = glow_l.filter(ImageFilter.GaussianBlur(radius=3))
         canvas.alpha_composite(glow_l, (min_x, min_y))
         ed = ImageDraw.Draw(canvas)
-        ed.line(ema_pts, fill=(*_tint_rgb(EMA_COL, 1.18), 245), width=3, joint="curve")
+        ed.line(ema_pts, fill=(*EMA_COL, 215), width=3, joint="curve")
 
 
 def _finalize_ss(img_hi: Image.Image, target_w: int, target_h: int) -> bytes:
@@ -990,13 +916,13 @@ _CHART_NETWORK_LABELS = {
     "bsc": "BSC", "bnb": "BSC",
 }
 _CHAIN_COLORS = {
-    "bsc": (243, 186, 47),
-    "bnb": (243, 186, 47),
-    "base": X_BLUE,
-    "ethereum": (129, 140, 248),
-    "eth": (129, 140, 248),
-    "solana": EMERALD,
-    "sol": EMERALD,
+    "bsc": (212, 216, 224),
+    "bnb": (212, 216, 224),
+    "base": (204, 210, 218),
+    "ethereum": (196, 202, 212),
+    "eth": (196, 202, 212),
+    "solana": (220, 224, 232),
+    "sol": (220, 224, 232),
 }
 
 
@@ -1017,7 +943,7 @@ def _draw_chain_pill(
     lbl, col = _chain_pill_style(network)
     tw = int(draw.textlength(lbl, font=font))
     pw = max(int(height * 1.98), tw + int(height * 0.78))
-    rad = height // 2
+    rad = min(10, height // 3)
     if canvas is not None:
         return _draw_liquid_pill(
             canvas,
@@ -1102,16 +1028,122 @@ def _gecko_network_slug(network: str) -> str:
     return _GECKO_NETWORK_SLUGS.get(str(network or "solana").strip().lower(), "solana")
 
 
+def select_adaptive_timeframe(cur_mcap: float, age_min: float = 0.0) -> tuple[str, int, str]:
+    """
+    Adaptive timeframe selector:
+    - Ultra-lowcaps (<$80K MC, or <$150K & <45m old): 30s (built from live GeckoTerminal /trades).
+    - Lowcaps ($80K-$200K MC): 1m (<90m) or 5m (>=90m).
+    - Midcap memes ($200K-$1M MC): 15m.
+    - Large memes (>$1M MC): 15m (<24h) or 1h (>=24h).
+    - Legacy cur_mcap<=0: age-based fallback.
+    """
+    mc = float(cur_mcap or 0.0)
+    age = float(age_min or 0.0)
+    if mc > 0.0:
+        if mc < 80_000.0 or (mc < 150_000.0 and 0.0 < age < 45.0):
+            return ("trades_30s", 30, "30s")
+        if mc < 200_000.0:
+            return ("minute", 1, "1m") if (age <= 0.0 or age < 90.0) else ("minute", 5, "5m")
+        if mc <= 1_000_000.0:
+            return ("minute", 15, "15m")
+        return ("minute", 15, "15m") if (age <= 0.0 or age < 1440.0) else ("hour", 1, "1h")
+    if age <= 0.0 or age < 60.0:
+        return ("minute", 1, "1m")
+    if age < 360.0:
+        return ("minute", 5, "5m")
+    if age < 1440.0:
+        return ("minute", 15, "15m")
+    return ("hour", 1, "1h")
+
+
+def build_30s_candles_from_trades(raw_trades: Any, base_token_address: str = "") -> list[list[float]]:
+    """Aggregates free GeckoTerminal /trades swaps into exact 30-second OHLCV candles."""
+    if not isinstance(raw_trades, list) or not raw_trades:
+        return []
+    base_low = str(base_token_address or "").strip().lower()
+    parsed: list[tuple[float, int, float, float]] = []
+    for item in raw_trades:
+        if not isinstance(item, dict):
+            continue
+        attrs = item.get("attributes") if isinstance(item.get("attributes"), dict) else item
+        if not isinstance(attrs, dict) or attrs.get("is_anomalous") is True:
+            continue
+        ts_raw = attrs.get("block_timestamp")
+        if not isinstance(ts_raw, str) or not ts_raw.strip():
+            continue
+        try:
+            ts_f = datetime.fromisoformat(ts_raw.strip().replace("Z", "+00:00")).timestamp()
+        except Exception:
+            continue
+        if not math.isfinite(ts_f) or ts_f <= 0.0:
+            continue
+        to_addr = str(attrs.get("to_token_address") or "").strip().lower()
+        from_addr = str(attrs.get("from_token_address") or "").strip().lower()
+        px_raw: Any = None
+        if base_low:
+            if to_addr == base_low:
+                px_raw = attrs.get("price_to_in_usd")
+            elif from_addr == base_low:
+                px_raw = attrs.get("price_from_in_usd")
+            else:
+                continue
+        else:
+            kind = str(attrs.get("kind") or "").strip().lower()
+            px_raw = attrs.get("price_to_in_usd") if kind == "buy" else attrs.get("price_from_in_usd")
+        try:
+            px = float(px_raw)
+        except (TypeError, ValueError):
+            continue
+        if not math.isfinite(px) or px <= 0.0:
+            continue
+        try:
+            vol = float(attrs.get("volume_in_usd") or 0.0)
+        except (TypeError, ValueError):
+            vol = 0.0
+        if not math.isfinite(vol) or vol < 0.0:
+            vol = 0.0
+        try:
+            blk = int(attrs.get("block_number") or 0)
+        except (TypeError, ValueError):
+            blk = 0
+        parsed.append((ts_f, blk, px, vol))
+    if not parsed:
+        return []
+    parsed.sort(key=lambda t: (t[0], t[1]))
+    buckets: dict[int, list[float]] = {}
+    for ts_f, _blk, px, vol in parsed:
+        bkt = int(ts_f // 30) * 30
+        cur = buckets.get(bkt)
+        if cur is None:
+            buckets[bkt] = [float(bkt), px, px, px, px, vol]
+        else:
+            if px > cur[2]:
+                cur[2] = px
+            if px < cur[3]:
+                cur[3] = px
+            cur[4] = px
+            cur[5] += vol
+    ordered = [buckets[k] for k in sorted(buckets.keys())][-48:]
+    if len(ordered) < 4:
+        return []
+    if len({round(c[4], 12) for c in ordered}) <= 1:
+        return []
+    return ordered
+
+
 async def fetch_elysium_ohlcv(
     client: httpx.AsyncClient,
     pool_address: str,
     age_min: float = 0.0,
     network: str = "solana",
     allow_fallback: bool = False,
+    cur_mcap: float = 0.0,
+    base_token_address: str = "",
 ) -> tuple[list[list[float]], str]:
     """
-    Fetches real OHLCV candles from GeckoTerminal ($0, max 1 fast fallback for ultra-low latency).
-    TF selection (Rick/BasedBot style): <60m -> 1m, 1h-6h -> 5m, 6h-24h -> 15m, >24h -> 1h.
+    Fetches real OHLCV candles from GeckoTerminal ($0) with adaptive MC/age timeframes:
+    - Ultra-lowcaps (<$80K or <$150K & <45m): 30s candles built from live /trades (1m fallback).
+    - Midcap memes ($200K-$1M): 15m candles (5m -> 1m fallback for very fresh launches).
     """
     net = _gecko_network_slug(network)
     if net == "solana":
@@ -1123,16 +1155,8 @@ async def fetch_elysium_ohlcv(
         if not _VALID_EVM_POOL_RE.match(pool):
             return [], ""
 
-    if age_min <= 0.0 or age_min < 60.0:
-        tf_kind, agg, tf_label = "minute", 1, "1m"
-    elif age_min < 360.0:
-        tf_kind, agg, tf_label = "minute", 5, "5m"
-    elif age_min < 1440.0:
-        tf_kind, agg, tf_label = "minute", 15, "15m"
-    else:
-        tf_kind, agg, tf_label = "hour", 1, "1h"
-
-    cache_k = f"{net}:{pool}:{tf_kind}:{agg}"
+    tf_kind, agg, tf_label = select_adaptive_timeframe(cur_mcap, age_min)
+    cache_k = f"{net}:{pool}:{tf_kind}:{agg}:{base_token_address.lower()[:10]}"
     now_m = time.monotonic()
     hit = _OHLCV_CACHE.get(cache_k)
     if hit and (now_m - hit[0]) <= 20.0:
@@ -1148,29 +1172,65 @@ async def fetch_elysium_ohlcv(
 
     async def _fetch_ohlcv() -> tuple[list[list[float]], str]:
         eff_tf = tf_label
+        candles: list[list[float]] = []
         try:
-            r = await client.get(
-                GECKOTERMINAL_OHLCV_URL.format(network=net, pool=pool, timeframe=tf_kind),
-                params={"aggregate": agg, "limit": 48, "currency": "usd"},
-                timeout=2.6,
-            )
-            candles: list[list[float]] = []
-            if r.status_code == 200:
-                raw_ohlcv = (((r.json() or {}).get("data") or {}).get("attributes") or {}).get("ohlcv_list") or []
-                candles = _parse_ohlcv_rows(raw_ohlcv)
-            if len(candles) < 4 and (allow_fallback or (tf_kind == "minute" and agg >= 5)):
-                fb_kind, fb_agg, fb_lbl = ("minute", 1, "1m") if tf_kind == "minute" else ("minute", 15, "15m")
-                r2 = await client.get(
-                    GECKOTERMINAL_OHLCV_URL.format(network=net, pool=pool, timeframe=fb_kind),
-                    params={"aggregate": fb_agg, "limit": 48, "currency": "usd"},
-                    timeout=2.2,
+            if tf_kind == "trades_30s":
+                rt = await client.get(
+                    GECKOTERMINAL_TRADES_URL.format(network=net, pool=pool),
+                    headers={"Accept": "application/json;version=20230302"},
+                    timeout=2.6,
                 )
-                if r2.status_code == 200:
-                    raw2 = (((r2.json() or {}).get("data") or {}).get("attributes") or {}).get("ohlcv_list") or []
-                    c2 = _parse_ohlcv_rows(raw2)
-                    if len(c2) >= 4:
-                        candles = c2
-                        eff_tf = fb_lbl
+                if rt.status_code == 200:
+                    raw_tr = (rt.json() or {}).get("data") or []
+                    candles = build_30s_candles_from_trades(raw_tr, base_token_address)
+                if len(candles) < 6:
+                    r_fb = await client.get(
+                        GECKOTERMINAL_OHLCV_URL.format(network=net, pool=pool, timeframe="minute"),
+                        params={"aggregate": 1, "limit": 48, "currency": "usd"},
+                        timeout=2.4,
+                    )
+                    if r_fb.status_code == 200:
+                        raw_fb = (((r_fb.json() or {}).get("data") or {}).get("attributes") or {}).get("ohlcv_list") or []
+                        c_fb = _parse_ohlcv_rows(raw_fb)
+                        if len(c_fb) >= 4:
+                            candles = c_fb
+                            eff_tf = "1m"
+            else:
+                r = await client.get(
+                    GECKOTERMINAL_OHLCV_URL.format(network=net, pool=pool, timeframe=tf_kind),
+                    params={"aggregate": agg, "limit": 48, "currency": "usd"},
+                    timeout=2.6,
+                )
+                if r.status_code == 200:
+                    raw_ohlcv = (((r.json() or {}).get("data") or {}).get("attributes") or {}).get("ohlcv_list") or []
+                    candles = _parse_ohlcv_rows(raw_ohlcv)
+                if len(candles) < 6 and (tf_kind == "minute" and agg >= 15):
+                    for fb_agg, fb_lbl in ((5, "5m"), (1, "1m")):
+                        r2 = await client.get(
+                            GECKOTERMINAL_OHLCV_URL.format(network=net, pool=pool, timeframe="minute"),
+                            params={"aggregate": fb_agg, "limit": 48, "currency": "usd"},
+                            timeout=2.2,
+                        )
+                        if r2.status_code == 200:
+                            raw2 = (((r2.json() or {}).get("data") or {}).get("attributes") or {}).get("ohlcv_list") or []
+                            c2 = _parse_ohlcv_rows(raw2)
+                            if len(c2) >= 4:
+                                candles = c2
+                                eff_tf = fb_lbl
+                                break
+                elif len(candles) < 4 and (allow_fallback or (tf_kind == "minute" and agg >= 5)):
+                    fb_kind, fb_agg, fb_lbl = ("minute", 1, "1m") if tf_kind == "minute" else ("minute", 15, "15m")
+                    r2 = await client.get(
+                        GECKOTERMINAL_OHLCV_URL.format(network=net, pool=pool, timeframe=fb_kind),
+                        params={"aggregate": fb_agg, "limit": 48, "currency": "usd"},
+                        timeout=2.2,
+                    )
+                    if r2.status_code == 200:
+                        raw2 = (((r2.json() or {}).get("data") or {}).get("attributes") or {}).get("ohlcv_list") or []
+                        c2 = _parse_ohlcv_rows(raw2)
+                        if len(c2) >= 4:
+                            candles = c2
+                            eff_tf = fb_lbl
             if len(candles) < 4:
                 return [], ""
             out_c = candles[-48:]
@@ -1267,32 +1327,33 @@ def render_token_chart_png(
     if len({round(x[4], 12) for x in mc_candles}) <= 1:
         return None
 
-    # Snap rightmost candle close to live MC when within 0.75x..1.35x so chart aligns with header & caption
-    if 0.75 <= (cur_mcap / last_c_mc) <= 1.35:
+    # Accurate live close alignment without warping historical candles
+    if 0.80 <= (cur_mcap / last_c_mc) <= 1.25:
         ts_l, o_l, h_l, l_l, _c_l, v_l = mc_candles[-1]
         mc_candles[-1] = [ts_l, o_l, max(h_l, cur_mcap), min(l_l, cur_mcap), cur_mcap, v_l]
+    elif 0.55 <= (cur_mcap / last_c_mc) <= 1.80:
+        step_s = 30.0 if str(tf_label).lower() == "30s" else (60.0 if str(tf_label).lower() == "1m" else (300.0 if str(tf_label).lower() == "5m" else (900.0 if str(tf_label).lower() == "15m" else 3600.0)))
+        mc_candles.append([mc_candles[-1][0] + step_s, last_c_mc, max(last_c_mc, cur_mcap), min(last_c_mc, cur_mcap), cur_mcap, 0.0])
 
-    # Continuity stitching: connect flat/1-trade opens to previous close (within 15%) for Rick/BasedBot fullness
+    # Tight continuity stitching (only <=3% flat 1-trade bars) so real price gaps stay accurate
     for i in range(1, len(mc_candles)):
         prev_c = mc_candles[i - 1][4]
         _ts, o, h, l, c, v = mc_candles[i]
         if prev_c > 0.0 and abs(o - c) / max(c, 1e-9) < 0.008:
-            if abs(prev_c - o) / max(prev_c, 1e-9) <= 0.15:
+            if abs(prev_c - o) / max(prev_c, 1e-9) <= 0.03:
                 o = prev_c
                 h = max(h, o, c)
                 l = min(l, o, c)
                 mc_candles[i] = [_ts, o, h, l, c, v]
 
-    # 2x supersampled Liquid Glass canvas (1920x960 -> 960x480)
+    # 2x supersampled pure monochrome Liquid Chrome canvas (1920x960 -> 960x480)
     W, H = 1920, 960
-    _, chain_accent = _chain_pill_style(network)
     is_green_now = (cur_mcap >= entry_mcap) if entry_mcap > 0.0 else (mc_candles[-1][4] >= mc_candles[-1][1])
     trend_col = EMERALD if is_green_now else CRIMSON
-    img = _make_liquid_bg(W, H, "chart", primary=chain_accent, secondary=trend_col, tertiary=INDIGO)
+    img = _make_liquid_bg(W, H, "chart_mono")
 
-    # Floating optical Liquid Glass header capsule + chart viewport window (no neon top bars)
-    _draw_liquid_glass_card(img, 36, 26, W - 36, 134, radius=32, accent=chain_accent, tint_alpha=152, blur_radius=24)
-    _draw_liquid_glass_card(img, 36, 156, W - 36, H - 30, radius=34, accent=trend_col, tint_alpha=158, blur_radius=26)
+    _draw_liquid_glass_card(img, 36, 26, W - 36, 134, radius=16, accent=None, tint_alpha=232, blur_radius=16)
+    _draw_liquid_glass_card(img, 36, 156, W - 36, H - 30, radius=16, accent=None, tint_alpha=236, blur_radius=16)
     draw = ImageDraw.Draw(img)
 
     f_title = _get_font("bold", 52)
@@ -1363,9 +1424,9 @@ def render_token_chart_png(
     plot_w = plot_r - plot_l
     plot_h = plot_b - plot_t
 
-    _draw_liquid_recess(img, 58, 178, plot_r + 12, vol_b + 8, radius=24, dark_alpha=186)
+    _draw_liquid_recess(img, 58, 178, plot_r + 12, vol_b + 8, radius=12, dark_alpha=234)
     draw = ImageDraw.Draw(img)
-    draw.line([(62, vol_t - 12), (plot_r + 8, vol_t - 12)], fill=(220, 236, 255, 42), width=2)
+    draw.line([(62, vol_t - 12), (plot_r + 8, vol_t - 12)], fill=(204, 208, 214, 34), width=2)
     draw.text((plot_l + 6, vol_t - 1), "VOL", font=f_micro, fill=TEXT_DIM)
 
     # Outlier-wick protection: anchor Y scale to candle bodies + p5..p95 extremes so 1 spike never crushes bodies
@@ -1419,17 +1480,15 @@ def render_token_chart_png(
     tight_span = ((y_max - y_min) / max(y_max, 1e-9)) < 0.06
     yc = max(plot_t + 22, min(plot_b - 22, y_of(cur_mcap)))
 
-    # Subtle translucent crystal grid + human-rounded Y ticks
+    # Clean right-axis Y ticks ONLY (zero horizontal or vertical gridlines, zero EMA indicator!)
     ticks = _nice_ticks(y_min, y_max, count=5, use_log=use_log)
     for val in ticks:
         yy = y_of(val)
         if yy < plot_t + 10 or yy > plot_b - 10:
             continue
-        draw.line([(plot_l, yy), (plot_r, yy)], fill=(210, 228, 255, 24), width=2)
         if abs(yy - yc) >= 48:
             draw.text((plot_r + 26, yy - 13), _fmt_compact_usd(val, high_precision=tight_span), font=f_mono_sm, fill=TEXT_DIM)
 
-    # Subtle vertical time gridlines
     n = len(mc_candles)
     eff_slots = max(n, 20)
     slot_w = plot_w / eff_slots
@@ -1444,37 +1503,12 @@ def render_token_chart_png(
     for raw_i in (0, n // 3, (2 * n) // 3, n - 1):
         if 0 <= raw_i < n and raw_i not in time_indices:
             time_indices.append(raw_i)
-    for idx in time_indices:
-        cx_t = int(plot_l + (start_slot + idx + 0.5) * slot_w)
-        draw.line([(cx_t, plot_t - 4), (cx_t, plot_b + 8)], fill=(210, 228, 255, 18), width=1)
 
-    # Soft gradient glow area under close curve + luminous glowing EMA(7) spline
-    close_pts = [
-        (
-            int(plot_l + (start_slot + i + 0.5) * slot_w),
-            max(plot_t + 4, min(plot_b - 4, y_of(mc_candles[i][4]))),
-        )
-        for i in range(n)
-    ]
-    ema_pts: list[tuple[int, int]] = []
-    if n >= 6:
-        ema_vals = _compute_ema_series([x[4] for x in mc_candles], period=7)
-        ema_pts = [
-            (
-                int(plot_l + (start_slot + i + 0.5) * slot_w),
-                max(plot_t + 4, min(plot_b - 4, y_of(ev))),
-            )
-            for i, ev in enumerate(ema_vals)
-        ]
-    _draw_area_and_ema(img, close_pts, ema_pts, plot_b, trend_col)
-    draw = ImageDraw.Draw(img)
-
-    # Sculpted liquid-crystal candles + glossy translucent volume bars
+    # Pure monochrome raw price-action candles + volume bars
     max_vol = max((x[5] for x in mc_candles), default=1.0) or 1.0
     for i, (_ts, o, h, l, c, v) in enumerate(mc_candles):
         cx = int(plot_l + (start_slot + i + 0.5) * slot_w)
         is_up = c >= o
-        col = EMERALD if is_up else CRIMSON
 
         yh = y_of(min(h, y_max))
         yl = y_of(max(l, y_min))
@@ -1486,32 +1520,37 @@ def render_token_chart_png(
             bot_y = top_y + min_body_h
         x0 = cx - body_w // 2
         x1 = cx + body_w // 2
-        _draw_liquid_candle(img, draw, x0, top_y, x1, bot_y, cx, yh, yl, col, wick_w=wick_w, is_latest=(i == n - 1))
+        _draw_liquid_candle(
+            img, draw, x0, top_y, x1, bot_y, cx, yh, yl,
+            EMERALD if is_up else CRIMSON, wick_w=wick_w, is_latest=(i == n - 1), is_up=is_up,
+        )
 
         vh = max(6, int((v / max_vol) * (vol_b - vol_t - 6)))
         v_top = vol_b - vh
         v_bot = vol_b - 2
-        v_rad = min(6, max(2, body_w // 6))
-        v_fill = (*_tint_rgb(col, 0.62), 165)
-        draw.rounded_rectangle([x0, v_top, x1, v_bot], radius=v_rad, fill=v_fill)
-        if body_w >= 8:
-            draw.line([(x0 + v_rad, v_top + 1), (x1 - v_rad, v_top + 1)], fill=(255, 255, 255, 130), width=1)
+        v_rad = min(2, max(1, body_w // 12))
+        if is_up:
+            draw.rounded_rectangle([x0, v_top, x1, v_bot], radius=v_rad, fill=(208, 214, 224, 165))
+        else:
+            draw.rounded_rectangle([x0, v_top, x1, v_bot], radius=v_rad, fill=(70, 76, 86, 170))
+            if body_w >= 8:
+                draw.line([(x0 + v_rad, v_top + 1), (x1 - v_rad, v_top + 1)], fill=(136, 142, 154, 130), width=1)
 
-    # Entry dashed line + floating frosted Liquid Glass gold capsule
+    # ONLY Line 1: Entry dashed line + monochrome platinum plaque
     entry_rect: tuple[int, int, int, int] | None = None
     if entry_mcap > 0.0:
         if y_min <= entry_mcap <= y_max:
             ye = y_of(entry_mcap)
-            _draw_dashed_hline(draw, plot_l, plot_r, ye, GOLD, dash=14, gap=10, width=3)
+            _draw_dashed_hline(draw, plot_l, plot_r, ye, (186, 192, 202), dash=12, gap=9, width=2)
             lbl = f"ENTRY {_fmt_compact_usd(entry_mcap)}"
             box_top = max(plot_t + 6, min(plot_b - 44, ye - 46))
-            epw = _draw_liquid_pill(img, draw, plot_l + 10, box_top, lbl, f_mono_sm, GOLD, style="frosted", height=36, pad_x=16, text_color=_tint_rgb(GOLD, 1.32))
+            epw = _draw_liquid_pill(img, draw, plot_l + 10, box_top, lbl, f_mono_sm, GOLD, style="frosted", height=36, pad_x=16, text_color=TEXT_HI)
             entry_rect = (plot_l + 10, box_top, plot_l + 10 + epw, box_top + 36)
         else:
             arrow = "▼" if entry_mcap < y_min else "▲"
             lbl = f"{arrow} ENTRY {_fmt_compact_usd(entry_mcap)}"
             box_top = (plot_b - 44) if entry_mcap < y_min else (plot_t + 8)
-            epw = _draw_liquid_pill(img, draw, plot_l + 10, box_top, lbl, f_mono_sm, GOLD, style="frosted", height=36, pad_x=16, text_color=_tint_rgb(GOLD, 1.32))
+            epw = _draw_liquid_pill(img, draw, plot_l + 10, box_top, lbl, f_mono_sm, GOLD, style="frosted", height=36, pad_x=16, text_color=TEXT_HI)
             entry_rect = (plot_l + 10, box_top, plot_l + 10 + epw, box_top + 36)
 
     # Floating frosted Liquid Glass HI / LO capsules (collision-free)
@@ -1542,37 +1581,39 @@ def render_token_chart_png(
         if not _rects_overlap(lo_rect, entry_rect) and not _rects_overlap(lo_rect, hi_rect):
             _draw_liquid_pill(img, draw, lo_lx, lo_ly, lo_lbl, f_mono_sm, (132, 156, 196), style="frosted", height=34, pad_x=14, text_color=TEXT_MID)
 
-    # Time axis HH:MM UTC
+    # Time axis HH:MM UTC (HH:MM:SS for ultra-lowcap 30s charts spanning <20m)
     draw = ImageDraw.Draw(img)
     wm_txt = "HEX // ORACLE"
     wm_w = int(draw.textlength(wm_txt, font=f_mono_sm))
     wm_x = W - 66 - wm_w
+    span_sec = (mc_candles[-1][0] - mc_candles[0][0]) if len(mc_candles) >= 2 else 0.0
+    t_fmt = "%H:%M:%S" if (str(tf_label).lower() == "30s" and 0.0 < span_sec < 1200.0) else "%H:%M"
     prev_tx_end = -1000
     for idx in time_indices:
         ts_val = mc_candles[idx][0]
         if ts_val <= 1_000_000_000:
             continue
-        t_lbl = datetime.fromtimestamp(ts_val, tz=timezone.utc).strftime("%H:%M")
+        t_lbl = datetime.fromtimestamp(ts_val, tz=timezone.utc).strftime(t_fmt)
         cx = int(plot_l + (start_slot + idx + 0.5) * slot_w)
         tw = int(draw.textlength(t_lbl, font=f_mono_sm))
         tx = max(plot_l, min(plot_r - tw, cx - tw // 2))
         if tx >= prev_tx_end + 36 and (tx + tw) <= wm_x - 36:
-            draw.line([(cx, vol_b + 8), (cx, vol_b + 16)], fill=TEXT_DIM, width=2)
+            draw.line([(cx, vol_b + 8), (cx, vol_b + 14)], fill=TEXT_DIM, width=2)
             draw.text((tx, vol_b + 24), t_lbl, font=f_mono_sm, fill=TEXT_DIM)
             prev_tx_end = tx + tw
 
-    # Sculpted jewel pointed live right-axis MC capsule with liquid halo
-    pill_fg = (6, 12, 20) if is_green_now else (255, 255, 255)
-    _draw_dashed_hline(draw, plot_l, plot_r, yc, trend_col, dash=6, gap=8, width=2)
+    # ONLY Line 2: bright pure-white dashed live MC line + sharp monochrome pointer tag
+    pill_fg = (6, 7, 9) if is_green_now else (246, 248, 252)
+    _draw_dashed_hline(draw, plot_l, plot_r, yc, (242, 246, 252), dash=6, gap=7, width=2)
     pill_txt = _fmt_compact_usd(cur_mcap, high_precision=tight_span)
     pill_tip = plot_r + 12
     pill_l, pill_r = plot_r + 28, W - 54
     p_w = pill_r - pill_l
     p_h = 44
-    _paste_glow(img, (pill_l + pill_r) * 0.5, yc, p_w * 0.65, 32, trend_col, alpha=86, blur=12, scale=2)
-    _paste_shadow_rect(img, pill_l, yc - p_h // 2 + 6, pill_r, yc + p_h // 2 + 8, p_h // 2, alpha=120, blur=8, scale=2)
+    _paste_shadow_rect(img, pill_l, yc - p_h // 2 + 4, pill_r, yc + p_h // 2 + 6, 8, alpha=130, blur=6, scale=2)
     draw = ImageDraw.Draw(img)
-    draw.polygon([(pill_tip, yc), (pill_l + 8, yc - p_h // 2 + 5), (pill_l + 8, yc + p_h // 2 - 5)], fill=(*_tint_rgb(trend_col, 1.02), 248))
+    ptr_fill = (242, 246, 252, 252) if is_green_now else (196, 202, 212, 240)
+    draw.polygon([(pill_tip, yc), (pill_l + 6, yc - p_h // 2 + 7), (pill_l + 6, yc + p_h // 2 - 7)], fill=ptr_fill)
     pt_fit = _fit_text_width(draw, pill_txt, f_mono_sm, p_w - 22)
     _draw_liquid_pill(
         img,
@@ -1584,6 +1625,7 @@ def render_token_chart_png(
         trend_col,
         style="jewel",
         height=p_h,
+        radius=8,
         text_color=pill_fg,
         fixed_w=p_w,
         shadow=False,
@@ -1663,7 +1705,7 @@ def render_digest_card_png(
     _draw_liquid_glass_card(img, 54, 306, W - 54, H - 84, radius=32, accent=EMERALD, tint_alpha=158, blur_radius=26)
     draw = ImageDraw.Draw(img)
     draw.text((88, 336), "TOP 24H CALLS  ·  PEAK FROM ALERT", font=f_kpi_lbl, fill=TEXT_DIM)
-    draw.line([(88, 372), (W - 88, 372)], fill=(220, 236, 255, 42), width=2)
+    draw.line([(88, 372), (W - 88, 372)], fill=(216, 220, 226, 42), width=2)
     runners = [
         r for r in (digest.get("top_runners") or [])
         if str(r.get("chain_id") or r.get("chain") or "").lower() not in ("elysium", "ely", "")
@@ -1822,7 +1864,7 @@ def render_callout_quote_card(
     draw.text((132 + cpw + 18, 127), f"${sym_clean}", font=_get_font("bold", 32), fill=TEXT_HI)
     dw = int(draw.textlength(date_s, font=f_hdr))
     draw.text((W - 132 - dw, 130), date_s, font=f_hdr, fill=TEXT_DIM)
-    draw.line([(132, 192), (W - 132, 192)], fill=(220, 236, 255, 44), width=2)
+    draw.line([(132, 192), (W - 132, 192)], fill=(216, 220, 226, 44), width=2)
 
     clean_q = _clean_quote_text(re.sub(r"https?://\S+", "", str(quote_text or "")), max_len=520)
     q_txt = f'"{clean_q}"' if (is_real_quote and clean_q) else (clean_q or f"Signal on ${sym_clean}")
@@ -1832,7 +1874,7 @@ def render_callout_quote_card(
         draw.text((132, qy), ln, font=f_q, fill=TEXT_HI)
         qy += 70
 
-    draw.line([(132, H - 252), (W - 132, H - 252)], fill=(220, 236, 255, 44), width=2)
+    draw.line([(132, H - 252), (W - 132, H - 252)], fill=(216, 220, 226, 44), width=2)
     draw.text((132, H - 208), f"@{h_clean}", font=f_h, fill=CRIMSON if is_flipper else TEXT_HI)
     bits = []
     if buy_usd >= 100:
@@ -1918,7 +1960,7 @@ def render_live_traders_table(
     draw.text((c_m2, ty0 + 28), h2, font=f_hdr, fill=TEXT_DIM)
     tier_hdr_w = int(draw.textlength("TIER", font=f_hdr))
     draw.text((c_sts + (178 - tier_hdr_w) // 2, ty0 + 28), "TIER", font=f_hdr, fill=TEXT_DIM)
-    draw.line([(tx0 + 28, ty0 + 72), (tx1 - 28, ty0 + 72)], fill=(220, 236, 255, 42), width=2)
+    draw.line([(tx0 + 28, ty0 + 72), (tx1 - 28, ty0 + 72)], fill=(216, 220, 226, 42), width=2)
 
     shown = list(rows or [])[:8]
     if not shown:
@@ -2090,7 +2132,7 @@ def render_market_pulse_png(
                 shade = 1.26 - (yy_g / max(1, gth - 1)) * 0.64
                 for xx_g in range(gtw):
                     pos = xx_g / max(1, gtw - 1)
-                    base_c = _lerp_rgb(CRIMSON, GOLD, pos * 2.0) if pos < 0.5 else _lerp_rgb(GOLD, EMERALD, (pos - 0.5) * 2.0)
+                    base_c = _lerp_rgb((72, 76, 84), (162, 168, 178), pos * 2.0) if pos < 0.5 else _lerp_rgb((162, 168, 178), (240, 244, 250), (pos - 0.5) * 2.0)
                     t_pix.append((*_tint_rgb(base_c, shade), 246))
             tube.putdata(t_pix)
             td = ImageDraw.Draw(tube)
@@ -2129,7 +2171,7 @@ def render_market_pulse_png(
             norm_cv.append((cl, v, None, v > 0))
     norm_cv.sort(key=lambda x: x[1], reverse=True)
     tot_v = sum(x[1] for x in norm_cv)
-    cc_map = {"SOL": EMERALD, "BASE": X_BLUE, "BSC": (243, 186, 47), "ETH": (129, 140, 248)}
+    cc_map = {"SOL": (224, 228, 236), "BASE": (188, 194, 204), "BSC": (204, 210, 220), "ETH": (164, 170, 180)}
     f_ch_sm = _get_font("bold", 19)
     for i, (cl, cv, d1, ok) in enumerate(norm_cv):
         yy = y1 + 84 + i * 70
@@ -2176,7 +2218,7 @@ def render_market_pulse_png(
         shown_hb += 1
     mags = [m for m in (hl_liq_magnets or []) if isinstance(m, dict)][:2]
     if mags:
-        draw.line([(px1 + 34, hy + 6), (px1 + pw - 34, hy + 6)], fill=(220, 236, 255, 42), width=2)
+        draw.line([(px1 + 34, hy + 6), (px1 + pw - 34, hy + 6)], fill=(216, 220, 226, 42), width=2)
         my = hy + 24
         for m in mags:
             c_m, s_m = str(m.get("coin") or "").upper(), str(m.get("side") or "").upper()
@@ -2240,7 +2282,7 @@ def render_market_pulse_png(
     if not carries and isinstance(top_carry, dict) and float(top_carry.get("spread_apr") or 0.0) >= 15.0:
         carries = [top_carry]
     cry_y = y2 + ph2 - 220
-    draw.line([(px2 + 34, cry_y), (px2 + pw - 34, cry_y)], fill=(220, 236, 255, 42), width=2)
+    draw.line([(px2 + 34, cry_y), (px2 + pw - 34, cry_y)], fill=(216, 220, 226, 42), width=2)
     draw.text((px2 + 34, cry_y + 22), "TOP FUNDING CARRIES (NORMALIZED APR)", font=f_sec, fill=TEXT_DIM)
     if carries:
         ry = cry_y + 66

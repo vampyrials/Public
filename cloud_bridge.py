@@ -341,6 +341,7 @@ class CloudBridge:
         watchdog_state: dict[str, Any] | None = None,
         on_learning_ledger: Any = None,
         on_apex_seen: Any = None,
+        on_pre_chart: Any = None,
     ) -> bool:
         """Синхронизирует Edge-муты (из веб-терминала и мгновенных кнопок) с локальным состоянием бота."""
         state = await self.pull_state(client)
@@ -411,6 +412,11 @@ class CloudBridge:
             if callable(on_apex_seen) and isinstance(cloud_ds.get("apex_seen"), dict):
                 try:
                     on_apex_seen(cloud_ds["apex_seen"])
+                except Exception:
+                    pass
+            if callable(on_pre_chart) and isinstance(cloud_ds.get("pre_chart"), dict):
+                try:
+                    on_pre_chart(cloud_ds["pre_chart"])
                 except Exception:
                     pass
             self._dedup_bootstrapped = True

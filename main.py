@@ -1321,6 +1321,8 @@ async def _incubate_early_token(
     min_liq: float,
     watch_handles: list[str] | None = None,
     watch_wallets: list[str] | None = None,
+    min_mc_ratio: float = 0.95,
+    min_buys_ratio: float = 0.54,
 ) -> tuple[bool, dict[str, Any] | None, list[dict[str, Any]]]:
     """
     Universal 60s Hold-Confirmation incubator for early/microcap entries (<$150K MC or <120m old).
@@ -1367,13 +1369,13 @@ async def _incubate_early_token(
     tx_m5 = (fresh_bp.get("txns") or {}).get("m5") or {}
     m5_b = int(tx_m5.get("buys") or 0)
     m5_s = int(tx_m5.get("sells") or 0)
-    if cur_mc < entry_mcap * 0.95:
+    if cur_mc < entry_mcap * float(min_mc_ratio):
         logger.info("🛡 60s Hold aborted (MC drop %s -> %s): %s $%s", format_usd(entry_mcap), format_usd(cur_mc), chain, sym_raw)
         return (False, None, [])
     if cur_liq < max(min_liq, entry_liq * 0.90):
         logger.info("🛡 60s Hold aborted (LP drop %s -> %s): %s $%s", format_usd(entry_liq), format_usd(cur_liq), chain, sym_raw)
         return (False, None, [])
-    if (m5_b + m5_s) >= 6 and (m5_b / max(1, m5_b + m5_s)) < 0.54:
+    if (m5_b + m5_s) >= 6 and (m5_b / max(1, m5_b + m5_s)) < float(min_buys_ratio):
         logger.info("🛡 60s Hold aborted (weak m5 %d/%d): %s $%s", m5_b, m5_s, chain, sym_raw)
         return (False, None, [])
     vol_obj_i = fresh_bp.get("volume")
@@ -1865,7 +1867,13 @@ async def _render_live_chart_for_pair(
 
     if pool_addr and cur_price > 0:
         candles, tf_lbl = await fetch_elysium_ohlcv(
-            client, pool_addr, float(age_min or 0.0), network=eff_net, allow_fallback=allow_fallback
+            client,
+            pool_addr,
+            float(age_min or 0.0),
+            network=eff_net,
+            allow_fallback=allow_fallback,
+            cur_mcap=cur_mcap,
+            base_token_address=str((best_pair.get("baseToken") or {}).get("address") or ""),
         )
         if candles:
             try:
@@ -3241,7 +3249,7 @@ async def _evaluate_and_send_volume_breakout(
         mcap_val = float(best_pair.get("marketCap") or best_pair.get("fdv") or cand.get("mcap") or 0.0)
         liq_usd = float((best_pair.get("liquidity") or {}).get("usd") or cand.get("liq") or 0.0)
         age_min = _extract_pair_age_min(best_pair, pairs)
-        if mcap_val < 50_000.0 or liq_usd < 22_000.0:
+        if mcap_val < 50_000.0 or liq_usd < 25_000.0:
             return False
         # Survivor age floor: skip sub-15m launch rugs
         if age_min is not None and age_min < 15.0:
@@ -3252,7 +3260,8 @@ async def _evaluate_and_send_volume_breakout(
             ok_h, fresh_bp, fresh_pairs = await _incubate_early_token(
                 client, cfg, fomo_radar, stats,
                 chain=ch, ca=ca, sym_raw=sym_raw,
-                entry_mcap=mcap_val, entry_liq=liq_usd, min_liq=22_000.0,
+                entry_mcap=mcap_val, entry_liq=liq_usd, min_liq=25_000.0,
+                min_mc_ratio=1.00, min_buys_ratio=0.57,
             )
             if not ok_h:
                 return False
@@ -3262,6 +3271,9 @@ async def _evaluate_and_send_volume_breakout(
                 mcap_val = float(best_pair.get("marketCap") or best_pair.get("fdv") or mcap_val)
                 liq_usd = float((best_pair.get("liquidity") or {}).get("usd") or liq_usd)
                 age_min = _extract_pair_age_min(best_pair, pairs)
+            if isinstance(best_pair.get("priceChange"), dict) and float((best_pair.get("priceChange") or {}).get("m5") or 0.0) < 3.0:
+                logger.info("🛡 Volume Breakout aborted (post-hold m5 faded): %s $%s", ch, sym_raw)
+                return False
 
         # Rolling 1h anti-spam cap: max 3 volume breakout cards/hour globally
         now_w = time.time()
@@ -3410,6 +3422,10 @@ async def _evaluate_and_send_volume_breakout(
                 mcap_val >= 300_000.0
                 and liq_usd >= 50_000.0
                 and v1_v >= 150_000.0
+                and (accel_v >= 2.0 or (v1_v >= 250_000.0 and v5_v >= 25_000.0))
+                and bp_v >= 57.0
+                and float(cand.get("pc_5m") or 0.0) >= 6.0
+                and float(cand.get("pc_1h") or 0.0) >= 15.0
                 and (liq_usd / mcap_val) >= 0.08
                 and (age_min is None or age_min >= 30.0)
                 and sec_ok_vb
@@ -3546,6 +3562,8 @@ async def process_volume_breakout_radar(
 
     if not cands_all:
         return
+    for _sc_v, cand_v, _bp_v in cands_all:
+        _PRE_CHART.record_event(cand_v["chain"], cand_v["ca"].lower(), "vol_ignition", "Vol Ignition", ts=now_w)
     cands_all.sort(key=lambda x: x[0], reverse=True)
     for _sc, cand, bp_opt in cands_all[:2]:
         sk = f"{cand['chain']}:{cand['ca'].lower()}"
@@ -3676,18 +3694,32 @@ async def _reprice_shadow_learning_ledger(
 
     now_ts = time.time()
     tracked_keys = getattr(fomo_radar, "tracked_alerts", None) or {}
+    active_co_keys = {
+        str(k_ca).strip().lower()
+        for (_k_ch, k_ca) in (getattr(_CALLOUTS, "active_callouts", None) or {}).keys()
+    } if _CALLOUTS is not None else set()
     shadow_rows: list[tuple[float, str, dict[str, Any]]] = []
     for rec in _LEARNING_LEDGER.values():
-        if not isinstance(rec, dict) or not bool(rec.get("shadow_only")):
+        if not isinstance(rec, dict):
             continue
         ca_raw = str(rec.get("ca") or "").strip()
         ca_l = ca_raw.lower()
-        if not ca_l or ca_l in tracked_keys:
+        if not ca_l:
             continue
         em = float(rec.get("entry_mcap") or 0.0)
         ts_val = float(rec.get("ts") or 0.0)
         age_s = now_ts - ts_val
         if em <= 0.0 or age_s < 0.0 or age_s > 72 * 3600.0:
+            continue
+        is_shadow = bool(rec.get("shadow_only")) and (ca_l not in tracked_keys)
+        is_dead_rug = (str(rec.get("outcome") or "") == "rug") and (0.0 < float(rec.get("liq_usd") or 0.0) < 1_000.0)
+        is_orphan = (
+            ca_l not in tracked_keys
+            and ca_l not in active_co_keys
+            and not is_dead_rug
+            and (now_ts - float(rec.get("updated_ts") or 0.0)) >= 300.0
+        )
+        if not (is_shadow or is_orphan):
             continue
         shadow_rows.append((ts_val, ca_l, rec))
     if not shadow_rows:
@@ -3725,7 +3757,7 @@ async def _reprice_shadow_learning_ledger(
                 fb_pairs = (fb_data or {}).get("pairs") if isinstance(fb_data, dict) else None
                 if isinstance(fb_pairs, list) and fb_pairs:
                     best_pair = select_best_pair(fb_pairs, chain_id, raw_ca)
-            if not best_pair:
+            if not best_pair or is_one_sided_dex_pair(best_pair):
                 continue
             if str((best_pair.get("baseToken") or {}).get("address") or "").lower() != ca_l:
                 continue
@@ -4809,6 +4841,7 @@ def _build_dedup_kv_payload(fomo_radar: Any) -> dict[str, Any]:
         if (now_ap - float(v or 0.0)) <= 12 * 3600.0
     }
     dedup_kv["learning_ledger"] = _export_learning_ledger()
+    dedup_kv["pre_chart"] = _PRE_CHART.export_state()
     return dedup_kv
 
 
@@ -4981,7 +5014,7 @@ async def process_alpha_hunter(
 
 
 def _is_clean_swing_trader(handle: str, chain: str) -> bool:
-    """Unified v10 Clean Swing eligibility: pinned VIPs, tier ultra/vip, or non-fade traders with n>=3, WR>=35%, rugs<=25%."""
+    """High-WR FOMO / Clean Swing eligibility: pinned VIPs, ultra/vip, 2/2+ proven non-fade traders, or top-PnL verified FOMO KOLs."""
     h = str(handle or "").strip().lstrip("@")
     hl = h.lower()
     if not hl or hl.startswith("shadow "):
@@ -5011,17 +5044,6 @@ def _is_clean_swing_trader(handle: str, chain: str) -> bool:
         sol_map = getattr(_TRADER_STATS, "sol_traders", None) or {}
         if isinstance(sol_map.get(hl), dict):
             rec = sol_map.get(hl)
-        if isinstance(rec, dict):
-            n_c = int(rec.get("total_calls") or 0)
-            w2_c = int(rec.get("wins_2x") or 0)
-            rg_c = int(rec.get("rugs") or 0)
-            avg_m = (float(rec.get("sum_peak_mult") or 0.0) / n_c) if n_c > 0 else 0.0
-            if n_c >= 3 and (rg_c / n_c) <= 0.20 and (
-                (w2_c / n_c) >= 0.35
-                or (w2_c >= 2 and avg_m >= 2.2)
-                or (w2_c >= 1 and rg_c == 0 and avg_m >= 3.0)
-            ):
-                return True
     else:
         if hasattr(_TRADER_STATS, "_resolve_combined_rec"):
             rec = _TRADER_STATS._resolve_combined_rec(hl, ch_l)
@@ -5029,19 +5051,31 @@ def _is_clean_swing_trader(handle: str, chain: str) -> bool:
             ch_map = (getattr(_TRADER_STATS, "evm_chain_traders", None) or {}).get(ch_l) or {}
             if isinstance(ch_map.get(hl), dict):
                 rec = ch_map.get(hl)
-        if isinstance(rec, dict):
-            n_c = int(rec.get("total_calls") or 0)
-            w2_c = int(rec.get("wins_2x") or 0)
-            rg_c = int(rec.get("rugs") or 0)
-            avg_m = (float(rec.get("sum_peak_mult") or 0.0) / n_c) if n_c > 0 else 0.0
-            if (
-                n_c >= 3
-                and (rg_c / n_c) <= 0.20
-                and ((w2_c / n_c) >= 0.33 or (w2_c >= 2 and avg_m >= 1.9))
-            ):
-                return True
-            if n_c == 2 and w2_c == 2 and rg_c == 0 and avg_m >= 2.2:
-                return True
+    if isinstance(rec, dict):
+        n_c = int(rec.get("total_calls") or 0)
+        w2_c = int(rec.get("wins_2x") or 0)
+        rg_c = int(rec.get("rugs") or 0)
+        avg_m = (float(rec.get("sum_peak_mult") or 0.0) / n_c) if n_c > 0 else 0.0
+        if n_c >= 3 and (rg_c / n_c) <= 0.25 and (
+            (w2_c / n_c) >= 0.33
+            or (w2_c >= 2 and avg_m >= 2.0)
+            or (w2_c >= 1 and rg_c == 0 and avg_m >= 2.8)
+        ):
+            return True
+        if n_c == 2 and w2_c == 2 and rg_c == 0 and avg_m >= 2.0:
+            return True
+    if (
+        isinstance(prof, dict)
+        and bool(prof.get("fomo_verified"))
+        and (float(prof.get("pnl_7d") or 0.0) >= 35_000.0 or float(prof.get("pnl_30d") or 0.0) >= 75_000.0)
+    ):
+        if not isinstance(rec, dict) or int(rec.get("total_calls") or 0) < 2:
+            return True
+        n_p = int(rec.get("total_calls") or 0)
+        w2_p = int(rec.get("wins_2x") or 0)
+        rg_p = int(rec.get("rugs") or 0)
+        if (rg_p / n_p) <= 0.20 and (n_p < 4 or (w2_p / n_p) >= 0.25):
+            return True
     return False
 
 
@@ -5627,8 +5661,21 @@ async def _handle_solana_ws_event(
             or (mint.endswith("pump") and dex_id_low != "pumpfun" and age_min is not None and age_min <= 90.0)
         )
 
-        # v10 Clean Swing floors: $45K-$1.5M MC, Liq >= $20K for NEW entries
-        in_entry_range = (45_000.0 <= mcap_val <= 1_500_000.0) and (liq_usd >= 20_000.0)
+        # v12.5 Active high-WR FOMO lanes: standard $45K-$1.5M / Liq>=$18K ($15K for 2+ whales) + ultra-lowcap $22K-$45K / Liq>=$12K for proven traders
+        cur_tier = buyer_tiers.get(handle, "normal")
+        is_high_wr_sol = bool(
+            cur_tier in ("ultra", "vip")
+            or (is_pinned_vip_sol and cur_tier != "muted")
+            or _is_clean_swing_trader(handle, "solana")
+        )
+        in_entry_range = (45_000.0 <= mcap_val <= 1_500_000.0) and (
+            liq_usd >= (15_000.0 if len(non_muted_buyers) >= 2 else 18_000.0)
+        )
+        in_ultralow_hw_sol = (
+            22_000.0 <= mcap_val < 45_000.0
+            and liq_usd >= 12_000.0
+            and (is_high_wr_sol or (combo_count >= 2 and total_combo_u >= 800.0))
+        )
         in_tracked_range = (mcap_val >= 20_000.0) and (liq_usd >= 10_000.0)
         is_mature = _is_mature_token(mcap_val, age_min)
 
@@ -5645,12 +5692,14 @@ async def _handle_solana_ws_event(
             _PRE_CHART.record_event("solana", t_key, "vol_ignition", "Vol Ignition", ts=now_ts)
 
         dp_info: dict[str, Any] = {}
+        sol_pc_check = _PRE_CHART.evaluate("solana", t_key, best_pair=best_pair, liq_usd=liq_usd, now_ts=now_ts)
         if (
-            is_fresh_migration
-            and 100 not in sent_milestones
+            not is_dex_paid
             and (in_tracked_range if has_card else in_entry_range)
-            and len(vip_buyers) >= 2
-            and total_non_muted_u >= 1_200.0
+            and (
+                (is_fresh_migration and 100 not in sent_milestones and len(vip_buyers) >= 2 and total_non_muted_u >= 1_200.0)
+                or (not has_card and in_entry_range and sol_pc_check["signal_count"] >= 2)
+            )
         ):
             dp_info = await check_chain_dex_paid(client, "solana", mint, fomo_radar.sol_dex_paid_cache)
             is_dex_paid = bool(dp_info.get("is_paid"))
@@ -5676,13 +5725,14 @@ async def _handle_solana_ws_event(
                     if cand_ms >= 10 or last_sol_combo <= 0.0 or (now_ts - last_sol_combo) >= 900.0:
                         sol_ms = cand_ms
                         trigger_kind = "combo"
-        elif in_entry_range and len(non_muted_buyers) >= 2:
+        elif (in_entry_range or in_ultralow_hw_sol) and len(non_muted_buyers) >= 2:
             swing_buyers_cnt = sum(1 for h in non_muted_buyers if _is_clean_swing_trader(h, "solana"))
-            if (len(vip_buyers) >= 2 or swing_buyers_cnt >= 2) and total_combo_u >= 1_000.0 and 2 not in sent_milestones:
+            has_proven_duo_sol = bool(_TRADER_STATS and combo_count >= 2 and _TRADER_STATS.get_best_synergy(list(non_muted_buyers.keys()), chain_id="solana"))
+            if (len(vip_buyers) >= 2 or swing_buyers_cnt >= 2 or has_proven_duo_sol) and total_combo_u >= 750.0 and 2 not in sent_milestones:
                 if last_sol_combo <= 0.0 or (now_ts - last_sol_combo) >= 900.0:
                     sol_ms = 2
                     trigger_kind = "vip2"
-            elif combo_count >= 2 and total_combo_u >= 1_500.0:
+            elif combo_count >= 2 and total_combo_u >= 900.0:
                 cand_ms = next((m for m in (10, 5, 3, 2) if combo_count >= m), None)
                 if cand_ms is not None and cand_ms not in sent_milestones:
                     if cand_ms >= 10 or last_sol_combo <= 0.0 or (now_ts - last_sol_combo) >= 900.0:
@@ -5695,30 +5745,10 @@ async def _handle_solana_ws_event(
             and not sent_milestones
             and not conv["is_dust"]
         ):
-            cur_tier = buyer_tiers.get(handle, "normal")
-            if is_pinned_vip_sol and _CALLOUTS is None and usd_val >= 600.0 and 50_000.0 <= mcap_val <= 1_000_000.0 and liq_usd >= 20_000.0:
+            if (in_entry_range or in_ultralow_hw_sol) and is_high_wr_sol and usd_val >= 400.0:
                 sol_ms = 1
                 trigger_kind = "ultra_solo"
-            elif in_entry_range and cur_tier == "ultra" and mcap_val >= 50_000.0 and usd_val >= 600.0 and not (_CALLOUTS is not None and usd_val < 2_000.0):
-                sol_ms = 1
-                trigger_kind = "ultra_solo"
-            elif in_entry_range and cur_tier == "vip" and mcap_val >= 50_000.0 and (
-                (conv["is_high"] and conv["ratio"] >= 2.0 and usd_val >= 600.0)
-                or usd_val >= 1_000.0
-            ) and not (_CALLOUTS is not None and usd_val < 2_000.0):
-                sol_ms = 1
-                trigger_kind = "ultra_solo"
-            elif (
-                in_entry_range
-                and mcap_val >= 50_000.0
-                and liq_usd >= 20_000.0
-                and usd_val >= 600.0
-                and _is_clean_swing_trader(handle, "solana")
-                and not (_CALLOUTS is not None and usd_val < 2_000.0)
-            ):
-                sol_ms = 1
-                trigger_kind = "ultra_solo"
-            elif in_entry_range and mcap_val >= 55_000.0 and liq_usd >= 22_000.0 and usd_val >= 2_000.0:
+            elif in_entry_range and mcap_val >= 45_000.0 and liq_usd >= 18_000.0 and usd_val >= 1_000.0:
                 sol_ms = 1
                 trigger_kind = "whale_solo"
 
@@ -5867,7 +5897,7 @@ async def _handle_solana_ws_event(
             ok_h_sol, fresh_bp_sol, fresh_pairs_sol = await _incubate_early_token(
                 client, cfg, fomo_radar, stats,
                 chain="solana", ca=mint, sym_raw=sym_raw,
-                entry_mcap=mcap_val, entry_liq=liq_usd, min_liq=20_000.0,
+                entry_mcap=mcap_val, entry_liq=liq_usd, min_liq=(12_000.0 if mcap_val < 45_000.0 else 18_000.0),
                 watch_handles=list(eval_buyers.keys()),
                 watch_wallets=([ev_wallet_sol] if ev_wallet_sol else None),
             )
@@ -6569,6 +6599,17 @@ async def _handle_multichain_evm_ws_event(
         if detect_pre_chart_vol_ignition(best_pair, liq_usd):
             _PRE_CHART.record_event(chain, ca, "vol_ignition", "Vol Ignition", ts=now_ts)
         mc_pc_pre = _PRE_CHART.evaluate(chain, ca, best_pair=best_pair, liq_usd=liq_usd, now_ts=now_ts)
+        if (
+            not has_card
+            and f"{chain}:{ca}" not in fomo_radar.sol_dex_paid_cache
+            and 45_000.0 <= mcap_val <= 600_000.0
+            and liq_usd >= 20_000.0
+            and mc_pc_pre["signal_count"] >= 2
+        ):
+            dp_mc = await check_chain_dex_paid(client, chain, ca, fomo_radar.sol_dex_paid_cache)
+            if dp_mc.get("is_paid"):
+                _PRE_CHART.record_event(chain, ca, "dex_paid", "DEX Paid", ts=now_ts)
+                mc_pc_pre = _PRE_CHART.evaluate(chain, ca, best_pair=best_pair, liq_usd=liq_usd, now_ts=now_ts)
 
         mc_ms: int | None = None
         trigger_kind = ""
@@ -6597,18 +6638,37 @@ async def _handle_multichain_evm_ws_event(
         elif mc_sideways_pre and not sent_milestones and mcap_val <= 5_000_000.0 and usd_val >= 6_000.0:
             mc_ms = 2 if combo_count >= 2 else 1
             trigger_kind = "sideways_whale"
-        elif is_pinned_vip_mc and _CALLOUTS is None and not sent_milestones and mcap_val <= 1_500_000.0 and usd_val >= 800.0:
+        elif is_pinned_vip_mc and tier != "muted" and not sent_milestones and 45_000.0 <= mcap_val <= 1_500_000.0 and liq_usd >= 18_000.0 and usd_val >= 500.0:
             mc_ms = 2 if combo_count >= 2 else 1
             trigger_kind = "ultra_solo"
-        elif mcap_val < 45_000.0 or liq_usd < 20_000.0:
-            # v10 Clean Swing: micro_cap (<$45K / <$20K Liq) permanently disabled
-            return
+        elif mcap_val < 45_000.0 or liq_usd < 18_000.0:
+            # v12.5 Ultra-lowcap high-WR lane ($22K-$45K, Liq>=$12K) strictly for high-WR FOMO traders / 2+ combos
+            is_hw_mc = bool(
+                tier in ("ultra", "vip")
+                or (is_pinned_vip_mc and tier != "muted")
+                or _is_clean_swing_trader(handle, chain)
+            )
+            if 22_000.0 <= mcap_val < 45_000.0 and liq_usd >= 12_000.0:
+                if combo_count >= 2 and total_combo_u >= 800.0 and 2 not in sent_milestones:
+                    mc_ms = 2
+                    trigger_kind = "combo"
+                elif not sent_milestones and not conv["is_dust"] and is_hw_mc and usd_val >= 500.0:
+                    mc_ms = 1
+                    trigger_kind = "ultra_solo"
+            if mc_ms is None:
+                return
         elif mcap_val <= 1_500_000.0:
-            # Коридор Early/Midcap Alpha: $45K..$1.5M MC, Liq >= $20K (unblocked 2+ WHALES without ultra deadlock)
+            # Active Early/Midcap Alpha: $45K..$1.5M MC, Liq >= $18K (unblocked high-WR FOMO buys!)
+            has_proven_duo_mc = bool(_TRADER_STATS and combo_count >= 2 and _TRADER_STATS.get_best_synergy(list(non_muted_buyers.keys()), chain_id=chain))
+            is_hw_mc = bool(
+                tier in ("ultra", "vip")
+                or (is_pinned_vip_mc and tier != "muted")
+                or _is_clean_swing_trader(handle, chain)
+            )
             if (
-                (combo_count >= 2 and total_combo_u >= 1_500.0)
-                or (combo_count >= 2 and has_ultra_in_combo and total_combo_u >= 1_200.0)
-                or (combo_count >= 3 and total_combo_u >= 1_800.0)
+                (combo_count >= 2 and (has_proven_duo_mc or has_ultra_in_combo) and total_combo_u >= 750.0)
+                or (combo_count >= 2 and total_combo_u >= 900.0)
+                or (combo_count >= 3 and total_combo_u >= 1_500.0)
             ):
                 cand_ms = next((m for m in (10, 5, 3, 2) if combo_count >= m), None)
                 if cand_ms is not None and cand_ms not in sent_milestones:
@@ -6616,25 +6676,10 @@ async def _handle_multichain_evm_ws_event(
                         mc_ms = cand_ms
                         trigger_kind = "combo"
             elif not sent_milestones and not conv["is_dust"]:
-                if tier == "ultra" and mcap_val >= 50_000.0 and usd_val >= 800.0 and not (_CALLOUTS is not None and usd_val < 2_000.0):
+                if is_hw_mc and usd_val >= 500.0:
                     mc_ms = 1
                     trigger_kind = "ultra_solo"
-                elif tier == "vip" and mcap_val >= 50_000.0 and (
-                    (conv["is_high"] and conv["ratio"] >= 2.0 and usd_val >= 800.0)
-                    or usd_val >= 1_200.0
-                ) and not (_CALLOUTS is not None and usd_val < 2_000.0):
-                    mc_ms = 1
-                    trigger_kind = "ultra_solo"
-                elif (
-                    mcap_val >= 50_000.0
-                    and liq_usd >= 20_000.0
-                    and usd_val >= 800.0
-                    and _is_clean_swing_trader(handle, chain)
-                    and not (_CALLOUTS is not None and usd_val < 2_000.0)
-                ):
-                    mc_ms = 1
-                    trigger_kind = "ultra_solo"
-                elif mcap_val >= 55_000.0 and liq_usd >= 22_000.0 and usd_val >= 2_000.0:
+                elif usd_val >= 1_000.0:
                     mc_ms = 1
                     trigger_kind = "whale_solo"
         else:
@@ -6742,7 +6787,7 @@ async def _handle_multichain_evm_ws_event(
             ok_h_mc, fresh_bp_mc, fresh_pairs_mc = await _incubate_early_token(
                 client, cfg, fomo_radar, stats,
                 chain=chain, ca=ca, sym_raw=sym_raw,
-                entry_mcap=mcap_val, entry_liq=liq_usd, min_liq=20_000.0,
+                entry_mcap=mcap_val, entry_liq=liq_usd, min_liq=(12_000.0 if mcap_val < 45_000.0 else 18_000.0),
                 watch_handles=list(non_muted_buyers.keys()),
                 watch_wallets=([ev_wallet_mc] if ev_wallet_mc else None),
             )
@@ -7161,7 +7206,7 @@ def _is_sol_insider_pruned(wallet: str) -> bool:
     return _is_d1_insider_pruned(w_s)
 
 
-def _get_watched_sol_wallets(limit: int = 250) -> dict[str, dict[str, Any]]:
+def _get_watched_sol_wallets(limit: int = 320) -> dict[str, dict[str, Any]]:
     """
     Golden Core Solana watchlist (capped at 250):
     excludes cross-chain fades/toxic farmers; prioritizes winner_devs (<=10 badge context),
@@ -7235,7 +7280,42 @@ def _get_watched_sol_wallets(limit: int = 250) -> dict[str, dict[str, Any]]:
             if pk_sw not in watched:
                 watched[pk_sw] = {"label": f"@{disp_sw}", "handle": disp_sw, "is_shadow": False}
 
-    # 0.7) Промоутированные Solana-инсайдеры и подтверждённые альты из PrivateInsiderHunter
+    # 0.7) High-WR FOMO leaderboard & proven clean-swing traders BEFORE 1-win shadow candidates
+    if _TRADER_STATS is not None and _FOMO_DIR is not None:
+        sol_top, _ = _TRADER_STATS.get_leaderboard(min_calls=3, chain_id="solana")
+        for row in sol_top:
+            h = str(row.get("handle") or "").strip().lstrip("@")
+            if not h or _is_sol_muted_handle(h):
+                continue
+            prof = _FOMO_DIR.by_handle.get(h.lower()) if h else None
+            sol_pk = str((prof or {}).get("solana") or "").strip()
+            if _is_valid_sol_ws_pubkey(sol_pk) and sol_pk not in watched:
+                watched[sol_pk] = {"label": f"@{h}", "handle": h, "is_shadow": False}
+            if len(watched) >= cap:
+                return watched
+
+    if _FOMO_DIR is not None and len(watched) < cap:
+        vip_sol_profs = [
+            p
+            for p in (_FOMO_DIR.by_solana or {}).values()
+            if isinstance(p, dict)
+            and str(p.get("solana") or "").strip()
+            and str(p.get("handle") or "").strip()
+            and _get_sol_tier(str(p.get("handle") or "")) in ("ultra", "ultra_boot", "vip")
+        ]
+        vip_sol_profs.sort(
+            key=lambda p: abs(float(p.get("pnl_24h") or 0.0)) * 3.0 + max(0.0, float(p.get("pnl_7d") or 0.0)) + float(p.get("balance_usd") or 0.0) * 0.2,
+            reverse=True,
+        )
+        for prof in vip_sol_profs:
+            sol_pk = str(prof.get("solana") or "").strip()
+            h = str(prof.get("handle") or "").strip().lstrip("@")
+            if _is_valid_sol_ws_pubkey(sol_pk) and sol_pk not in watched and h:
+                watched[sol_pk] = {"label": f"@{h}", "handle": h, "is_shadow": False}
+            if len(watched) >= cap:
+                return watched
+
+    # 0.8) Промоутированные Solana-инсайдеры и подтверждённые альты из PrivateInsiderHunter
     sol_ws_ih = getattr(_CALLOUTS, "insider_hunter", None) if _CALLOUTS is not None else None
     if sol_ws_ih is not None and hasattr(sol_ws_ih, "get_promoted_wallets"):
         for w_pk, meta in (sol_ws_ih.get_promoted_wallets("solana") or {}).items():
@@ -7319,40 +7399,6 @@ def _get_watched_sol_wallets(limit: int = 250) -> dict[str, dict[str, Any]]:
                     "track_hop": h_depth < 2,
                     "hop_depth": h_depth,
                 }
-            if len(watched) >= cap:
-                return watched
-
-    if _TRADER_STATS is not None and _FOMO_DIR is not None:
-        sol_top, _ = _TRADER_STATS.get_leaderboard(min_calls=5, chain_id="solana")
-        for row in sol_top:
-            h = str(row.get("handle") or "").strip().lstrip("@")
-            if not h or _is_sol_muted_handle(h):
-                continue
-            prof = _FOMO_DIR.by_handle.get(h.lower()) if h else None
-            sol_pk = str((prof or {}).get("solana") or "").strip()
-            if _is_valid_sol_ws_pubkey(sol_pk) and sol_pk not in watched:
-                watched[sol_pk] = {"label": f"@{h}", "handle": h, "is_shadow": False}
-            if len(watched) >= cap:
-                return watched
-
-    if _FOMO_DIR is not None and len(watched) < cap:
-        vip_sol_profs = [
-            p
-            for p in (_FOMO_DIR.by_solana or {}).values()
-            if isinstance(p, dict)
-            and str(p.get("solana") or "").strip()
-            and str(p.get("handle") or "").strip()
-            and _get_sol_tier(str(p.get("handle") or "")) in ("ultra", "ultra_boot", "vip")
-        ]
-        vip_sol_profs.sort(
-            key=lambda p: abs(float(p.get("pnl_24h") or 0.0)) * 3.0 + max(0.0, float(p.get("pnl_7d") or 0.0)) + float(p.get("balance_usd") or 0.0) * 0.2,
-            reverse=True,
-        )
-        for prof in vip_sol_profs:
-            sol_pk = str(prof.get("solana") or "").strip()
-            h = str(prof.get("handle") or "").strip().lstrip("@")
-            if _is_valid_sol_ws_pubkey(sol_pk) and sol_pk not in watched and h:
-                watched[sol_pk] = {"label": f"@{h}", "handle": h, "is_shadow": False}
             if len(watched) >= cap:
                 return watched
 
@@ -8612,7 +8658,7 @@ async def _maintenance_loop(
                     if (now_m - _CLOUD_BRIDGE.last_state_pull_mono) >= 60.0:
                         _CLOUD_BRIDGE.last_state_pull_mono = now_m
                         _maybe_log_telemetry()
-                        _spawn_bg(_CLOUD_BRIDGE.sync_edge_mutes_into_local(client, fomo_radar, _GROUP_UI, callouts_engine=_CALLOUTS, macro_radars=_MACRO_RADARS, watchdog_state=_WATCHDOG_PERSIST, on_learning_ledger=_merge_learning_ledger, on_apex_seen=_merge_apex_seen))
+                        _spawn_bg(_CLOUD_BRIDGE.sync_edge_mutes_into_local(client, fomo_radar, _GROUP_UI, callouts_engine=_CALLOUTS, macro_radars=_MACRO_RADARS, watchdog_state=_WATCHDOG_PERSIST, on_learning_ledger=_merge_learning_ledger, on_apex_seen=_merge_apex_seen, on_pre_chart=_PRE_CHART.merge_state))
                     dedup_elapsed = now_m - _CLOUD_BRIDGE.last_dedup_push_mono
                     if dedup_elapsed >= 300.0 or (_DEDUP_PUSH_URGENT and dedup_elapsed >= 15.0):
                         _CLOUD_BRIDGE.last_dedup_push_mono = now_m
@@ -9076,7 +9122,9 @@ async def main() -> None:
                 await _CALLOUTS.ensure_topic(client, cfg, _GROUP_UI)
         if _CLOUD_BRIDGE is not None and _CLOUD_BRIDGE.is_enabled:
             logger.info("☁️ Cloudflare Edge + D1 Bridge активен (%s) — Webhook-очередь включена", _CLOUD_BRIDGE.base_url)
-            await _CLOUD_BRIDGE.sync_edge_mutes_into_local(client, fomo_radar, _GROUP_UI, callouts_engine=_CALLOUTS, macro_radars=_MACRO_RADARS, watchdog_state=_WATCHDOG_PERSIST, on_learning_ledger=_merge_learning_ledger, on_apex_seen=_merge_apex_seen)
+            await _CLOUD_BRIDGE.sync_edge_mutes_into_local(client, fomo_radar, _GROUP_UI, callouts_engine=_CALLOUTS, macro_radars=_MACRO_RADARS, watchdog_state=_WATCHDOG_PERSIST, on_learning_ledger=_merge_learning_ledger, on_apex_seen=_merge_apex_seen, on_pre_chart=_PRE_CHART.merge_state)
+            if _CALLOUTS is not None and _TRADER_STATS is not None and hasattr(_CALLOUTS, "prune_fade_pinned_vips"):
+                _CALLOUTS.prune_fade_pinned_vips(_TRADER_STATS)
             if _CALLOUTS is not None and _FOMO_DIR is not None and hasattr(_CALLOUTS, "insider_hunter"):
                 purged_n = _CALLOUTS.insider_hunter.purge_public_insiders(fomo_dir=_FOMO_DIR, pinned_vips=_CALLOUTS.pinned_vips)
                 if purged_n:

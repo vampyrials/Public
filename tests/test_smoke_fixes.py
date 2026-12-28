@@ -6485,8 +6485,8 @@ class TestSmokeAndRegressions(unittest.TestCase):
         self.assertEqual(imm_row["mature_count"], 0)
         self.assertEqual(imm_row["immature_count"], 1)
         sb = build_scoreboard_md(now_iso="2026-12-27", ledger=led_v8, setup_rows=rows_v8, learning_7d={"ok": True, "total_closed": 12, "alerted_total": 4, "alerted_2x": 3, "rugs_total": 2, "best_bucket": "$50K–$300K", "best_bucket_wr": 75})
-        self.assertIn("Закрыто сделок: **12**", sb)
-        self.assertIn("Победы (2x+): **3**", sb)
+        self.assertIn("Все закрытые сделки (7д): **12**", sb)
+        self.assertIn("Опубликованные алерты: **4** · 2x+ (без рага): **3** (**75.0%**)", sb)
 
         with tempfile.TemporaryDirectory() as td:
             vp = Path(td)
@@ -7925,17 +7925,17 @@ class TestSmokeAndRegressions(unittest.TestCase):
                 bot_main._LAST_MILESTONE_CHECK_MONO = old_ms_mono
             self.assertEqual(sent_ms, [])
 
-        # 2. Calibrated Jupiter & EVM volume breakout candidates accept $60K-$3M organic runners
+        # 2. Calibrated Jupiter & EVM volume breakout candidates require explosive hard volume breakouts
         jup_mid = {
             "id": "SoOrgBreak11111111111111111111111111111111",
             "symbol": "ORGBRK",
-            "mcap": 90_000.0,
-            "liquidity": 24_000.0,
-            "holderCount": 220,
-            "organicScore": 60.0,
+            "mcap": 180_000.0,
+            "liquidity": 35_000.0,
+            "holderCount": 420,
+            "organicScore": 65.0,
             "audit": {"mintAuthorityDisabled": True, "freezeAuthorityDisabled": True, "devBalancePercentage": 1.0, "devMints": 1},
-            "stats5m": {"buyVolume": 6_000.0, "sellVolume": 3_000.0, "numOrganicBuyers": 6, "numBuys": 12, "numSells": 6, "priceChange": 8.0},
-            "stats1h": {"buyVolume": 32_000.0, "sellVolume": 20_000.0, "priceChange": 25.0},
+            "stats5m": {"buyVolume": 14_000.0, "sellVolume": 6_000.0, "numOrganicBuyers": 12, "numTraders": 36, "numBuys": 28, "numSells": 14, "priceChange": 12.0},
+            "stats1h": {"buyVolume": 62_000.0, "sellVolume": 40_000.0, "priceChange": 35.0},
         }
         self.assertIsNotNone(evaluate_jupiter_volume_candidate(jup_mid))
         self.assertIsNone(evaluate_jupiter_volume_candidate({**jup_mid, "organicScore": 50.0}))
@@ -7946,9 +7946,9 @@ class TestSmokeAndRegressions(unittest.TestCase):
             "baseToken": {"address": ca_ev, "symbol": "EVMBREAK"},
             "marketCap": 2_800_000.0,
             "liquidity": {"usd": 240_000.0},
-            "volume": {"m5": 42_000.0, "h1": 240_000.0},
-            "txns": {"m5": {"buys": 12, "sells": 6}, "h1": {"buys": 60, "sells": 40}},
-            "priceChange": {"m5": 6.0, "h1": 28.0},
+            "volume": {"m5": 60_000.0, "h1": 310_000.0},
+            "txns": {"m5": {"buys": 24, "sells": 12}, "h1": {"buys": 110, "sells": 65}},
+            "priceChange": {"m5": 9.0, "h1": 28.0},
         }
         self.assertIsNotNone(evaluate_evm_volume_candidate("bsc", ca_ev, ev_mid))
         self.assertIsNone(evaluate_evm_volume_candidate("bsc", ca_ev, {**ev_mid, "liquidity": {"usd": 18_000.0}}))
@@ -8615,7 +8615,7 @@ class TestSmokeAndRegressions(unittest.TestCase):
         from tools.pull_learning_snapshot import build_verdicts_lines, sync_whales_folder
         from trader_stats import TraderStatsEngine
 
-        # 1. Item 1: Calibrated Jupiter/EVM Volume Breakouts + rate-aware Solana Firewall
+        # 1. Item 1: Hard Jupiter/EVM Volume Breakouts + rate-aware Solana Firewall
         jup_clean = {
             "id": "SoCalibClean1111111111111111111111111111111",
             "symbol": "CLNRUN",
@@ -8631,12 +8631,12 @@ class TestSmokeAndRegressions(unittest.TestCase):
                 "devMints": 24,
             },
             "stats5m": {
-                "buyVolume": 17_500.0,
-                "sellVolume": 13_000.0,
-                "numOrganicBuyers": 3,
+                "buyVolume": 18_500.0,
+                "sellVolume": 11_000.0,
+                "numOrganicBuyers": 10,
                 "numTraders": 45,
-                "numBuys": 30,
-                "numSells": 20,
+                "numBuys": 32,
+                "numSells": 18,
                 "priceChange": 18.0,
             },
             "stats1h": {
@@ -8656,9 +8656,9 @@ class TestSmokeAndRegressions(unittest.TestCase):
             "baseToken": {"address": ca_ev, "symbol": "EVCLN"},
             "marketCap": 250_000.0,
             "liquidity": {"usd": 50_000.0},
-            "volume": {"m5": 10_000.0, "h1": 80_000.0},
-            "txns": {"m5": {"buys": 10, "sells": 6}, "h1": {"buys": 60, "sells": 40}},
-            "priceChange": {"m5": 6.0, "h1": 24.0},
+            "volume": {"m5": 20_000.0, "h1": 90_000.0},
+            "txns": {"m5": {"buys": 18, "sells": 9}, "h1": {"buys": 75, "sells": 45}},
+            "priceChange": {"m5": 11.0, "h1": 34.0},
         }
         self.assertIsNotNone(sf.evaluate_evm_volume_candidate("base", ca_ev, ev_clean))
         self.assertIsNone(sf.evaluate_evm_volume_candidate("base", ca_ev, {**ev_clean, "volume": {"m5": 2_000.0, "h1": 80_000.0}}))
@@ -8752,6 +8752,261 @@ class TestSmokeAndRegressions(unittest.TestCase):
             sync_whales_folder(vault=vp, now_iso="2026-12-28 17:00 UTC", ledger={}, private_state=pstate, trader_stats_fades={"saiyancryptoz"})
             whale_md = (vp / "🐋 Киты" / "saiyancryptoz.md").read_text(encoding="utf-8")
             self.assertIn("status: fade", whale_md)
+
+    def test_v124_hard_breakouts_prechart_persist_dark_luxe_png_and_stats(self) -> None:
+        import asyncio
+        import io
+        import tempfile
+        import time
+        from pathlib import Path
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, patch
+        from PIL import Image
+
+        import callouts_engine as ce_mod
+        import chart_renderer
+        from fomo_tracker import ElysiumFomoRadar
+        from formatting_ui import PreChartEventEngine
+        import main as bot_main
+        import scam_firewall as sf
+        from tools.pull_learning_snapshot import (
+            aggregate_entry_quality_bands,
+            aggregate_setup_families,
+            build_scoreboard_md,
+            build_verdicts_lines,
+        )
+        from trader_stats import TraderStatsEngine
+
+        # 1. Hard Volume Breakouts reject $RUSHPAD-like faded pump & sideways chop, pass explosive breakout
+        jup_faded = {
+            "id": "F82FiXMAq1xdQcvTexxc63f1727RBUCaYNihf6GBXhmE",
+            "symbol": "RUSHPAD",
+            "mcap": 319_800.0,
+            "liquidity": 50_980.0,
+            "holderCount": 1800,
+            "organicScore": 68.0,
+            "audit": {"mintAuthorityDisabled": True, "freezeAuthorityDisabled": True, "devBalancePercentage": 0.5, "topHoldersPercentage": 19.0},
+            "stats5m": {"buyVolume": 9_000.0, "sellVolume": 6_500.0, "numOrganicBuyers": 8, "numTraders": 30, "numBuys": 20, "numSells": 14, "priceChange": 2.1},
+            "stats1h": {"buyVolume": 20_000.0, "sellVolume": 17_000.0, "priceChange": -11.7},
+            "stats6h": {"buyVolume": 150_000.0, "sellVolume": 125_000.0, "priceChange": 63.0},
+            "stats24h": {"buyVolume": 1_200_000.0, "sellVolume": 1_000_000.0, "priceChange": 1033.0},
+        }
+        self.assertIsNone(sf.evaluate_jupiter_volume_candidate(jup_faded))
+
+        jup_explosive = {
+            "id": "SoExplosiveBrk11111111111111111111111111111",
+            "symbol": "EXPLODE",
+            "mcap": 320_000.0,
+            "liquidity": 50_000.0,
+            "holderCount": 1400,
+            "organicScore": 74.0,
+            "audit": {"mintAuthorityDisabled": True, "freezeAuthorityDisabled": True, "devBalancePercentage": 0.5, "topHoldersPercentage": 18.0},
+            "stats5m": {"buyVolume": 22_000.0, "sellVolume": 8_000.0, "numOrganicBuyers": 18, "numTraders": 55, "numBuys": 42, "numSells": 18, "priceChange": 14.5},
+            "stats1h": {"buyVolume": 95_000.0, "sellVolume": 55_000.0, "priceChange": 42.0},
+            "stats6h": {"buyVolume": 190_000.0, "sellVolume": 150_000.0, "priceChange": 75.0},
+            "stats24h": {"buyVolume": 320_000.0, "sellVolume": 280_000.0, "priceChange": 140.0},
+        }
+        res_exp = sf.evaluate_jupiter_volume_candidate(jup_explosive)
+        self.assertIsNotNone(res_exp)
+        self.assertGreaterEqual(res_exp["net_buy_5m"], 10_000.0)
+        # Same faded decay check on EVM
+        ca_ev = "0x4444444444444444444444444444444444444444"
+        ev_faded = {
+            "chainId": "bsc",
+            "baseToken": {"address": ca_ev, "symbol": "FADEVM"},
+            "marketCap": 280_000.0,
+            "liquidity": {"usd": 50_000.0},
+            "volume": {"m5": 16_000.0, "h1": 80_000.0, "h6": 700_000.0, "h24": 2_200_000.0},
+            "txns": {"m5": {"buys": 18, "sells": 8}, "h1": {"buys": 70, "sells": 40}},
+            "priceChange": {"m5": 7.0, "h1": 18.0, "h24": 900.0},
+        }
+        self.assertIsNone(sf.evaluate_evm_volume_candidate("bsc", ca_ev, ev_faded))
+
+        # 2. _incubate_early_token with strict breakout params aborts -2% stall, passes +3% strong-buy hold
+        ca_inc = "SoIncubBreak1111111111111111111111111111111"
+        with tempfile.TemporaryDirectory() as td:
+            fr_i = ElysiumFomoRadar(Path(td) / "fomo.json")
+            cfg_i = SimpleNamespace(enable_fomo_radar=True)
+            st_i = SimpleNamespace(paused=False)
+            p_stall = {"chainId": "solana", "baseToken": {"address": ca_inc, "symbol": "STL"}, "marketCap": 98_000.0, "liquidity": {"usd": 30_000.0}, "volume": {"m5": 20_000.0, "h1": 90_000.0}, "txns": {"m5": {"buys": 16, "sells": 8}}}
+            p_go = {"chainId": "solana", "baseToken": {"address": ca_inc, "symbol": "GO"}, "marketCap": 103_000.0, "liquidity": {"usd": 32_000.0}, "volume": {"m5": 20_000.0, "h1": 90_000.0}, "txns": {"m5": {"buys": 16, "sells": 8}}}
+            with patch.object(bot_main, "_EARLY_HOLD_CONFIRM_SEC", 0.01):
+                with patch.object(bot_main, "fetch_dex_token_cached", new=AsyncMock(return_value={"pairs": [p_stall]})):
+                    self.assertFalse(asyncio.run(bot_main._incubate_early_token(None, cfg_i, fr_i, st_i, chain="solana", ca=ca_inc, sym_raw="STL", entry_mcap=100_000.0, entry_liq=30_000.0, min_liq=25_000.0, min_mc_ratio=1.00, min_buys_ratio=0.57))[0])
+                with patch.object(bot_main, "fetch_dex_token_cached", new=AsyncMock(return_value={"pairs": [p_go]})):
+                    self.assertTrue(asyncio.run(bot_main._incubate_early_token(None, cfg_i, fr_i, st_i, chain="solana", ca=ca_inc, sym_raw="GO", entry_mcap=100_000.0, entry_liq=30_000.0, min_liq=25_000.0, min_mc_ratio=1.00, min_buys_ratio=0.57))[0])
+
+        # 3. PreChartEventEngine persistence + $20K Liq floor
+        now_t = 1_800_000_000.0
+        pc1 = PreChartEventEngine()
+        pc1.record_event("solana", "mint_p", "migration", "Migration", ts=now_t - 120)
+        pc1.record_event("solana", "mint_p", "dex_paid", "DEX Paid", ts=now_t - 60)
+        pc1.record_event("solana", "mint_p", "whale_buy", "Whale", ts=now_t - 20)
+        pc1.record_event("solana", "mint_old", "whale_buy", "Whale", ts=now_t - 5000)
+        exported = pc1.export_state(now_ts=now_t)
+        self.assertIn("solana:mint_p", exported)
+        self.assertNotIn("solana:mint_old", exported)
+        pc2 = PreChartEventEngine()
+        self.assertEqual(pc2.merge_state(exported, now_ts=now_t), 3)
+        self.assertFalse(pc2.evaluate("solana", "mint_p", liq_usd=15_000.0, now_ts=now_t)["ready"])
+        self.assertTrue(pc2.evaluate("solana", "mint_p", liq_usd=25_000.0, now_ts=now_t)["ready"])
+
+        # 4. CalloutsEngine.prune_fade_pinned_vips evicts fade handles while preserving clean VIPs
+        with tempfile.TemporaryDirectory() as td:
+            eng = TraderStatsEngine(Path(td) / "ts.json")
+            eng.sol_traders["technologically"] = {"total_calls": 20, "wins_2x": 4, "rugs": 9, "sum_peak_mult": 26.0}
+            eng.sol_traders["notarandomuser"] = {"total_calls": 20, "wins_2x": 11, "rugs": 1, "sum_peak_mult": 56.4}
+            co = ce_mod.CalloutsEngine()
+            co.pinned_vips = {"technologically", "notarandomuser"}
+            evicted = co.prune_fade_pinned_vips(eng)
+            self.assertEqual(evicted, ["technologically"])
+            self.assertEqual(co.pinned_vips, {"notarandomuser"})
+
+        # 5. Dark Luxe Liquid Metal PNGs: exact dimensions & dark obsidian luminance (no bright rainbow bg)
+        base_ts = 1_766_900_000
+        candles = [[base_ts + i * 300, 0.001 + i * 0.0001, 0.00115 + i * 0.00012, 0.00095 + i * 0.00009, 0.00108 + i * 0.00011, 5000 + i * 500] for i in range(16)]
+        im_ch = Image.open(io.BytesIO(chart_renderer.render_token_chart_png("LUXE", "5m", candles, 320_000.0, candles[-1][4], entry_mcap=180_000.0, network="solana", liq_usd=65_000.0, age_min=90.0)))
+        self.assertEqual(im_ch.size, (960, 480))
+        corner_r, corner_g, corner_b = im_ch.getpixel((6, 6))[:3]
+        self.assertLess((corner_r + corner_g + corner_b) / 3.0, 28.0)
+        self.assertEqual(Image.open(io.BytesIO(chart_renderer.render_market_pulse_png(slot_label="19:00 MSK"))).size, (960, 600))
+        self.assertEqual(Image.open(io.BytesIO(chart_renderer.render_digest_card_png("28.12.2026", {"total_tokens": 0}))).size, (960, 580))
+        self.assertEqual(Image.open(io.BytesIO(chart_renderer.render_callout_quote_card(symbol="LUXE", chain_label="SOL", quote_text="Clean test quote", handle="notarandomuser", entry_mcap=100_000.0, cur_mcap=220_000.0))).size, (960, 540))
+        self.assertEqual(Image.open(io.BytesIO(chart_renderer.render_live_traders_table([], "PROVEN", 10, 2))).size, (960, 580))
+
+        # 6. Obsidian stats: setup families, entry quality bands, populated verdicts & D1 separation
+        old_ts = now_t - 12 * 3600.0
+        ledger = {
+            f"solana:p{i}": {"ts": old_ts, "chain": "solana", "source": "solana", "setup": "pre_pump", "symbol": f"P{i}", "entry_mcap": 50_000.0, "mc_5m": 65_000.0, "peak_mcap": 150_000.0, "cur_mcap": 90_000.0, "max_mult": 3.0, "entry_liq": 30_000.0, "outcome": "win_2x"}
+            for i in range(4)
+        }
+        ledger["bsc:p4"] = {"ts": old_ts, "chain": "bsc", "source": "multichain", "setup": "pre_pump", "symbol": "P4", "entry_mcap": 80_000.0, "mc_5m": 100_000.0, "peak_mcap": 200_000.0, "cur_mcap": 110_000.0, "max_mult": 2.5, "entry_liq": 35_000.0, "outcome": "win_2x"}
+        fams = aggregate_setup_families(ledger, now_ts=now_t)
+        self.assertEqual(fams[0]["setup"], "pre_pump")
+        self.assertEqual(fams[0]["count"], 5)
+        eq = aggregate_entry_quality_bands(ledger, now_ts=now_t)
+        self.assertTrue(eq["liquidity"] and eq["momentum_5m"])
+        v_md = "\n".join(build_verdicts_lines(setup_rows=[], ledger=ledger, private_state={}))
+        self.assertIn("Семейство `pre_pump`", v_md)
+        l7 = {
+            "ok": True, "total_closed": 100, "alerted_total": 10, "alerted_2x": 4, "rugs_total": 25,
+            "buckets": {"<$50K": {"n": 40, "w2": 12, "rugs": 18}, "$50K–$300K": {"n": 40, "w2": 14, "rugs": 6}, "$300K+": {"n": 20, "w2": 2, "rugs": 1}},
+        }
+        sb_md = build_scoreboard_md(now_iso="2026-12-28 19:00 UTC", ledger=ledger, setup_rows=[], learning_7d=l7)
+        self.assertIn("Все закрытые сделки (7д): **100** · 2x+ (без рага): **28** (**28.0%**)", sb_md)
+        self.assertIn("Опубликованные алерты: **10** · 2x+ (без рага): **4** (**40.0%**)", sb_md)
+
+    def test_v125_monochrome_30s_15m_charts_and_active_high_wr_fomo_flow(self) -> None:
+        import io
+        import tempfile
+        from datetime import datetime, timezone
+        from pathlib import Path
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from PIL import Image
+
+        import chart_renderer
+        import main as bot_main
+        import scam_firewall as sf
+        from trader_stats import TraderStatsEngine
+
+        # 1. Adaptive timeframe selection
+        self.assertEqual(chart_renderer.select_adaptive_timeframe(42_000.0, 20.0), ("trades_30s", 30, "30s"))
+        self.assertEqual(chart_renderer.select_adaptive_timeframe(120_000.0, 25.0), ("trades_30s", 30, "30s"))
+        self.assertEqual(chart_renderer.select_adaptive_timeframe(120_000.0, 60.0), ("minute", 1, "1m"))
+        self.assertEqual(chart_renderer.select_adaptive_timeframe(120_000.0, 120.0), ("minute", 5, "5m"))
+        self.assertEqual(chart_renderer.select_adaptive_timeframe(350_000.0, 90.0), ("minute", 15, "15m"))
+        self.assertEqual(chart_renderer.select_adaptive_timeframe(950_000.0, 200.0), ("minute", 15, "15m"))
+        self.assertEqual(chart_renderer.select_adaptive_timeframe(1_500_000.0, 2000.0), ("hour", 1, "1h"))
+        self.assertEqual(chart_renderer.select_adaptive_timeframe(0.0, 30.0), ("minute", 1, "1m"))
+        self.assertEqual(chart_renderer.select_adaptive_timeframe(0.0, 120.0), ("minute", 5, "5m"))
+
+        # 2. build_30s_candles_from_trades matches base_token_address & skips anomalous trades
+        base_ca = "MintBase30s11111111111111111111111111111111"
+        t0 = 1_766_940_000
+        trades = [
+            {
+                "attributes": {
+                    "block_number": 100 + i,
+                    "block_timestamp": datetime.fromtimestamp(t0 + i * 30, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    "to_token_address": base_ca if i % 2 == 0 else "So1111",
+                    "from_token_address": "So1111" if i % 2 == 0 else base_ca,
+                    "price_to_in_usd": str(0.0001 + i * 0.00001) if i % 2 == 0 else "180.0",
+                    "price_from_in_usd": "180.0" if i % 2 == 0 else str(0.0001 + i * 0.00001),
+                    "volume_in_usd": "500.0",
+                    "is_anomalous": False,
+                }
+            }
+            for i in range(6)
+        ]
+        # Add anomalous spike trade that MUST be excluded
+        trades.append({
+            "attributes": {
+                "block_number": 999,
+                "block_timestamp": datetime.fromtimestamp(t0 + 30, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "to_token_address": base_ca,
+                "from_token_address": "So1111",
+                "price_to_in_usd": "999.0",
+                "volume_in_usd": "999999.0",
+                "is_anomalous": True,
+            }
+        })
+        c30 = chart_renderer.build_30s_candles_from_trades(trades, base_ca)
+        self.assertEqual(len(c30), 6)
+        self.assertLess(max(c[2] for c in c30), 0.001)
+        self.assertAlmostEqual(c30[0][4], 0.0001, places=6)
+        self.assertAlmostEqual(c30[-1][4], 0.00015, places=6)
+
+        # 3. Pure monochrome verification (low RGB spread across chart & Market Pulse PNGs)
+        p_ch = chart_renderer.render_token_chart_png("MONO", "30s", c30, 50_000.0, c30[-1][4], entry_mcap=33_000.0, network="solana", liq_usd=18_000.0, age_min=15.0)
+        p_mp = chart_renderer.render_market_pulse_png(
+            slot_label="19:00 MSK",
+            regime={"label": "RISK-ON", "color_key": "emerald"},
+            chain_vols={"SOL": {"vol_24h": 1e9, "change_1d": 10.0, "ok": True}, "BSC": {"vol_24h": 5e8, "change_1d": -4.0, "ok": True}},
+            live_macro={"majors": {"BTC": {"mark_px": 95000, "chg_24h": 2.0}}, "fng_value": 65},
+        )
+        for raw_png, sz in ((p_ch, (960, 480)), (p_mp, (960, 600))):
+            im = Image.open(io.BytesIO(raw_png)).convert("RGB")
+            self.assertEqual(im.size, sz)
+            for y in range(0, im.height, 8):
+                for x in range(0, im.width, 8):
+                    r, g, b = im.getpixel((x, y))
+                    self.assertLessEqual(max(r, g, b) - min(r, g, b), 18)
+
+        # 4. _is_clean_swing_trader unlocks 2/2 non-fade & top-PnL verified FOMO KOL while blocking fade
+        with tempfile.TemporaryDirectory() as td:
+            eng = TraderStatsEngine(Path(td) / "ts.json")
+            eng.sol_traders["sol_two"] = {"total_calls": 2, "wins_2x": 2, "rugs": 0, "sum_peak_mult": 5.0}
+            eng.sol_traders["fader_kol"] = {"total_calls": 6, "wins_2x": 0, "rugs": 3, "sum_peak_mult": 6.0}
+            fake_dir = SimpleNamespace(
+                by_handle={
+                    "top_kol": {"handle": "top_kol", "fomo_verified": True, "pnl_7d": 120_000.0},
+                    "fader_kol": {"handle": "fader_kol", "fomo_verified": True, "pnl_7d": 200_000.0},
+                }
+            )
+            with (
+                patch.object(bot_main, "_TRADER_STATS", eng),
+                patch.object(bot_main, "_GROUP_UI", None),
+                patch.object(bot_main, "_CALLOUTS", None),
+                patch.object(bot_main, "_FOMO_DIR", fake_dir),
+            ):
+                self.assertTrue(bot_main._is_clean_swing_trader("sol_two", "solana"))
+                self.assertTrue(bot_main._is_clean_swing_trader("top_kol", "solana"))
+                self.assertFalse(bot_main._is_clean_swing_trader("fader_kol", "solana"))
+
+        # 5. check_entry_volume_quality allows active 5m ignition on older tokens, still rejects dead pairs
+        self.assertTrue(
+            sf.check_entry_volume_quality(
+                {"volume": {"m5": 9_000.0, "h1": 10_000.0}, "txns": {"m5": {"buys": 8, "sells": 3}, "h1": {"buys": 10, "sells": 5}}},
+                120_000.0, 25_000.0, age_min=60.0, whale_count=1,
+            )[0]
+        )
+        self.assertFalse(
+            sf.check_entry_volume_quality(
+                {"volume": {"m5": 1_000.0, "h1": 8_000.0}, "txns": {"m5": {"buys": 2, "sells": 1}, "h1": {"buys": 10, "sells": 6}}},
+                120_000.0, 25_000.0, age_min=60.0, whale_count=1,
+            )[0]
+        )
 
 
 if __name__ == "__main__":

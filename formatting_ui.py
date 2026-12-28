@@ -1614,7 +1614,7 @@ class PreChartEventEngine:
             or (top10_pct > 30.0)
             or (lp_locked_pct is not None and float(lp_locked_pct) < 80.0)
             or pc_m5 >= 80.0
-            or (liq_usd > 0.0 and liq_usd < 10_000.0)
+            or (liq_usd > 0.0 and liq_usd < 20_000.0)
         )
         ready = bool(
             not vetoed
@@ -1640,3 +1640,67 @@ class PreChartEventEngine:
             "vetoed": vetoed,
             "timeline": timeline_str,
         }
+
+    def export_state(self, now_ts: float | None = None) -> dict[str, dict[str, list[Any]]]:
+        """Serializes fresh (< WINDOW_SEC) pre-chart buckets so Edge KV persists them across handovers."""
+        now = float(now_ts if now_ts is not None else time.time())
+        fresh_items: list[tuple[float, str, dict[str, list[Any]]]] = []
+        for (ch, ca_l), bucket in list(self._events.items()):
+            if not isinstance(bucket, dict):
+                continue
+            kept: dict[str, list[Any]] = {}
+            max_ts = 0.0
+            for k, val in bucket.items():
+                if not isinstance(val, (tuple, list)) or len(val) < 2 or k not in self.WEIGHTS:
+                    continue
+                ets = float(val[0] or 0.0)
+                if ets > 0.0 and (now - ets) <= self.WINDOW_SEC:
+                    kept[str(k)] = [round(ets, 1), str(val[1] or k)[:20]]
+                    if ets > max_ts:
+                        max_ts = ets
+            if kept:
+                fresh_items.append((max_ts, f"{ch}:{ca_l}", kept))
+            else:
+                self._events.pop((ch, ca_l), None)
+        fresh_items.sort(key=lambda item: item[0], reverse=True)
+        return {key_s: bkt for _ts, key_s, bkt in fresh_items[:400]}
+
+    def merge_state(self, data: Any, now_ts: float | None = None) -> int:
+        """Merges persisted Edge KV pre-chart buckets without overwriting newer local timestamps."""
+        if not isinstance(data, dict):
+            return 0
+        now = float(now_ts if now_ts is not None else time.time())
+        merged = 0
+        for raw_key, bucket in data.items():
+            key_s = str(raw_key or "").strip().lower()
+            if ":" not in key_s or not isinstance(bucket, dict):
+                continue
+            ch, ca_l = key_s.split(":", 1)
+            ch, ca_l = ch.strip(), ca_l.strip()
+            if not ch or not ca_l:
+                continue
+            dst = self._events.setdefault((ch, ca_l), {})
+            for k, val in bucket.items():
+                k_l = str(k or "").strip().lower()
+                if k_l not in self.WEIGHTS or not isinstance(val, (list, tuple)) or len(val) < 2:
+                    continue
+                try:
+                    ets = float(val[0] or 0.0)
+                except (TypeError, ValueError):
+                    continue
+                if ets <= 0.0 or (now - ets) > self.WINDOW_SEC:
+                    continue
+                cur = dst.get(k_l)
+                if cur is None or ets > float(cur[0] or 0.0):
+                    dst[k_l] = (ets, str(val[1] or k_l)[:20])
+                    merged += 1
+            if not dst:
+                self._events.pop((ch, ca_l), None)
+        if len(self._events) > 1200:
+            ranked = sorted(
+                self._events.items(),
+                key=lambda kv: max((float(v[0]) for v in kv[1].values()), default=0.0),
+                reverse=True,
+            )[:1200]
+            self._events = dict(ranked)
+        return merged

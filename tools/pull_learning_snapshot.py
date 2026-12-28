@@ -313,6 +313,126 @@ def aggregate_setup_ev(ledger: dict[str, Any], now_ts: float | None = None) -> l
     return rows
 
 
+RETIRED_OR_NOISE_SETUPS: set[str] = {
+    "micro_cap",
+    "early2",
+    "proven_dev_launch",
+    "insider_onchain",
+    "insider_entry",
+    "insider_solo",
+    "thesis",
+    "consensus",
+}
+
+
+def aggregate_setup_families(ledger: dict[str, Any], now_ts: float | None = None) -> list[dict[str, Any]]:
+    """Aggregates valid non-anomaly ledger entries by setup family across all chains."""
+    cur_ts = float(now_ts if now_ts is not None else datetime.now(timezone.utc).timestamp())
+    buckets: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for rec in (ledger or {}).values():
+        if not isinstance(rec, dict) or not rec.get("entry_mcap") or _ledger_anomaly_reason(rec):
+            continue
+        setup_k = str(rec.get("setup") or "unknown").strip().lower()
+        buckets[setup_k].append(rec)
+
+    rows: list[dict[str, Any]] = []
+    for setup_k, items in buckets.items():
+        n = len(items)
+        chains = sorted({str(x.get("chain") or "unknown").strip().lower() for x in items})
+        mature_items = [x for x in items if not _is_immature_open(x, cur_ts)]
+        denom = len(mature_items)
+        wins_2x = sum(1 for x in items if _is_win_for_record(x))
+        wins_5x = sum(1 for x in items if float(x.get("max_mult") or 1.0) >= 5.0)
+        alive = sum(1 for x in items if _is_hold_alive(x))
+        rugs = sum(1 for x in items if str(x.get("outcome") or "") == "rug")
+        mults = [float(x.get("max_mult") or 1.0) for x in items]
+        rows.append(
+            {
+                "setup": setup_k,
+                "chains": chains,
+                "count": n,
+                "mature_count": denom,
+                "wins_2x": wins_2x,
+                "wins_5x": wins_5x,
+                "alive": alive,
+                "rugs": rugs,
+                "wr_pct": (wins_2x / denom * 100.0) if denom > 0 else 0.0,
+                "hold_wr_pct": (alive / denom * 100.0) if denom > 0 else 0.0,
+                "rug_pct": (rugs / denom * 100.0) if denom > 0 else 0.0,
+                "avg_mult": sum(mults) / max(n, 1),
+                "med_mult": statistics.median(mults) if mults else 1.0,
+            }
+        )
+    rows.sort(key=lambda r: (r["setup"] in RETIRED_OR_NOISE_SETUPS, -r["wr_pct"], -r["count"], -r["avg_mult"]))
+    return rows
+
+
+def aggregate_entry_quality_bands(ledger: dict[str, Any], now_ts: float | None = None) -> dict[str, list[dict[str, Any]]]:
+    """Matured non-thesis stats split by entry liquidity and 5m momentum (mc_5m / entry_mcap)."""
+    cur_ts = float(now_ts if now_ts is not None else datetime.now(timezone.utc).timestamp())
+    liq_order = ["<$25K", "$25K–$50K", "$50K–$100K", ">$100K"]
+    mc5_order = ["mc_5m >= 1.15×", "mc_5m 0.95–1.15×", "mc_5m < 0.95×"]
+    liq_b: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    mc5_b: dict[str, list[dict[str, Any]]] = defaultdict(list)
+
+    for rec in (ledger or {}).values():
+        if not isinstance(rec, dict) or not rec.get("entry_mcap") or _ledger_anomaly_reason(rec):
+            continue
+        if _is_immature_open(rec, cur_ts):
+            continue
+        if str(rec.get("setup") or "").strip().lower() == "thesis":
+            continue
+        em = float(rec.get("entry_mcap") or 0.0)
+        liq = float(rec.get("entry_liq") or rec.get("liq_usd") or 0.0)
+        if liq > 0.0:
+            if liq < 25_000.0:
+                liq_b["<$25K"].append(rec)
+            elif liq < 50_000.0:
+                liq_b["$25K–$50K"].append(rec)
+            elif liq < 100_000.0:
+                liq_b["$50K–$100K"].append(rec)
+            else:
+                liq_b[">$100K"].append(rec)
+        mc5 = float(rec.get("mc_5m") or 0.0)
+        if mc5 > 0.0 and em > 0.0:
+            ratio = mc5 / em
+            if ratio >= 1.15:
+                mc5_b["mc_5m >= 1.15×"].append(rec)
+            elif ratio >= 0.95:
+                mc5_b["mc_5m 0.95–1.15×"].append(rec)
+            else:
+                mc5_b["mc_5m < 0.95×"].append(rec)
+
+    def _summarize(order: list[str], src: dict[str, list[dict[str, Any]]]) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        for lbl in order:
+            items = src.get(lbl) or []
+            if not items:
+                continue
+            n = len(items)
+            w2 = sum(1 for x in items if _is_win_for_record(x))
+            alive = sum(1 for x in items if _is_hold_alive(x))
+            rugs = sum(1 for x in items if str(x.get("outcome") or "") == "rug")
+            mults = [float(x.get("max_mult") or 1.0) for x in items]
+            out.append({
+                "label": lbl,
+                "count": n,
+                "wins_2x": w2,
+                "alive": alive,
+                "rugs": rugs,
+                "wr_pct": w2 / n * 100.0,
+                "hold_wr_pct": alive / n * 100.0,
+                "rug_pct": rugs / n * 100.0,
+                "avg_mult": sum(mults) / n,
+            })
+        return out
+
+    return {
+        "liquidity": _summarize(liq_order, liq_b),
+        "momentum_5m": _summarize(mc5_order, mc5_b),
+    }
+
+
 def _load_trader_stats_fades(repo_root: Path = REPO_ROOT) -> set[str]:
     """Loads cross-chain fade handles from local trader_stats.json so Obsidian verdicts stay aligned."""
     ts_path = repo_root / "trader_stats.json"
@@ -362,7 +482,20 @@ def build_verdicts_lines(
     """Deterministic (0% AI) auto-verdicts: what prints money vs what to mute/cut."""
     boost_setups = [
         r for r in setup_rows
-        if r.get("mature_count", r["count"]) >= 5 and (r["wr_pct"] >= 45.0 or r["avg_mult"] >= 3.0) and r["rug_pct"] <= 25.0
+        if str(r.get("setup") or "").lower() not in RETIRED_OR_NOISE_SETUPS
+        and r.get("mature_count", r["count"]) >= 5
+        and (r["wr_pct"] >= 45.0 or r["avg_mult"] >= 3.0)
+        and r["rug_pct"] <= 25.0
+    ]
+    boosted_names = {str(r.get("setup") or "").lower() for r in boost_setups}
+    family_rows = aggregate_setup_families(ledger)
+    boost_families = [
+        f for f in family_rows
+        if f["setup"] not in RETIRED_OR_NOISE_SETUPS
+        and f["setup"] not in boosted_names
+        and f["mature_count"] >= 5
+        and (f["wr_pct"] >= 50.0 or f["hold_wr_pct"] >= 40.0)
+        and f["rug_pct"] <= 35.0
     ]
     cut_setups = [
         r for r in setup_rows
@@ -425,11 +558,18 @@ def build_verdicts_lines(
         "",
         "### 🟢 Усилить / Печатает деньги",
     ]
-    if boost_setups:
+    if boost_setups or boost_families:
         for r in boost_setups[:8]:
             out.append(
                 f"- Сетап `{r['source']}/{r['setup']}` (`{r['chain']}`): **{r['count']}** сигн. · "
                 f"WR 2x+ **{r['wr_pct']:.0f}%** · Avg ATH **×{r['avg_mult']:.2f}** → кандидат в APEX"
+            )
+        for f in boost_families[:6]:
+            ch_lbl = "+".join(c.upper() for c in f["chains"])
+            out.append(
+                f"- Семейство `{f['setup']}` (`{ch_lbl}`): **{f['mature_count']}** зрелых · "
+                f"WR 2x+ **{f['wr_pct']:.0f}%** · Hold WR **{f['hold_wr_pct']:.0f}%** · "
+                f"Раги **{f['rug_pct']:.0f}%** · Avg ATH **×{f['avg_mult']:.2f}**"
             )
     else:
         out.append("- _Сетапы: накапливается выборка (нужно `>= 5` сигналов на сетап для вердикта)._")
@@ -517,6 +657,40 @@ def build_scoreboard_md(
             else:
                 lines.append(f"- {scope_s} → `{cb_it['reason']}`")
         lines.append("")
+    fam_rows = aggregate_setup_families(ledger)
+    if fam_rows:
+        lines.extend([
+            "## Сводка по семействам сетапов (все сети)",
+            "",
+            "| Сетап | Статус | Сети | Сигналов | 2x+ | 5x+ | Живые | Раги | WR 2x+ | Hold WR | Avg ATH |",
+            "|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|",
+        ])
+        for f in fam_rows:
+            st_lbl = "архив/шум" if f["setup"] in RETIRED_OR_NOISE_SETUPS else "активный"
+            ch_s = ", ".join(f["chains"])
+            lines.append(
+                f"| `{f['setup']}` | {st_lbl} | `{ch_s}` | {f['count']} | {f['wins_2x']} | "
+                f"{f['wins_5x']} | {f['alive']} | {f['rugs']} | {f['wr_pct']:.0f}% | "
+                f"{f['hold_wr_pct']:.0f}% | ×{f['avg_mult']:.2f} |"
+            )
+        lines.append("")
+
+    eq_bands = aggregate_entry_quality_bands(ledger)
+    if eq_bands["liquidity"] or eq_bands["momentum_5m"]:
+        lines.extend([
+            "## Эффективность по ликвидности и 5m-импульсу (зрелые не-thesis)",
+            "",
+            "| Срез | Диапазон | Сигналов | WR 2x+ | Hold WR | Раги | Avg ATH |",
+            "|---|---|---:|---:|---:|---:|---:|",
+        ])
+        for grp_name, rows_g in (("Ликвидность", eq_bands["liquidity"]), ("Импульс 5m", eq_bands["momentum_5m"])):
+            for b in rows_g:
+                lines.append(
+                    f"| {grp_name} | `{b['label']}` | {b['count']} | {b['wr_pct']:.0f}% | "
+                    f"{b['hold_wr_pct']:.0f}% | {b['rug_pct']:.0f}% | ×{b['avg_mult']:.2f} |"
+                )
+        lines.append("")
+
     lines.extend([
         "## Таблица эффективности сетапов (Setup EV)",
         "",
@@ -585,12 +759,37 @@ def build_scoreboard_md(
         d1_al = int(learning_7d.get("alerted_total") or 0)
         d1_w = int(learning_7d.get("alerted_2x") or learning_7d.get("wins") or 0)
         d1_rugs = int(learning_7d.get("rugs_total") or learning_7d.get("rugs") or 0)
+        buckets_d1 = learning_7d.get("buckets") if isinstance(learning_7d.get("buckets"), dict) else {}
+        all_rug_pct = (d1_rugs / d1_total * 100.0) if d1_total > 0 else 0.0
+        al_wr = (d1_w / d1_al * 100.0) if d1_al > 0 else 0.0
         lines.append("")
         lines.append("## D1 Trade Outcomes (7 дней)")
         lines.append("")
-        lines.append(f"- Закрыто сделок: **{d1_total}** (алертов: **{d1_al}**)")
-        lines.append(f"- Победы (2x+): **{d1_w}** · Раги: **{d1_rugs}**")
-        if learning_7d.get("best_bucket"):
+        if buckets_d1:
+            d1_all_w2 = sum(int((v or {}).get("w2") or 0) for v in buckets_d1.values() if isinstance(v, dict))
+            all_wr = (d1_all_w2 / d1_total * 100.0) if d1_total > 0 else 0.0
+            lines.append(
+                f"- Все закрытые сделки (7д): **{d1_total}** · 2x+ (без рага): **{d1_all_w2}** (**{all_wr:.1f}%**) · "
+                f"Раги: **{d1_rugs}** (**{all_rug_pct:.1f}%**)"
+            )
+        else:
+            lines.append(f"- Все закрытые сделки (7д): **{d1_total}** · Раги: **{d1_rugs}** (**{all_rug_pct:.1f}%**)")
+        lines.append(
+            f"- Опубликованные алерты: **{d1_al}** · 2x+ (без рага): **{d1_w}** (**{al_wr:.1f}%**)"
+        )
+        if buckets_d1:
+            lines.append("")
+            lines.append("| Диапазон MC | Сделок | 2x+ (без рага) | WR 2x+ | Раги | Доля рагов |")
+            lines.append("|---|---:|---:|---:|---:|---:|")
+            for bk in ("<$50K", "$50K–$300K", "$300K+"):
+                bv = buckets_d1.get(bk)
+                if not isinstance(bv, dict) or int(bv.get("n") or 0) <= 0:
+                    continue
+                bn = int(bv.get("n") or 0)
+                bw2 = int(bv.get("w2") or 0)
+                brg = int(bv.get("rugs") or 0)
+                lines.append(f"| `{bk}` | {bn} | {bw2} | {bw2 / bn * 100.0:.1f}% | {brg} | {brg / bn * 100.0:.1f}% |")
+        elif learning_7d.get("best_bucket"):
             lines.append(
                 f"- Лучший диапазон: `{learning_7d.get('best_bucket')}` "
                 f"(**{int(learning_7d.get('best_bucket_wr') or 0)}%** WR)"

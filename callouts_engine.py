@@ -1782,6 +1782,28 @@ class CalloutsEngine:
         self.pinned_vips = cleaned
         self._dirty_rep = True
 
+    def prune_fade_pinned_vips(self, trader_stats: Any) -> list[str]:
+        """Evicts cross-chain fade handles from pinned_vips so Obsidian/thesis VIP stars stay honest."""
+        if trader_stats is None or not hasattr(trader_stats, "is_cross_chain_fade") or not self.pinned_vips:
+            return []
+        keep: set[str] = set()
+        removed: list[str] = []
+        for h in sorted(self.pinned_vips):
+            try:
+                is_f = bool(trader_stats.is_cross_chain_fade(h))
+            except Exception:
+                is_f = False
+            if is_f:
+                removed.append(h)
+            else:
+                keep.add(h)
+        if removed and keep:
+            self.pinned_vips = keep
+            self._dirty_rep = True
+            logger.info("🧹 Evicted fade handle(s) from pinned_vips: %s", ", ".join(removed))
+            return removed
+        return []
+
     def _vip_wallet_to_handle(self, fomo_dir: Any) -> dict[str, str]:
         out: dict[str, str] = {}
         if fomo_dir is None or not getattr(fomo_dir, "by_handle", None):
@@ -3991,6 +4013,7 @@ class CalloutsEngine:
         send_doc_fn: Callable[..., Awaitable[int | None]],
     ) -> None:
         self.reconcile_outcomes(trader_stats)
+        self.prune_fade_pinned_vips(trader_stats)
 
         # Item #14: keep in-memory caches strictly bounded across multi-day shifts
         if len(self._exposed_flippers) > 500:

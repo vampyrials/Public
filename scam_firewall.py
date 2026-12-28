@@ -587,9 +587,9 @@ def check_entry_volume_quality(
         min_v5 = min(6_000.0, max(3_000.0, liq * 0.10))
         min_tx1, min_tx5 = 12, 5
     else:
-        min_v1 = min(30_000.0, max(15_000.0, liq * 0.35))
-        min_v5 = min(10_000.0, max(5_000.0, liq * 0.15))
-        min_tx1, min_tx5 = 25, 8
+        min_v1 = min(25_000.0, max(12_000.0, liq * 0.30))
+        min_v5 = min(8_000.0, max(3_500.0, liq * 0.12))
+        min_tx1, min_tx5 = 18, 6
 
     tot_5 = tx5_b + tx5_s
     tot_1 = tx1_b + tx1_s
@@ -598,7 +598,7 @@ def check_entry_volume_quality(
             return (False, f"Low vol (5m ${vol_m5 / 1000:.0f}K / 1h ${vol_h1 / 1000:.0f}K)")
         if tot_5 < min_tx5 and tot_1 < min_tx1:
             return (False, f"Thin txns (5m {tot_5} / 1h {tot_1})")
-    elif wc >= 2 and vol_m5 >= min_v5 and tot_5 >= min_tx5:
+    elif vol_m5 >= min_v5 and tot_5 >= min_tx5:
         pass
     else:
         if vol_h1 < min_v1:
@@ -618,7 +618,7 @@ def check_entry_volume_quality(
 
 
 def evaluate_jupiter_volume_candidate(tok: dict[str, Any]) -> dict[str, Any] | None:
-    """Filters a Jupiter Tokens API v2 item for accelerating organic high-volume Solana runners."""
+    """Filters a Jupiter Tokens API v2 item for explosive, buy-dominated organic Solana breakouts."""
     if not isinstance(tok, dict):
         return None
     ca = str(tok.get("id") or "").strip()
@@ -629,7 +629,7 @@ def evaluate_jupiter_volume_candidate(tok: dict[str, Any]) -> dict[str, Any] | N
     liq = _safe_float(tok.get("liquidity"), 0.0)
     holders = _safe_int(tok.get("holderCount"), 0)
     org_score = _safe_float(tok.get("organicScore"), 0.0)
-    if not (50_000.0 <= mc <= 4_000_000.0) or liq < 22_000.0 or (liq / mc) < 0.08:
+    if not (50_000.0 <= mc <= 4_000_000.0) or liq < 25_000.0 or (liq / mc) < 0.08:
         return None
     if holders < 150 or org_score <= 50.0:
         return None
@@ -642,6 +642,8 @@ def evaluate_jupiter_volume_candidate(tok: dict[str, Any]) -> dict[str, Any] | N
         return None
     s5 = tok.get("stats5m") if isinstance(tok.get("stats5m"), dict) else {}
     s1 = tok.get("stats1h") if isinstance(tok.get("stats1h"), dict) else {}
+    s6 = tok.get("stats6h") if isinstance(tok.get("stats6h"), dict) else {}
+    s24 = tok.get("stats24h") if isinstance(tok.get("stats24h"), dict) else {}
     bv5 = _safe_float(s5.get("buyVolume"), 0.0)
     sv5 = _safe_float(s5.get("sellVolume"), 0.0)
     bv1 = _safe_float(s1.get("buyVolume"), 0.0)
@@ -652,26 +654,37 @@ def evaluate_jupiter_volume_candidate(tok: dict[str, Any]) -> dict[str, Any] | N
     tr5 = _safe_int(s5.get("numTraders"), 0)
     nb5 = _safe_int(s5.get("numBuys"), 0)
     ns5 = _safe_int(s5.get("numSells"), 0)
-    if ob5 < 5 and tr5 < 15 and nb5 < 15:
+    if ob5 < 8 and not (tr5 >= 25 and nb5 >= 20):
         return None
-    if v5 < max(5_000.0, liq * 0.10) or v1 < max(25_000.0, liq * 0.50):
+    v5_min = max(15_000.0, min(60_000.0, liq * 0.28))
+    v1_min = max(75_000.0, min(350_000.0, liq * 1.25))
+    if v5 < v5_min or v1 < v1_min:
         return None
     accel = (v5 * 12.0) / max(v1, 1.0)
     b5_pct = (bv5 / v5) * 100.0 if v5 > 0.0 else 0.0
-    if b5_pct < 52.0:
+    net_buy_5m = bv5 - sv5
+    if b5_pct < 57.0 or net_buy_5m < max(3_500.0, v5 * 0.13):
         return None
-    if (nb5 + ns5) >= 8 and (nb5 / (nb5 + ns5) * 100.0) < 51.0:
+    if (nb5 + ns5) >= 10 and (nb5 / (nb5 + ns5) * 100.0) < 54.0:
         return None
     pc5 = _safe_float(s5.get("priceChange"), 0.0)
     pc1 = _safe_float(s1.get("priceChange"), 0.0)
-    is_accel_brk = (accel >= 1.15 and 2.0 <= pc5 <= 70.0 and 2.0 <= pc1 <= 220.0)
+    is_accel_brk = (accel >= 1.80 and 6.0 <= pc5 <= 65.0 and 15.0 <= pc1 <= 220.0)
     is_sustained_brk = (
-        v1 >= max(75_000.0, liq * 1.50)
-        and v5 >= max(6_000.0, liq * 0.12)
-        and 2.5 <= pc5 <= 70.0
-        and 8.0 <= pc1 <= 220.0
+        v1 >= max(180_000.0, liq * 2.50)
+        and v5 >= max(22_000.0, min(75_000.0, liq * 0.35))
+        and accel >= 1.30
+        and 5.0 <= pc5 <= 65.0
+        and 18.0 <= pc1 <= 220.0
     )
     if not (is_accel_brk or is_sustained_brk):
+        return None
+    v6 = _safe_float(s6.get("buyVolume"), 0.0) + _safe_float(s6.get("sellVolume"), 0.0)
+    v24 = _safe_float(s24.get("buyVolume"), 0.0) + _safe_float(s24.get("sellVolume"), 0.0)
+    pc24 = _safe_float(s24.get("priceChange"), 0.0)
+    if v6 > 0.0 and v1 < (v6 / 6.0) * 0.90 and accel < 2.5:
+        return None
+    if pc24 >= 500.0 and v24 > 0.0 and v1 < (v24 / 24.0) * 1.10 and accel < 2.5:
         return None
     return {
         "chain": "solana",
@@ -681,6 +694,7 @@ def evaluate_jupiter_volume_candidate(tok: dict[str, Any]) -> dict[str, Any] | N
         "liq": liq,
         "vol_5m": v5,
         "vol_1h": v1,
+        "net_buy_5m": round(net_buy_5m, 1),
         "accel": round(accel, 2),
         "buy_pct": round(b5_pct, 1),
         "organic_score": round(org_score, 1),
@@ -696,7 +710,7 @@ def evaluate_evm_volume_candidate(
     ca: str,
     best_pair: dict[str, Any] | None,
 ) -> dict[str, Any] | None:
-    """Filters a DexScreener EVM pair for accelerating organic high-volume breakout runners."""
+    """Filters a DexScreener EVM pair for explosive, buy-dominated organic breakout runners."""
     from formatting_ui import is_sane_mcap_for_liq
 
     ch_l = str(chain or "").strip().lower()
@@ -705,14 +719,18 @@ def evaluate_evm_volume_candidate(
         return None
     mc = _safe_float(best_pair.get("marketCap") or best_pair.get("fdv"), 0.0)
     liq = _safe_float((best_pair.get("liquidity") or {}).get("usd"), 0.0)
-    if not (50_000.0 <= mc <= 4_000_000.0) or liq < 22_000.0 or (liq / mc) < 0.08:
+    if not (50_000.0 <= mc <= 4_000_000.0) or liq < 25_000.0 or (liq / mc) < 0.08:
         return None
     if not is_sane_mcap_for_liq(mc, liq):
         return None
     vol_d = best_pair.get("volume") if isinstance(best_pair.get("volume"), dict) else {}
     v5 = _safe_float(vol_d.get("m5"), 0.0)
     v1 = _safe_float(vol_d.get("h1"), 0.0)
-    if v5 < max(4_500.0, liq * 0.10) or v1 < max(25_000.0, liq * 0.50):
+    v6 = _safe_float(vol_d.get("h6"), 0.0)
+    v24 = _safe_float(vol_d.get("h24"), 0.0)
+    v5_min = max(15_000.0, min(55_000.0, liq * 0.25))
+    v1_min = max(65_000.0, min(300_000.0, liq * 1.15))
+    if v5 < v5_min or v1 < v1_min:
         return None
     accel = (v5 * 12.0) / max(v1, 1.0)
     tx_d = best_pair.get("txns") if isinstance(best_pair.get("txns"), dict) else {}
@@ -722,24 +740,30 @@ def evaluate_evm_volume_candidate(
     s5 = _safe_int(tx5.get("sells"), 0)
     b1 = _safe_int(tx1.get("buys"), 0)
     s1 = _safe_int(tx1.get("sells"), 0)
-    if b5 < 4 or (b5 + s5) <= 0:
+    if b5 < 10 or (b5 + s5) <= 0:
         return None
     b5_pct = (b5 / (b5 + s5)) * 100.0
-    if b5_pct < 52.0:
+    if b5_pct < 57.0:
         return None
-    if (b1 + s1) >= 15 and (b1 / (b1 + s1) * 100.0) < 51.0:
+    if (b1 + s1) >= 20 and (b1 / (b1 + s1) * 100.0) < 54.0:
         return None
     pc_d = best_pair.get("priceChange") if isinstance(best_pair.get("priceChange"), dict) else {}
     pc5 = _safe_float(pc_d.get("m5"), 0.0)
     pc1 = _safe_float(pc_d.get("h1"), 0.0)
-    is_accel_brk = (accel >= 1.15 and 2.0 <= pc5 <= 70.0 and 2.0 <= pc1 <= 220.0)
+    pc24 = _safe_float(pc_d.get("h24"), 0.0)
+    is_accel_brk = (accel >= 1.80 and 5.5 <= pc5 <= 65.0 and 12.0 <= pc1 <= 220.0)
     is_sustained_brk = (
-        v1 >= max(60_000.0, liq * 1.25)
-        and v5 >= max(5_000.0, liq * 0.10)
-        and 2.0 <= pc5 <= 70.0
-        and 6.0 <= pc1 <= 220.0
+        v1 >= max(150_000.0, liq * 2.20)
+        and v5 >= max(20_000.0, min(70_000.0, liq * 0.32))
+        and accel >= 1.30
+        and 5.0 <= pc5 <= 65.0
+        and 16.0 <= pc1 <= 220.0
     )
     if not (is_accel_brk or is_sustained_brk):
+        return None
+    if v6 > 0.0 and v1 < (v6 / 6.0) * 0.90 and accel < 2.5:
+        return None
+    if pc24 >= 500.0 and v24 > 0.0 and v1 < (v24 / 24.0) * 1.10 and accel < 2.5:
         return None
     sym = str((best_pair.get("baseToken") or {}).get("symbol") or "TOKEN").strip().lstrip("$")
     return {
