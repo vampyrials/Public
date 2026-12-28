@@ -972,6 +972,9 @@ class ElysiumFomoRadar:
         self.x_milestones_sent: dict[str, set[int]] = {}
         self.pullback_alerted_set: set[str] = set()
         self.lead_exit_alerted_set: set[str] = set()
+        self.weak_5m_alerted_set: set[str] = set()
+        self.lp_drain_alerted_set: set[str] = set()
+        self.revival_alerted_set: set[str] = set()
         self.security_blocked_ca: dict[str, dict[str, Any]] = {}
         self._proven_shadow_buyers: dict[str, set[str]] = {}
         # Единый атомарный LRU-кэш карточек: "chat_id:msg_id" -> {"html": str, "markup": dict|None, "is_photo": bool}
@@ -1083,6 +1086,12 @@ class ElysiumFomoRadar:
         if len(self.lead_exit_alerted_set) > 500:
             keep_le = set(self.tracked_alerts.keys())
             self.lead_exit_alerted_set &= keep_le
+        if len(self.weak_5m_alerted_set) > 500:
+            self.weak_5m_alerted_set &= set(self.tracked_alerts.keys())
+        if len(self.lp_drain_alerted_set) > 500:
+            self.lp_drain_alerted_set &= set(self.tracked_alerts.keys())
+        if len(self.revival_alerted_set) > 500:
+            self.revival_alerted_set &= set(self.tracked_alerts.keys())
         for sb_k in list(self._proven_shadow_buyers.keys()):
             if sb_k not in self.tracked_alerts and sb_k not in self.token_buyers:
                 self._proven_shadow_buyers.pop(sb_k, None)
@@ -1239,6 +1248,13 @@ class ElysiumFomoRadar:
                         "alpha_score": _safe_int(rec.get("alpha_score"), 0),
                         "pullback_alerted": bool(rec.get("pullback_alerted", False)),
                         "lead_exit_alerted": bool(rec.get("lead_exit_alerted", False)),
+                        "weak_5m_alerted": bool(rec.get("weak_5m_alerted", False)),
+                        "lp_drain_alerted": bool(rec.get("lp_drain_alerted", False)),
+                        "revival_alerted": bool(rec.get("revival_alerted", False)),
+                        "entry_liq": float(rec.get("entry_liq") or 0.0),
+                        "peak_liq": float(rec.get("peak_liq") or rec.get("entry_liq") or 0.0),
+                        "peak_liq_mcap": float(rec.get("peak_liq_mcap") or rec.get("entry_mcap") or 0.0),
+                        "min_mcap": float(rec.get("min_mcap") or rec.get("entry_mcap") or 0.0),
                         "is_solo_entry": bool(rec.get("is_solo_entry", False)),
                         "chain": str(rec.get("chain") or "elysium"),
                         "raw_address": str(rec.get("raw_address") or k),
@@ -1413,6 +1429,13 @@ class ElysiumFomoRadar:
                     "alpha_score": int(rec.get("alpha_score") or 0),
                     "pullback_alerted": bool(rec.get("pullback_alerted", False)),
                     "lead_exit_alerted": bool(rec.get("lead_exit_alerted", False)),
+                    "weak_5m_alerted": bool(rec.get("weak_5m_alerted", False)),
+                    "lp_drain_alerted": bool(rec.get("lp_drain_alerted", False)),
+                    "revival_alerted": bool(rec.get("revival_alerted", False)),
+                    "entry_liq": float(rec.get("entry_liq") or 0.0),
+                    "peak_liq": float(rec.get("peak_liq") or rec.get("entry_liq") or 0.0),
+                    "peak_liq_mcap": float(rec.get("peak_liq_mcap") or rec.get("entry_mcap") or 0.0),
+                    "min_mcap": float(rec.get("min_mcap") or rec.get("entry_mcap") or 0.0),
                     "is_solo_entry": bool(rec.get("is_solo_entry", False)),
                     "chain": str(rec.get("chain") or "elysium"),
                     "raw_address": str(rec.get("raw_address") or k),
@@ -1523,6 +1546,30 @@ class ElysiumFomoRadar:
                     if isinstance(rec, dict) and rec.get("lead_exit_alerted")
                 }
             )[-300:],
+            "weak_5m_alerted": sorted(
+                getattr(self, "weak_5m_alerted_set", set())
+                | {
+                    str(k).lower()
+                    for k, rec in self.tracked_alerts.items()
+                    if isinstance(rec, dict) and rec.get("weak_5m_alerted")
+                }
+            )[-300:],
+            "lp_drain_alerted": sorted(
+                getattr(self, "lp_drain_alerted_set", set())
+                | {
+                    str(k).lower()
+                    for k, rec in self.tracked_alerts.items()
+                    if isinstance(rec, dict) and rec.get("lp_drain_alerted")
+                }
+            )[-300:],
+            "revival_alerted": sorted(
+                getattr(self, "revival_alerted_set", set())
+                | {
+                    str(k).lower()
+                    for k, rec in self.tracked_alerts.items()
+                    if isinstance(rec, dict) and rec.get("revival_alerted")
+                }
+            )[-300:],
             "security_blocked_ca": {
                 str(k).lower(): {
                     "ts": round(float(v.get("ts") or 0.0), 1),
@@ -1561,6 +1608,10 @@ class ElysiumFomoRadar:
                     "lead": str(rec.get("lead") or ""),
                     "last_btn_mcap": float(rec.get("last_btn_mcap") or 0.0),
                     "last_ui_edit_ts": float(rec.get("last_ui_edit_ts") or 0.0),
+                    "entry_liq": float(rec.get("entry_liq") or 0.0),
+                    "peak_liq": float(rec.get("peak_liq") or rec.get("entry_liq") or 0.0),
+                    "peak_liq_mcap": float(rec.get("peak_liq_mcap") or rec.get("entry_mcap") or 0.0),
+                    "min_mcap": float(rec.get("min_mcap") or rec.get("entry_mcap") or 0.0),
                 }
                 for ca_k, rec in sorted(
                     self.tracked_alerts.items(),
@@ -1639,6 +1690,28 @@ class ElysiumFomoRadar:
                 if isinstance(tr_le, dict) and not tr_le.get("lead_exit_alerted"):
                     tr_le["lead_exit_alerted"] = True
                     changed = True
+        for list_key, set_attr, rec_flag in (
+            ("weak_5m_alerted", "weak_5m_alerted_set", "weak_5m_alerted"),
+            ("lp_drain_alerted", "lp_drain_alerted_set", "lp_drain_alerted"),
+            ("revival_alerted", "revival_alerted_set", "revival_alerted"),
+        ):
+            raw_lst = data.get(list_key)
+            if isinstance(raw_lst, list):
+                dst_s = getattr(self, set_attr, None)
+                if dst_s is None:
+                    dst_s = set()
+                    setattr(self, set_attr, dst_s)
+                for k in raw_lst:
+                    ks = str(k or "").strip().lower()
+                    if not ks:
+                        continue
+                    if ks not in dst_s:
+                        dst_s.add(ks)
+                        changed = True
+                    tr_f = self.tracked_alerts.get(ks)
+                    if isinstance(tr_f, dict) and not tr_f.get(rec_flag):
+                        tr_f[rec_flag] = True
+                        changed = True
         sec_blk = data.get("security_blocked_ca")
         if isinstance(sec_blk, dict):
             dst_blk = getattr(self, "security_blocked_ca", None)
@@ -1745,6 +1818,13 @@ class ElysiumFomoRadar:
                         "alpha_score": int(item.get("alpha_score") or 0),
                         "pullback_alerted": ca_l in self.pullback_alerted_set,
                         "lead_exit_alerted": ca_l in getattr(self, "lead_exit_alerted_set", set()),
+                        "weak_5m_alerted": ca_l in getattr(self, "weak_5m_alerted_set", set()),
+                        "lp_drain_alerted": ca_l in getattr(self, "lp_drain_alerted_set", set()),
+                        "revival_alerted": ca_l in getattr(self, "revival_alerted_set", set()),
+                        "entry_liq": float(item.get("entry_liq") or 0.0),
+                        "peak_liq": float(item.get("peak_liq") or item.get("entry_liq") or 0.0),
+                        "peak_liq_mcap": float(item.get("peak_liq_mcap") or entry_mc),
+                        "min_mcap": float(item.get("min_mcap") or entry_mc),
                         "is_solo_entry": bool(item.get("is_solo_entry")),
                         "setup": str(item.get("setup") or ""),
                         "source": str(item.get("source") or ""),
@@ -1756,6 +1836,21 @@ class ElysiumFomoRadar:
                 else:
                     if peak_mc > float(existing.get("peak_mcap") or 0.0):
                         existing["peak_mcap"] = peak_mc
+                        tal_changed = True
+                    in_el = float(item.get("entry_liq") or 0.0)
+                    if in_el > 0.0 and float(existing.get("entry_liq") or 0.0) <= 0.0:
+                        existing["entry_liq"] = in_el
+                        tal_changed = True
+                    in_pl = float(item.get("peak_liq") or 0.0)
+                    if in_pl > float(existing.get("peak_liq") or 0.0):
+                        existing["peak_liq"] = in_pl
+                        if float(item.get("peak_liq_mcap") or 0.0) > 0.0:
+                            existing["peak_liq_mcap"] = float(item.get("peak_liq_mcap"))
+                        tal_changed = True
+                    in_mm = float(item.get("min_mcap") or 0.0)
+                    cur_mm = float(existing.get("min_mcap") or existing.get("entry_mcap") or 0.0)
+                    if in_mm > 0.0 and (cur_mm <= 0.0 or in_mm < cur_mm):
+                        existing["min_mcap"] = in_mm
                         tal_changed = True
                     in_btn_mc = float(item.get("last_btn_mcap") or 0.0)
                     in_ui_ts = float(item.get("last_ui_edit_ts") or 0.0)
@@ -1923,6 +2018,12 @@ class ElysiumFomoRadar:
         if len(self.lead_exit_alerted_set) > 500:
             keep_le = set(self.tracked_alerts.keys())
             self.lead_exit_alerted_set &= keep_le
+        if len(self.weak_5m_alerted_set) > 500:
+            self.weak_5m_alerted_set &= set(self.tracked_alerts.keys())
+        if len(self.lp_drain_alerted_set) > 500:
+            self.lp_drain_alerted_set &= set(self.tracked_alerts.keys())
+        if len(self.revival_alerted_set) > 500:
+            self.revival_alerted_set &= set(self.tracked_alerts.keys())
         for sb_k in list(self._proven_shadow_buyers.keys()):
             if sb_k not in self.tracked_alerts and sb_k not in self.token_buyers:
                 self._proven_shadow_buyers.pop(sb_k, None)
@@ -2149,6 +2250,7 @@ class ElysiumFomoRadar:
         lead: str = "",
         buyers_wallets_map: dict[str, str] | None = None,
         is_solo_entry: bool = False,
+        entry_liq: float = 0.0,
     ) -> None:
         """Запоминает алертованный токен и кошельки вошедших китов для Smart Exit, DCA, Потока и 2x..50x."""
         t_key = token_address.lower()
@@ -2194,6 +2296,13 @@ class ElysiumFomoRadar:
                 "alpha_score": int(alpha_score or 0),
                 "pullback_alerted": False,
                 "lead_exit_alerted": False,
+                "weak_5m_alerted": False,
+                "lp_drain_alerted": False,
+                "revival_alerted": False,
+                "entry_liq": float(entry_liq or 0.0),
+                "peak_liq": float(entry_liq or 0.0),
+                "peak_liq_mcap": float(entry_mcap or 0.0),
+                "min_mcap": float(entry_mcap or 0.0),
                 "is_solo_entry": bool(is_solo_entry or len(existing_b) <= 1),
                 "setup": setup_s,
                 "source": source_s,
@@ -2233,6 +2342,13 @@ class ElysiumFomoRadar:
                 rec["source"] = source_s
             if lead_s and not rec.get("lead"):
                 rec["lead"] = lead_s[:32]
+            if float(entry_liq or 0.0) > 0.0 and float(rec.get("entry_liq") or 0.0) <= 0.0:
+                rec["entry_liq"] = float(entry_liq)
+                if float(rec.get("peak_liq") or 0.0) <= 0.0:
+                    rec["peak_liq"] = float(entry_liq)
+                    rec["peak_liq_mcap"] = float(entry_mcap or rec.get("entry_mcap") or 0.0)
+            if float(rec.get("min_mcap") or 0.0) <= 0.0 and float(entry_mcap or 0.0) > 0.0:
+                rec["min_mcap"] = float(entry_mcap)
             if len(rec.get("initial_buyers") or set()) >= 2:
                 rec["is_solo_entry"] = False
         if (w_key.startswith("0x") and len(w_key) == 42) or (32 <= len(w_raw) <= 46 and w_raw.isalnum()):

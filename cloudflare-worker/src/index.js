@@ -1624,21 +1624,23 @@ async function handleApiPrivateSync(request, env) {
     stmts.push(kvUpsert(k, v));
   };
 
+  const replaceInsiders = Boolean(body.replace_private_insiders);
+  const replaceHops = Boolean(body.replace_funding_hops || (replaceInsiders && Array.isArray(body.funding_hops)));
   const [exInsiders, exCoBuy, exDevIns, exPreDp, exHops, exRep] = await Promise.all([
-    Array.isArray(body.private_insiders) ? getKvJson(env, "private_insiders_v1", []) : Promise.resolve(null),
+    Array.isArray(body.private_insiders) && !replaceInsiders ? getKvJson(env, "private_insiders_v1", []) : Promise.resolve(null),
     Array.isArray(body.co_buy_graph) ? getKvJson(env, "co_buy_graph_v1", []) : Promise.resolve(null),
     Array.isArray(body.dev_insider_graph) ? getKvJson(env, "dev_insider_graph_v1", []) : Promise.resolve(null),
     Array.isArray(body.pre_dexpaid_graph) ? getKvJson(env, "pre_dexpaid_graph_v1", []) : Promise.resolve(null),
-    Array.isArray(body.funding_hops) ? getKvJson(env, "funding_hops_v1", []) : Promise.resolve(null),
+    Array.isArray(body.funding_hops) && !replaceHops ? getKvJson(env, "funding_hops_v1", []) : Promise.resolve(null),
     !body.trader_rep_summary && Array.isArray(body.trader_rep_events) && body.trader_rep_events.length > 0
       ? getKvJson(env, "trader_rep_summary_v1", {})
       : Promise.resolve(null),
   ]);
 
   if (Array.isArray(body.private_insiders)) {
-    const existing = exInsiders;
+    const existing = replaceInsiders ? [] : exInsiders;
     const map = new Map();
-    if (Array.isArray(existing)) {
+    if (!replaceInsiders && Array.isArray(existing)) {
       for (const it of existing) {
         if (it && it.wallet) map.set(String(it.wallet), it);
       }
@@ -1647,7 +1649,7 @@ async function handleApiPrivateSync(request, env) {
       if (!r || !r.wallet) continue;
       const wRaw = String(r.wallet).trim();
       const wKey = wRaw.startsWith("0x") || wRaw.startsWith("0X") ? wRaw.toLowerCase() : wRaw;
-      const prev = map.get(wKey) || {};
+      const prev = replaceInsiders ? {} : (map.get(wKey) || {});
       const matchedDevRaw = String(r.matched_dev || prev.matched_dev || "").trim();
       const matchedDev = matchedDevRaw.startsWith("0x") || matchedDevRaw.startsWith("0X")
         ? matchedDevRaw.toLowerCase()
@@ -1655,6 +1657,8 @@ async function handleApiPrivateSync(request, env) {
       const shadowWins = Array.isArray(r.shadow_alert_wins)
         ? r.shadow_alert_wins.slice(0, 15)
         : (Array.isArray(prev.shadow_alert_wins) ? prev.shadow_alert_wins.slice(0, 15) : []);
+      const incomingStatus = String(r.status || prev.status || "candidate");
+      const isPruned = incomingStatus.toLowerCase() === "pruned";
       map.set(wKey, {
         wallet: wKey,
         chain: String(r.chain || prev.chain || "solana").toLowerCase(),
@@ -1673,11 +1677,11 @@ async function handleApiPrivateSync(request, env) {
         is_dev_insider: Boolean(r.is_dev_insider || prev.is_dev_insider),
         is_dexpaid_insider: Boolean(r.is_dexpaid_insider || prev.is_dexpaid_insider),
         cluster_funder: String(r.cluster_funder || prev.cluster_funder || ""),
-        cluster_promoted: Boolean(r.cluster_promoted || prev.cluster_promoted),
+        cluster_promoted: isPruned ? false : Boolean(r.cluster_promoted || prev.cluster_promoted),
         shadow_alert_wins: shadowWins,
         conviction_score: Number(r.conviction_score ?? prev.conviction_score ?? 0),
         is_confirmed_alt: Boolean(r.is_confirmed_alt || prev.is_confirmed_alt),
-        status: String(r.status || prev.status || "candidate"),
+        status: isPruned ? "pruned" : incomingStatus,
         notified_at: Math.max(Number(prev.notified_at || 0), Number(r.notified_at || 0)),
         updated_at: Number(r.updated_at || nowSec),
       });
@@ -1782,9 +1786,9 @@ async function handleApiPrivateSync(request, env) {
   }
 
   if (Array.isArray(body.funding_hops)) {
-    const existing = exHops;
+    const existing = replaceHops ? [] : exHops;
     const map = new Map();
-    if (Array.isArray(existing)) {
+    if (!replaceHops && Array.isArray(existing)) {
       for (const it of existing) {
         const itSol = Number((it && it.sol_amount) || 0);
         if (

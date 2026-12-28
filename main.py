@@ -86,7 +86,14 @@ from formatting_ui import (
     detect_onchain_catalyst,
     build_digest_keyboard,
     PreChartEventEngine,
+    detect_pre_chart_holder_surge,
     detect_pre_chart_vol_ignition,
+    evaluate_lp_drain_signal,
+    evaluate_revival_signal,
+    evaluate_weak_5m_signal,
+    format_lp_drain_reply,
+    format_revival_reply,
+    format_weak_5m_reply,
     build_entry_plan_html,
 )
 from web_intel import (
@@ -3408,6 +3415,7 @@ async def _evaluate_and_send_volume_breakout(
                 chain=ch, creator_wallet=creator_vb, alpha_score=70,
                 setup="volume_breakout", source=branch, lead="vol_radar",
                 buyers_wallets_map={}, is_solo_entry=False,
+                entry_liq=liq_usd,
             )
             rec_vb = fomo_radar.tracked_alerts.get(ca_l)
             if isinstance(rec_vb, dict) and sec_text_vb:
@@ -3901,6 +3909,79 @@ async def process_fomo_radar_milestones(
             )
 
         age_since_alert_min = max(0.0, (now_ts_ms - float(rec.get("alerted_at_ts") or now_ts_ms)) / 60.0)
+        prev_min_mc = float(rec.get("min_mcap") or entry_mcap)
+        if cur_mcap > 0.0 and (prev_min_mc <= 0.0 or cur_mcap < prev_min_mc):
+            rec["min_mcap"] = cur_mcap
+            state_dirty = True
+        if liq_usd > 0.0 and not is_one_sided_dex_pair(best_pair):
+            if float(rec.get("entry_liq") or 0.0) <= 0.0:
+                rec["entry_liq"] = liq_usd
+                state_dirty = True
+            if liq_usd > float(rec.get("peak_liq") or 0.0):
+                rec["peak_liq"] = liq_usd
+                rec["peak_liq_mcap"] = cur_mcap
+                state_dirty = True
+
+        # Anti-casino 1-line live replies (LP DRAIN / WEAK 5M / REVIVAL)
+        sym_ac = str(rec.get("symbol") or (best_pair.get("baseToken") or {}).get("symbol") or "TOKEN")
+        lp_sig = evaluate_lp_drain_signal(rec, best_pair, cur_mcap, liq_usd, age_since_alert_min)
+        if lp_sig is not None:
+            rec["lp_drain_alerted"] = True
+            if hasattr(fomo_radar, "lp_drain_alerted_set"):
+                fomo_radar.lp_drain_alerted_set.add(ca)
+            state_dirty = True
+            lp_txt = format_lp_drain_reply(chain_id, raw_ca, sym_ac, cur_mcap, lp_sig)
+            for t_chat, t_reply_id, t_thread_id in _reply_targets_for(fomo_radar, ca, rec.get("targets")):
+                await send_telegram_message(
+                    client,
+                    cfg,
+                    lp_txt,
+                    chat_id=t_chat,
+                    reply_to_message_id=t_reply_id,
+                    message_thread_id=t_thread_id,
+                    disable_notification=age_since_alert_min > 240.0,
+                )
+            logger.info("🚨 LP DRAIN: $%s -%.0f%% (%s -> %s)", sym_ac, lp_sig["drop_pct"], format_usd(lp_sig["ref_liq"]), format_usd(lp_sig["cur_liq"]))
+
+        w5_sig = evaluate_weak_5m_signal(rec, best_pair, cur_mcap, liq_usd, age_since_alert_min)
+        if w5_sig is not None:
+            rec["weak_5m_alerted"] = True
+            if hasattr(fomo_radar, "weak_5m_alerted_set"):
+                fomo_radar.weak_5m_alerted_set.add(ca)
+            state_dirty = True
+            w5_txt = format_weak_5m_reply(chain_id, raw_ca, sym_ac, w5_sig)
+            for t_chat, t_reply_id, t_thread_id in _reply_targets_for(fomo_radar, ca, rec.get("targets")):
+                await send_telegram_message(
+                    client,
+                    cfg,
+                    w5_txt,
+                    chat_id=t_chat,
+                    reply_to_message_id=t_reply_id,
+                    message_thread_id=t_thread_id,
+                    disable_notification=True,
+                )
+            logger.info("⚠️ WEAK 5M: $%s %+.0f%% (%s)", sym_ac, w5_sig["pct"], w5_sig["reason"])
+
+        rv_sig = evaluate_revival_signal(rec, best_pair, cur_mcap, liq_usd, age_since_alert_min, now_ts=now_ts_ms)
+        if rv_sig is not None:
+            rec["revival_alerted"] = True
+            if hasattr(fomo_radar, "revival_alerted_set"):
+                fomo_radar.revival_alerted_set.add(ca)
+            state_dirty = True
+            rv_txt = format_revival_reply(chain_id, raw_ca, sym_ac, cur_mcap, rv_sig)
+            rv_quiet = not (cur_mcap >= entry_mcap * 1.2 and liq_usd >= 30_000.0)
+            for t_chat, t_reply_id, t_thread_id in _reply_targets_for(fomo_radar, ca, rec.get("targets")):
+                await send_telegram_message(
+                    client,
+                    cfg,
+                    rv_txt,
+                    chat_id=t_chat,
+                    reply_to_message_id=t_reply_id,
+                    message_thread_id=t_thread_id,
+                    disable_notification=rv_quiet,
+                )
+            logger.info("♻️ REVIVAL: $%s +%.0f%% off low (MC %s)", sym_ac, rv_sig["bounce_pct"], format_usd(cur_mcap))
+
         created_ms_cur = best_pair.get("pairCreatedAt")
         pair_age_min_cur: float | None = (
             max(0.0, (now_ts_ms * 1000.0 - float(created_ms_cur)) / 60_000.0)
@@ -5258,6 +5339,7 @@ async def _send_solana_alert_card(
             lead=lead_handle,
             buyers_wallets_map=eff_sol_bw,
             is_solo_entry=bool(is_solo_entry or not buyers_items or len(buyers_items) <= 1),
+            entry_liq=liq_usd,
         )
         rec_saved = fomo_radar.tracked_alerts.get(t_key)
         if rec_saved is not None and sec_line:
@@ -5590,6 +5672,7 @@ async def _handle_solana_ws_event(
         if not buyers_map or t_key not in fomo_radar.token_first_buy_ts:
             fomo_radar.token_first_buy_ts[t_key] = now_ts
         buyers_map[handle] = buyers_map.get(handle, 0.0) + usd_val
+        prev_sol_buyer_ts = float((fomo_radar.token_buyer_ts.get(t_key) or {}).get(handle.lower()) or 0.0)
         fomo_radar.record_buyer_ts(t_key, handle, now_ts)
 
         active_buyers = {h: float(v or 0.0) for h, v in buyers_map.items() if float(v or 0.0) > 0.0}
@@ -5657,16 +5740,26 @@ async def _handle_solana_ws_event(
             f"solana:{t_key}" in fomo_radar.sol_dex_paid_cache or t_key in fomo_radar.sol_dex_paid_cache
         )
         # Feed silent Pre-Chart Event Engine (Mode 1: high precision, zero spam)
-        _PRE_CHART.record_event("solana", t_key, "insider_buy" if sol_insider_rec is not None else "whale_buy", "Insider" if sol_insider_rec is not None else "Whale", ts=now_ts)
+        if cur_tier != "muted":
+            if sol_insider_rec is not None:
+                _PRE_CHART.record_event("solana", t_key, "insider_buy", "Insider", ts=now_ts)
+            elif is_high_wr_sol or bool(_TRADER_STATS and combo_count >= 2 and _TRADER_STATS.get_best_synergy(list(non_muted_buyers.keys()), chain_id="solana")):
+                _PRE_CHART.record_event("solana", t_key, "proven_buy", "Proven", ts=now_ts)
+            else:
+                _PRE_CHART.record_event("solana", t_key, "whale_buy", "Whale", ts=now_ts)
+            if prev_sol_buyer_ts > 0.0 and (now_ts - prev_sol_buyer_ts) >= 120.0 and usd_val >= 300.0:
+                _PRE_CHART.record_event("solana", t_key, "whale_add", "Whale Add", ts=now_ts)
         if is_fresh_migration:
             _PRE_CHART.record_event("solana", t_key, "migration", "Migration", ts=float((mig_rec or {}).get("ts") or now_ts))
         if is_dex_paid:
             _PRE_CHART.record_event("solana", t_key, "dex_paid", "DEX Paid", ts=now_ts)
         if detect_pre_chart_vol_ignition(best_pair, liq_usd):
             _PRE_CHART.record_event("solana", t_key, "vol_ignition", "Vol Ignition", ts=now_ts)
+        elif detect_pre_chart_holder_surge(best_pair, liq_usd):
+            _PRE_CHART.record_event("solana", t_key, "holder_surge", "Breadth", ts=now_ts)
 
         dp_info: dict[str, Any] = {}
-        sol_pc_check = _PRE_CHART.evaluate("solana", t_key, best_pair=best_pair, liq_usd=liq_usd, now_ts=now_ts)
+        sol_pc_check = _PRE_CHART.evaluate("solana", t_key, best_pair=best_pair, liq_usd=liq_usd, is_fade_lead=(cur_tier == "muted"), now_ts=now_ts)
         if (
             not is_dex_paid
             and (in_tracked_range if has_card else in_entry_range)
@@ -5727,7 +5820,7 @@ async def _handle_solana_ws_event(
                 trigger_kind = "whale_solo"
 
         # Mode 1 Pre-Chart Ready lane (>=3 distinct pre-chart signals, score >= 60, clean flow)
-        sol_pc_pre = _PRE_CHART.evaluate("solana", t_key, best_pair=best_pair, liq_usd=liq_usd, now_ts=now_ts)
+        sol_pc_pre = _PRE_CHART.evaluate("solana", t_key, best_pair=best_pair, liq_usd=liq_usd, is_fade_lead=(cur_tier == "muted"), now_ts=now_ts)
         if (
             not has_card
             and sol_ms is None
@@ -6023,7 +6116,9 @@ async def _handle_solana_ws_event(
         elif shadow_hits:
             raw_sol_tags.append(f"🕵️ {len(shadow_hits)} insider{'s' if len(shadow_hits) != 1 else ''}")
 
-        if trigger_kind == "vip2":
+        if trigger_kind == "pre_pump" and sol_pc_pre.get("conviction_tier") == "conviction":
+            raw_sol_tags.append("CONVICTION")
+        elif trigger_kind == "vip2":
             raw_sol_tags.append(f"{len(vip_buyers)} VIP")
         elif trigger_kind == "early2":
             if ultra_buyers or boot_ultra_buyers:
@@ -6083,6 +6178,7 @@ async def _handle_solana_ws_event(
             bundle_pct=float(bundle.get("pct") or 0.0),
             lp_locked_pct=snap.get("lp_locked_pct"),
             is_rugger=(r_meta is not None),
+            is_fade_lead=(cur_tier == "muted"),
             now_ts=now_ts,
         )
         sol_catalyst = detect_onchain_catalyst(
@@ -6521,6 +6617,7 @@ async def _handle_multichain_evm_ws_event(
         if not buyers_map or ca not in fomo_radar.token_first_buy_ts:
             fomo_radar.token_first_buy_ts[ca] = now_ts
         buyers_map[handle] = buyers_map.get(handle, 0.0) + usd_val
+        prev_mc_buyer_ts = float((fomo_radar.token_buyer_ts.get(ca) or {}).get(handle.lower()) or 0.0)
         fomo_radar.record_buyer_ts(ca, handle, now_ts)
 
         active_buyers = {h: float(v or 0.0) for h, v in buyers_map.items() if float(v or 0.0) > 0.0}
@@ -6565,14 +6662,31 @@ async def _handle_multichain_evm_ws_event(
             best_pair, age_min, liq_usd, total_combo_u, usd_val
         )
         # Feed silent Pre-Chart Event Engine on EVM (Mode 1: high precision, zero spam)
-        _PRE_CHART.record_event(chain, ca, "insider_buy" if is_insider_mc else "whale_buy", "Insider" if is_insider_mc else "Whale", ts=now_ts)
+        mc_lead_tier_pre = buyer_tiers.get(handle, "normal")
+        mc_is_hw_pre = bool(
+            mc_lead_tier_pre in ("ultra", "vip")
+            or (is_pinned_vip_mc and mc_lead_tier_pre != "muted")
+            or _is_clean_swing_trader(handle, chain)
+            or bool(_TRADER_STATS and combo_count >= 2 and _TRADER_STATS.get_best_synergy(list(non_muted_buyers.keys()), chain_id=chain))
+        )
+        if mc_lead_tier_pre != "muted":
+            if is_insider_mc:
+                _PRE_CHART.record_event(chain, ca, "insider_buy", "Insider", ts=now_ts)
+            elif mc_is_hw_pre:
+                _PRE_CHART.record_event(chain, ca, "proven_buy", "Proven", ts=now_ts)
+            else:
+                _PRE_CHART.record_event(chain, ca, "whale_buy", "Whale", ts=now_ts)
+            if prev_mc_buyer_ts > 0.0 and (now_ts - prev_mc_buyer_ts) >= 120.0 and usd_val >= 300.0:
+                _PRE_CHART.record_event(chain, ca, "whale_add", "Whale Add", ts=now_ts)
         if f"{chain}:{ca}" in fomo_radar.sol_dex_paid_cache:
             _PRE_CHART.record_event(chain, ca, "dex_paid", "DEX Paid", ts=now_ts)
         if age_min is not None and age_min <= 45.0 and liq_usd >= 10_000.0:
             _PRE_CHART.record_event(chain, ca, "migration", "Fresh Pool", ts=now_ts)
         if detect_pre_chart_vol_ignition(best_pair, liq_usd):
             _PRE_CHART.record_event(chain, ca, "vol_ignition", "Vol Ignition", ts=now_ts)
-        mc_pc_pre = _PRE_CHART.evaluate(chain, ca, best_pair=best_pair, liq_usd=liq_usd, now_ts=now_ts)
+        elif detect_pre_chart_holder_surge(best_pair, liq_usd):
+            _PRE_CHART.record_event(chain, ca, "holder_surge", "Breadth", ts=now_ts)
+        mc_pc_pre = _PRE_CHART.evaluate(chain, ca, best_pair=best_pair, liq_usd=liq_usd, is_fade_lead=(mc_lead_tier_pre == "muted"), now_ts=now_ts)
         if (
             not has_card
             and f"{chain}:{ca}" not in fomo_radar.sol_dex_paid_cache
@@ -6583,7 +6697,7 @@ async def _handle_multichain_evm_ws_event(
             dp_mc = await check_chain_dex_paid(client, chain, ca, fomo_radar.sol_dex_paid_cache)
             if dp_mc.get("is_paid"):
                 _PRE_CHART.record_event(chain, ca, "dex_paid", "DEX Paid", ts=now_ts)
-                mc_pc_pre = _PRE_CHART.evaluate(chain, ca, best_pair=best_pair, liq_usd=liq_usd, now_ts=now_ts)
+                mc_pc_pre = _PRE_CHART.evaluate(chain, ca, best_pair=best_pair, liq_usd=liq_usd, is_fade_lead=(mc_lead_tier_pre == "muted"), now_ts=now_ts)
 
         mc_ms: int | None = None
         trigger_kind = ""
@@ -6890,6 +7004,8 @@ async def _handle_multichain_evm_ws_event(
             raw_mc_tags.append("👑 CTO")
         if boost_amt_mc > 0:
             raw_mc_tags.append(f"⚡ BOOST {boost_amt_mc}")
+        if trigger_kind == "pre_pump" and mc_pc_pre.get("conviction_tier") == "conviction":
+            raw_mc_tags.append("CONVICTION")
         if trigger_kind not in ("micro_cap", "pre_pump", "sideways_whale", "insider_solo", "ultra_solo", "whale_solo"):
             raw_mc_tags.append(_ru_whales(combo_count))
 
@@ -6984,6 +7100,7 @@ async def _handle_multichain_evm_ws_event(
             liq_usd=liq_usd,
             top10_pct=float(mc_sec.get("top10_pct") or 0.0),
             is_rugger=(r_meta_mc is not None),
+            is_fade_lead=(mc_lead_tier_pre == "muted"),
             now_ts=now_ts,
         )
         mc_catalyst = detect_onchain_catalyst(
@@ -7068,6 +7185,7 @@ async def _handle_multichain_evm_ws_event(
                 lead=handle,
                 buyers_wallets_map=_resolve_buyers_wallets_map(chain, non_muted_buyers, handle, mc_lead_w),
                 is_solo_entry=(trigger_kind in ("ultra_solo", "whale_solo", "insider_solo", "sideways_whale") or combo_count <= 1),
+                entry_liq=liq_usd,
             )
             if _TRADER_STATS is not None and mcap_val > 0:
                 _TRADER_STATS.mark_alerted(
@@ -9103,6 +9221,22 @@ async def main() -> None:
                 purged_n = _CALLOUTS.insider_hunter.purge_public_insiders(fomo_dir=_FOMO_DIR, pinned_vips=_CALLOUTS.pinned_vips)
                 if purged_n:
                     logger.info("🧹 Purged %d public FOMO traders from PrivateInsiderHunter", purged_n)
+                pruned_shadow_keys = {
+                    str(pk).lower()
+                    for pk, st in (getattr(_ALPHA_HUNTER, "sol_shadow_stats", None) or {}).items()
+                    if isinstance(st, dict) and st.get("pruned")
+                }
+                if hasattr(_CALLOUTS.insider_hunter, "purge_stale_and_legacy_insiders"):
+                    hyg = _CALLOUTS.insider_hunter.purge_stale_and_legacy_insiders(pruned_wallets=pruned_shadow_keys)
+                    if hyg.get("total_removed", 0) > 0 or hyg.get("hops_removed", 0) > 0:
+                        logger.info(
+                            "🧹 Insiders hygiene: removed=%d (broken=%d, pruned=%d, legacy=%d, hops=%d)",
+                            hyg.get("total_removed", 0),
+                            hyg.get("broken_lower", 0),
+                            hyg.get("pruned", 0),
+                            hyg.get("legacy_noise", 0),
+                            hyg.get("hops_removed", 0),
+                        )
             restored_tr = _restore_missing_tracked_alerts_from_edge(fomo_radar, _CLOUD_BRIDGE.last_recent_cards)
             if restored_tr:
                 logger.info("♻️ Restored %d active tracked_alerts from Edge ledger + alert_cards", restored_tr)

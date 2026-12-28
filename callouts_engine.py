@@ -30,14 +30,21 @@ from formatting_ui import (
     confirm_peak_mcap_tick,
     crossed_x_milestones,
     detect_onchain_catalyst,
+    evaluate_lp_drain_signal,
+    evaluate_revival_signal,
+    evaluate_weak_5m_signal,
     extract_buys_sells,
     extract_links,
     extract_risk_flags,
     format_buyer_links_html,
     format_fomo_token_url,
     format_gmgn_token_url,
+    format_lp_drain_reply,
+    format_revival_reply,
     format_socials_inline,
     format_thesis_quote_block,
+    format_weak_5m_reply,
+    is_one_sided_dex_pair,
     is_sane_mcap_for_liq,
     patch_metrics_blockquote_live,
     select_best_pair,
@@ -458,6 +465,7 @@ class PrivateInsiderHunter:
         self._public_exclusions_sig: tuple[int, int] = (0, 0)
         self.last_csv_sent_ts: float = 0.0
         self.dirty: bool = False
+        self._replace_next_sync: bool = False
 
     def set_public_exclusions(self, fomo_dir: Any = None, pinned_vips: set[str] | None = None) -> None:
         by_handle = getattr(fomo_dir, "by_handle", None) or {}
@@ -521,7 +529,60 @@ class PrivateInsiderHunter:
                 removed += 1
         if removed:
             self.dirty = True
+            self._replace_next_sync = True
         return removed
+
+    def purge_stale_and_legacy_insiders(
+        self,
+        pruned_wallets: set[str] | None = None,
+    ) -> dict[str, int]:
+        """Removes broken lowercased Solana keys, pruned bots, and legacy-only x4.00 noise records."""
+        pruned_low = {str(w).strip().lower() for w in (pruned_wallets or set()) if w}
+        counts = {
+            "broken_lower": 0,
+            "pruned": 0,
+            "legacy_noise": 0,
+            "hops_removed": 0,
+            "total_removed": 0,
+        }
+        removed_low: set[str] = set()
+        for w_key in list(self.insiders.keys()):
+            rec = self.insiders.get(w_key) or {}
+            w_s = str(w_key or "").strip()
+            w_l = w_s.lower()
+            reason = ""
+            if not w_s.startswith("0x") and not w_s.startswith("0X") and w_s == w_l and any(c.isalpha() for c in w_s):
+                reason = "broken_lower"
+            elif w_l in pruned_low or str(rec.get("status") or "").strip().lower() == "pruned":
+                reason = "pruned"
+            elif (
+                not rec.get("is_confirmed_alt")
+                and len(self._real_runner_wins(rec)) == 0
+                and len(rec.get("shadow_alert_wins") or []) == 0
+                and int(rec.get("co_buy_hits") or 0) < 2
+                and (
+                    bool(rec.get("runner_wins"))
+                    or str(rec.get("status") or "").strip().lower() == "promoted"
+                )
+            ):
+                reason = "legacy_noise"
+            if reason:
+                self.insiders.pop(w_key, None)
+                counts["hops_removed"] += int(self.revoke_hops_for_parent(w_key) or 0)
+                removed_low.add(w_l)
+                counts[reason] += 1
+        bad_parents = pruned_low | removed_low
+        if bad_parents:
+            for c_key in list(self.funding_hops.keys()):
+                fh = self.funding_hops.get(c_key) or {}
+                if str(fh.get("parent") or "").strip().lower() in bad_parents:
+                    self.funding_hops.pop(c_key, None)
+                    counts["hops_removed"] += 1
+        counts["total_removed"] = counts["broken_lower"] + counts["pruned"] + counts["legacy_noise"]
+        if counts["total_removed"] > 0 or counts["hops_removed"] > 0:
+            self.dirty = True
+            self._replace_next_sync = True
+        return counts
 
     def load_from_cloud_state(self, state: dict[str, Any]) -> None:
         if not isinstance(state, dict):
@@ -1331,6 +1392,7 @@ class PrivateInsiderHunter:
                 removed += 1
         if removed:
             self.dirty = True
+            self._replace_next_sync = True
         return removed
 
     def prune_wallet(self, wallet: str, reason: str = "flipper") -> bool:
@@ -1664,7 +1726,7 @@ class PrivateInsiderHunter:
         return ("\ufeff" + buf.getvalue()).encode("utf-8")
 
     def export_sync_payload(self) -> dict[str, Any]:
-        return {
+        payload: dict[str, Any] = {
             "private_insiders": sorted(
                 self.insiders.values(),
                 key=lambda r: int(r.get("updated_at") or 0),
@@ -1692,6 +1754,10 @@ class PrivateInsiderHunter:
             )[:80],
             "last_private_csv_ts": self.last_csv_sent_ts,
         }
+        if self._replace_next_sync:
+            payload["replace_private_insiders"] = True
+            payload["replace_funding_hops"] = True
+        return payload
 
 
 class CalloutsEngine:
@@ -3385,7 +3451,15 @@ class CalloutsEngine:
                     bp_is_dead_side_pool = bool(rec.get("bp_is_dead_side_pool", False))
                 if not bp_is_dead_side_pool and liq_u > 0.0:
                     rec["liq_usd"] = liq_u
+                    if float(rec.get("entry_liq") or 0.0) <= 0.0:
+                        rec["entry_liq"] = liq_u
+                    if not is_one_sided_dex_pair(bp) and liq_u > float(rec.get("peak_liq") or 0.0):
+                        rec["peak_liq"] = liq_u
+                        rec["peak_liq_mcap"] = cur_mc
                 age_min = (now - float(rec.get("entry_ts") or now)) / 60.0
+                prev_min_co = float(rec.get("min_mcap") or em)
+                if cur_mc > 0.0 and (prev_min_co <= 0.0 or cur_mc < prev_min_co):
+                    rec["min_mcap"] = cur_mc
                 created_ms = bp.get("pairCreatedAt")
                 pair_age_min = max(0.0, (now * 1000.0 - float(created_ms)) / 60_000.0) if created_ms else None
                 rec["cur_mcap"] = cur_mc
@@ -3484,6 +3558,71 @@ class CalloutsEngine:
                             logger.warning("CALLOUTS rug sendMessage non-ok (%s): %s", sym_disp, getattr(rr, "status_code", "?"))
                     except Exception as exc_r:
                         logger.warning("CALLOUTS rug sendMessage error (%s): %s", sym_disp, _redact_err(exc_r, token))
+
+                # Anti-casino 1-line replies (LP DRAIN / WEAK 5M / REVIVAL)
+                if sym_real:
+                    co_lp_sig = evaluate_lp_drain_signal(
+                        rec, bp, cur_mc, liq_u, age_min, dead_side_pool=bp_is_dead_side_pool
+                    )
+                    if co_lp_sig is not None:
+                        rec["lp_drain_alerted"] = True
+                        try:
+                            await client.post(
+                                f"https://api.telegram.org/bot{token}/sendMessage",
+                                json={
+                                    "chat_id": target_chat,
+                                    "message_thread_id": self._target_thread_id(group_ui),
+                                    "reply_to_message_id": int(rec["msg_id"]),
+                                    "text": format_lp_drain_reply(ch, ca, sym_real, cur_mc, co_lp_sig),
+                                    "parse_mode": "HTML",
+                                    "disable_web_page_preview": True,
+                                    "disable_notification": age_min > 240.0,
+                                },
+                                timeout=8.0,
+                            )
+                        except Exception as exc_lp:
+                            logger.debug("CALLOUTS LP DRAIN send error (%s): %s", sym_disp, _redact_err(exc_lp, token))
+
+                    co_w5_sig = evaluate_weak_5m_signal(rec, bp, cur_mc, liq_u, age_min)
+                    if co_w5_sig is not None:
+                        rec["weak_5m_alerted"] = True
+                        try:
+                            await client.post(
+                                f"https://api.telegram.org/bot{token}/sendMessage",
+                                json={
+                                    "chat_id": target_chat,
+                                    "message_thread_id": self._target_thread_id(group_ui),
+                                    "reply_to_message_id": int(rec["msg_id"]),
+                                    "text": format_weak_5m_reply(ch, ca, sym_real, co_w5_sig),
+                                    "parse_mode": "HTML",
+                                    "disable_web_page_preview": True,
+                                    "disable_notification": True,
+                                },
+                                timeout=8.0,
+                            )
+                        except Exception as exc_w5:
+                            logger.debug("CALLOUTS WEAK 5M send error (%s): %s", sym_disp, _redact_err(exc_w5, token))
+
+                    co_rv_sig = evaluate_revival_signal(rec, bp, cur_mc, liq_u, age_min, now_ts=now)
+                    if co_rv_sig is not None:
+                        rec["revival_alerted"] = True
+                        rv_quiet = not (cur_mc >= em * 1.2 and liq_u >= 30_000.0)
+                        try:
+                            await client.post(
+                                f"https://api.telegram.org/bot{token}/sendMessage",
+                                json={
+                                    "chat_id": target_chat,
+                                    "message_thread_id": self._target_thread_id(group_ui),
+                                    "reply_to_message_id": int(rec["msg_id"]),
+                                    "text": format_revival_reply(ch, ca, sym_real, cur_mc, co_rv_sig),
+                                    "parse_mode": "HTML",
+                                    "disable_web_page_preview": True,
+                                    "disable_notification": rv_quiet,
+                                },
+                                timeout=8.0,
+                            )
+                        except Exception as exc_rv:
+                            logger.debug("CALLOUTS REVIVAL send error (%s): %s", sym_disp, _redact_err(exc_rv, token))
 
                 marks = rec.setdefault("reprice_marks", set())
                 last_m = float(rec.get("last_reprice_mult") or 1.0)
@@ -3903,6 +4042,9 @@ class CalloutsEngine:
                 "peak_mcap": float(rec.get("peak_mcap") or 0.0),
                 "entry_liq": float(rec.get("entry_liq") or rec.get("liq_usd") or 0.0),
                 "liq_usd": float(rec.get("liq_usd") or 0.0),
+                "peak_liq": float(rec.get("peak_liq") or rec.get("entry_liq") or rec.get("liq_usd") or 0.0),
+                "peak_liq_mcap": float(rec.get("peak_liq_mcap") or rec.get("entry_mcap") or 0.0),
+                "min_mcap": float(rec.get("min_mcap") or rec.get("entry_mcap") or 0.0),
                 "entry_ts": round(et, 1),
                 "lead_handle": str(rec.get("lead_handle") or ""),
                 "lead_display": str(rec.get("lead_display") or rec.get("lead_handle") or ""),
@@ -3911,6 +4053,9 @@ class CalloutsEngine:
                 "reprice_marks": sorted(int(m) for m in reprice_marks if str(m).isdigit()),
                 "milestone_replies": sorted(int(m) for m in milestone_replies if str(m).isdigit()),
                 "rug_notified": bool(rec.get("rug_notified")),
+                "weak_5m_alerted": bool(rec.get("weak_5m_alerted")),
+                "lp_drain_alerted": bool(rec.get("lp_drain_alerted")),
+                "revival_alerted": bool(rec.get("revival_alerted")),
                 "buyers": sorted(str(b) for b in buyers)[:25],
                 "buyers_usd": buyers_usd,
                 "growing_marks": sorted(int(m) for m in growing_marks if str(m).isdigit()),
@@ -3958,6 +4103,9 @@ class CalloutsEngine:
                         "peak_mcap": float(rec.get("peak_mcap") or 0.0),
                         "entry_liq": float(rec.get("entry_liq") or rec.get("liq_usd") or 0.0),
                         "liq_usd": float(rec.get("liq_usd") or 0.0),
+                        "peak_liq": float(rec.get("peak_liq") or rec.get("entry_liq") or rec.get("liq_usd") or 0.0),
+                        "peak_liq_mcap": float(rec.get("peak_liq_mcap") or rec.get("entry_mcap") or 0.0),
+                        "min_mcap": float(rec.get("min_mcap") or rec.get("entry_mcap") or 0.0),
                         "entry_ts": et,
                         "lead_handle": str(rec.get("lead_handle") or ""),
                         "lead_display": str(rec.get("lead_display") or rec.get("lead_handle") or ""),
@@ -3966,6 +4114,9 @@ class CalloutsEngine:
                         "reprice_marks": set(int(m) for m in (reprice_raw if isinstance(reprice_raw, list) else []) if str(m).isdigit()),
                         "milestone_replies": set(int(m) for m in (ms_rep_raw if isinstance(ms_rep_raw, list) else []) if str(m).isdigit()),
                         "rug_notified": bool(rec.get("rug_notified")),
+                        "weak_5m_alerted": bool(rec.get("weak_5m_alerted")),
+                        "lp_drain_alerted": bool(rec.get("lp_drain_alerted")),
+                        "revival_alerted": bool(rec.get("revival_alerted")),
                         "buyers": set(str(b) for b in (buyers_raw if isinstance(buyers_raw, list) else [])),
                         "buyers_usd": _sanitize_buyers_usd_map(
                             buyers_usd_raw,
@@ -4062,5 +4213,6 @@ class CalloutsEngine:
                 self._last_private_sync_mono = now_m
                 if ok:
                     self.insider_hunter.dirty = False
+                    self.insider_hunter._replace_next_sync = False
                     self._dirty_rep = False
         # Item #7: Automatic weekly CSV DM retired in v8 (view full insider graph in Obsidian).

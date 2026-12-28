@@ -1029,6 +1029,179 @@ def is_one_sided_dex_pair(p: dict[str, Any] | None) -> bool:
     return False
 
 
+def evaluate_weak_5m_signal(
+    rec: dict[str, Any],
+    best_pair: dict[str, Any] | None,
+    cur_mcap: float,
+    liq_usd: float,
+    age_since_alert_min: float,
+) -> dict[str, Any] | None:
+    """Anti-casino 5m reality check for early (<$200K) entries fading with weak buy flow."""
+    if not isinstance(rec, dict) or not isinstance(best_pair, dict):
+        return None
+    if rec.get("weak_5m_alerted") or rec.get("lead_exit_alerted"):
+        return None
+    if not (4.5 <= float(age_since_alert_min or 0.0) <= 12.0):
+        return None
+    entry_mcap = float(rec.get("entry_mcap") or 0.0)
+    peak_mcap = max(float(rec.get("peak_mcap") or 0.0), entry_mcap)
+    if entry_mcap <= 0.0 or entry_mcap >= 200_000.0:
+        return None
+    if peak_mcap >= entry_mcap * 1.35 or cur_mcap <= 0.0 or cur_mcap > entry_mcap * 0.88:
+        return None
+    if is_one_sided_dex_pair(best_pair):
+        return None
+    tx_m5 = (best_pair.get("txns") or {}).get("m5") or {}
+    b5 = int(tx_m5.get("buys") or 0)
+    s5 = int(tx_m5.get("sells") or 0)
+    tot5 = b5 + s5
+    m5_buys_pct = (b5 / tot5) if tot5 > 0 else 0.0
+    vol_m5 = float((best_pair.get("volume") or {}).get("m5") or 0.0)
+    weak_buys = tot5 >= 4 and m5_buys_pct <= 0.48
+    weak_vol = vol_m5 < max(2_000.0, float(liq_usd or 0.0) * 0.12)
+    if not (weak_buys or weak_vol):
+        return None
+    reason = f"{m5_buys_pct * 100.0:.0f}% buys" if weak_buys else "vol fading"
+    return {
+        "pct": (cur_mcap / entry_mcap - 1.0) * 100.0,
+        "reason": reason,
+        "entry_mcap": entry_mcap,
+        "cur_mcap": cur_mcap,
+    }
+
+
+def evaluate_lp_drain_signal(
+    rec: dict[str, Any],
+    best_pair: dict[str, Any] | None,
+    cur_mcap: float,
+    liq_usd: float,
+    age_since_alert_min: float,
+    *,
+    dead_side_pool: bool = False,
+) -> dict[str, Any] | None:
+    """AMM sqrt(P)-adjusted LP removal alarm requiring 2 consecutive ticks."""
+    if not isinstance(rec, dict) or not isinstance(best_pair, dict):
+        return None
+    if rec.get("lp_drain_alerted") or float(age_since_alert_min or 0.0) > 24.0 * 60.0:
+        return None
+    ref_liq = max(float(rec.get("entry_liq") or 0.0), float(rec.get("peak_liq") or 0.0))
+    liq_f = float(liq_usd or 0.0)
+    if ref_liq < 10_000.0 or liq_f <= 0.0 or dead_side_pool or is_one_sided_dex_pair(best_pair):
+        rec["_lp_drain_ticks"] = 0
+        return None
+    ref_mc = float(rec.get("peak_liq_mcap") or rec.get("peak_mcap") or rec.get("entry_mcap") or 0.0)
+    drop_pct = (1.0 - liq_f / ref_liq) * 100.0
+    price_ratio = max(0.01, min(1.0, float(cur_mcap or 0.0) / max(ref_mc, 1.0)))
+    expected_liq = ref_liq * math.sqrt(price_ratio)
+    real_lp_ratio = liq_f / max(expected_liq, 1.0)
+    cond = bool(
+        (drop_pct >= 40.0 and real_lp_ratio <= 0.68)
+        or (liq_f < 3_000.0 and ref_liq >= 12_000.0)
+    )
+    if not cond:
+        rec["_lp_drain_ticks"] = 0
+        return None
+    ticks = int(rec.get("_lp_drain_ticks") or 0) + 1
+    rec["_lp_drain_ticks"] = ticks
+    if ticks < 2:
+        return None
+    return {
+        "ref_liq": ref_liq,
+        "cur_liq": liq_f,
+        "drop_pct": drop_pct,
+        "real_lp_ratio": real_lp_ratio,
+    }
+
+
+def evaluate_revival_signal(
+    rec: dict[str, Any],
+    best_pair: dict[str, Any] | None,
+    cur_mcap: float,
+    liq_usd: float,
+    age_since_alert_min: float,
+    *,
+    now_ts: float | None = None,
+) -> dict[str, Any] | None:
+    """Detects live second-wave reclaim after a deep pit without LP drain."""
+    if not isinstance(rec, dict) or not isinstance(best_pair, dict):
+        return None
+    if rec.get("revival_alerted") or rec.get("lp_drain_alerted"):
+        return None
+    age_f = float(age_since_alert_min or 0.0)
+    liq_f = float(liq_usd or 0.0)
+    if not (25.0 <= age_f <= 48.0 * 60.0) or liq_f < 15_000.0 or is_one_sided_dex_pair(best_pair):
+        return None
+    now = float(now_ts if now_ts is not None else time.time())
+    last_sw = float(rec.get("second_wave_alerted_at") or 0.0)
+    if last_sw > 0.0 and (now - last_sw) < 900.0:
+        return None
+    entry_mcap = float(rec.get("entry_mcap") or 0.0)
+    peak_mcap = max(float(rec.get("peak_mcap") or 0.0), entry_mcap)
+    min_mc = float(rec.get("min_mcap") or entry_mcap)
+    if entry_mcap <= 0.0 or min_mc <= 0.0 or cur_mcap <= 0.0:
+        return None
+    had_pit = bool(
+        min_mc <= entry_mcap * 0.65
+        or (peak_mcap >= entry_mcap * 1.8 and min_mc <= peak_mcap * 0.50)
+    )
+    if not had_pit or cur_mcap < min_mc * 1.45 or cur_mcap < entry_mcap * 0.85:
+        return None
+    vol_m5 = float((best_pair.get("volume") or {}).get("m5") or 0.0)
+    if vol_m5 < max(5_000.0, liq_f * 0.30):
+        return None
+    tx_m5 = (best_pair.get("txns") or {}).get("m5") or {}
+    b5 = int(tx_m5.get("buys") or 0)
+    s5 = int(tx_m5.get("sells") or 0)
+    tot5 = b5 + s5
+    if tot5 < 15 or (b5 / tot5) < 0.62:
+        return None
+    try:
+        pc_m5 = float((best_pair.get("priceChange") or {}).get("m5") or 0.0)
+        pc_h1 = float((best_pair.get("priceChange") or {}).get("h1") or 0.0)
+    except (TypeError, ValueError):
+        return None
+    if pc_m5 < 8.0 or pc_h1 < 15.0:
+        return None
+    return {
+        "bounce_pct": (cur_mcap / min_mc - 1.0) * 100.0,
+        "min_mcap": min_mc,
+        "vol_m5": vol_m5,
+        "buys_pct": (b5 / tot5) * 100.0,
+    }
+
+
+def format_weak_5m_reply(chain_id: str, ca: str, sym_raw: str, sig: dict[str, Any]) -> str:
+    g_url = html.escape(format_gmgn_token_url(chain_id, ca), quote=True)
+    sym = html.escape(str(sym_raw or "TOKEN").lstrip("$"))
+    return (
+        f'⚠️ <b>WEAK 5M</b> · <a href="{g_url}"><b>${sym}</b></a> · '
+        f'<code>{float(sig["pct"]):+.0f}%</code> '
+        f'(<code>{format_usd(sig["entry_mcap"])} → {format_usd(sig["cur_mcap"])}</code>) · '
+        f'<i>{html.escape(str(sig["reason"]))}</i>'
+    )
+
+
+def format_lp_drain_reply(chain_id: str, ca: str, sym_raw: str, cur_mcap: float, sig: dict[str, Any]) -> str:
+    g_url = html.escape(format_gmgn_token_url(chain_id, ca), quote=True)
+    sym = html.escape(str(sym_raw or "TOKEN").lstrip("$"))
+    return (
+        f'🚨 <b>LP DRAIN</b> · <a href="{g_url}"><b>${sym}</b></a> · '
+        f'Liq <code>{format_usd(sig["ref_liq"])} → {format_usd(sig["cur_liq"])}</code> '
+        f'(<code>-{float(sig["drop_pct"]):.0f}%</code>) · MC <code>{format_usd(cur_mcap)}</code>'
+    )
+
+
+def format_revival_reply(chain_id: str, ca: str, sym_raw: str, cur_mcap: float, sig: dict[str, Any]) -> str:
+    g_url = html.escape(format_gmgn_token_url(chain_id, ca), quote=True)
+    sym = html.escape(str(sym_raw or "TOKEN").lstrip("$"))
+    return (
+        f'♻️ <b>REVIVAL</b> · <a href="{g_url}"><b>${sym}</b></a> · '
+        f'<code>+{float(sig["bounce_pct"]):.0f}% off low</code> · '
+        f'MC <code>{format_usd(cur_mcap)}</code> · '
+        f'5m <code>{format_usd(sig["vol_m5"])}</code> (<code>{float(sig["buys_pct"]):.0f}% B</code>)'
+    )
+
+
 def select_best_pair(pairs: list[dict[str, Any]], chain_id: str, token_address: str) -> dict[str, Any] | None:
     """Выбирает основной ЖИВОЙ и сбалансированный пул строго этого токена в нужной сети (защита от мёртвых/односторонних пулов)."""
     target_addr = token_address.lower()
@@ -1477,6 +1650,40 @@ def detect_pre_chart_vol_ignition(
     return -15.0 <= pc_m5 < 35.0
 
 
+def detect_pre_chart_holder_surge(
+    best_pair: dict[str, Any] | None,
+    liq_usd: float | int | None,
+) -> bool:
+    """
+    Sustained organic buyer breadth across 1h + 5m before breakout
+    (distinct from a pure 5m volume spike).
+    """
+    if not isinstance(best_pair, dict):
+        return False
+    liq_f = float(liq_usd or 0.0)
+    if liq_f < 25_000.0:
+        return False
+    txns = best_pair.get("txns") or {}
+    tx_h1 = txns.get("h1") or {}
+    tx_m5 = txns.get("m5") or {}
+    h1_b = int(tx_h1.get("buys") or 0)
+    h1_s = int(tx_h1.get("sells") or 0)
+    m5_b = int(tx_m5.get("buys") or 0)
+    m5_s = int(tx_m5.get("sells") or 0)
+    if h1_b < 120 or (h1_b / max(1, h1_b + h1_s)) < 0.56:
+        return False
+    if m5_b < 25 or (m5_b / max(1, m5_b + m5_s)) < 0.62:
+        return False
+    vol_m5 = float((best_pair.get("volume") or {}).get("m5") or 0.0)
+    if vol_m5 < liq_f * 0.35:
+        return False
+    try:
+        pc_m5 = float((best_pair.get("priceChange") or {}).get("m5") or 0.0)
+    except (TypeError, ValueError):
+        pc_m5 = 0.0
+    return -12.0 <= pc_m5 < 35.0
+
+
 def build_entry_plan_html(
     *,
     mcap_val: float,
@@ -1535,6 +1742,9 @@ class PreChartEventEngine:
         "dex_paid": 20,
         "vol_ignition": 20,
         "proven_dev": 15,
+        "proven_buy": 35,
+        "whale_add": 20,
+        "holder_surge": 15,
     }
 
     def __init__(self) -> None:
@@ -1568,6 +1778,9 @@ class PreChartEventEngine:
                 "insider_buy": "Insider",
                 "vol_ignition": "Vol Ignition",
                 "proven_dev": "Proven Dev",
+                "proven_buy": "Proven",
+                "whale_add": "Whale Add",
+                "holder_surge": "Breadth",
             }.get(k, k)
             bucket[k] = (now, str(label or default_lbl)[:20])
         if len(self._events) > 1200:
@@ -1585,6 +1798,7 @@ class PreChartEventEngine:
         bundle_pct: float = 0.0,
         lp_locked_pct: float | None = None,
         is_rugger: bool = False,
+        is_fade_lead: bool = False,
         now_ts: float | None = None,
     ) -> dict[str, Any]:
         ch = str(chain or "").strip().lower()
@@ -1610,12 +1824,14 @@ class PreChartEventEngine:
                 pc_m5 = 0.0
         vetoed = bool(
             is_rugger
+            or is_fade_lead
             or bundle_pct >= 18.0
             or (top10_pct > 30.0)
             or (lp_locked_pct is not None and float(lp_locked_pct) < 80.0)
             or pc_m5 >= 80.0
             or (liq_usd > 0.0 and liq_usd < 20_000.0)
         )
+        conviction_tier = "conviction" if float(liq_usd or 0.0) >= 40_000.0 else ("standard" if float(liq_usd or 0.0) >= 20_000.0 else "thin")
         ready = bool(
             not vetoed
             and score >= self.READY_SCORE
@@ -1638,6 +1854,7 @@ class PreChartEventEngine:
             "kinds": [k for k, _ in ordered],
             "ready": ready,
             "vetoed": vetoed,
+            "conviction_tier": conviction_tier,
             "timeline": timeline_str,
         }
 

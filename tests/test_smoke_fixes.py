@@ -9030,6 +9030,277 @@ class TestSmokeAndRegressions(unittest.TestCase):
         self.assertEqual(len(format_terminal_bar(65, width=8)), 8)
         self.assertEqual(len(mr_mod._prob_bar(0.65, width=8)), 8)
 
+    def test_v127_d1_insiders_hygiene_prepump_and_anticasino_replies(self) -> None:
+        import ast
+        import json
+        import subprocess
+        import tempfile
+        import time
+        from pathlib import Path
+
+        from alpha_hunter import AlphaHunter
+        from callouts_engine import PrivateInsiderHunter
+        from fomo_tracker import ElysiumFomoRadar, FomoDirectory
+        from formatting_ui import (
+            PreChartEventEngine,
+            detect_pre_chart_holder_surge,
+            evaluate_lp_drain_signal,
+            evaluate_revival_signal,
+            evaluate_weak_5m_signal,
+            format_lp_drain_reply,
+            format_revival_reply,
+            format_weak_5m_reply,
+        )
+
+        # 1. PrivateInsiderHunter.purge_stale_and_legacy_insiders
+        ih = PrivateInsiderHunter()
+        now_i = int(time.time())
+        bad_lower = "ftdmmyvoeuepdkgxpmbc12mvtobugubyy497crutmwxu"
+        pruned_bot = "5FcUWnCqTHVHhWq1hEpkFQMGZ68yMgNdTrBTNtaEKkP"
+        legacy_only = "CAkSYfLgTo2q1buErdoj2PCWnd9fkhzAuZ2u5V7FgsZE"
+        good_real = "FtDMmYvoEUEPdkGXpmbcL2MVTobuGuByY497CrUtMwxu"
+        conf_alt = "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU"
+        ih.insiders = {
+            bad_lower: {"wallet": bad_lower, "chain": "solana", "status": "candidate", "runner_wins": [{"mult": 6.0, "entry_mcap": 100000}]},
+            pruned_bot: {"wallet": pruned_bot, "chain": "solana", "status": "promoted", "runner_wins": [{"mult": 7.9, "entry_mcap": 250000}]},
+            legacy_only: {"wallet": legacy_only, "chain": "solana", "status": "promoted", "runner_wins": [{"mult": 4.0, "entry_mcap": 50000}]},
+            good_real: {"wallet": good_real, "chain": "solana", "status": "promoted", "runner_wins": [{"mult": 12.9, "entry_mcap": 80000}, {"mult": 5.1, "entry_mcap": 120000}]},
+            conf_alt: {"wallet": conf_alt, "chain": "solana", "status": "promoted", "is_confirmed_alt": True, "runner_wins": []},
+        }
+        ih.funding_hops = {
+            "Child11111111111111111111111111111111111111": {"parent": pruned_bot, "child": "Child11111111111111111111111111111111111111", "chain": "solana", "created_at": now_i, "expires_at": now_i + 3600},
+            "Child22222222222222222222222222222222222222": {"parent": good_real, "child": "Child22222222222222222222222222222222222222", "chain": "solana", "created_at": now_i, "expires_at": now_i + 3600},
+        }
+        counts = ih.purge_stale_and_legacy_insiders(pruned_wallets={pruned_bot.lower()})
+        self.assertEqual(counts["broken_lower"], 1)
+        self.assertEqual(counts["pruned"], 1)
+        self.assertEqual(counts["legacy_noise"], 1)
+        self.assertEqual(counts["hops_removed"], 1)
+        self.assertIn(good_real, ih.insiders)
+        self.assertIn(conf_alt, ih.insiders)
+        self.assertTrue(ih._replace_next_sync)
+        payload = ih.export_sync_payload()
+        self.assertTrue(payload.get("replace_private_insiders"))
+        self.assertTrue(payload.get("replace_funding_hops"))
+
+        # 2. AlphaHunter.prune_wallets + load() legacy stripping
+        with tempfile.TemporaryDirectory() as td:
+            aw_p = Path(td) / "alpha_wallets.json"
+            aw_p.write_text(
+                json.dumps(
+                    {
+                        "sol_shadow_wallets": {
+                            pruned_bot: {"raw_wallet": pruned_bot, "wins": [{"mult": 7.9, "entry_mcap": 200000}]},
+                            legacy_only: {"raw_wallet": legacy_only, "wins": [{"mult": 4.0, "entry_mcap": 50000}]},
+                            good_real: {"raw_wallet": good_real, "wins": [{"mult": 12.9, "entry_mcap": 80000}]},
+                        },
+                        "sol_early_candidates": {
+                            legacy_only: {"raw_wallet": legacy_only, "wins": [{"mult": 4.0, "entry_mcap": 50000}]},
+                            good_real: {"raw_wallet": good_real, "wins": [{"mult": 12.9, "entry_mcap": 80000}, {"mult": 4.0, "entry_mcap": 50000}]},
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            ah = AlphaHunter(aw_p)
+            self.assertNotIn(legacy_only, ah.sol_shadow_wallets)
+            self.assertNotIn(legacy_only, ah.sol_early_candidates)
+            self.assertIn(good_real, ah.sol_shadow_wallets)
+            self.assertEqual(len(ah.sol_early_candidates[good_real]["wins"]), 1)
+            self.assertEqual(ah.prune_wallets([pruned_bot], reason="spray_bot"), 1)
+            self.assertNotIn(pruned_bot, ah.sol_shadow_wallets)
+            self.assertTrue(ah.is_shadow_pruned(pruned_bot))
+
+        # 3. Cloudflare Worker replace_private_insiders & pruned precedence (Node VM check)
+        worker_path = Path(__file__).resolve().parent.parent / "cloudflare-worker" / "src" / "index.js"
+        js_code = f"""
+const fs = require('fs');
+const vm = require('vm');
+const src = fs.readFileSync({json.dumps(str(worker_path))}, 'utf8')
+  .replace(/export default/, 'const __default =');
+const store = {{
+  "kv:private_insiders_v1": [
+    {{ wallet: 'OldBot1111111111111111111111111111111111111', chain: 'solana', status: 'promoted', cluster_promoted: true }},
+    {{ wallet: 'KeepPrune1111111111111111111111111111111111', chain: 'solana', status: 'promoted', cluster_promoted: true }},
+  ],
+  "kv:funding_hops_v1": [
+    {{ parent: 'OldBot1111111111111111111111111111111111111', child: 'C111111111111111111111111111111111111111111', expires_at: 9999999999, sol_amount: 1.0 }},
+  ],
+}};
+const kv = {{
+  async get(k, mode) {{
+    if (!store[k]) return null;
+    return mode === 'json' ? store[k] : JSON.stringify(store[k]);
+  }},
+  async put(k, v) {{ store[k] = JSON.parse(v); }},
+}};
+const db = {{
+  prepare() {{ return {{ bind() {{ return {{ async first() {{ return null; }}, async run() {{ return {{}}; }} }}; }} }}; }},
+  async batch() {{ return []; }},
+}};
+const env = {{ EDGE_KV: kv, DB: db }};
+const ctx = {{ Response, Request, URL, Headers, console, setTimeout, clearTimeout, Math, Date, JSON, Map, Set, Array, Object, String, Number, Boolean, Promise }};
+vm.createContext(ctx);
+vm.runInContext(src + '; this.handleApiPrivateSync = handleApiPrivateSync;', ctx);
+(async () => {{
+  const req1 = new Request('https://x/api/private/sync', {{
+    method: 'POST',
+    body: JSON.stringify({{
+      replace_private_insiders: true,
+      replace_funding_hops: true,
+      private_insiders: [
+        {{ wallet: 'KeepPrune1111111111111111111111111111111111', chain: 'solana', status: 'pruned', cluster_promoted: true }},
+        {{ wallet: 'Good111111111111111111111111111111111111111', chain: 'solana', status: 'promoted' }},
+      ],
+      funding_hops: [],
+    }}),
+  }});
+  await ctx.handleApiPrivateSync(req1, env);
+  const pi = store["kv:private_insiders_v1"];
+  const fh = store["kv:funding_hops_v1"];
+  if (!Array.isArray(pi) || pi.length !== 2) throw new Error('expected 2 insiders, got ' + (pi && pi.length));
+  if (pi.some(x => x.wallet.startsWith('OldBot'))) throw new Error('OldBot was not replaced');
+  if (!Array.isArray(fh) || fh.length !== 0) throw new Error('expected 0 hops');
+  const pr = pi.find(x => x.wallet.startsWith('KeepPrune'));
+  if (!pr || pr.status !== 'pruned' || pr.cluster_promoted !== false) throw new Error('pruned precedence failed');
+  console.log('WORKER_OK');
+}})().catch(e => {{ console.error(e); process.exit(1); }});
+"""
+        node_res = subprocess.run(["node", "-e", js_code], capture_output=True, text=True, check=False)
+        self.assertEqual(node_res.returncode, 0, msg=node_res.stderr or node_res.stdout)
+        self.assertIn("WORKER_OK", node_res.stdout)
+
+        # 4. Upgraded PreChartEventEngine + detect_pre_chart_holder_surge
+        self.assertEqual(PreChartEventEngine.WEIGHTS["whale_buy"], 25)
+        self.assertEqual(PreChartEventEngine.WEIGHTS["proven_buy"], 35)
+        self.assertEqual(PreChartEventEngine.WEIGHTS["whale_add"], 20)
+        self.assertEqual(PreChartEventEngine.WEIGHTS["holder_surge"], 15)
+        pc = PreChartEventEngine()
+        t0 = 1_700_000_000.0
+        pc.record_event("solana", "mintA", "proven_buy", ts=t0)
+        pc.record_event("solana", "mintA", "whale_add", ts=t0 + 180.0)
+        pc.record_event("solana", "mintA", "holder_surge", ts=t0 + 200.0)
+        ev_conv = pc.evaluate("solana", "mintA", liq_usd=45_000.0, now_ts=t0 + 210.0)
+        self.assertTrue(ev_conv["ready"])
+        self.assertEqual(ev_conv["score"], 70)
+        self.assertEqual(ev_conv["conviction_tier"], "conviction")
+        ev_std = pc.evaluate("solana", "mintA", liq_usd=25_000.0, now_ts=t0 + 210.0)
+        self.assertEqual(ev_std["conviction_tier"], "standard")
+        ev_fade = pc.evaluate("solana", "mintA", liq_usd=45_000.0, is_fade_lead=True, now_ts=t0 + 210.0)
+        self.assertFalse(ev_fade["ready"])
+        self.assertTrue(ev_fade["vetoed"])
+        self.assertTrue(
+            detect_pre_chart_holder_surge(
+                {
+                    "txns": {"h1": {"buys": 140, "sells": 90}, "m5": {"buys": 30, "sells": 12}},
+                    "volume": {"m5": 15_000.0},
+                    "priceChange": {"m5": 14.0},
+                },
+                30_000.0,
+            )
+        )
+        self.assertFalse(
+            detect_pre_chart_holder_surge(
+                {
+                    "txns": {"h1": {"buys": 40, "sells": 30}, "m5": {"buys": 30, "sells": 12}},
+                    "volume": {"m5": 15_000.0},
+                    "priceChange": {"m5": 14.0},
+                },
+                30_000.0,
+            )
+        )
+
+        # 5. Anti-casino pure evaluators & formatters
+        w5_pair = {"txns": {"m5": {"buys": 4, "sells": 6}}, "volume": {"m5": 8_000.0}}
+        w5_rec = {"entry_mcap": 80_000.0, "peak_mcap": 90_000.0}
+        sig_w5 = evaluate_weak_5m_signal(w5_rec, w5_pair, 68_000.0, 25_000.0, 6.0)
+        self.assertIsNotNone(sig_w5)
+        self.assertIn("WEAK 5M", format_weak_5m_reply("solana", good_real, "TEST", sig_w5))
+        self.assertIsNone(evaluate_weak_5m_signal({"entry_mcap": 350_000.0, "peak_mcap": 360_000.0}, w5_pair, 290_000.0, 80_000.0, 6.0))
+        self.assertIsNone(evaluate_weak_5m_signal({"entry_mcap": 80_000.0, "peak_mcap": 120_000.0}, w5_pair, 68_000.0, 25_000.0, 6.0))
+        self.assertIsNone(evaluate_weak_5m_signal({"entry_mcap": 80_000.0, "peak_mcap": 90_000.0, "lead_exit_alerted": True}, w5_pair, 68_000.0, 25_000.0, 6.0))
+
+        # LP DRAIN: AMM sqrt(P) protection + 2-tick confirmation + reset
+        lp_pair = {"liquidity": {"usd": 30_000.0, "quote": 10.0, "base": 100.0}, "priceUsd": 1.0, "priceNative": 0.1}
+        amm_rec = {"entry_mcap": 100_000.0, "peak_mcap": 100_000.0, "entry_liq": 50_000.0, "peak_liq": 50_000.0, "peak_liq_mcap": 100_000.0}
+        # -64% price drop => sqrt(0.36) = 0.60 => $30K liq is pure AMM math (0 LP pulled)
+        self.assertIsNone(evaluate_lp_drain_signal(amm_rec, lp_pair, 36_000.0, 30_000.0, 30.0))
+        self.assertEqual(amm_rec.get("_lp_drain_ticks"), 0)
+        # -55% liq on -20% price drop => real_lp_ratio ~ 0.50 <= 0.68 -> 1st tick arms, bounce resets, 2 consecutive fire
+        drain_rec = dict(amm_rec)
+        self.assertIsNone(evaluate_lp_drain_signal(drain_rec, lp_pair, 80_000.0, 22_500.0, 30.0))
+        self.assertEqual(drain_rec.get("_lp_drain_ticks"), 1)
+        self.assertIsNone(evaluate_lp_drain_signal(drain_rec, lp_pair, 80_000.0, 45_000.0, 31.0))
+        self.assertEqual(drain_rec.get("_lp_drain_ticks"), 0)
+        self.assertIsNone(evaluate_lp_drain_signal(drain_rec, lp_pair, 80_000.0, 22_500.0, 32.0))
+        sig_lp = evaluate_lp_drain_signal(drain_rec, lp_pair, 80_000.0, 22_500.0, 33.0)
+        self.assertIsNotNone(sig_lp)
+        self.assertIn("LP DRAIN", format_lp_drain_reply("solana", good_real, "TEST", 80_000.0, sig_lp))
+
+        # REVIVAL: shallow dip & dead-cat bounce blocked; real reclaim fires
+        rv_pair = {
+            "volume": {"m5": 12_000.0},
+            "txns": {"m5": {"buys": 17, "sells": 8}},
+            "priceChange": {"m5": 12.0, "h1": 22.0},
+        }
+        self.assertIsNone(evaluate_revival_signal({"entry_mcap": 100_000.0, "peak_mcap": 110_000.0, "min_mcap": 85_000.0}, rv_pair, 98_000.0, 25_000.0, 60.0))
+        self.assertIsNone(evaluate_revival_signal({"entry_mcap": 100_000.0, "peak_mcap": 110_000.0, "min_mcap": 40_000.0}, rv_pair, 55_000.0, 25_000.0, 60.0))
+        sig_rv = evaluate_revival_signal({"entry_mcap": 100_000.0, "peak_mcap": 110_000.0, "min_mcap": 55_000.0}, rv_pair, 95_000.0, 25_000.0, 60.0)
+        self.assertIsNotNone(sig_rv)
+        self.assertIn("REVIVAL", format_revival_reply("solana", good_real, "TEST", 95_000.0, sig_rv))
+
+        # 6. ElysiumFomoRadar export/merge round-trip for new anti-casino fields
+        with tempfile.TemporaryDirectory() as td_r:
+            empty_dir = FomoDirectory(Path(td_r) / "fomo_kols.json")
+            r1 = ElysiumFomoRadar(empty_dir, state_path=None)
+            r1.register_alert_for_exit_tracking(
+                token_address=good_real,
+                symbol="GOOD",
+                entry_mcap=100_000.0,
+                targets=[("-1001", 55, 2062)],
+                buyer_wallet=good_real,
+                handle="whale1",
+                chain="solana",
+                entry_liq=42_000.0,
+            )
+            t_rec = r1.tracked_alerts[good_real.lower()]
+            t_rec["weak_5m_alerted"] = True
+            t_rec["lp_drain_alerted"] = True
+            t_rec["revival_alerted"] = True
+            t_rec["peak_liq"] = 58_000.0
+            t_rec["min_mcap"] = 52_000.0
+            exp = r1.export_dedup_state()
+            r2 = ElysiumFomoRadar(empty_dir, state_path=None)
+            r2.merge_dedup_state(exp)
+            t2 = r2.tracked_alerts[good_real.lower()]
+            self.assertTrue(t2["weak_5m_alerted"])
+            self.assertTrue(t2["lp_drain_alerted"])
+            self.assertTrue(t2["revival_alerted"])
+            self.assertEqual(t2["entry_liq"], 42_000.0)
+            self.assertEqual(t2["peak_liq"], 58_000.0)
+            self.assertEqual(t2["min_mcap"], 52_000.0)
+
+        # 7. Python 3.11 AST check: zero backslashes in f-string expressions
+        root = Path(__file__).resolve().parent.parent
+        for rel in (
+            "main.py",
+            "formatting_ui.py",
+            "fomo_tracker.py",
+            "callouts_engine.py",
+            "alpha_hunter.py",
+            "solana_explorer.py",
+            "cloud_bridge.py",
+            "tools/cleanup_private_insiders.py",
+        ):
+            src_txt = (root / rel).read_text(encoding="utf-8")
+            tree = ast.parse(src_txt, filename=rel)
+            for node in ast.walk(tree):
+                if isinstance(node, ast.JoinedStr):
+                    for part in node.values:
+                        if isinstance(part, ast.FormattedValue):
+                            seg = ast.get_source_segment(src_txt, part.value) or ""
+                            self.assertNotIn("\\", seg, msg=f"Backslash in f-string expression in {rel}: {seg}")
+
 
 if __name__ == "__main__":
     unittest.main()

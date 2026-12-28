@@ -264,8 +264,12 @@ class AlphaHunter:
                         or self.is_shadow_pruned(addr)
                     ):
                         continue
+                    real_wins = [w for w in (v.get("wins") or []) if isinstance(w, dict) and not self._is_legacy_4x_win(w)]
+                    if not real_wins:
+                        continue
                     v_copy = dict(v)
                     v_copy["raw_wallet"] = addr
+                    v_copy["wins"] = real_wins
                     cleaned_sol_cands[addr] = v_copy
                 self.sol_early_candidates = cleaned_sol_cands
 
@@ -282,8 +286,12 @@ class AlphaHunter:
                         or self.is_shadow_pruned(addr)
                     ):
                         continue
+                    real_wins = [w for w in (v.get("wins") or []) if isinstance(w, dict) and not self._is_legacy_4x_win(w)]
+                    if not real_wins:
+                        continue
                     v_copy = dict(v)
                     v_copy["raw_wallet"] = addr
+                    v_copy["wins"] = real_wins
                     cleaned_sol_shadows[addr] = v_copy
                 self.sol_shadow_wallets = cleaned_sol_shadows
                 self.sol_analyzed_winners = {
@@ -788,6 +796,67 @@ class AlphaHunter:
             return rec
         return None
 
+    @staticmethod
+    def _is_legacy_4x_win(w: Any) -> bool:
+        """True for pre-v3 synthetic $50K / x4.00 runner_wins stamps."""
+        if not isinstance(w, dict):
+            return True
+        try:
+            mult = float(w.get("mult") or w.get("peak_mult") or 0.0)
+        except (TypeError, ValueError):
+            mult = 0.0
+        try:
+            entry = float(w.get("entry_mcap") or w.get("entry_mc") or 0.0)
+        except (TypeError, ValueError):
+            entry = 0.0
+        return abs(mult - 4.0) < 0.015 and (abs(entry) <= 500.0 or abs(entry - 50_000.0) <= 500.0)
+
+    def prune_wallets(self, wallets: Any, reason: str = "forensic_purge") -> int:
+        """Removes matching wallets (case-insensitive) from shadow/candidate pools and records them as pruned."""
+        if not wallets:
+            return 0
+        now_ts = int(time.time())
+        removed = 0
+        for raw_w in wallets:
+            w_low = str(raw_w or "").strip().lower()
+            if not w_low:
+                continue
+            hit = False
+            for sk in [k for k in self.sol_shadow_wallets if str(k).lower() == w_low]:
+                self.sol_shadow_wallets.pop(sk, None)
+                hit = True
+            for sk in [k for k in self.sol_early_candidates if str(k).lower() == w_low]:
+                self.sol_early_candidates.pop(sk, None)
+                hit = True
+            if w_low in self.shadow_wallets:
+                self.shadow_wallets.pop(w_low, None)
+                hit = True
+            if w_low in self.evm_early_candidates:
+                self.evm_early_candidates.pop(w_low, None)
+                hit = True
+            st = self.sol_shadow_stats.setdefault(
+                w_low,
+                {
+                    "calls": 0,
+                    "wins_2x": 0,
+                    "alive_wins": 0,
+                    "rugs": 0,
+                    "fast_exits": 0,
+                    "pruned": True,
+                    "updated_at": now_ts,
+                },
+            )
+            if not st.get("pruned"):
+                st["pruned"] = True
+                st["prune_reason"] = str(reason or "forensic_purge")[:48]
+                st["updated_at"] = now_ts
+                hit = True
+            if hit:
+                removed += 1
+        if removed:
+            self.save()
+        return removed
+
     def is_shadow_pruned(self, wallet: str) -> bool:
         w_low = str(wallet or "").strip().lower()
         if not w_low:
@@ -974,7 +1043,14 @@ class AlphaHunter:
                 return 0
             now_ts = time.time()
             fomo_sol_set = set(fomo_dir.by_solana.keys()) if (fomo_dir is not None and getattr(fomo_dir, "by_solana", None)) else set()
-            early_owners, detected_creator, rpc_ok = await extract_solana_early_winner_details(client, clean_mint, helius_api_key, fomo_sol_set)
+            pruned_keys = {
+                str(pk).lower()
+                for pk, st in (self.sol_shadow_stats or {}).items()
+                if isinstance(st, dict) and st.get("pruned")
+            }
+            early_owners, detected_creator, rpc_ok = await extract_solana_early_winner_details(
+                client, clean_mint, helius_api_key, fomo_sol_set, pruned_wallets=pruned_keys
+            )
             if not rpc_ok:
                 return 0
             eff_creator = creator_wallet or detected_creator

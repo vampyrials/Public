@@ -197,6 +197,8 @@ class CloudBridge:
         live_traders_board: dict[str, Any] | None = None,
         trader_dossiers: dict[str, Any] | None = None,
         last_private_csv_ts: float | None = None,
+        replace_private_insiders: bool = False,
+        replace_funding_hops: bool = False,
     ) -> bool:
         if not self.is_enabled:
             return False
@@ -228,6 +230,10 @@ class CloudBridge:
             payload["trader_dossiers"] = trader_dossiers
         if last_private_csv_ts is not None:
             payload["last_private_csv_ts"] = float(last_private_csv_ts)
+        if replace_private_insiders:
+            payload["replace_private_insiders"] = True
+        if replace_funding_hops:
+            payload["replace_funding_hops"] = True
         if not payload:
             return True
         try:

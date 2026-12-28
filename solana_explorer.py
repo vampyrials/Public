@@ -632,10 +632,11 @@ async def extract_solana_early_winner_details(
     mint: str,
     helius_api_key: str,
     fomo_sol_set: set[str],
+    pruned_wallets: set[str] | None = None,
 ) -> tuple[list[str], str, bool]:
     """
     Finds non-FOMO early human buyers (first 30m) and creator wallet on a confirmed Solana runner,
-    filtering disposable <=2 tx wallets, HFT/wash bots, and 0-slot Jito bundles.
+    filtering disposable <=2 tx wallets, HFT/wash bots, pruned wallets, and 0-slot Jito bundles.
     Returns (early_buyers, creator_wallet, rpc_ok).
     """
     clean_mint = str(mint or "").strip()
@@ -647,6 +648,7 @@ async def extract_solana_early_winner_details(
         return [], "", False
 
     creator = str(snap.get("creator") or "").strip()
+    pruned_low = {str(w).strip().lower() for w in (pruned_wallets or set()) if w}
     candidates = [
         h
         for h in (snap.get("top_people_holders") or [])
@@ -654,6 +656,7 @@ async def extract_solana_early_winner_details(
         and float(h.get("pct") or 0.0) >= 0.15
         and str(h.get("owner") or "")
         and str(h.get("owner") or "") not in fomo_sol_set
+        and str(h.get("owner") or "").lower() not in pruned_low
         and str(h.get("owner") or "") != creator
     ][:20]
     if not candidates:
@@ -722,10 +725,16 @@ async def extract_solana_early_winner_details(
                 t_newest = max(sig_times)
                 t_oldest = min(sig_times)
                 span_days = max(0.0, (t_newest - t_oldest) / 86_400.0)
+                tx_per_day = (len(sigs) / span_days) if span_days >= 0.25 else 0.0
                 tx_24h = sum(1 for t in sig_times if (t_newest - t) <= 86_400)
                 tx_1h = sum(1 for t in sig_times if (t_newest - t) <= 3_600)
-                # Spray-bot cadence filter: >=30 tx/day over 100 txs, >=35 tx/24h, or >=15 tx/1h
-                if (len(sigs) >= 100 and span_days < 3.3) or tx_24h >= 35 or tx_1h >= 15:
+                # Spray-bot cadence filter: >=25 tx/day (100tx/<4d or 25+tx/>=0.25d), >=30 tx/24h, or >=12 tx/1h
+                if (
+                    (len(sigs) >= 100 and span_days < 4.0)
+                    or (len(sigs) >= 25 and span_days >= 0.25 and tx_per_day >= 25.0)
+                    or tx_24h >= 30
+                    or tx_1h >= 12
+                ):
                     bad_bots.add(owner_pk)
 
     if not buy_times:
