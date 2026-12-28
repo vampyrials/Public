@@ -978,6 +978,7 @@ class ElysiumFomoRadar:
         self.fading_peak_alerted_set: set[str] = set()
         self.midcap_accum: dict[str, dict[str, Any]] = {}
         self.midcap_accum_alerted_set: set[str] = set()
+        self.smart_dip_alerted_set: set[str] = set()
         self.security_blocked_ca: dict[str, dict[str, Any]] = {}
         self._proven_shadow_buyers: dict[str, set[str]] = {}
         # Единый атомарный LRU-кэш карточек: "chat_id:msg_id" -> {"html": str, "markup": dict|None, "is_photo": bool}
@@ -1392,6 +1393,9 @@ class ElysiumFomoRadar:
                 loaded_maa = raw.get("midcap_accum_alerted")
                 if isinstance(loaded_maa, list):
                     self.midcap_accum_alerted_set = {str(x).lower() for x in loaded_maa if x}
+                loaded_sda = raw.get("smart_dip_alerted")
+                if isinstance(loaded_sda, list):
+                    self.smart_dip_alerted_set = {str(x).lower() for x in loaded_sda if x}
                 if raw.get("helius_day"):
                     try:
                         from solana_explorer import restore_helius_usage
@@ -1519,6 +1523,7 @@ class ElysiumFomoRadar:
                 "sol_dex_paid_cache": self.sol_dex_paid_cache,
                 "midcap_accum": self.midcap_accum,
                 "midcap_accum_alerted": sorted(self.midcap_accum_alerted_set)[-300:],
+                "smart_dip_alerted": sorted(self.smart_dip_alerted_set)[-300:],
                 "helius_day": helius_day,
                 "helius_credits_today": helius_used,
                 "saved_at": int(time.time()),
@@ -1625,6 +1630,7 @@ class ElysiumFomoRadar:
                 if isinstance(v, dict) and isinstance(v.get("buyers"), dict)
             },
             "midcap_accum_alerted": sorted(getattr(self, "midcap_accum_alerted_set", set()))[-300:],
+            "smart_dip_alerted": sorted(getattr(self, "smart_dip_alerted_set", set()))[-300:],
             "security_blocked_ca": {
                 str(k).lower(): {
                     "ts": round(float(v.get("ts") or 0.0), 1),
@@ -1667,6 +1673,8 @@ class ElysiumFomoRadar:
                     "peak_liq": float(rec.get("peak_liq") or rec.get("entry_liq") or 0.0),
                     "peak_liq_mcap": float(rec.get("peak_liq_mcap") or rec.get("entry_mcap") or 0.0),
                     "min_mcap": float(rec.get("min_mcap") or rec.get("entry_mcap") or 0.0),
+                    "whale_entry_mcap": float(rec.get("whale_entry_mcap") or 0.0),
+                    "whale_entry_ts": float(rec.get("whale_entry_ts") or 0.0),
                 }
                 for ca_k, rec in sorted(
                     self.tracked_alerts.items(),
@@ -1806,6 +1814,17 @@ class ElysiumFomoRadar:
                 if xs and xs not in self.midcap_accum_alerted_set:
                     self.midcap_accum_alerted_set.add(xs)
                     changed = True
+        raw_sda = data.get("smart_dip_alerted")
+        if isinstance(raw_sda, list):
+            dst_sda = getattr(self, "smart_dip_alerted_set", None)
+            if dst_sda is None:
+                dst_sda = set()
+                self.smart_dip_alerted_set = dst_sda
+            for x in raw_sda:
+                xs = str(x or "").strip().lower()
+                if xs and xs not in dst_sda:
+                    dst_sda.add(xs)
+                    changed = True
         if isinstance(sec_blk, dict):
             dst_blk = getattr(self, "security_blocked_ca", None)
             if not isinstance(dst_blk, dict):
@@ -1925,6 +1944,8 @@ class ElysiumFomoRadar:
                         "lead": str(item.get("lead") or ""),
                         "last_btn_mcap": float(item.get("last_btn_mcap") or 0.0),
                         "last_ui_edit_ts": float(item.get("last_ui_edit_ts") or 0.0),
+                        "whale_entry_mcap": float(item.get("whale_entry_mcap") or 0.0),
+                        "whale_entry_ts": float(item.get("whale_entry_ts") or 0.0),
                     }
                     tal_changed = True
                 else:
@@ -2375,12 +2396,20 @@ class ElysiumFomoRadar:
             buyers[h_low] = {
                 "handle": h_raw,
                 "usd": round(float(buy_usd), 1),
+                "entry_mcap": round(float(mcap_val or 0.0), 1),
                 "is_proven": bool(is_proven),
                 "first_ts": round(now, 1),
                 "last_ts": round(now, 1),
             }
         else:
-            cur["usd"] = round(float(cur.get("usd") or 0.0) + float(buy_usd), 1)
+            prev_u = float(cur.get("usd") or 0.0)
+            prev_mc = float(cur.get("entry_mcap") or 0.0)
+            new_u = prev_u + float(buy_usd)
+            if prev_mc > 0.0 and float(mcap_val or 0.0) > 0.0 and new_u > 0.0:
+                cur["entry_mcap"] = round((prev_mc * prev_u + float(mcap_val) * float(buy_usd)) / new_u, 1)
+            elif float(mcap_val or 0.0) > 0.0:
+                cur["entry_mcap"] = round(float(mcap_val), 1)
+            cur["usd"] = round(new_u, 1)
             cur["is_proven"] = bool(cur.get("is_proven") or is_proven)
             cur["first_ts"] = round(min(float(cur.get("first_ts") or now), now), 1)
             cur["last_ts"] = round(max(float(cur.get("last_ts") or now), now), 1)
@@ -2413,6 +2442,8 @@ class ElysiumFomoRadar:
         buyers_wallets_map: dict[str, str] | None = None,
         is_solo_entry: bool = False,
         entry_liq: float = 0.0,
+        whale_entry_mcap: float = 0.0,
+        whale_entry_ts: float = 0.0,
     ) -> None:
         """Запоминает алертованный токен и кошельки вошедших китов для Smart Exit, DCA, Потока и 2x..50x."""
         t_key = token_address.lower()
@@ -2466,6 +2497,8 @@ class ElysiumFomoRadar:
                 "peak_liq": float(entry_liq or 0.0),
                 "peak_liq_mcap": float(entry_mcap or 0.0),
                 "min_mcap": float(entry_mcap or 0.0),
+                "whale_entry_mcap": float(whale_entry_mcap or 0.0),
+                "whale_entry_ts": float(whale_entry_ts or 0.0),
                 "is_solo_entry": bool(is_solo_entry or len(existing_b) <= 1),
                 "setup": setup_s,
                 "source": source_s,
@@ -2512,6 +2545,10 @@ class ElysiumFomoRadar:
                     rec["peak_liq_mcap"] = float(entry_mcap or rec.get("entry_mcap") or 0.0)
             if float(rec.get("min_mcap") or 0.0) <= 0.0 and float(entry_mcap or 0.0) > 0.0:
                 rec["min_mcap"] = float(entry_mcap)
+            if float(whale_entry_mcap or 0.0) > 0.0 and float(rec.get("whale_entry_mcap") or 0.0) <= 0.0:
+                rec["whale_entry_mcap"] = float(whale_entry_mcap)
+            if float(whale_entry_ts or 0.0) > 0.0 and float(rec.get("whale_entry_ts") or 0.0) <= 0.0:
+                rec["whale_entry_ts"] = float(whale_entry_ts)
             if len(rec.get("initial_buyers") or set()) >= 2:
                 rec["is_solo_entry"] = False
         if (w_key.startswith("0x") and len(w_key) == 42) or (32 <= len(w_raw) <= 46 and w_raw.isalnum()):

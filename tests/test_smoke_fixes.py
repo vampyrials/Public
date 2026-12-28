@@ -106,12 +106,13 @@ class TestSmokeAndRegressions(unittest.TestCase):
         self.assertEqual(eng.pinned_vips, {"alice", "charlie"})
         self.assertTrue(eng._dirty_rep)
 
-        # v7: Strictly 1 clean button row [⚡ GMGN, MC]; ref: callback_data stays <= 64 bytes
+        # v13: 1 clean button row [⚡ GMGN, MC, 📌 Track]; ref: & trk: callback_data stay <= 64 bytes
         mk = eng._build_callout_markup("solana", "So11111111111111111111111111111111111111112", "тест" * 20, 100000, 50000)
         self.assertEqual(len(mk["inline_keyboard"]), 1)
-        self.assertEqual([b["text"] for b in mk["inline_keyboard"][0]], ["⚡ GMGN", "$100K ×2.0"])
+        self.assertEqual([b["text"] for b in mk["inline_keyboard"][0]], ["⚡ GMGN", "$100K ×2.0", "📌 Track"])
         self.assertEqual(mk["inline_keyboard"][0][0]["url"], "https://gmgn.ai/sol/token/So11111111111111111111111111111111111111112")
         self.assertLessEqual(len(mk["inline_keyboard"][0][1]["callback_data"].encode("utf-8")), 64)
+        self.assertLessEqual(len(mk["inline_keyboard"][0][2]["callback_data"].encode("utf-8")), 64)
 
         # Dedup state preserves ca, buyers_usd, reconciled_outcomes; reconcile is idempotent
         now_ts = int(time.time())
@@ -4728,7 +4729,7 @@ class TestSmokeAndRegressions(unittest.TestCase):
             co = callouts_engine.CalloutsEngine(Path(td) / "callouts_state.json")
             mk_co = co._build_callout_markup("bsc", evm_ca, "alice", 100_000, 50_000, fomo_ref="abc")
             self.assertEqual(len(mk_co["inline_keyboard"]), 1)
-            self.assertEqual([b["text"] for b in mk_co["inline_keyboard"][0]], ["⚡ GMGN", "$100K ×2.0"])
+            self.assertEqual([b["text"] for b in mk_co["inline_keyboard"][0]], ["⚡ GMGN", "$100K ×2.0", "📌 Track"])
             self.assertIn("gmgn.ai/bsc/token/", mk_co["inline_keyboard"][0][0]["url"])
         old_fn = digest_ui._FOMO_TOKEN_URL_FN
         try:
@@ -4744,14 +4745,14 @@ class TestSmokeAndRegressions(unittest.TestCase):
             80_000, 40_000, handle="whale_one", tx_label="Solscan", chain="solana",
         )
         self.assertEqual(len(mk_pro["inline_keyboard"]), 1)
-        self.assertEqual([b["text"] for b in mk_pro["inline_keyboard"][0]], ["⚡ GMGN", "$80.0K ×2.0"])
+        self.assertEqual([b["text"] for b in mk_pro["inline_keyboard"][0]], ["⚡ GMGN", "$80.0K ×2.0", "📌 Track"])
         self.assertIn("gmgn.ai/sol/token/", mk_pro["inline_keyboard"][0][0]["url"])
         mk_sh = main.build_pro_keyboard(
             cfg_stub, sol_ca, "https://dexscreener.com/solana/" + sol_ca, "https://solscan.io/token/" + sol_ca,
             80_000, 40_000, handle="Shadow AbCd", tx_label="Solscan", chain="solana",
         )
         self.assertEqual(len(mk_sh["inline_keyboard"]), 1)
-        self.assertEqual([b["text"] for b in mk_sh["inline_keyboard"][0]], ["⚡ GMGN", "$80.0K ×2.0"])
+        self.assertEqual([b["text"] for b in mk_sh["inline_keyboard"][0]], ["⚡ GMGN", "$80.0K ×2.0", "📌 Track"])
 
         # 2. Header tag capping & noisy tag stripping
         capped = cap_header_tags(
@@ -4790,7 +4791,7 @@ class TestSmokeAndRegressions(unittest.TestCase):
             mk_pro, sol_ca, new_mc_btn={"text": "$120K ×3.0", "callback_data": f"ref:{sol_ca}", "style": "success"}, tab="overview"
         )
         self.assertEqual(len(mk_v7_upd["inline_keyboard"]), 1)
-        self.assertEqual([b["text"] for b in mk_v7_upd["inline_keyboard"][0]], ["⚡ GMGN", "$120K ×3.0"])
+        self.assertEqual([b["text"] for b in mk_v7_upd["inline_keyboard"][0]], ["⚡ GMGN", "$120K ×3.0", "📌 Track"])
 
         mk_legacy_row0 = {"inline_keyboard": [[{"text": "⚡ GMGN", "url": "https://gmgn.ai/sol/token/" + sol_ca}, {"text": "FOMO", "url": "https://fomo.family/tokens/solana/" + sol_ca}], [{"text": "$80K", "callback_data": f"ref:{sol_ca}"}]]}
         mk_1_upd = _patch_keyboard_action_row(
@@ -5387,14 +5388,16 @@ class TestSmokeAndRegressions(unittest.TestCase):
         self.assertEqual(crossed_x_milestones(250.0, {2, 5, 10, 20, 50, 100})[0], 200)
         self.assertEqual(crossed_x_milestones(1200.0, {2, 5, 10, 20, 50, 100, 200, 500})[0], 1000)
 
-        # 5. Strictly 1-row [⚡ GMGN, MC] keyboards (no FOMO, no Dossier)
+        # 5. Strictly 1-row [⚡ GMGN, MC, 📌 Track] keyboards (no FOMO, no Dossier)
         cfg_stub = types.SimpleNamespace(gmgn_url_template="https://gmgn.ai/{chain}/token/{address}")
         mk_pro = bot_main.build_pro_keyboard(cfg_stub, sol_ca, "https://dexscreener.com", "https://solscan.io", 50_000, 50_000, handle="alice", chain="solana")
         mk_co = CalloutsEngine()._build_callout_markup("base", evm_ca, "alice", 50_000, 50_000)
         for mk in (mk_pro, mk_co):
             self.assertEqual(len(mk["inline_keyboard"]), 1)
-            self.assertEqual(len(mk["inline_keyboard"][0]), 2)
+            self.assertEqual(len(mk["inline_keyboard"][0]), 3)
             self.assertEqual(mk["inline_keyboard"][0][0]["text"], "⚡ GMGN")
+            self.assertEqual(mk["inline_keyboard"][0][2]["text"], "📌 Track")
+            self.assertTrue(mk["inline_keyboard"][0][2]["callback_data"].startswith("trk:"))
             self.assertNotIn("FOMO", str(mk))
             self.assertNotIn("Dossier", str(mk))
 
@@ -9961,6 +9964,424 @@ vm.runInContext(src + '; this.handleScheduledWatchdog = handleScheduledWatchdog;
         # 5. Python 3.11 AST f-string backslash check
         root = Path(__file__).resolve().parent.parent
         for rel in ("formatting_ui.py", "fomo_tracker.py", "trader_stats.py", "alpha_hunter.py", "main.py", "callouts_engine.py"):
+            src_txt = (root / rel).read_text(encoding="utf-8")
+            tree = ast.parse(src_txt, filename=rel)
+            for node in ast.walk(tree):
+                if isinstance(node, ast.JoinedStr):
+                    for part in node.values:
+                        if isinstance(part, ast.FormattedValue):
+                            seg = ast.get_source_segment(src_txt, part.value) or ""
+                            self.assertNotIn("\\", seg, msg=f"Backslash in f-string expression in {rel}: {seg}")
+
+    def test_v130_position_guard_whale_gap_chrome_marker_and_conviction_smart_dip(self) -> None:
+        import ast
+        import asyncio
+        import io
+        import json
+        import subprocess
+        import tempfile
+        import time
+        from pathlib import Path
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, patch
+
+        from PIL import Image
+
+        import chart_renderer
+        import main as bot_main
+        import scam_firewall as sf
+        from fomo_tracker import ElysiumFomoRadar, FomoDirectory
+        from formatting_ui import (
+            build_position_guard_keyboard,
+            compute_whale_entry_gap_pct,
+            estimate_dip_drawdown_pct,
+            evaluate_conviction_entry_badge,
+            evaluate_position_guard_alerts,
+            evaluate_smart_dip_reclaim,
+            format_conviction_entry_line,
+            format_position_guard_event_dm,
+            format_whale_gap_badge,
+        )
+
+        sol_ca = "DipMint111111111111111111111111111111111111"
+
+        # 1. Cloudflare Worker Node VM end-to-end tests: trk:, posc:, DM 403, /api/positions, /api/positions/update, patchActionRow
+        js_script = """
+const fs = require('fs');
+const vm = require('vm');
+const crypto = require('crypto');
+
+let src = fs.readFileSync('cloudflare-worker/src/index.js', 'utf8');
+let exported = null;
+src = src.replace(/export default (\\{[\\s\\S]*\\});?\\s*$/, (_, body) => {
+  exported = body;
+  return 'globalThis.__WORKER__ = ' + body + '; globalThis.__COOLDOWNS__ = _ACTION_COOLDOWN_MS; globalThis.__PCACHE__ = _PRICE_CACHE;';
+});
+if (!exported) throw new Error('export default not found');
+
+const kvStore = new Map();
+const tgCalls = [];
+let dmOk = true;
+let liveMc = 200000;
+
+const fakeEnv = {
+  TG_WEBHOOK_SECRET: 'sec-tg',
+  API_SECRET: 'sec-api',
+  TELEGRAM_BOT_TOKEN: 'bot-tok',
+  OWNER_CHAT_ID: '100',
+  GROUP_CHAT_ID: '-1001',
+  EDGE_KV: {
+    async get(k, mode) {
+      const v = kvStore.get(k);
+      if (v === undefined) return null;
+      return mode === 'json' ? JSON.parse(v) : v;
+    },
+    async put(k, v) { kvStore.set(k, String(v)); },
+    async delete(k) { kvStore.delete(k); },
+  },
+  DB: {
+    prepare(sql) {
+      return {
+        bind() { return this; },
+        async first() { return null; },
+        async all() { return { results: [] }; },
+        async run() { return { success: true }; },
+      };
+    },
+  },
+};
+
+const fakeFetch = async (url, init) => {
+  const u = String(url);
+  if (u.includes('api.telegram.org')) {
+    const method = u.split('/').pop();
+    const body = JSON.parse(init.body || '{}');
+    tgCalls.push({ method, body });
+    if (method === 'sendMessage' && !dmOk) {
+      return { ok: false, status: 403, async json() { return { ok: false, description: 'Forbidden' }; } };
+    }
+    return { ok: true, status: 200, async json() { return { ok: true, result: { message_id: 777 } }; } };
+  }
+  if (u.includes('dexscreener.com')) {
+    return {
+      ok: true,
+      status: 200,
+      async json() {
+        return {
+          pairs: [{
+            chainId: 'solana',
+            baseToken: { address: 'DipMint111111111111111111111111111111111111', symbol: 'DIPX' },
+            marketCap: liveMc,
+            liquidity: { usd: 45000 },
+            volume: { m5: 15000, h1: 90000 },
+            txns: { m5: { buys: 20, sells: 8 }, h1: { buys: 80, sells: 40 } },
+            pairCreatedAt: Date.now() - 3600 * 1000,
+          }],
+        };
+      },
+    };
+  }
+  return { ok: false, status: 404, async json() { return {}; } };
+};
+
+const ctx = {
+  URL, Date, Math, Number, String, Boolean, Array, Object, Map, Set, JSON, RegExp, console, TextEncoder,
+  Promise, AbortSignal, Response,
+  setTimeout, clearTimeout,
+  fetch: fakeFetch,
+  crypto: {
+    subtle: {
+      async digest(alg, data) { return crypto.createHash('sha256').update(Buffer.from(data)).digest(); },
+      timingSafeEqual(a, b) { return Buffer.from(a).equals(Buffer.from(b)); },
+    },
+  },
+};
+vm.runInNewContext(src, ctx);
+const worker = ctx.__WORKER__;
+const waitCtx = { waitUntil(p) { if (p && p.catch) p.catch(() => {}); } };
+
+(async () => {
+  const ca = 'DipMint111111111111111111111111111111111111';
+  const sendWh = async (payload) => {
+    const req = {
+      url: 'https://edge.test/telegram/webhook',
+      method: 'POST',
+      headers: { get: (h) => h === 'X-Telegram-Bot-Api-Secret-Token' ? 'sec-tg' : '' },
+      async json() { return payload; },
+    };
+    return worker.fetch(req, fakeEnv, waitCtx);
+  };
+  const sendApi = async (path, method, body) => {
+    const req = {
+      url: 'https://edge.test' + path,
+      method,
+      headers: { get: (h) => h === 'X-API-Key' ? 'sec-api' : '' },
+      async json() { return body || {}; },
+    };
+    return worker.fetch(req, fakeEnv, waitCtx);
+  };
+
+  // A. DM 403 -> show_alert and NO position saved
+  dmOk = false;
+  await sendWh({ callback_query: { id: 'c1', data: 'trk:' + ca, from: { id: 555, username: 'member1' }, message: { chat: { id: -1001, type: 'supergroup' }, message_id: 10, caption: '$DIPX' } } });
+  let ans1 = tgCalls.filter(c => c.method === 'answerCallbackQuery').pop();
+  if (!ans1.body.show_alert || !ans1.body.text.includes('Start')) throw new Error('Expected DM start alert: ' + JSON.stringify(ans1));
+  let pos0 = await (await sendApi('/api/positions', 'GET')).json();
+  if (Object.keys(pos0.open).length !== 0) throw new Error('Should not persist on 403');
+
+  // B. Successful trk: from member in group
+  dmOk = true;
+  ctx.__COOLDOWNS__.clear();
+  await sendWh({ callback_query: { id: 'c2', data: 'trk:' + ca, from: { id: 555, username: 'member1' }, message: { chat: { id: -1001, type: 'supergroup' }, message_id: 10, caption: '$DIPX' } } });
+  let pos1 = await (await sendApi('/api/positions', 'GET')).json();
+  const pKey = '555:' + ca.toLowerCase();
+  if (!pos1.open[pKey] || pos1.open[pKey].entry_mcap !== 200000) throw new Error('Position not saved: ' + JSON.stringify(pos1));
+
+  // C. Duplicate trk: returns live delta toast without duplicate DM
+  liveMc = 250000;
+  ctx.__PCACHE__.clear();
+  ctx.__COOLDOWNS__.clear();
+  const dmCountBefore = tgCalls.filter(c => c.method === 'sendMessage').length;
+  await sendWh({ callback_query: { id: 'c3', data: 'trk:' + ca, from: { id: 555, username: 'member1' }, message: { chat: { id: -1001, type: 'supergroup' }, message_id: 10, caption: '$DIPX' } } });
+  const dmCountAfter = tgCalls.filter(c => c.method === 'sendMessage').length;
+  if (dmCountAfter !== dmCountBefore) throw new Error('Duplicate track sent extra DM');
+  let ans3 = tgCalls.filter(c => c.method === 'answerCallbackQuery').pop();
+  if (!ans3.body.text.includes('Already tracking') || !ans3.body.text.includes('×1.3')) throw new Error('Bad dup toast: ' + ans3.body.text);
+
+  // D. Cross-user isolation: user 666 cannot close user 555 position
+  await sendWh({ callback_query: { id: 'c4', data: 'posc:' + ca, from: { id: 666, username: 'other' }, message: { chat: { id: 666, type: 'private' }, message_id: 99 } } });
+  let posAfterOther = await (await sendApi('/api/positions', 'GET')).json();
+  if (!posAfterOther.open[pKey]) throw new Error('Other user closed position!');
+
+  // E. /api/positions/update merges allowed fields on open position
+  await sendApi('/api/positions/update', 'POST', { updates: { [pKey]: { alerted_2x: true, peak_mcap: 410000 } } });
+  let posUpd = await (await sendApi('/api/positions', 'GET')).json();
+  if (!posUpd.open[pKey].alerted_2x || posUpd.open[pKey].peak_mcap !== 410000) throw new Error('Update failed: ' + JSON.stringify(posUpd));
+
+  // F. posc: from member 555 private DM closes & edits PnL
+  liveMc = 420000;
+  ctx.__PCACHE__.clear();
+  await sendWh({ callback_query: { id: 'c5', data: 'posc:' + ca, from: { id: 555, username: 'member1' }, message: { chat: { id: 555, type: 'private' }, message_id: 777 } } });
+  let posClosed = await (await sendApi('/api/positions', 'GET')).json();
+  if (Object.keys(posClosed.open).length !== 0 || posClosed.closed_count !== 1) throw new Error('Close failed: ' + JSON.stringify(posClosed));
+  let editMsg = tgCalls.filter(c => c.method === 'editMessageText').pop();
+  if (!editMsg || !editMsg.body.text.includes('CLOSED') || !editMsg.body.text.includes('+110%')) throw new Error('Bad close edit: ' + JSON.stringify(editMsg));
+
+  // G. /api/positions/update must NOT resurrect closed position
+  await sendApi('/api/positions/update', 'POST', { updates: { [pKey]: { alerted_exit: true } } });
+  let posNoRes = await (await sendApi('/api/positions', 'GET')).json();
+  if (Object.keys(posNoRes.open).length !== 0) throw new Error('Closed position resurrected!');
+
+  // H. patchActionRow preserves 📌 Track button on ref: update
+  const mk3 = { inline_keyboard: [[{ text: '⚡ GMGN', url: 'https://gmgn.ai/sol/token/' + ca }, { text: '$200K', callback_data: 'ref:' + ca }, { text: '📌 Track', callback_data: 'trk:' + ca }]] };
+  const mk3p = ctx.patchActionRow(mk3, ca, { newMcBtn: { text: '$240K +20%', callback_data: 'ref:' + ca, style: 'success' } });
+  if (mk3p.inline_keyboard[0].length !== 3 || mk3p.inline_keyboard[0][2].text !== '📌 Track') throw new Error('Track button lost in patchActionRow');
+
+  console.log('V13_WORKER_GUARD_OK');
+})().catch(e => { console.error(e); process.exit(1); });
+"""
+        res_js = subprocess.run(["node", "-e", js_script], capture_output=True, text=True, check=False)
+        self.assertEqual(res_js.returncode, 0, msg=res_js.stdout + "\n" + res_js.stderr)
+        self.assertIn("V13_WORKER_GUARD_OK", res_js.stdout)
+
+        # 2. Python Position Guard: 2-tick ×2.0, FADING PEAK, 2-tick LP DRAIN, LEAD OUT / DEV DUMP
+        now_t = time.time()
+        pos = {
+            "id": f"555:{sol_ca.lower()}",
+            "user_id": "555",
+            "ca": sol_ca,
+            "ca_low": sol_ca.lower(),
+            "chain": "solana",
+            "symbol": "DIPX",
+            "entry_mcap": 100_000.0,
+            "entry_liq": 40_000.0,
+            "peak_mcap": 100_000.0,
+            "peak_liq": 40_000.0,
+            "peak_liq_mcap": 100_000.0,
+            "opened_at": now_t - 3600.0,
+            "alerted_2x": False,
+            "alerted_fading": False,
+            "alerted_lp": False,
+            "_lp_drain_ticks": 0,
+        }
+        bp_ok = {"txns": {"m5": {"buys": 12, "sells": 8}}, "volume": {"m5": 10_000.0}}
+        cs: dict = {}
+        # 1st spike tick at 280K (>2.5x jump_ratio) must NOT fire ×2.0 (2-tick confirm)
+        a1, c1 = evaluate_position_guard_alerts(pos, bp_ok, 280_000.0, 40_000.0, confirm_state=cs, now_ts=now_t)
+        self.assertEqual(a1, [])
+        # 2nd tick confirms ×2.8 with exact take-profit phrase
+        a2, c2 = evaluate_position_guard_alerts(pos, bp_ok, 282_000.0, 40_000.0, confirm_state=cs, now_ts=now_t + 5)
+        self.assertEqual(len(a2), 1)
+        self.assertEqual(a2[0]["kind"], "target_2x")
+        self.assertIn("Снимай тело, оставляй moonbag", a2[0]["text"])
+        pos.update(c2)
+
+        # Fading peak off 300K -> 220K (-27%) with 70% sells
+        pos["peak_mcap"] = 300_000.0
+        bp_fade = {"txns": {"m5": {"buys": 6, "sells": 14}}, "volume": {"m5": 12_000.0}}
+        a3, c3 = evaluate_position_guard_alerts(pos, bp_fade, 220_000.0, 40_000.0, confirm_state=cs, now_ts=now_t + 10)
+        self.assertTrue(any(x["kind"] == "fading_peak" for x in a3))
+        pos.update(c3)
+
+        # LP DRAIN requires 2 consecutive ticks
+        a4, c4 = evaluate_position_guard_alerts(pos, bp_ok, 200_000.0, 12_000.0, confirm_state=cs, now_ts=now_t + 20)
+        self.assertFalse(any(x["kind"] == "lp_drain" for x in a4))
+        pos.update(c4)
+        a5, c5 = evaluate_position_guard_alerts(pos, bp_ok, 200_000.0, 11_000.0, confirm_state=cs, now_ts=now_t + 30)
+        self.assertTrue(any(x["kind"] == "lp_drain" for x in a5))
+        pos.update(c5)
+        kb_g = build_position_guard_keyboard("solana", sol_ca)
+        self.assertEqual([b["text"] for b in kb_g["inline_keyboard"][0]], ["⚡ GMGN", "✅ Close"])
+        self.assertIn("DEV DUMP", format_position_guard_event_dm(pos, kind="dev_dump", detail="Dev dumped -10%", cur_mcap=180_000.0))
+        self.assertIn("LEAD OUT", format_position_guard_event_dm(pos, kind="lead_exit", detail="Lead exited", cur_mcap=180_000.0))
+
+        # Test _notify_position_guards_event dedup
+        sent_dms: list[tuple[str, str]] = []
+        async def _fake_send_dm(_cl, _cfg, text, **kw):
+            sent_dms.append((str(kw.get("chat_id")), text))
+            return 999
+        fake_cb = SimpleNamespace(is_enabled=True, pull_user_positions=AsyncMock(return_value={pos["id"]: dict(pos)}), push_user_position_updates=AsyncMock(return_value=True))
+        with (
+            patch.object(bot_main, "_CLOUD_BRIDGE", fake_cb),
+            patch.object(bot_main, "_USER_POSITIONS_CACHE", {pos["id"]: dict(pos)}),
+            patch.object(bot_main, "_USER_POSITIONS_LAST_PULL_MONO", time.monotonic()),
+            patch.object(bot_main, "send_telegram_message", side_effect=_fake_send_dm),
+        ):
+            cnt1 = asyncio.run(bot_main._notify_position_guards_event(None, SimpleNamespace(), chain="solana", ca=sol_ca, kind="lead_exit", detail="Lead exited", cur_mcap=180_000.0))
+            cnt2 = asyncio.run(bot_main._notify_position_guards_event(None, SimpleNamespace(), chain="solana", ca=sol_ca, kind="lead_exit", detail="Lead exited", cur_mcap=180_000.0))
+        self.assertEqual((cnt1, cnt2, len(sent_dms)), (1, 0, 1))
+        self.assertEqual(sent_dms[0][0], "555")
+
+        # Hardening: +3% peak bump updates RAM with 0 KV writes; +20% jump flushes; refresh preserves _lp_drain_ticks
+        p_kv_key = f"555:{sol_ca.lower()}"
+        base_pos = {
+            "id": p_kv_key, "user_id": "555", "ca": sol_ca, "ca_low": sol_ca.lower(),
+            "chain": "solana", "symbol": "DIPX", "entry_mcap": 100_000.0, "entry_liq": 40_000.0,
+            "peak_mcap": 100_000.0, "peak_liq": 40_000.0, "peak_liq_mcap": 100_000.0,
+            "opened_at": now_t - 600.0, "alerted_2x": False, "alerted_fading": False,
+            "alerted_lp": False, "alerted_exit": False, "alerted_dev": False, "_lp_drain_ticks": 0,
+        }
+        fake_cb_h = SimpleNamespace(
+            is_enabled=True,
+            pull_user_positions=AsyncMock(return_value={p_kv_key: dict(base_pos)}),
+            push_user_position_updates=AsyncMock(return_value=True),
+        )
+        ram_cache = {p_kv_key: {**base_pos, "_lp_drain_ticks": 1}}
+        with (
+            patch.object(bot_main, "_CLOUD_BRIDGE", fake_cb_h),
+            patch.object(bot_main, "_USER_POSITIONS_CACHE", ram_cache),
+            patch.object(bot_main, "_USER_POSITIONS_LAST_PULL_MONO", 0.0),
+            patch.object(bot_main, "_POS_CONFIRM_STATE", {}),
+            patch.object(bot_main, "send_telegram_message", side_effect=_fake_send_dm),
+        ):
+            refreshed = asyncio.run(bot_main._refresh_user_positions_cache(None, max_age_sec=0.0))
+            self.assertEqual(refreshed[p_kv_key]["_lp_drain_ticks"], 1)
+            bp_p3 = {"marketCap": 103_000.0, "liquidity": {"usd": 40_000.0}, "txns": {"m5": {"buys": 10, "sells": 5}}, "volume": {"m5": 5_000.0}}
+            asyncio.run(bot_main.process_user_position_guards(None, SimpleNamespace(), {sol_ca.lower(): bp_p3}))
+            self.assertEqual(refreshed[p_kv_key]["peak_mcap"], 103_000.0)
+            self.assertEqual(fake_cb_h.push_user_position_updates.await_count, 0)
+            bp_p20 = {"marketCap": 120_000.0, "liquidity": {"usd": 40_000.0}, "txns": {"m5": {"buys": 10, "sells": 5}}, "volume": {"m5": 5_000.0}}
+            asyncio.run(bot_main.process_user_position_guards(None, SimpleNamespace(), {sol_ca.lower(): bp_p20}))
+            self.assertEqual(fake_cb_h.push_user_position_updates.await_count, 1)
+
+        # 3. Whale Entry Gap + Liquid Chrome ▲ Marker (visible delta + monochrome <= 18)
+        self.assertAlmostEqual(compute_whale_entry_gap_pct(105_000.0, 100_000.0), 5.0, places=2)
+        self.assertEqual(format_whale_gap_badge(105_000.0, 100_000.0), "vs whale +5%")
+        self.assertIn("⚠️ +28% vs whale · wait dip", format_whale_gap_badge(128_000.0, 100_000.0))
+
+        t0 = 1_766_940_000.0
+        candles = [
+            [t0 + i * 300.0, 0.001 + i * 0.00004, 0.00105 + i * 0.00004, 0.00095 + i * 0.00004, 0.00102 + i * 0.00004, 1000.0 + i * 100.0]
+            for i in range(18)
+        ]
+        p_base = chart_renderer.render_token_chart_png("MARK", "5m", candles, 200_000.0, candles[-1][4], entry_mcap=180_000.0, network="solana", liq_usd=50_000.0, age_min=90.0)
+        p_mark = chart_renderer.render_token_chart_png("MARK", "5m", candles, 200_000.0, candles[-1][4], entry_mcap=180_000.0, network="solana", liq_usd=50_000.0, age_min=90.0, whale_entry_ts=t0 + 6 * 300.0, whale_entry_mcap=150_000.0)
+        self.assertIsNotNone(p_base)
+        self.assertIsNotNone(p_mark)
+        im_b = Image.open(io.BytesIO(p_base)).convert("RGB")
+        im_m = Image.open(io.BytesIO(p_mark)).convert("RGB")
+        diff_px = sum(1 for y in range(im_b.height) for x in range(im_b.width) if im_b.getpixel((x, y)) != im_m.getpixel((x, y)))
+        self.assertGreater(diff_px, 40)
+        for y in range(0, im_m.height, 8):
+            for x in range(0, im_m.width, 8):
+                r, g, b = im_m.getpixel((x, y))
+                self.assertLessEqual(max(r, g, b) - min(r, g, b), 18)
+
+        # 4. Smart Dip Reclaim + Unified Conviction Buy Badge + Persistence
+        dip_candles = [
+            [t0 + i * 300.0, 0.0018, 0.0020, 0.0017, 0.0018, 2000.0] if i < 6 else [t0 + i * 300.0, 0.00125, 0.00135, 0.0012, 0.0013, 3000.0]
+            for i in range(12)
+        ]
+        # Clean candles: 0.0020 -> 0.0013 = 35% dip
+        dd_clean = estimate_dip_drawdown_pct({}, candles=dip_candles, cur_price=0.0013)
+        self.assertTrue(dd_clean is not None and 33.0 <= dd_clean <= 37.0, msg=f"bad dd_clean={dd_clean}")
+        # Spike wick capped by max_body * 1.35 (0.010 would be 87% uncapped!)
+        dip_candles[2][2] = 0.010
+        dd_est = estimate_dip_drawdown_pct({}, candles=dip_candles, cur_price=0.0013)
+        self.assertTrue(dd_est is not None and 25.0 <= dd_est <= 50.0, msg=f"bad dd={dd_est}")
+
+        bp_dip = {
+            "txns": {"m5": {"buys": 18, "sells": 7}},
+            "volume": {"m5": 16_000.0},
+            "priceChange": {"m5": 7.0, "h1": -32.0},
+        }
+        sd_ok = evaluate_smart_dip_reclaim(bp_dip, 400_000.0, 55_000.0, 90.0)
+        self.assertIsNotNone(sd_ok)
+        self.assertEqual(sd_ok["mode"], "flow_reclaim")
+        # Proven whale dip entry with softer 5m volume also passes
+        bp_dip_w = {"txns": {"m5": {"buys": 6, "sells": 4}}, "volume": {"m5": 4_000.0}, "priceChange": {"m5": 1.0, "h6": -34.0}}
+        sd_w = evaluate_smart_dip_reclaim(bp_dip_w, 400_000.0, 55_000.0, 90.0, has_proven_whale=True, whale_buy_usd=1_000.0)
+        self.assertIsNotNone(sd_w)
+        self.assertEqual(sd_w["mode"], "proven_dip")
+        # Reject outside MC/Liq/Age/Dip/Overheated
+        self.assertIsNone(evaluate_smart_dip_reclaim(bp_dip, 120_000.0, 55_000.0, 90.0))
+        self.assertIsNone(evaluate_smart_dip_reclaim(bp_dip, 400_000.0, 25_000.0, 90.0))
+        self.assertIsNone(evaluate_smart_dip_reclaim(bp_dip, 400_000.0, 55_000.0, 20.0))
+        self.assertIsNone(evaluate_smart_dip_reclaim({"txns": {"m5": {"buys": 18, "sells": 7}}, "volume": {"m5": 16_000.0}, "priceChange": {"m5": 7.0, "h1": -10.0}}, 400_000.0, 55_000.0, 90.0))
+        self.assertIsNone(evaluate_smart_dip_reclaim({"txns": {"m5": {"buys": 18, "sells": 7}}, "volume": {"m5": 16_000.0}, "priceChange": {"m5": 7.0, "h1": -60.0}}, 400_000.0, 55_000.0, 90.0))
+
+        # Jupiter dip reclaim pre-filter
+        jup_dip = {
+            "id": sol_ca, "symbol": "DIPX", "mcap": 500_000.0, "liquidity": 60_000.0,
+            "holderCount": 400, "organicScore": 70.0,
+            "audit": {"mintAuthorityDisabled": True, "freezeAuthorityDisabled": True, "devBalancePercentage": 1.0, "topHoldersPercentage": 20.0},
+            "stats5m": {"buyVolume": 14_000.0, "sellVolume": 6_000.0, "numBuys": 18, "numSells": 8, "priceChange": 6.0},
+            "stats1h": {"priceChange": -31.0}, "stats6h": {"priceChange": -20.0}, "stats24h": {"priceChange": 10.0},
+        }
+        self.assertIsNotNone(sf.evaluate_jupiter_dip_reclaim_candidate(jup_dip))
+
+        # Unified Conviction Entry Badge across all 4 sources
+        for src_s in ("pre_pump", "smart_dip_reclaim", "midcap_accum", "ultra_solo"):
+            c_1x = evaluate_conviction_entry_badge(
+                setup=src_s, mcap_val=210_000.0, liq_usd=45_000.0,
+                best_pair={"priceChange": {"m5": 6.0}, "txns": {"m5": {"buys": 15, "sells": 5}}},
+                whale_entry_mcap=200_000.0, hold_60s_confirmed=True, proven_count=1,
+            )
+            self.assertEqual(c_1x["tier"], "buy_1x", msg=src_s)
+            self.assertIn("BUY · 1×", format_conviction_entry_line(c_1x))
+        c_05x = evaluate_conviction_entry_badge(setup="pre_pump", mcap_val=200_000.0, liq_usd=22_000.0, hold_60s_confirmed=True, proven_count=1)
+        self.assertEqual(c_05x["tier"], "buy_05x")
+        self.assertIn("BUY · 0.5×", format_conviction_entry_line(c_05x))
+        c_wd = evaluate_conviction_entry_badge(setup="pre_pump", mcap_val=256_000.0, liq_usd=50_000.0, whale_entry_mcap=200_000.0, hold_60s_confirmed=True, proven_count=1)
+        self.assertEqual(c_wd["tier"], "wait_dip")
+        self.assertIn("WAIT DIP", format_conviction_entry_line(c_wd))
+        self.assertIn("+28% vs whale", format_conviction_entry_line(c_wd))
+
+        # Persistence of smart_dip_alerted_set & whale_entry_mcap/ts
+        with tempfile.TemporaryDirectory() as td:
+            fr = ElysiumFomoRadar(FomoDirectory(Path(td) / "fomo.json"), state_path=None)
+            fr.smart_dip_alerted_set.add(f"solana:{sol_ca.lower()}")
+            fr.register_alert_for_exit_tracking(sol_ca, "DIPX", 210_000.0, [("-1001", 1, 2062)], sol_ca, "w1", chain="solana", whale_entry_mcap=200_000.0, whale_entry_ts=t0)
+            exp = fr.export_dedup_state()
+            fr2 = ElysiumFomoRadar(FomoDirectory(Path(td) / "fomo.json"), state_path=None)
+            fr2.merge_dedup_state(exp)
+            self.assertIn(f"solana:{sol_ca.lower()}", fr2.smart_dip_alerted_set)
+            self.assertEqual(fr2.tracked_alerts[sol_ca.lower()]["whale_entry_mcap"], 200_000.0)
+            self.assertEqual(fr2.tracked_alerts[sol_ca.lower()]["whale_entry_ts"], t0)
+
+        # 5. Python 3.11 AST f-string backslash check across all edited files
+        root = Path(__file__).resolve().parent.parent
+        for rel in ("formatting_ui.py", "chart_renderer.py", "cloud_bridge.py", "fomo_tracker.py", "scam_firewall.py", "callouts_engine.py", "main.py"):
             src_txt = (root / rel).read_text(encoding="utf-8")
             tree = ast.parse(src_txt, filename=rel)
             for node in ast.walk(tree):

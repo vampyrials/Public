@@ -290,6 +290,46 @@ class CloudBridge:
             logger.debug("CloudBridge pull_state error: %s", exc)
         return None
 
+    async def pull_user_positions(self, client: httpx.AsyncClient) -> dict[str, dict[str, Any]] | None:
+        """Pulls open Personal Position Guard entries from Cloudflare Edge KV."""
+        if not self.is_enabled:
+            return None
+        try:
+            r = await client.get(
+                f"{self.base_url}/api/positions",
+                headers=self._headers(),
+                timeout=8.0,
+            )
+            if r.status_code == 200:
+                data = r.json()
+                if isinstance(data, dict) and data.get("ok") and isinstance(data.get("open"), dict):
+                    return data["open"]
+        except Exception as exc:
+            logger.debug("CloudBridge pull_user_positions error: %s", exc)
+        return None
+
+    async def push_user_position_updates(
+        self,
+        client: httpx.AsyncClient,
+        updates: dict[str, dict[str, Any]],
+    ) -> bool:
+        """Persists changed guard flags/peaks onto still-open positions without resurrecting closed ones."""
+        if not self.is_enabled or not updates:
+            return False
+        try:
+            r = await client.post(
+                f"{self.base_url}/api/positions/update",
+                json={"updates": updates},
+                headers=self._headers(),
+                timeout=8.0,
+            )
+            if r.status_code == 200:
+                data = r.json() if r.content else {}
+                return bool(isinstance(data, dict) and data.get("ok"))
+        except Exception as exc:
+            logger.debug("CloudBridge push_user_position_updates error: %s", exc)
+        return False
+
     async def fetch_card(
         self,
         client: httpx.AsyncClient,

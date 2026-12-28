@@ -30,6 +30,7 @@ from formatting_ui import (
     confirm_peak_mcap_tick,
     crossed_x_milestones,
     detect_onchain_catalyst,
+    evaluate_conviction_entry_badge,
     evaluate_fading_peak_signal,
     evaluate_lp_drain_signal,
     evaluate_revival_signal,
@@ -38,6 +39,7 @@ from formatting_ui import (
     extract_links,
     extract_risk_flags,
     format_buyer_links_html,
+    format_conviction_entry_line,
     format_fading_peak_reply,
     format_fomo_token_url,
     format_gmgn_token_url,
@@ -2007,6 +2009,7 @@ class CalloutsEngine:
                 [
                     {"text": "⚡ GMGN", "url": _gmgn_url(chain, ca_norm)},
                     mc_btn,
+                    {"text": "📌 Track", "callback_data": f"trk:{ca_norm}"},
                 ]
             ]
         }
@@ -2394,6 +2397,8 @@ class CalloutsEngine:
         sec_text: str = "",
         author_exited: bool = False,
         is_clean_swing: bool = False,
+        whale_entry_mcap: float = 0.0,
+        hold_60s_confirmed: bool = False,
     ) -> dict[str, Any] | None:
         ch = str(chain or "elysium").lower()
         ca_norm = _norm_ca(ca)
@@ -2866,6 +2871,22 @@ class CalloutsEngine:
             vol_m5_co = (pair.get("volume") or {}).get("m5")
             pc_m5_co = (pair.get("priceChange") or {}).get("m5")
             pc_h1_co = (pair.get("priceChange") or {}).get("h1")
+            if alert_type == "buy" and mcap_val > 0.0:
+                co_setup_lbl = "pinned_vip_solo" if is_vip else ("clean_swing_solo" if is_clean_swing else "combo")
+                co_conv_line = format_conviction_entry_line(
+                    evaluate_conviction_entry_badge(
+                        setup=co_setup_lbl,
+                        mcap_val=mcap_val,
+                        liq_usd=liq_usd,
+                        best_pair=pair,
+                        whale_entry_mcap=(whale_entry_mcap if whale_entry_mcap > 0.0 else mcap_val),
+                        hold_60s_confirmed=hold_60s_confirmed,
+                        whale_count=max(1, len(all_buyer_keys)),
+                        proven_count=(1 if (is_vip or is_clean_swing) else 0),
+                    )
+                )
+                if co_conv_line:
+                    cap_lines.append(co_conv_line)
             cap_lines.append(
                 build_metrics_blockquote(
                     mcap_val or None,

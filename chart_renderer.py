@@ -1281,6 +1281,8 @@ def render_token_chart_png(
     liq_usd: float = 0.0,
     vol_h1: float = 0.0,
     age_min: float | None = None,
+    whale_entry_ts: float = 0.0,
+    whale_entry_mcap: float = 0.0,
 ) -> bytes | None:
     """
     Rick & BasedBot-style Candlestick Chart (1920x960 supersampled -> 960x480 crisp PNG):
@@ -1302,6 +1304,10 @@ def render_token_chart_png(
         return None
     if not math.isfinite(entry_mcap) or entry_mcap < 0.0:
         entry_mcap = 0.0
+    if not math.isfinite(whale_entry_ts) or whale_entry_ts < 0.0:
+        whale_entry_ts = 0.0
+    if not math.isfinite(whale_entry_mcap) or whale_entry_mcap < 0.0:
+        whale_entry_mcap = 0.0
 
     scale = cur_mcap / cur_price
     mc_candles: list[list[float]] = []
@@ -1452,6 +1458,9 @@ def render_token_chart_png(
     if entry_mcap > 0.0 and lo_val * 0.70 <= entry_mcap <= hi_val * 1.35:
         lo_val = min(lo_val, entry_mcap)
         hi_val = max(hi_val, entry_mcap)
+    if whale_entry_mcap > 0.0 and lo_val * 0.70 <= whale_entry_mcap <= hi_val * 1.35:
+        lo_val = min(lo_val, whale_entry_mcap)
+        hi_val = max(hi_val, whale_entry_mcap)
 
     if hi_val <= lo_val * 1.002:
         hi_val = lo_val * 1.05
@@ -1553,6 +1562,51 @@ def render_token_chart_png(
             epw = _draw_liquid_pill(img, draw, plot_l + 10, box_top, lbl, f_mono_sm, GOLD, style="frosted", height=36, pad_x=16, text_color=TEXT_HI)
             entry_rect = (plot_l + 10, box_top, plot_l + 10 + epw, box_top + 36)
 
+    # Crisp monochrome Liquid Chrome ▲ marker on the whale entry candle (pure grayscale)
+    whale_rect: tuple[int, int, int, int] | None = None
+    if whale_entry_ts > 1_000_000_000 or whale_entry_mcap > 0.0:
+        tf_s = str(tf_label or "").lower()
+        step_s = 30.0 if tf_s == "30s" else (60.0 if tf_s == "1m" else (300.0 if tf_s == "5m" else (900.0 if tf_s == "15m" else 3600.0)))
+        whale_idx: int | None = None
+        if whale_entry_ts > 1_000_000_000 and mc_candles[0][0] > 1_000_000_000:
+            if (mc_candles[0][0] - step_s) <= whale_entry_ts <= (mc_candles[-1][0] + 2.0 * step_s):
+                cand_i = 0
+                for idx_c in range(n):
+                    if mc_candles[idx_c][0] <= whale_entry_ts:
+                        cand_i = idx_c
+                    else:
+                        break
+                whale_idx = cand_i
+        if whale_idx is None and whale_entry_mcap > 0.0:
+            scan_lo = max(0, n - 16)
+            for idx_c in range(n - 1, scan_lo - 1, -1):
+                if mc_candles[idx_c][3] * 0.97 <= whale_entry_mcap <= mc_candles[idx_c][2] * 1.03:
+                    whale_idx = idx_c
+                    break
+        if whale_idx is not None:
+            cx_w = int(plot_l + (start_slot + whale_idx + 0.5) * slot_w)
+            yl_w = y_of(max(mc_candles[whale_idx][3], y_min))
+            tri_h = 22
+            tri_hw = 13
+            tip_y = max(plot_t + 10, min(plot_b - tri_h - 6, yl_w + 10))
+            base_y = tip_y + tri_h
+            # Subtle drop shadow
+            draw.polygon(
+                [(cx_w, tip_y + 3), (cx_w - tri_hw, base_y + 3), (cx_w + tri_hw, base_y + 3)],
+                fill=(6, 7, 9, 200),
+            )
+            # Monochrome chrome body + left specular highlight facet
+            draw.polygon(
+                [(cx_w, tip_y), (cx_w - tri_hw, base_y), (cx_w + tri_hw, base_y)],
+                fill=(236, 240, 246, 255),
+                outline=(142, 146, 152, 235),
+            )
+            draw.polygon(
+                [(cx_w, tip_y + 2), (cx_w - tri_hw + 3, base_y - 2), (cx_w, base_y - 2)],
+                fill=(252, 253, 255, 255),
+            )
+            whale_rect = (cx_w - tri_hw - 4, tip_y - 4, cx_w + tri_hw + 4, base_y + 4)
+
     # Floating frosted Liquid Glass HI / LO capsules (collision-free)
     hi_idx = max(range(n), key=lambda idx: mc_candles[idx][2])
     lo_idx = min(range(n), key=lambda idx: mc_candles[idx][3])
@@ -1578,7 +1632,7 @@ def render_token_chart_png(
         lo_lx = max(plot_l + 8, min(plot_r - lo_lw - 8, cx_lo - lo_lw // 2))
         lo_ly = min(plot_b - 38, y_lo + 10)
         lo_rect = (lo_lx, lo_ly, lo_lx + lo_lw, lo_ly + 34)
-        if not _rects_overlap(lo_rect, entry_rect) and not _rects_overlap(lo_rect, hi_rect):
+        if not _rects_overlap(lo_rect, entry_rect) and not _rects_overlap(lo_rect, hi_rect) and not _rects_overlap(lo_rect, whale_rect):
             _draw_liquid_pill(img, draw, lo_lx, lo_ly, lo_lbl, f_mono_sm, (132, 156, 196), style="frosted", height=34, pad_x=14, text_color=TEXT_MID)
 
     # Time axis HH:MM UTC (HH:MM:SS for ultra-lowcap 30s charts spanning <20m)

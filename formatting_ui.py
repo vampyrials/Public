@@ -1307,13 +1307,406 @@ def evaluate_midcap_accumulation(
     total_usd = sum(float(b.get("usd") or 0.0) for b in fresh_buyers)
     if not ((whale_cnt >= 3 and total_usd >= 10_000.0) or (proven_cnt >= 2 and total_usd >= 8_000.0)):
         return None
+    w_mc_num = sum(float(b.get("usd") or 0.0) * float(b.get("entry_mcap") or 0.0) for b in fresh_buyers if float(b.get("entry_mcap") or 0.0) > 0.0)
+    w_mc_den = sum(float(b.get("usd") or 0.0) for b in fresh_buyers if float(b.get("entry_mcap") or 0.0) > 0.0)
+    avg_entry_mc = (w_mc_num / w_mc_den) if w_mc_den > 0.0 else 0.0
     return {
         "whale_cnt": whale_cnt,
         "proven_cnt": proven_cnt,
         "total_usd": round(total_usd, 1),
         "span_hours": round(span_min / 60.0, 1),
+        "first_ts": round(min_ts, 1),
+        "avg_entry_mcap": round(avg_entry_mc, 1),
         "buyers": {str(b.get("handle") or "whale"): float(b.get("usd") or 0.0) for b in fresh_buyers},
     }
+
+
+def compute_whale_entry_gap_pct(cur_mcap: float, whale_entry_mcap: float) -> float | None:
+    """Returns % price/MC gap from whale's entry MC to current alert MC."""
+    cm = float(cur_mcap or 0.0)
+    wm = float(whale_entry_mcap or 0.0)
+    if cm <= 0.0 or wm <= 0.0 or not math.isfinite(cm) or not math.isfinite(wm):
+        return None
+    return (cm / wm - 1.0) * 100.0
+
+
+def format_whale_gap_badge(cur_mcap: float, whale_entry_mcap: float) -> str:
+    """Human-readable gap label vs whale entry (warns when chasing >+20%)."""
+    gap = compute_whale_entry_gap_pct(cur_mcap, whale_entry_mcap)
+    if gap is None:
+        return ""
+    if gap > 20.0:
+        return f"⚠️ +{gap:.0f}% vs whale · wait dip"
+    if abs(gap) < 1.0:
+        return "vs whale ~0%"
+    return f"vs whale {gap:+.0f}%"
+
+
+def evaluate_conviction_entry_badge(
+    *,
+    setup: str,
+    mcap_val: float,
+    liq_usd: float,
+    best_pair: dict[str, Any] | None = None,
+    whale_entry_mcap: float = 0.0,
+    hold_60s_confirmed: bool = False,
+    whale_count: int = 1,
+    proven_count: int = 0,
+    top10_pct: float = 0.0,
+    bundle_pct: float = 0.0,
+    dev_pct: float = 0.0,
+) -> dict[str, Any]:
+    """Unified 1-line entry-quality verdict across all 4 alert sources."""
+    st_l = str(setup or "").strip().lower()
+    liq_f = float(liq_usd or 0.0)
+    gap_pct = compute_whale_entry_gap_pct(mcap_val, whale_entry_mcap)
+    pc_m5 = 0.0
+    is_sell_dumping = False
+    if isinstance(best_pair, dict):
+        try:
+            pc_m5 = float((best_pair.get("priceChange") or {}).get("m5") or 0.0)
+        except (TypeError, ValueError):
+            pc_m5 = 0.0
+        tx_m5 = (best_pair.get("txns") or {}).get("m5") or {}
+        b5 = int(tx_m5.get("buys") or 0)
+        s5 = int(tx_m5.get("sells") or 0)
+        tot5 = b5 + s5
+        if tot5 >= 10 and (b5 / tot5) < 0.48:
+            is_sell_dumping = True
+
+    overheated = bool(
+        (gap_pct is not None and gap_pct > 20.0)
+        or pc_m5 >= 35.0
+        or is_sell_dumping
+    )
+    if overheated:
+        reason = "whale_gap" if (gap_pct is not None and gap_pct > 20.0) else ("pc_m5" if pc_m5 >= 35.0 else "sell_flow")
+        return {
+            "tier": "wait_dip",
+            "label": "⏳ WAIT DIP",
+            "whale_gap_pct": gap_pct,
+            "pc_m5": pc_m5,
+            "liq_usd": liq_f,
+            "reason": reason,
+        }
+
+    safety_ok = bool(
+        (top10_pct <= 0.0 or top10_pct <= 28.0)
+        and bundle_pct < 15.0
+        and dev_pct <= 5.0
+    )
+    high_conv_source = bool(
+        st_l in ("pre_pump", "smart_dip_reclaim", "midcap_accum", "god", "vip2", "shadow_swing_combo")
+        or (st_l in ("volume_breakout", "sideways_whale") and liq_f >= 40_000.0)
+        or proven_count >= 1
+        or whale_count >= 2
+    )
+    if liq_f >= 30_000.0 and hold_60s_confirmed and safety_ok and high_conv_source:
+        return {
+            "tier": "buy_1x",
+            "label": "🟢 BUY · 1×",
+            "whale_gap_pct": gap_pct,
+            "pc_m5": pc_m5,
+            "liq_usd": liq_f,
+            "reason": "conviction_ok",
+        }
+    return {
+        "tier": "buy_05x",
+        "label": "🟡 BUY · 0.5×",
+        "whale_gap_pct": gap_pct,
+        "pc_m5": pc_m5,
+        "liq_usd": liq_f,
+        "reason": "thin_liq" if liq_f < 30_000.0 else "partial_confirm",
+    }
+
+
+def format_conviction_entry_line(ev: dict[str, Any] | None) -> str:
+    """Renders crisp 1-line HTML entry verdict (zero nested blockquotes or [S]/[A]/[B])."""
+    if not isinstance(ev, dict):
+        return ""
+    tier = str(ev.get("tier") or "")
+    gap = ev.get("whale_gap_pct")
+    pc_m5 = float(ev.get("pc_m5") or 0.0)
+    liq_f = float(ev.get("liq_usd") or 0.0)
+    if tier == "buy_1x":
+        tail = ""
+        if gap is not None:
+            gap_s = "~0%" if abs(float(gap)) < 1.0 else f"{float(gap):+.0f}%"
+            tail = f" · <code>vs whale {gap_s}</code>"
+        return f"🟢 <b>BUY · 1×</b>{tail}"
+    if tier == "buy_05x":
+        if gap is not None:
+            gap_s = "~0%" if abs(float(gap)) < 1.0 else f"{float(gap):+.0f}%"
+            return f"🟡 <b>BUY · 0.5×</b> · <code>vs whale {gap_s}</code>"
+        if 0.0 < liq_f < 30_000.0:
+            return f"🟡 <b>BUY · 0.5×</b> · <code>Liq {format_usd(liq_f)}</code>"
+        return "🟡 <b>BUY · 0.5×</b>"
+    if tier == "wait_dip":
+        parts: list[str] = []
+        if gap is not None and float(gap) > 20.0:
+            parts.append(f"<code>⚠️ +{float(gap):.0f}% vs whale</code>")
+        if pc_m5 >= 35.0:
+            parts.append(f"<code>5m +{pc_m5:.0f}%</code>")
+        if not parts:
+            parts.append("<code>sell flow</code>")
+        return "⏳ <b>WAIT DIP</b> · " + " · ".join(parts)
+    return ""
+
+
+def estimate_dip_drawdown_pct(
+    best_pair: dict[str, Any] | None,
+    *,
+    candles: list[list[float]] | None = None,
+    cur_price: float = 0.0,
+    tracked_peak_mcap: float = 0.0,
+    cur_mcap: float = 0.0,
+) -> float | None:
+    """Estimates real % drawdown from recent high (prefers wick-capped OHLCV candles)."""
+    if isinstance(candles, list) and len(candles) >= 4 and float(cur_price or 0.0) > 0.0:
+        valid_c = [c for c in candles if isinstance(c, (list, tuple)) and len(c) >= 5 and float(c[2] or 0.0) > 0.0]
+        if len(valid_c) >= 4:
+            max_body = max(max(float(c[1]), float(c[4])) for c in valid_c)
+            peak_hi = max(float(c[2]) for c in valid_c)
+            peak_ref = min(peak_hi, max_body * 1.35) if max_body > 0.0 else peak_hi
+            if peak_ref > 0.0:
+                return max(0.0, (1.0 - float(cur_price) / peak_ref) * 100.0)
+    candidates: list[float] = []
+    tp = float(tracked_peak_mcap or 0.0)
+    cm = float(cur_mcap or 0.0)
+    if cm <= 0.0 and isinstance(best_pair, dict):
+        cm = float(best_pair.get("marketCap") or best_pair.get("fdv") or 0.0)
+    if tp > cm > 0.0:
+        candidates.append((1.0 - cm / tp) * 100.0)
+    if isinstance(best_pair, dict):
+        pc = best_pair.get("priceChange") or {}
+        for k in ("h1", "h6", "h24"):
+            try:
+                v = float(pc.get(k) or 0.0)
+            except (TypeError, ValueError):
+                continue
+            if v < 0.0 and math.isfinite(v):
+                candidates.append(abs(v))
+    return max(candidates) if candidates else None
+
+
+def evaluate_smart_dip_reclaim(
+    best_pair: dict[str, Any] | None,
+    mcap_val: float,
+    liq_usd: float,
+    age_min: float | None,
+    *,
+    candles: list[list[float]] | None = None,
+    cur_price: float = 0.0,
+    tracked_peak_mcap: float = 0.0,
+    has_proven_whale: bool = False,
+    whale_buy_usd: float = 0.0,
+    min_dd: float = 25.0,
+    max_dd: float = 45.0,
+) -> dict[str, Any] | None:
+    """Detects survivor token ($150K-$3M, Liq>=$35K, age>=30m) reclaiming -25..-45% dip."""
+    if not isinstance(best_pair, dict):
+        return None
+    mc_f = float(mcap_val or 0.0)
+    liq_f = float(liq_usd or 0.0)
+    if not (150_000.0 <= mc_f <= 3_000_000.0) or liq_f < 35_000.0:
+        return None
+    if (liq_f / max(mc_f, 1.0)) < 0.08:
+        return None
+    if age_min is None or float(age_min) < 30.0:
+        return None
+    if is_one_sided_dex_pair(best_pair) or not is_sane_mcap_for_liq(mc_f, liq_f):
+        return None
+    dd = estimate_dip_drawdown_pct(
+        best_pair,
+        candles=candles,
+        cur_price=cur_price,
+        tracked_peak_mcap=tracked_peak_mcap,
+        cur_mcap=mc_f,
+    )
+    if dd is None or not (float(min_dd) <= dd <= float(max_dd)):
+        return None
+    tx_m5 = (best_pair.get("txns") or {}).get("m5") or {}
+    b5 = int(tx_m5.get("buys") or 0)
+    s5 = int(tx_m5.get("sells") or 0)
+    tot5 = b5 + s5
+    b5_ratio = (b5 / tot5) if tot5 > 0 else 0.0
+    vol_m5 = float((best_pair.get("volume") or {}).get("m5") or 0.0)
+    try:
+        pc_m5 = float((best_pair.get("priceChange") or {}).get("m5") or 0.0)
+    except (TypeError, ValueError):
+        pc_m5 = 0.0
+    flow_ok = bool(
+        tot5 >= 15
+        and b5 >= 10
+        and b5_ratio >= 0.65
+        and vol_m5 >= max(10_000.0, liq_f * 0.25)
+        and 2.0 <= pc_m5 < 35.0
+    )
+    proven_ok = bool(
+        has_proven_whale
+        and float(whale_buy_usd or 0.0) >= 500.0
+        and -8.0 <= pc_m5 < 35.0
+        and (tot5 < 8 or b5_ratio >= 0.52)
+    )
+    if not (flow_ok or proven_ok):
+        return None
+    return {
+        "drawdown_pct": round(dd, 1),
+        "vol_m5": round(vol_m5, 1),
+        "buys_pct": round(b5_ratio * 100.0, 1),
+        "pc_m5": round(pc_m5, 1),
+        "mode": "proven_dip" if (proven_ok and not flow_ok) else "flow_reclaim",
+    }
+
+
+def build_position_guard_keyboard(chain_id: str, ca: str) -> dict[str, Any]:
+    """1-row DM keyboard for Personal Position Guard alerts: [⚡ GMGN] [✅ Close]."""
+    return {
+        "inline_keyboard": [
+            [
+                {"text": "⚡ GMGN", "url": format_gmgn_token_url(chain_id, ca)},
+                {"text": "✅ Close", "callback_data": f"posc:{ca}"},
+            ]
+        ]
+    }
+
+
+def evaluate_position_guard_alerts(
+    pos: dict[str, Any],
+    best_pair: dict[str, Any] | None,
+    cur_mcap: float,
+    liq_usd: float,
+    *,
+    confirm_state: dict[str, Any] | None = None,
+    now_ts: float | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Evaluates a user's tracked position for ×2.0 TP, FADING PEAK, and LP DRAIN."""
+    if not isinstance(pos, dict) or not isinstance(best_pair, dict):
+        return ([], {})
+    entry_mc = float(pos.get("entry_mcap") or 0.0)
+    cm = float(cur_mcap or 0.0)
+    liq_f = float(liq_usd or 0.0)
+    if entry_mc <= 0.0 or cm <= 0.0 or not is_sane_mcap_for_liq(cm, liq_f):
+        return ([], {})
+    if is_one_sided_dex_pair(best_pair):
+        return ([], {})
+
+    now = float(now_ts if now_ts is not None else time.time())
+    opened_at = float(pos.get("opened_at") or now)
+    age_min = max(0.0, (now - opened_at) / 60.0)
+    sym_raw = str(pos.get("symbol") or "TOKEN").lstrip("$")
+    sym_esc = html.escape(sym_raw)
+    chain_id = str(pos.get("chain") or "solana").lower()
+    ca = str(pos.get("ca") or "")
+    gmgn_u = html.escape(format_gmgn_token_url(chain_id, ca), quote=True)
+
+    changed: dict[str, Any] = {}
+    alerts: list[dict[str, Any]] = []
+
+    rec_tmp: dict[str, Any] = {
+        "entry_mcap": entry_mc,
+        "peak_mcap": float(pos.get("peak_mcap") or entry_mc),
+        "entry_liq": float(pos.get("entry_liq") or 0.0),
+        "peak_liq": float(pos.get("peak_liq") or pos.get("entry_liq") or 0.0),
+        "peak_liq_mcap": float(pos.get("peak_liq_mcap") or entry_mc),
+        "fading_peak_alerted": bool(pos.get("alerted_fading")),
+        "lp_drain_alerted": bool(pos.get("alerted_lp")),
+        "_lp_drain_ticks": int(pos.get("_lp_drain_ticks") or 0),
+    }
+    if isinstance(confirm_state, dict):
+        if "confirmed_mcap" in confirm_state:
+            rec_tmp["confirmed_mcap"] = confirm_state["confirmed_mcap"]
+        if "pending_spike_mcap" in confirm_state:
+            rec_tmp["pending_spike_mcap"] = confirm_state["pending_spike_mcap"]
+
+    prev_peak = float(rec_tmp["peak_mcap"])
+    ok_peak, confirmed_mc = confirm_peak_mcap_tick(rec_tmp, cm, entry_mc, liq_f, min_liq=3_000.0)
+    if isinstance(confirm_state, dict):
+        if "confirmed_mcap" in rec_tmp:
+            confirm_state["confirmed_mcap"] = rec_tmp["confirmed_mcap"]
+        if "pending_spike_mcap" in rec_tmp:
+            confirm_state["pending_spike_mcap"] = rec_tmp["pending_spike_mcap"]
+    if ok_peak and confirmed_mc > prev_peak:
+        rec_tmp["peak_mcap"] = confirmed_mc
+        changed["peak_mcap"] = round(confirmed_mc, 2)
+
+    if liq_f > float(rec_tmp["peak_liq"]):
+        rec_tmp["peak_liq"] = liq_f
+        rec_tmp["peak_liq_mcap"] = cm
+        changed["peak_liq"] = round(liq_f, 2)
+        changed["peak_liq_mcap"] = round(cm, 2)
+
+    if not pos.get("alerted_2x") and ok_peak and confirmed_mc >= entry_mc * 2.0:
+        mult = confirmed_mc / entry_mc
+        changed["alerted_2x"] = True
+        alerts.append({
+            "kind": "target_2x",
+            "text": (
+                f'🚀 <b>×{mult:.1f} TARGET · <a href="{gmgn_u}">${sym_esc}</a></b>\n'
+                f'↳ Entry <code>{format_usd(entry_mc)}</code> → <code>{format_usd(confirmed_mc)}</code> · Liq <code>{format_usd(liq_f)}</code>\n'
+                f'💡 <b>Снимай тело, оставляй moonbag</b>'
+            ),
+        })
+
+    if not pos.get("alerted_fading"):
+        fp_sig = evaluate_fading_peak_signal(rec_tmp, best_pair, cm, liq_f, age_min)
+        if fp_sig is not None:
+            changed["alerted_fading"] = True
+            alerts.append({
+                "kind": "fading_peak",
+                "text": (
+                    f'⚠️ <b>FADING PEAK · <a href="{gmgn_u}">${sym_esc}</a></b>\n'
+                    f'↳ <code>-{float(fp_sig["drawdown_pct"]):.0f}% off ×{float(fp_sig["peak_mult"]):.1f}</code> · '
+                    f'<code>{float(fp_sig["buys_pct"]):.0f}% B</code> · MC <code>{format_usd(cm)}</code>\n'
+                    f'<i>Your entry: {format_usd(entry_mc)}</i>'
+                ),
+            })
+
+    if not pos.get("alerted_lp"):
+        prev_lp_ticks = int(pos.get("_lp_drain_ticks") or 0)
+        lp_sig = evaluate_lp_drain_signal(rec_tmp, best_pair, cm, liq_f, age_min)
+        next_lp_ticks = int(rec_tmp.get("_lp_drain_ticks") or 0)
+        if next_lp_ticks != prev_lp_ticks:
+            changed["_lp_drain_ticks"] = next_lp_ticks
+        if lp_sig is not None:
+            changed["alerted_lp"] = True
+            alerts.append({
+                "kind": "lp_drain",
+                "text": (
+                    f'🚨 <b>LP DRAIN · <a href="{gmgn_u}">${sym_esc}</a></b>\n'
+                    f'↳ Liq <code>{format_usd(lp_sig["ref_liq"])} → {format_usd(lp_sig["cur_liq"])}</code> '
+                    f'(<code>-{float(lp_sig["drop_pct"]):.0f}%</code>) · MC <code>{format_usd(cm)}</code>\n'
+                    f'<i>Your entry: {format_usd(entry_mc)}</i>'
+                ),
+            })
+
+    return (alerts, changed)
+
+
+def format_position_guard_event_dm(
+    pos: dict[str, Any],
+    *,
+    kind: str,
+    detail: str,
+    cur_mcap: float = 0.0,
+) -> str:
+    """Formats loud DM alert for LEAD OUT / DEV DUMP on a user's tracked position."""
+    sym_esc = html.escape(str(pos.get("symbol") or "TOKEN").lstrip("$"))
+    chain_id = str(pos.get("chain") or "solana").lower()
+    ca = str(pos.get("ca") or "")
+    entry_mc = float(pos.get("entry_mcap") or 0.0)
+    cm = float(cur_mcap or 0.0)
+    gmgn_u = html.escape(format_gmgn_token_url(chain_id, ca), quote=True)
+    hdr = "🚨 <b>DEV DUMP</b>" if kind == "dev_dump" else "🚪 <b>LEAD OUT</b>"
+    delta_s, _ = _format_mc_delta(cm, entry_mc)
+    delta_bit = f" (<b>{delta_s}</b>)" if delta_s else ""
+    mc_bit = f" · MC <code>{format_usd(cm)}</code>{delta_bit}" if cm > 0.0 else ""
+    entry_bit = f"Your entry: <code>{format_usd(entry_mc)}</code>" if entry_mc > 0.0 else ""
+    return (
+        f'{hdr} · <a href="{gmgn_u}"><b>${sym_esc}</b></a>\n'
+        f'↳ {html.escape(str(detail or "Exit detected"))}{mc_bit}\n'
+        f'<i>{entry_bit}</i>'
+    )
 
 
 def select_best_pair(pairs: list[dict[str, Any]], chain_id: str, token_address: str) -> dict[str, Any] | None:

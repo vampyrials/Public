@@ -364,6 +364,211 @@ function normCa(caRaw) {
   return s.startsWith("0x") || s.startsWith("0X") ? s.toLowerCase() : s;
 }
 
+function gmgnTokenUrl(chain, caRaw) {
+  const c = String(chain || "").trim().toLowerCase();
+  const slug = c === "solana" || c === "sol"
+    ? "sol"
+    : (c === "ethereum" || c === "eth" ? "eth" : (c === "bsc" || c === "bnb" ? "bsc" : "base"));
+  return `https://gmgn.ai/${slug}/token/${encodeURIComponent(normCa(caRaw))}`;
+}
+
+function extractCardSymbol(card, msg, fallback = "TOKEN") {
+  const sources = [
+    String(card?.overview_html || ""),
+    String(msg?.caption || ""),
+    String(msg?.text || ""),
+  ];
+  for (const raw of sources) {
+    if (!raw) continue;
+    const plain = stripHtmlPlain(raw);
+    const m = plain.match(/\$([A-Za-z0-9_.\-]{1,18})/);
+    if (m && m[1] && !/^\d/.test(m[1]) && !/^(?:USD|MC|LIQ|VOL)$/i.test(m[1])) {
+      return m[1].toUpperCase();
+    }
+  }
+  const fb = String(fallback || "TOKEN").trim().replace(/^\$/, "");
+  return fb ? fb.slice(0, 18) : "TOKEN";
+}
+
+function _isValidTokenCa(caRaw) {
+  return /^(?:0x[0-9a-fA-F]{40}|[1-9A-HJ-NP-Za-km-z]{32,44})$/.test(String(caRaw || ""));
+}
+
+function _chainTagOf(chain) {
+  const c = String(chain || "").trim().toLowerCase();
+  if (c === "solana" || c === "sol") return "SOL";
+  if (c === "ethereum" || c === "eth") return "ETH";
+  if (c === "bsc" || c === "bnb") return "BSC";
+  return "BASE";
+}
+
+const USER_POSITIONS_KEY = "user_positions_v1";
+const USER_POS_MAX_OPEN_PER_USER = 20;
+const USER_POS_MAX_OPEN_TOTAL = 300;
+const USER_POS_MAX_AGE_SEC = 7 * 86400;
+const USER_POS_CLOSED_MAX_AGE_SEC = 14 * 86400;
+const USER_POS_ALLOWED_UPDATE_FIELDS = new Set([
+  "peak_mcap",
+  "peak_liq",
+  "peak_liq_mcap",
+  "alerted_2x",
+  "alerted_fading",
+  "alerted_lp",
+  "alerted_exit",
+  "alerted_dev",
+  "_lp_drain_ticks",
+]);
+
+function _pruneUserPositions(store, nowSec = Math.floor(Date.now() / 1000)) {
+  const openRaw = store && typeof store.open === "object" && store.open ? store.open : {};
+  const closedRaw = store && Array.isArray(store.closed) ? store.closed : [];
+  const openEntries = Object.entries(openRaw).filter(([, p]) => {
+    if (!p || typeof p !== "object") return false;
+    const opened = Number(p.opened_at || 0);
+    return opened <= 0 || (nowSec - opened) <= USER_POS_MAX_AGE_SEC;
+  });
+  openEntries.sort((a, b) => Number(b[1]?.opened_at || 0) - Number(a[1]?.opened_at || 0));
+  const open = {};
+  for (const [k, v] of openEntries.slice(0, USER_POS_MAX_OPEN_TOTAL)) {
+    open[k] = v;
+  }
+  const closed = closedRaw
+    .filter((c) => c && typeof c === "object" && (Number(c.closed_at || 0) <= 0 || (nowSec - Number(c.closed_at || 0)) <= USER_POS_CLOSED_MAX_AGE_SEC))
+    .slice(-100);
+  return { open, closed, updated_at: Number(store?.updated_at || nowSec) };
+}
+
+async function getUserPositions(env) {
+  const raw = await getKvJson(env, USER_POSITIONS_KEY, null);
+  return _pruneUserPositions(raw);
+}
+
+async function saveUserPositions(env, store, nowSec = Math.floor(Date.now() / 1000)) {
+  const clean = _pruneUserPositions({ ...store, updated_at: nowSec }, nowSec);
+  const kvOk = await putHotKv(env, USER_POSITIONS_KEY, clean, 604800);
+  try {
+    await env.DB.prepare(
+      "INSERT INTO kv_state (key, value_json, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at"
+    ).bind(USER_POSITIONS_KEY, JSON.stringify(clean), nowSec).run();
+    return true;
+  } catch (err) {
+    if (!isD1QuotaErr(err) || !kvOk) {
+      console.error(JSON.stringify({ event: "user_positions_write_error", err: String(err) }));
+    }
+    return kvOk;
+  }
+}
+
+async function fetchLiveTokenQuote(env, caRaw, { card = null, msg = null, isOwner = false } = {}) {
+  const caDb = normCa(caRaw).toLowerCase();
+  const isSol = !caDb.startsWith("0x");
+  const nowMs = Date.now();
+  const cachedPrice = _PRICE_CACHE.get(caDb);
+  const cacheTtlMs = isOwner ? OWNER_PRICE_CACHE_TTL_MS : PRICE_CACHE_TTL_MS;
+  const cacheHit = Boolean(cachedPrice && (nowMs - Number(cachedPrice.ts || 0)) < cacheTtlMs && Number(cachedPrice.curMc || 0) > 0);
+
+  const lockedChain = extractCardChain(card, msg, isSol);
+  const allowedChains = lockedChain ? [lockedChain] : (isSol ? ["solana"] : ["base", "ethereum", "bsc"]);
+  let curMc = 0, liqUsd = 0, volH1 = 0, buysPct = null, pairCreatedAtMs = 0;
+  let resolvedChain = lockedChain || (isSol ? "solana" : "");
+  let symbol = "";
+  let pairFound = false;
+
+  if (cacheHit && (!lockedChain || !cachedPrice.chainId || cachedPrice.chainId === lockedChain)) {
+    curMc = Number(cachedPrice.curMc || 0);
+    liqUsd = Number(cachedPrice.liqUsd || 0);
+    volH1 = Number(cachedPrice.volH1 || 0);
+    buysPct = cachedPrice.buysPct === null || cachedPrice.buysPct === undefined ? null : Number(cachedPrice.buysPct);
+    pairCreatedAtMs = Number(cachedPrice.pairCreatedAtMs || 0);
+    resolvedChain = String(cachedPrice.chainId || resolvedChain);
+    symbol = String(cachedPrice.symbol || "");
+    pairFound = curMc > 0;
+  }
+
+  if (!pairFound) {
+    const dsProm = fetch(`https://api.dexscreener.com/latest/dex/tokens/${caRaw}`, {
+      headers: { "Accept": "application/json", "User-Agent": "hex-oracle-edge/3.0" },
+      signal: AbortSignal.timeout(1800),
+    })
+      .then(async (r) => {
+        if (!r.ok) {
+          console.error(JSON.stringify({ event: "ref_fetch_status", provider: "dexscreener", status: r.status }));
+          return null;
+        }
+        return await r.json();
+      })
+      .catch((err) => {
+        console.error(JSON.stringify({ event: "ref_fetch_status", provider: "dexscreener", err: String(err) }));
+        return null;
+      });
+    const jupProm = !isSol
+      ? Promise.resolve(null)
+      : fetch(`https://lite-api.jup.ag/price/v3?ids=${caRaw}`, {
+          headers: { "Accept": "application/json", "User-Agent": "hex-oracle-edge/3.0" },
+          signal: AbortSignal.timeout(1200),
+        })
+          .then(async (r) => (r.ok ? await r.json() : null))
+          .catch(() => null);
+    const [dsJson, jupJson] = await Promise.all([dsProm, jupProm]);
+    if (dsJson && Array.isArray(dsJson.pairs)) {
+      let bestPair = selectBestDexPair(dsJson.pairs, allowedChains, caDb);
+      if (bestPair && isSol && jupJson && typeof jupJson === "object") {
+        const jupEntry = jupJson[caRaw] || jupJson[caDb] || null;
+        if (jupEntry && typeof jupEntry === "object") {
+          bestPair = applyJupPriceOverlay(bestPair, jupEntry);
+        }
+      }
+      if (bestPair) {
+        curMc = Number(bestPair.marketCap || bestPair.fdv || 0);
+        liqUsd = Number(bestPair.liquidity?.usd || 0);
+        volH1 = _pairNum(bestPair.volume, "h1");
+        const txBucket = bestPair.txns?.h1 && (_pairTxCount(bestPair, "h1") > 0) ? bestPair.txns.h1 : bestPair.txns?.m5;
+        if (txBucket && typeof txBucket === "object") {
+          const bCnt = Math.max(0, Number(txBucket.buys || 0));
+          const sCnt = Math.max(0, Number(txBucket.sells || 0));
+          if (bCnt + sCnt > 0) buysPct = Math.round((bCnt / (bCnt + sCnt)) * 100);
+        }
+        pairCreatedAtMs = Number(bestPair.pairCreatedAt || 0);
+        resolvedChain = String(bestPair.chainId || resolvedChain).toLowerCase();
+        symbol = String(bestPair.baseToken?.symbol || "").trim().replace(/^\$/, "").slice(0, 18);
+        pairFound = curMc > 0;
+      }
+    }
+  }
+
+  if (!pairFound) {
+    const hint = `${card?.overview_html || ""} ${msg?.caption || msg?.text || ""}`;
+    const exactNet = isSol ? "solana" : guessGeckoNetwork(false, hint);
+    try {
+      const gtRes = await fetch(`https://api.geckoterminal.com/api/v2/networks/${exactNet}/tokens/${caRaw}`, {
+        headers: { "Accept": "application/json", "User-Agent": "hex-oracle-edge/3.0" },
+        signal: AbortSignal.timeout(1800),
+      });
+      if (gtRes.ok) {
+        const attrs = (await gtRes.json())?.data?.attributes || {};
+        const mc = Number(attrs.market_cap_usd || attrs.fdv_usd || 0);
+        const liq = Number(attrs.total_reserve_in_usd || 0);
+        if (isSaneMcapForLiq(mc, liq)) {
+          curMc = mc;
+          liqUsd = Number.isFinite(liq) && liq > 0 ? liq : 0;
+          resolvedChain = exactNet === "eth" ? "ethereum" : exactNet;
+          symbol = String(attrs.symbol || "").trim().replace(/^\$/, "").slice(0, 18);
+          pairFound = true;
+        }
+      } else {
+        console.error(JSON.stringify({ event: "ref_fetch_status", provider: `geckoterminal:${exactNet}`, status: gtRes.status }));
+      }
+    } catch (err) {
+      console.error(JSON.stringify({ event: "ref_fetch_status", provider: `geckoterminal:${exactNet}`, err: String(err) }));
+    }
+  }
+
+  if (pairFound && !cacheHit) {
+    touchPriceCache(caDb, { curMc, liqUsd, volH1, buysPct, pairCreatedAtMs, chainId: resolvedChain, symbol });
+  }
+  return { pairFound, cacheHit, curMc, liqUsd, volH1, buysPct, pairCreatedAtMs, resolvedChain, symbol, nowMs };
+}
+
 function truncUtf8Bytes(str, maxBytes = 56) {
   const enc = new TextEncoder();
   let out = "";
@@ -509,6 +714,7 @@ const HOT_KV_EXACT = new Set([
   "funding_hops_v1",
   "trader_rep_summary_v1",
   "bot_heartbeat",
+  "user_positions_v1",
 ]);
 function isHotKvKey(key) {
   const k = String(key || "");
@@ -830,7 +1036,10 @@ async function handleTelegramWebhook(request, env, ctx) {
     const chatId = String(msg.chat?.id || "");
     const msgId = Number(msg.message_id || 0);
     const isOwner = Boolean(ownerId) && fromId === ownerId;
-    if (!chatId || (chatId !== ownerId && chatId !== groupId)) return jsonResp({ ok: true });
+    const isPrivateSelf = String(msg.chat?.type || "") === "private" && Boolean(fromId) && chatId === fromId;
+    const isAuthorizedChat = Boolean(chatId) && (chatId === ownerId || chatId === groupId);
+    const isPosCloseCb = data.startsWith("posc:");
+    if (!isAuthorizedChat && !(isPrivateSelf && isPosCloseCb)) return jsonResp({ ok: true });
 
     const isPhoto = Boolean(msg.photo && msg.photo.length > 0);
     const cardKey = `${chatId}:${msgId}`;
@@ -986,113 +1195,12 @@ async function handleTelegramWebhook(request, env, ctx) {
         }
       }
       const caDb = caRaw.toLowerCase();
-      const isSol = !caDb.startsWith("0x");
-      const nowMs = Date.now();
-      const cachedPrice = _PRICE_CACHE.get(caDb);
-      const cacheTtlMs = isOwner ? OWNER_PRICE_CACHE_TTL_MS : PRICE_CACHE_TTL_MS;
-      const cacheHit = Boolean(cachedPrice && (nowMs - Number(cachedPrice.ts || 0)) < cacheTtlMs && Number(cachedPrice.curMc || 0) > 0);
-
-      const dsProm = cacheHit
-        ? Promise.resolve(null)
-        : fetch(`https://api.dexscreener.com/latest/dex/tokens/${caRaw}`, {
-            headers: { "Accept": "application/json", "User-Agent": "hex-oracle-edge/3.0" },
-            signal: AbortSignal.timeout(1800),
-          })
-            .then(async (r) => {
-              if (!r.ok) {
-                console.error(JSON.stringify({ event: "ref_fetch_status", provider: "dexscreener", status: r.status }));
-                return null;
-              }
-              return await r.json();
-            })
-            .catch((err) => {
-              console.error(JSON.stringify({ event: "ref_fetch_status", provider: "dexscreener", err: String(err) }));
-              return null;
-            });
-
-      const jupProm = cacheHit || !isSol
-        ? Promise.resolve(null)
-        : fetch(`https://lite-api.jup.ag/price/v3?ids=${caRaw}`, {
-            headers: { "Accept": "application/json", "User-Agent": "hex-oracle-edge/3.0" },
-            signal: AbortSignal.timeout(1200),
-          })
-            .then(async (r) => (r.ok ? await r.json() : null))
-            .catch(() => null);
-
-      const [card, sig, dsJson, jupJson] = await Promise.all([
+      const [card, sig] = await Promise.all([
         env.DB.prepare("SELECT * FROM alert_cards WHERE card_key = ?").bind(cardKey).first().catch(() => null),
         env.DB.prepare("SELECT entry_mcap FROM signals WHERE ca = ?").bind(caDb).first().catch(() => null),
-        dsProm,
-        jupProm,
       ]);
-
-      const lockedChain = extractCardChain(card, msg, isSol);
-      const allowedChains = lockedChain ? [lockedChain] : (isSol ? ["solana"] : ["base", "ethereum", "bsc"]);
-      let curMc = 0, liqUsd = 0, volH1 = 0, buysPct = null, pairCreatedAtMs = 0, resolvedChain = lockedChain || (isSol ? "solana" : ""), pairFound = false;
-
-      if (cacheHit && (!lockedChain || !cachedPrice.chainId || cachedPrice.chainId === lockedChain)) {
-        curMc = Number(cachedPrice.curMc || 0);
-        liqUsd = Number(cachedPrice.liqUsd || 0);
-        volH1 = Number(cachedPrice.volH1 || 0);
-        buysPct = cachedPrice.buysPct === null || cachedPrice.buysPct === undefined ? null : Number(cachedPrice.buysPct);
-        pairCreatedAtMs = Number(cachedPrice.pairCreatedAtMs || 0);
-        resolvedChain = String(cachedPrice.chainId || resolvedChain);
-        pairFound = curMc > 0;
-      }
-
-      if (!pairFound && dsJson && Array.isArray(dsJson.pairs)) {
-        let bestPair = selectBestDexPair(dsJson.pairs, allowedChains, caDb);
-        if (bestPair && isSol && jupJson && typeof jupJson === "object") {
-          const jupEntry = jupJson[caRaw] || jupJson[caDb] || null;
-          if (jupEntry && typeof jupEntry === "object") {
-            bestPair = applyJupPriceOverlay(bestPair, jupEntry);
-          }
-        }
-        if (bestPair) {
-          curMc = Number(bestPair.marketCap || bestPair.fdv || 0);
-          liqUsd = Number(bestPair.liquidity?.usd || 0);
-          volH1 = _pairNum(bestPair.volume, "h1");
-          const txBucket = bestPair.txns?.h1 && (_pairTxCount(bestPair, "h1") > 0) ? bestPair.txns.h1 : bestPair.txns?.m5;
-          if (txBucket && typeof txBucket === "object") {
-            const bCnt = Math.max(0, Number(txBucket.buys || 0));
-            const sCnt = Math.max(0, Number(txBucket.sells || 0));
-            if (bCnt + sCnt > 0) buysPct = Math.round((bCnt / (bCnt + sCnt)) * 100);
-          }
-          pairCreatedAtMs = Number(bestPair.pairCreatedAt || 0);
-          resolvedChain = String(bestPair.chainId || resolvedChain).toLowerCase();
-          pairFound = curMc > 0;
-        }
-      }
-
-      if (!pairFound) {
-        const hint = `${card?.overview_html || ""} ${msg.caption || msg.text || ""}`;
-        const exactNet = isSol ? "solana" : guessGeckoNetwork(false, hint);
-        try {
-          const gtRes = await fetch(`https://api.geckoterminal.com/api/v2/networks/${exactNet}/tokens/${caRaw}`, {
-            headers: { "Accept": "application/json", "User-Agent": "hex-oracle-edge/3.0" },
-            signal: AbortSignal.timeout(1800),
-          });
-          if (gtRes.ok) {
-            const attrs = (await gtRes.json())?.data?.attributes || {};
-            const mc = Number(attrs.market_cap_usd || attrs.fdv_usd || 0);
-            const liq = Number(attrs.total_reserve_in_usd || 0);
-            if (isSaneMcapForLiq(mc, liq)) {
-              curMc = mc;
-              liqUsd = Number.isFinite(liq) && liq > 0 ? liq : 0;
-              resolvedChain = exactNet === "eth" ? "ethereum" : exactNet;
-              pairFound = true;
-            }
-          } else {
-            console.error(JSON.stringify({ event: "ref_fetch_status", provider: `geckoterminal:${exactNet}`, status: gtRes.status }));
-          }
-        } catch (err) {
-          console.error(JSON.stringify({ event: "ref_fetch_status", provider: `geckoterminal:${exactNet}`, err: String(err) }));
-        }
-      }
-
-      if (pairFound && !cacheHit) {
-        touchPriceCache(caDb, { curMc, liqUsd, volH1, buysPct, pairCreatedAtMs, chainId: resolvedChain });
-      }
+      const q = await fetchLiveTokenQuote(env, caRaw, { card, msg, isOwner });
+      const { curMc, liqUsd, volH1, buysPct, pairCreatedAtMs, resolvedChain, pairFound, nowMs } = q;
 
       if (msgId && (pairFound || (clickedOverview && card?.overview_html))) {
         const entryMc = Number(card?.entry_mcap || sig?.entry_mcap || 0);
@@ -1407,7 +1515,186 @@ async function handleTelegramWebhook(request, env, ctx) {
       return jsonResp({ ok: true });
     }
 
-    // 5e. Owner DM-only Private CSV Export retired in v8
+    // 5e. Personal Position Guard: 📌 Track (trk:<ca>) & ✅ Close (posc:<ca>)
+    if (data.startsWith("trk:")) {
+      const caRaw = normCa(data.slice(4));
+      if (!_isValidTokenCa(caRaw)) {
+        await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: "Invalid token address" });
+        return jsonResp({ ok: true });
+      }
+      const caDb = caRaw.toLowerCase();
+      const waitSec = checkActionCooldown(`trk:${fromId}:${caDb}`, 3_000, Date.now());
+      if (waitSec > 0) {
+        await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: `Wait ${waitSec}s` });
+        return jsonResp({ ok: true });
+      }
+      const [card, sig] = await Promise.all([
+        env.DB.prepare("SELECT * FROM alert_cards WHERE card_key = ?").bind(cardKey).first().catch(() => null),
+        env.DB.prepare("SELECT entry_mcap, symbol FROM signals WHERE ca = ?").bind(caDb).first().catch(() => null),
+      ]);
+      const q = await fetchLiveTokenQuote(env, caRaw, { card, msg, isOwner });
+      const entryMc = q.curMc > 0 ? q.curMc : Number(card?.entry_mcap || sig?.entry_mcap || 0);
+      const liqUsd = Number(q.liqUsd || 0);
+      const isSol = !caDb.startsWith("0x");
+      const chain = q.resolvedChain || (isSol ? "solana" : "base");
+      const sym = q.symbol || extractCardSymbol(card, msg, sig?.symbol || "TOKEN");
+      if (entryMc <= 0) {
+        await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: "⚠️ Live price unavailable — retry in a moment" });
+        return jsonResp({ ok: true });
+      }
+      const store = await getUserPositions(env);
+      const posKey = `${fromId}:${caDb}`;
+      const prev = store.open[posKey];
+      if (prev && Number(prev.entry_mcap || 0) > 0) {
+        const [dStr] = fmtMcDelta(entryMc, Number(prev.entry_mcap));
+        const dBit = dStr ? ` · ${dStr}` : "";
+        await tgCall(env, "answerCallbackQuery", {
+          callback_query_id: cbId,
+          text: `📌 Already tracking $${sym} @ ${fmtShortMc(prev.entry_mcap)} (now ${fmtShortMc(entryMc)}${dBit}) — check DM`.slice(0, 195),
+        });
+        return jsonResp({ ok: true });
+      }
+      const userOpenCount = Object.values(store.open).filter((p) => String(p?.user_id || "") === fromId).length;
+      if (userOpenCount >= USER_POS_MAX_OPEN_PER_USER) {
+        await tgCall(env, "answerCallbackQuery", {
+          callback_query_id: cbId,
+          text: "Max 20 open positions — close one in DM first",
+          show_alert: true,
+        });
+        return jsonResp({ ok: true });
+      }
+      const chainTag = _chainTagOf(chain);
+      const liqBit = liqUsd > 0 ? ` · Liq <code>${fmtUsd(liqUsd)}</code>` : "";
+      const dmText =
+        `📌 <b>TRACKING · ${escHtml(sym)}</b> · <code>${chainTag}</code>\n` +
+        `↳ Entry <code>${fmtUsd(entryMc)}</code>${liqBit}\n` +
+        `<i>Guard active: ×2.0 TP · Fading Peak · LP Drain · Lead/Dev Exit</i>\n` +
+        `<code>${escHtml(caRaw)}</code>`;
+      const dmMarkup = {
+        inline_keyboard: [[
+          { text: "⚡ GMGN", url: gmgnTokenUrl(chain, caRaw) },
+          { text: "✅ Close", callback_data: `posc:${caRaw}` },
+        ]],
+      };
+      const dmRes = await tgCall(env, "sendMessage", {
+        chat_id: fromId,
+        text: dmText,
+        parse_mode: "HTML",
+        disable_web_page_preview: true,
+        disable_notification: true,
+        reply_markup: dmMarkup,
+      });
+      if (!dmRes || !dmRes.ok) {
+        await tgCall(env, "answerCallbackQuery", {
+          callback_query_id: cbId,
+          text: "Open a DM with this bot and tap Start first, then tap 📌 Track again.",
+          show_alert: true,
+        });
+        return jsonResp({ ok: true });
+      }
+      store.open[posKey] = {
+        id: posKey,
+        user_id: fromId,
+        username: String(cb.from?.username || cb.from?.first_name || "").slice(0, 48),
+        ca: caRaw,
+        ca_low: caDb,
+        chain,
+        symbol: sym,
+        entry_mcap: entryMc,
+        entry_liq: liqUsd,
+        peak_mcap: entryMc,
+        peak_liq: liqUsd,
+        peak_liq_mcap: entryMc,
+        opened_at: nowSec,
+        dm_msg_id: Number(dmRes.result?.message_id || 0),
+        alerted_2x: false,
+        alerted_fading: false,
+        alerted_lp: false,
+        alerted_exit: false,
+        alerted_dev: false,
+        _lp_drain_ticks: 0,
+      };
+      await saveUserPositions(env, store, nowSec);
+      await tgCall(env, "answerCallbackQuery", {
+        callback_query_id: cbId,
+        text: `📌 Tracking $${sym} @ ${fmtShortMc(entryMc)} · alerts in DM`.slice(0, 120),
+      });
+      return jsonResp({ ok: true });
+    }
+
+    if (data.startsWith("posc:")) {
+      const caRaw = normCa(data.slice(5));
+      if (!_isValidTokenCa(caRaw)) {
+        await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: "Invalid token address" });
+        return jsonResp({ ok: true });
+      }
+      const caDb = caRaw.toLowerCase();
+      const posKey = `${fromId}:${caDb}`;
+      const store = await getUserPositions(env);
+      const pos = store.open[posKey];
+      if (!pos) {
+        if (msgId && isPrivateSelf) {
+          const curRows = msg.reply_markup?.inline_keyboard || [];
+          const cleanRows = curRows.map((row) => row.filter((b) => !String(b?.callback_data || "").startsWith("posc:"))).filter((row) => row.length > 0);
+          if (cleanRows.length > 0) {
+            ctx.waitUntil(tgCall(env, "editMessageReplyMarkup", { chat_id: chatId, message_id: msgId, reply_markup: { inline_keyboard: cleanRows } }));
+          }
+        }
+        await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: "Position already closed" });
+        return jsonResp({ ok: true });
+      }
+      const q = await fetchLiveTokenQuote(env, pos.ca || caRaw, { isOwner });
+      const entryMc = Number(pos.entry_mcap || 0);
+      const exitMc = q.curMc > 0 ? q.curMc : Number(pos.peak_mcap || entryMc);
+      const mult = entryMc > 0 && exitMc > 0 ? exitMc / entryMc : 1.0;
+      const pnlPct = (mult - 1.0) * 100.0;
+      const pnlSign = pnlPct >= 0 ? "+" : "";
+      const pnlEmoji = pnlPct >= 0 ? "🟢" : "🔴";
+      const holdMin = Math.max(1, Math.round((nowSec - Number(pos.opened_at || nowSec)) / 60));
+      const holdLbl = holdMin >= 60 ? `${(holdMin / 60).toFixed(1)}h` : `${holdMin}m`;
+      const sym = String(pos.symbol || "TOKEN");
+      const chain = String(pos.chain || q.resolvedChain || (caDb.startsWith("0x") ? "base" : "solana"));
+      delete store.open[posKey];
+      store.closed.push({
+        id: posKey,
+        user_id: fromId,
+        ca: pos.ca || caRaw,
+        chain,
+        symbol: sym,
+        entry_mcap: entryMc,
+        exit_mcap: exitMc,
+        peak_mcap: Number(pos.peak_mcap || entryMc),
+        mult: Number(mult.toFixed(3)),
+        pnl_pct: Number(pnlPct.toFixed(1)),
+        hold_min: holdMin,
+        opened_at: Number(pos.opened_at || nowSec),
+        closed_at: nowSec,
+      });
+      await saveUserPositions(env, store, nowSec);
+      if (msgId) {
+        const closedText =
+          `🏁 <b>CLOSED · ${escHtml(sym)}</b> · <code>${_chainTagOf(chain)}</code>\n` +
+          `↳ ${pnlEmoji} <b>${pnlSign}${pnlPct.toFixed(0)}%</b> (<code>×${mult.toFixed(2)}</code>) · ` +
+          `<code>${fmtUsd(entryMc)} → ${fmtUsd(exitMc)}</code> · <code>${holdLbl}</code>\n` +
+          `<code>${escHtml(pos.ca || caRaw)}</code>`;
+        const closedMarkup = { inline_keyboard: [[{ text: "⚡ GMGN", url: gmgnTokenUrl(chain, pos.ca || caRaw) }]] };
+        await tgCall(env, "editMessageText", {
+          chat_id: chatId,
+          message_id: msgId,
+          text: closedText,
+          parse_mode: "HTML",
+          disable_web_page_preview: true,
+          reply_markup: closedMarkup,
+        });
+      }
+      await tgCall(env, "answerCallbackQuery", {
+        callback_query_id: cbId,
+        text: `🏁 Closed $${sym}: ${pnlSign}${pnlPct.toFixed(0)}% (×${mult.toFixed(2)})`.slice(0, 120),
+      });
+      return jsonResp({ ok: true });
+    }
+
+    // 5f. Owner DM-only Private CSV Export retired in v8
     if (data === "pcsv:now" || data.startsWith("pcsv:")) {
       await tgCall(env, "answerCallbackQuery", {
         callback_query_id: cbId,
@@ -1429,9 +1716,20 @@ async function handleTelegramWebhook(request, env, ctx) {
     const msg = update.message;
     const chatId = String(msg.chat?.id || "");
     const fromId = String(msg.from?.id || "");
+    const txt = String(msg.text || "").trim();
+    // Native Telegram DM Start button connects Position Guard for any member (zero slash-command menu)
+    if (String(msg.chat?.type || "") === "private" && fromId && chatId === fromId && (txt === "/start" || txt.startsWith("/start "))) {
+      await tgCall(env, "sendMessage", {
+        chat_id: fromId,
+        text: "🛡 <b>HEX // Position Guard</b> connected — tap <b>📌 Track</b> on any card in the group.",
+        parse_mode: "HTML",
+        disable_web_page_preview: true,
+        disable_notification: true,
+      });
+      return jsonResp({ ok: true });
+    }
     // Все slash-команды удалены: в личке владельца пропускаем голый EVM 0x... или Solana mint для авто-чека
     if (!ownerId || chatId !== ownerId || fromId !== ownerId) return jsonResp({ ok: true });
-    const txt = String(msg.text || "").trim();
     const isEvmAddr = /\b0x[0-9a-fA-F]{40}\b/.test(txt);
     const isSolMint = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(txt);
     if (txt && !txt.startsWith("/") && (isEvmAddr || isSolMint)) {
@@ -2128,6 +2426,48 @@ export default {
     if (path === "/api/learning/summary" && request.method === "GET") {
       if (!(await isApiAuthed(request, env))) return jsonResp({ ok: false, error: "unauthorized" }, 401);
       return handleLearningSummary(request, env);
+    }
+    if (path === "/api/positions" && request.method === "GET") {
+      if (!(await isApiAuthed(request, env))) return jsonResp({ ok: false, error: "unauthorized" }, 401);
+      const store = await getUserPositions(env);
+      return jsonResp({ ok: true, open: store.open, closed_count: store.closed.length, updated_at: store.updated_at });
+    }
+    if (path === "/api/positions/update" && request.method === "POST") {
+      if (!(await isApiAuthed(request, env))) return jsonResp({ ok: false, error: "unauthorized" }, 401);
+      const body = await request.json().catch(() => ({}));
+      const updates = body && typeof body.updates === "object" && body.updates ? body.updates : {};
+      const store = await getUserPositions(env);
+      let changed = 0;
+      for (const [posKey, patch] of Object.entries(updates)) {
+        const cur = store.open[posKey];
+        if (!cur || !patch || typeof patch !== "object") continue;
+        for (const [fk, fv] of Object.entries(patch)) {
+          if (!USER_POS_ALLOWED_UPDATE_FIELDS.has(fk)) continue;
+          if (fk.startsWith("alerted_")) {
+            const nextB = Boolean(cur[fk] || fv);
+            if (Boolean(cur[fk]) !== nextB) {
+              cur[fk] = nextB;
+              changed += 1;
+            }
+          } else {
+            const nextN = Number(fv);
+            if (!Number.isFinite(nextN) || nextN < 0) continue;
+            if (fk === "peak_mcap" || fk === "peak_liq") {
+              if (nextN > Number(cur[fk] || 0)) {
+                cur[fk] = nextN;
+                changed += 1;
+              }
+            } else if (Number(cur[fk] || 0) !== nextN) {
+              cur[fk] = nextN;
+              changed += 1;
+            }
+          }
+        }
+      }
+      if (changed > 0) {
+        await saveUserPositions(env, store);
+      }
+      return jsonResp({ ok: true, changed, open_count: Object.keys(store.open).length });
     }
     return jsonResp({ ok: false, error: "not_found" }, 404);
   },

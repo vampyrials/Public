@@ -784,6 +784,69 @@ def evaluate_evm_volume_candidate(
     }
 
 
+def evaluate_jupiter_dip_reclaim_candidate(tok: dict[str, Any]) -> dict[str, Any] | None:
+    """Pre-filters Jupiter v2 survivor tokens ($150K-$3M, Liq>=$35K) bouncing off a dip with >=65% 5m buys."""
+    if not isinstance(tok, dict):
+        return None
+    ca = str(tok.get("id") or "").strip()
+    sym = str(tok.get("symbol") or "").strip().lstrip("$")
+    if not ca or ca.startswith("0x") or not sym:
+        return None
+    mc = _safe_float(tok.get("mcap") or tok.get("fdv"), 0.0)
+    liq = _safe_float(tok.get("liquidity"), 0.0)
+    holders = _safe_int(tok.get("holderCount"), 0)
+    org_score = _safe_float(tok.get("organicScore"), 0.0)
+    if not (150_000.0 <= mc <= 3_000_000.0) or liq < 35_000.0 or (liq / mc) < 0.08:
+        return None
+    if holders < 150 or org_score < 50.0:
+        return None
+    audit = tok.get("audit") if isinstance(tok.get("audit"), dict) else {}
+    if audit.get("mintAuthorityDisabled") is False or audit.get("freezeAuthorityDisabled") is False:
+        return None
+    if _safe_float(audit.get("devBalancePercentage"), 0.0) > 5.0:
+        return None
+    if _safe_float(audit.get("topHoldersPercentage"), 0.0) > 35.0:
+        return None
+    s5 = tok.get("stats5m") if isinstance(tok.get("stats5m"), dict) else {}
+    s1 = tok.get("stats1h") if isinstance(tok.get("stats1h"), dict) else {}
+    s6 = tok.get("stats6h") if isinstance(tok.get("stats6h"), dict) else {}
+    s24 = tok.get("stats24h") if isinstance(tok.get("stats24h"), dict) else {}
+    pc1 = _safe_float(s1.get("priceChange"), 0.0)
+    pc6 = _safe_float(s6.get("priceChange"), 0.0)
+    pc24 = _safe_float(s24.get("priceChange"), 0.0)
+    neg_pcs = [abs(x) for x in (pc1, pc6, pc24) if x <= -18.0]
+    if not neg_pcs:
+        return None
+    dip_est = max(neg_pcs)
+    if dip_est >= 65.0:
+        return None
+    bv5 = _safe_float(s5.get("buyVolume"), 0.0)
+    sv5 = _safe_float(s5.get("sellVolume"), 0.0)
+    v5 = bv5 + sv5
+    nb5 = _safe_int(s5.get("numBuys"), 0)
+    ns5 = _safe_int(s5.get("numSells"), 0)
+    pc5 = _safe_float(s5.get("priceChange"), 0.0)
+    if v5 < max(10_000.0, liq * 0.22) or nb5 < 10:
+        return None
+    b5_pct = (bv5 / v5) * 100.0 if v5 > 0.0 else 0.0
+    tx_b5_pct = (nb5 / max(1, nb5 + ns5)) * 100.0
+    if b5_pct < 65.0 or tx_b5_pct < 58.0 or not (2.0 <= pc5 < 35.0):
+        return None
+    return {
+        "chain": "solana",
+        "ca": ca,
+        "symbol": sym[:18],
+        "mcap": mc,
+        "liq": liq,
+        "vol_5m": v5,
+        "buy_pct": round(b5_pct, 1),
+        "drawdown_pct": round(dip_est, 1),
+        "organic_score": round(org_score, 1),
+        "pc_5m": pc5,
+        "pc_1h": pc1,
+    }
+
+
 PERMANENT_SHADOW_SETUPS: set[str] = {
     "micro_cap",
     "early2",
