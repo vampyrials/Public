@@ -1320,6 +1320,63 @@ class AlphaHunter:
                 logger.debug("_batch_is_eoa_rpc error (%s): %s", rpc_url, exc)
         return out
 
+    async def _batch_eoa_and_nonce_rpc(
+        self, client: httpx.AsyncClient, rpc_url: str, addrs: list[str]
+    ) -> dict[str, tuple[bool, int]]:
+        """Fail-closed batch eth_getCode + eth_getTransactionCount; filters contracts, burners, and spray bots."""
+        clean = list(dict.fromkeys(a.lower() for a in addrs if a.startswith("0x") and len(a) == 42))
+        if not clean or not rpc_url:
+            return {}
+        out: dict[str, tuple[bool, int]] = {}
+        chunk_size = 10
+        for i in range(0, len(clean), chunk_size):
+            pending = clean[i : i + chunk_size]
+            batch: list[dict[str, Any]] = []
+            meta: dict[int, tuple[str, str]] = {}
+            rid = 1
+            for a in pending:
+                batch.append({"jsonrpc": "2.0", "id": rid, "method": "eth_getCode", "params": [a, "latest"]})
+                meta[rid] = (a, "code")
+                rid += 1
+                batch.append({"jsonrpc": "2.0", "id": rid, "method": "eth_getTransactionCount", "params": [a, "latest"]})
+                meta[rid] = (a, "nonce")
+                rid += 1
+            try:
+                r = await client.post(
+                    rpc_url,
+                    json=batch,
+                    headers={"Content-Type": "application/json", "User-Agent": "hex-oracle/12.9"},
+                    timeout=8.0,
+                )
+                if r.status_code != 200:
+                    continue
+                payload = r.json()
+                if not isinstance(payload, list):
+                    continue
+                codes: dict[str, bool] = {}
+                nonces: dict[str, int] = {}
+                for item in payload:
+                    if not isinstance(item, dict):
+                        continue
+                    it_id = item.get("id")
+                    res = item.get("result")
+                    if not isinstance(it_id, int) or it_id not in meta or not isinstance(res, str):
+                        continue
+                    addr_m, kind_m = meta[it_id]
+                    if kind_m == "code":
+                        codes[addr_m] = res.strip().lower() in ("", "0x")
+                    else:
+                        try:
+                            nonces[addr_m] = int(res.strip(), 16)
+                        except ValueError:
+                            pass
+                for a in pending:
+                    if a in codes and a in nonces:
+                        out[a] = (codes[a], nonces[a])
+            except Exception as exc:
+                logger.debug("_batch_eoa_and_nonce_rpc error (%s): %s", rpc_url, exc)
+        return out
+
     async def analyze_evm_winner_token(
         self,
         client: httpx.AsyncClient,
@@ -1338,13 +1395,14 @@ class AlphaHunter:
         cur_liq: float = 0.0,
     ) -> int:
         """
-        Analyzes a confirmed surviving EVM runner on base/bsc (>= $250K peak, >= 4x, not rugged/dumped)
-        via free GeckoTerminal trades + PublicNode eth_getCode EOA filter; promotes repeat non-FOMO
+        Analyzes a confirmed surviving EVM runner on base/bsc/ethereum (>= $250K peak, >= 4x, not rugged/dumped)
+        via free GeckoTerminal trades + PublicNode eth_getCode/nonce selective-EOA filter; promotes repeat non-FOMO
         early buyers (2+ wins, never pruned) into self.shadow_wallets.
         """
         ch = str(chain or "").strip().lower()
-        if ch not in ("base", "bsc"):
+        if ch not in ("base", "bsc", "ethereum"):
             return 0
+        gt_slug = "eth" if ch == "ethereum" else ch
         ca_low = str(token_address or "").strip().lower()
         ca_key = f"{ch}:{ca_low}"
         pk_f = float(peak_mcap or 0.0)
@@ -1409,9 +1467,9 @@ class AlphaHunter:
 
             try:
                 tr_r = await client.get(
-                    f"https://api.geckoterminal.com/api/v2/networks/{ch}/pools/{pool_addr}/trades",
+                    f"https://api.geckoterminal.com/api/v2/networks/{gt_slug}/pools/{pool_addr}/trades",
                     params={"trade_volume_in_usd_greater_than": 250},
-                    headers={"Accept": "application/json", "User-Agent": "hex-oracle/12.0"},
+                    headers={"Accept": "application/json", "User-Agent": "hex-oracle/12.9"},
                     timeout=8.0,
                 )
                 if tr_r.status_code != 200:
@@ -1457,10 +1515,19 @@ class AlphaHunter:
 
             early_buyers: list[str] = []
             if candidates:
-                eoa_map = await self._batch_is_eoa_rpc(client, rpc_url, candidates)
-                if not eoa_map:
-                    return 0
-                early_buyers = [w for w in candidates if eoa_map.get(w) is True]
+                if "_batch_is_eoa_rpc" in self.__dict__:
+                    eoa_map = await self._batch_is_eoa_rpc(client, rpc_url, candidates)
+                    if not eoa_map:
+                        return 0
+                    early_buyers = [w for w in candidates if eoa_map.get(w) is True]
+                else:
+                    eoa_nonce_map = await self._batch_eoa_and_nonce_rpc(client, rpc_url, candidates)
+                    if not eoa_nonce_map:
+                        return 0
+                    early_buyers = [
+                        w for w in candidates
+                        if (info := eoa_nonce_map.get(w)) is not None and info[0] is True and 3 <= info[1] < 2500
+                    ]
 
             now_ts = time.time()
             self.evm_analyzed_winners[ca_key] = now_ts
@@ -1522,14 +1589,14 @@ class AlphaHunter:
     async def discover_evm_from_geckoterminal_trending(
         self,
         client: httpx.AsyncClient,
-        chains: tuple[str, ...] = ("base", "bsc"),
+        chains: tuple[str, ...] = ("base", "bsc", "ethereum"),
         fomo_dir: Any = None,
         min_interval_sec: float = 1800.0,
         on_winner_analyzed: Any = None,
     ) -> int:
         """
-        Every 30m ($0) pulls fresh (<7d) base/bsc runners from GeckoTerminal trending_pools
-        (FDV >= $250K, Liq >= $25K, up to 2 pools/chain/pass) to feed SHADOW EVM insiders.
+        Every 30m ($0) pulls fresh (<7d) base/bsc/ethereum runners from GeckoTerminal trending_pools
+        (FDV >= $350K, Liq >= $35K, REAL >=4x pump, 3h..7d old) to feed SHADOW EVM insiders.
         """
         now_m = time.monotonic()
         if (now_m - self._last_evm_gt_trending_mono) < min_interval_sec:
@@ -1540,13 +1607,14 @@ class AlphaHunter:
         total_scanned = 0
         for raw_ch in chains:
             ch = str(raw_ch or "").strip().lower()
-            if ch not in ("base", "bsc"):
+            if ch not in ("base", "bsc", "ethereum"):
                 continue
+            gt_slug = "eth" if ch == "ethereum" else ch
             try:
                 r = await client.get(
-                    f"https://api.geckoterminal.com/api/v2/networks/{ch}/trending_pools",
+                    f"https://api.geckoterminal.com/api/v2/networks/{gt_slug}/trending_pools",
                     params={"page": 1},
-                    headers={"Accept": "application/json", "User-Agent": "hex-oracle/12.0"},
+                    headers={"Accept": "application/json", "User-Agent": "hex-oracle/12.9"},
                     timeout=10.0,
                 )
                 if r.status_code == 429:
@@ -1559,7 +1627,7 @@ class AlphaHunter:
                 logger.debug("GeckoTerminal %s trending_pools error: %s", ch, exc)
                 continue
 
-            prefix = f"{ch}_"
+            prefix = f"{gt_slug}_"
             ch_scanned = 0
             ch_attempts = 0
             for p in pools:
@@ -1585,7 +1653,7 @@ class AlphaHunter:
                     liq = float(attrs.get("reserve_in_usd") or 0.0)
                 except Exception:
                     continue
-                if fdv < 350_000.0 or (liq > 0.0 and liq < 30_000.0):
+                if fdv < 350_000.0 or (liq > 0.0 and liq < 35_000.0):
                     continue
                 pc_obj = attrs.get("price_change_percentage") or {}
                 try:
@@ -1594,12 +1662,9 @@ class AlphaHunter:
                 except (TypeError, ValueError):
                     chg_h24, chg_h6 = 0.0, 0.0
                 best_chg = max(chg_h24, chg_h6)
-                if best_chg < 200.0 and fdv < 500_000.0:
+                if best_chg < 300.0:
                     continue
-                est_mult = round(
-                    max(4.0 if (best_chg >= 300.0 or fdv >= 500_000.0) else (1.0 + best_chg / 100.0), 1.0 + best_chg / 100.0),
-                    1,
-                )
+                est_mult = round(1.0 + best_chg / 100.0, 1)
                 if est_mult < 4.0:
                     continue
                 created_str = str(attrs.get("pool_created_at") or "").strip()

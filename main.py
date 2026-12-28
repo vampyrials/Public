@@ -88,9 +88,12 @@ from formatting_ui import (
     PreChartEventEngine,
     detect_pre_chart_holder_surge,
     detect_pre_chart_vol_ignition,
+    evaluate_fading_peak_signal,
     evaluate_lp_drain_signal,
+    evaluate_midcap_accumulation,
     evaluate_revival_signal,
     evaluate_weak_5m_signal,
+    format_fading_peak_reply,
     format_lp_drain_reply,
     format_revival_reply,
     format_weak_5m_reply,
@@ -3982,6 +3985,25 @@ async def process_fomo_radar_milestones(
                 )
             logger.info("♻️ REVIVAL: $%s +%.0f%% off low (MC %s)", sym_ac, rv_sig["bounce_pct"], format_usd(cur_mcap))
 
+        fp_sig = evaluate_fading_peak_signal(rec, best_pair, cur_mcap, liq_usd, age_since_alert_min)
+        if fp_sig is not None:
+            rec["fading_peak_alerted"] = True
+            if hasattr(fomo_radar, "fading_peak_alerted_set"):
+                fomo_radar.fading_peak_alerted_set.add(ca)
+            state_dirty = True
+            fp_txt = format_fading_peak_reply(chain_id, raw_ca, sym_ac, cur_mcap, fp_sig)
+            for t_chat, t_reply_id, t_thread_id in _reply_targets_for(fomo_radar, ca, rec.get("targets")):
+                await send_telegram_message(
+                    client,
+                    cfg,
+                    fp_txt,
+                    chat_id=t_chat,
+                    reply_to_message_id=t_reply_id,
+                    message_thread_id=t_thread_id,
+                    disable_notification=True,
+                )
+            logger.info("⚠️ FADING PEAK: $%s -%.0f%% off ×%.1f (%.0f%% B)", sym_ac, fp_sig["drawdown_pct"], fp_sig["peak_mult"], fp_sig["buys_pct"])
+
         created_ms_cur = best_pair.get("pairCreatedAt")
         pair_age_min_cur: float | None = (
             max(0.0, (now_ts_ms * 1000.0 - float(created_ms_cur)) / 60_000.0)
@@ -5458,6 +5480,8 @@ async def _handle_solana_ws_event(
                         else _buyer_links(handle, chain="solana", wallet=str(ev.get("wallet") or ""), bold=True)
                     )
                     trim_lbl = "SOLD HALF" if 40.0 <= sold_pct_ev <= 60.0 else f"SOLD {sold_pct_ev:.0f}%"
+                    if _TRADER_STATS is not None:
+                        _TRADER_STATS.record_exit("solana", mint, handle, cur_mc_tr, exit_ts=now_ts, is_full_exit=False)
                     mc_bit_tr = f" · <code>MC {format_usd(cur_mc_tr)}</code>{mult_tr}" if cur_mc_tr > 0 else ""
                     trim_txt = f'🟠 <b>{trim_lbl}</b> · <a href="{gmgn_sol_u}">${sym_tr}</a> · <code>-{format_usd(usd_val)} · {rem_pct_ev:.0f}% left</code> · {seller_tr}{mc_bit_tr}'
                     rec["last_exit_push_ts"] = now_ts
@@ -5533,6 +5557,8 @@ async def _handle_solana_ws_event(
                         if bp_le:
                             cur_mc_le = float(bp_le.get("marketCap") or bp_le.get("fdv") or 0.0)
                     sym_le = html.escape(str(rec.get("symbol") or sym_hint))
+                    if _TRADER_STATS is not None:
+                        _TRADER_STATS.record_exit("solana", mint, handle, cur_mc_le, exit_ts=now_ts, is_full_exit=True)
                     entry_mc_le = float(rec.get("entry_mcap") or 0.0)
                     delta_le, _ = _format_mc_delta(cur_mc_le, entry_mc_le)
                     mult_le = f" (<b>{delta_le}</b>)" if delta_le else ""
@@ -5578,6 +5604,8 @@ async def _handle_solana_ws_event(
                 bp_s = select_best_pair(pairs_s, "solana", mint)
                 if bp_s:
                     cur_mc_val = float(bp_s.get("marketCap") or bp_s.get("fdv") or 0.0)
+            if _TRADER_STATS is not None:
+                _TRADER_STATS.record_exit("solana", mint, handle, cur_mc_val, exit_ts=now_ts, is_full_exit=True)
 
             sym_esc = html.escape(str(rec.get("symbol") or sym_hint))
             entry_mc_s = float(rec.get("entry_mcap") or 0.0)
@@ -5832,6 +5860,17 @@ async def _handle_solana_ws_event(
         ):
             sol_ms = 1
             trigger_kind = "pre_pump"
+
+        if sol_ms is None and not has_card and cur_tier != "muted" and f"solana:{t_key}" not in getattr(fomo_radar, "midcap_accum_alerted_set", set()):
+            sol_acc_rec = fomo_radar.record_midcap_accum_buy("solana", mint, handle, usd_val, mcap_val, is_proven=is_high_wr_sol, ts=now_ts)
+            sol_acc_ev = evaluate_midcap_accumulation(sol_acc_rec, best_pair, mcap_val, liq_usd, age_min, now_ts=now_ts)
+            if sol_acc_ev is not None:
+                sol_ms = 2
+                trigger_kind = "midcap_accum"
+                eval_buyers = sol_acc_ev["buyers"]
+                combo_count = int(sol_acc_ev["whale_cnt"])
+                total_combo_u = float(sol_acc_ev["total_usd"])
+                non_muted_buyers = dict(eval_buyers)
 
         # Item #4: pre_mig_degen ($15K-$30K pre-bond casino) permanently disabled in v8.
 
@@ -6136,6 +6175,8 @@ async def _handle_solana_ws_event(
 
         if trigger_kind == "pre_mig_degen":
             title_line = f"⚡ <b>FRESH LAUNCH · ${symbol}</b> · <code>SOL</code>{extra_sol_s}"
+        elif trigger_kind == "midcap_accum":
+            title_line = f"💎 <b>MIDCAP ACCUM · ${symbol}</b> · <code>SOL</code>{extra_sol_s}"
         elif trigger_kind == "pre_pump":
             title_line = f"⚡ <b>PRE-PUMP · ${symbol}</b> · <code>SOL</code>{extra_sol_s}"
         elif trigger_kind == "god":
@@ -6223,6 +6264,8 @@ async def _handle_solana_ws_event(
             is_solo_entry=(trigger_kind in ("ultra_solo", "whale_solo", "insider_solo") or combo_count <= 1),
         )
         if targets:
+            if trigger_kind == "midcap_accum" and hasattr(fomo_radar, "midcap_accum_alerted_set"):
+                fomo_radar.midcap_accum_alerted_set.add(f"solana:{t_key}")
             _record_learning_alert(
                 chain="solana",
                 ca=mint,
@@ -6423,6 +6466,8 @@ async def _handle_multichain_evm_ws_event(
                     delta_tr, _ = _format_mc_delta(cur_mc_tr, float(rec.get("entry_mcap") or 0.0))
                     mult_tr = f" (<b>{delta_tr}</b>)" if delta_tr else ""
                     trim_lbl_mc = "SOLD HALF" if 40.0 <= sold_pct_mc <= 60.0 else f"SOLD {sold_pct_mc:.0f}%"
+                    if _TRADER_STATS is not None:
+                        _TRADER_STATS.record_exit(chain, ca, handle, cur_mc_tr, exit_ts=now_ts, is_full_exit=False)
                     mc_bit_tr_mc = f" · <code>MC {format_usd(cur_mc_tr)}</code>{mult_tr}" if cur_mc_tr > 0 else ""
                     seller_tr_mc = _buyer_links(handle, chain=chain, wallet=ev_w_mc_low, bold=True)
                     trim_txt_mc = f'🟠 <b>{trim_lbl_mc}</b> · <a href="{gmgn_mc_u}">${sym_tr}</a> · <code>-{format_usd(usd_val)} · {rem_pct_mc:.0f}% left</code> · {seller_tr_mc}{mc_bit_tr_mc}'
@@ -6489,6 +6534,8 @@ async def _handle_multichain_evm_ws_event(
                         if bp_le:
                             cur_mc_le = float(bp_le.get("marketCap") or bp_le.get("fdv") or 0.0)
                     sym_le = html.escape(str(rec.get("symbol") or sym_hint))
+                    if _TRADER_STATS is not None:
+                        _TRADER_STATS.record_exit(chain, ca, handle, cur_mc_le, exit_ts=now_ts, is_full_exit=True)
                     entry_mc_le = float(rec.get("entry_mcap") or 0.0)
                     delta_le, _ = _format_mc_delta(cur_mc_le, entry_mc_le)
                     mult_le = f" (<b>{delta_le}</b>)" if delta_le else ""
@@ -6527,6 +6574,8 @@ async def _handle_multichain_evm_ws_event(
                     cur_mc_val = float(bp_s.get("marketCap") or bp_s.get("fdv") or 0.0)
 
             sym_esc = html.escape(str(rec.get("symbol") or sym_hint))
+            if _TRADER_STATS is not None:
+                _TRADER_STATS.record_exit(chain, ca, handle, cur_mc_val, exit_ts=now_ts, is_full_exit=True)
             entry_mc_s = float(rec.get("entry_mcap") or 0.0)
             delta_s, _ = _format_mc_delta(cur_mc_val, entry_mc_s)
             mult_s = f" (<b>{delta_s}</b>)" if delta_s else ""
@@ -6654,9 +6703,20 @@ async def _handle_multichain_evm_ws_event(
         sent_milestones = fomo_radar.alerted_milestones.setdefault(ca, set())
         last_combo = float(fomo_radar.last_combo_ts.get(ca, 0.0))
 
-        # Для новых карточек режем тяжёлые монеты >$3.5M MC (отслеживаемые ещё могут давать SCALE-IN)
+        # Для новых карточек режем тяжёлые монеты >$3.5M MC (24ч midcap_accum разрешён до $10M)
         if not has_card and mcap_val > 3_500_000.0:
-            return
+            if mcap_val <= 10_000_000.0 and buyer_tiers.get(handle, "normal") != "muted":
+                mc_hi_acc = fomo_radar.record_midcap_accum_buy(
+                    chain, ca, handle, usd_val, mcap_val,
+                    is_proven=(buyer_tiers.get(handle) in ("ultra", "vip") or is_shadow_evm),
+                    ts=now_ts,
+                )
+                if f"{chain}:{ca}" in getattr(fomo_radar, "midcap_accum_alerted_set", set()):
+                    return
+                if evaluate_midcap_accumulation(mc_hi_acc, best_pair, mcap_val, liq_usd, age_min, now_ts=now_ts) is None:
+                    return
+            else:
+                return
 
         mc_sideways_pre = _is_sideways_accumulation_entry(
             best_pair, age_min, liq_usd, total_combo_u, usd_val
@@ -6734,6 +6794,7 @@ async def _handle_multichain_evm_ws_event(
             is_hw_mc = bool(
                 tier in ("ultra", "vip")
                 or (is_pinned_vip_mc and tier != "muted")
+                or is_shadow_evm
                 or _is_clean_swing_trader(handle, chain)
             )
             if 22_000.0 <= mcap_val < 45_000.0 and liq_usd >= 12_000.0:
@@ -6751,6 +6812,7 @@ async def _handle_multichain_evm_ws_event(
             is_hw_mc = bool(
                 tier in ("ultra", "vip")
                 or (is_pinned_vip_mc and tier != "muted")
+                or is_shadow_evm
                 or _is_clean_swing_trader(handle, chain)
             )
             if (
@@ -6795,6 +6857,22 @@ async def _handle_multichain_evm_ws_event(
         ):
             mc_ms = 1
             trigger_kind = "pre_pump"
+
+        if (
+            mc_ms is None
+            and not has_card
+            and mc_lead_tier_pre != "muted"
+            and f"{chain}:{ca}" not in getattr(fomo_radar, "midcap_accum_alerted_set", set())
+        ):
+            mc_acc_rec = fomo_radar.record_midcap_accum_buy(chain, ca, handle, usd_val, mcap_val, is_proven=mc_is_hw_pre, ts=now_ts)
+            mc_acc_ev = evaluate_midcap_accumulation(mc_acc_rec, best_pair, mcap_val, liq_usd, age_min, now_ts=now_ts)
+            if mc_acc_ev is not None:
+                mc_ms = 2
+                trigger_kind = "midcap_accum"
+                eval_buyers = mc_acc_ev["buyers"]
+                combo_count = int(mc_acc_ev["whale_cnt"])
+                total_combo_u = float(mc_acc_ev["total_usd"])
+                non_muted_buyers = dict(eval_buyers)
 
         if mc_ms is None:
             return
@@ -7016,6 +7094,8 @@ async def _handle_multichain_evm_ws_event(
 
         if trigger_kind == "micro_cap":
             title_line = f"⚡ <b>MICRO-CAP · ${symbol}</b> · <code>{chain_tag}</code>{extra_mc_s}"
+        elif trigger_kind == "midcap_accum":
+            title_line = f"💎 <b>MIDCAP ACCUM · ${symbol}</b> · <code>{chain_tag}</code>{extra_mc_s}"
         elif trigger_kind == "pre_pump":
             title_line = f"⚡ <b>PRE-PUMP · ${symbol}</b> · <code>{chain_tag}</code>{extra_mc_s}"
         elif trigger_kind == "sideways_whale":
@@ -7199,6 +7279,8 @@ async def _handle_multichain_evm_ws_event(
                 hld_bq_mc = _build_multichain_holders_blockquote(chain, ca, sec_data=mc_sec)
                 _spawn_bg(_CLOUD_BRIDGE.push_sync(client, snapshots=[{"ca": ca, "holders_html": hld_bq_mc}]))
             logger.info("🔥 Multichain %s (%s): $%s (MC %s, Liq %s)", trigger_kind.upper(), chain, sym_raw, format_usd(mcap_val), format_usd(liq_usd))
+            if trigger_kind == "midcap_accum" and hasattr(fomo_radar, "midcap_accum_alerted_set"):
+                fomo_radar.midcap_accum_alerted_set.add(f"{chain}:{ca}")
             _record_learning_alert(
                 chain=chain,
                 ca=ca,
@@ -8676,7 +8758,7 @@ async def _maintenance_loop(
                     if _ALPHA_HUNTER is not None and _FOMO_DIR is not None:
                         _on_winner_cb = _make_on_winner_cb(client, cfg)
                         now_gt_m = time.monotonic()
-                        evm_chains_gt = tuple(c for c in ("base", "bsc") if c in cfg.chains)
+                        evm_chains_gt = tuple(c for c in ("base", "bsc", "ethereum") if c in cfg.chains)
                         if evm_chains_gt and (now_gt_m - _ALPHA_HUNTER._last_evm_gt_trending_mono) >= 1800.0:
                             _ALPHA_HUNTER._last_evm_gt_trending_mono = now_gt_m
                             _spawn_bg(

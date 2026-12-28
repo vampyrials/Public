@@ -975,6 +975,9 @@ class ElysiumFomoRadar:
         self.weak_5m_alerted_set: set[str] = set()
         self.lp_drain_alerted_set: set[str] = set()
         self.revival_alerted_set: set[str] = set()
+        self.fading_peak_alerted_set: set[str] = set()
+        self.midcap_accum: dict[str, dict[str, Any]] = {}
+        self.midcap_accum_alerted_set: set[str] = set()
         self.security_blocked_ca: dict[str, dict[str, Any]] = {}
         self._proven_shadow_buyers: dict[str, set[str]] = {}
         # Единый атомарный LRU-кэш карточек: "chat_id:msg_id" -> {"html": str, "markup": dict|None, "is_photo": bool}
@@ -1092,6 +1095,26 @@ class ElysiumFomoRadar:
             self.lp_drain_alerted_set &= set(self.tracked_alerts.keys())
         if len(self.revival_alerted_set) > 500:
             self.revival_alerted_set &= set(self.tracked_alerts.keys())
+        if len(self.fading_peak_alerted_set) > 500:
+            self.fading_peak_alerted_set &= set(self.tracked_alerts.keys())
+        for mk in list(self.midcap_accum.keys()):
+            mb = (self.midcap_accum.get(mk) or {}).get("buyers")
+            if not isinstance(mb, dict):
+                self.midcap_accum.pop(mk, None)
+                continue
+            for bh in [k for k, v in mb.items() if (now_ts - float((v or {}).get("last_ts") or 0.0)) > 86_400.0]:
+                mb.pop(bh, None)
+            if not mb:
+                self.midcap_accum.pop(mk, None)
+        if len(self.midcap_accum) > 400:
+            ord_ma = sorted(
+                self.midcap_accum.items(),
+                key=lambda kv: max((float((b or {}).get("last_ts") or 0.0) for b in ((kv[1] or {}).get("buyers") or {}).values()), default=0.0),
+                reverse=True,
+            )
+            self.midcap_accum = dict(ord_ma[:400])
+        if len(self.midcap_accum_alerted_set) > 500:
+            self.midcap_accum_alerted_set &= set(self.midcap_accum.keys())
         for sb_k in list(self._proven_shadow_buyers.keys()):
             if sb_k not in self.tracked_alerts and sb_k not in self.token_buyers:
                 self._proven_shadow_buyers.pop(sb_k, None)
@@ -1251,6 +1274,7 @@ class ElysiumFomoRadar:
                         "weak_5m_alerted": bool(rec.get("weak_5m_alerted", False)),
                         "lp_drain_alerted": bool(rec.get("lp_drain_alerted", False)),
                         "revival_alerted": bool(rec.get("revival_alerted", False)),
+                        "fading_peak_alerted": bool(rec.get("fading_peak_alerted", False)),
                         "entry_liq": float(rec.get("entry_liq") or 0.0),
                         "peak_liq": float(rec.get("peak_liq") or rec.get("entry_liq") or 0.0),
                         "peak_liq_mcap": float(rec.get("peak_liq_mcap") or rec.get("entry_mcap") or 0.0),
@@ -1358,6 +1382,16 @@ class ElysiumFomoRadar:
                     self.sol_dex_paid_cache = {
                         str(k).lower(): float(v) for k, v in loaded_sdp.items()
                     }
+                loaded_ma = raw.get("midcap_accum")
+                if isinstance(loaded_ma, dict):
+                    self.midcap_accum = {
+                        str(k).lower(): dict(v)
+                        for k, v in loaded_ma.items()
+                        if isinstance(v, dict) and isinstance(v.get("buyers"), dict)
+                    }
+                loaded_maa = raw.get("midcap_accum_alerted")
+                if isinstance(loaded_maa, list):
+                    self.midcap_accum_alerted_set = {str(x).lower() for x in loaded_maa if x}
                 if raw.get("helius_day"):
                     try:
                         from solana_explorer import restore_helius_usage
@@ -1432,6 +1466,7 @@ class ElysiumFomoRadar:
                     "weak_5m_alerted": bool(rec.get("weak_5m_alerted", False)),
                     "lp_drain_alerted": bool(rec.get("lp_drain_alerted", False)),
                     "revival_alerted": bool(rec.get("revival_alerted", False)),
+                    "fading_peak_alerted": bool(rec.get("fading_peak_alerted", False)),
                     "entry_liq": float(rec.get("entry_liq") or 0.0),
                     "peak_liq": float(rec.get("peak_liq") or rec.get("entry_liq") or 0.0),
                     "peak_liq_mcap": float(rec.get("peak_liq_mcap") or rec.get("entry_mcap") or 0.0),
@@ -1482,6 +1517,8 @@ class ElysiumFomoRadar:
                 "dex_paid_seen": self.dex_paid_seen,
                 "recent_sol_migrations": self.recent_sol_migrations,
                 "sol_dex_paid_cache": self.sol_dex_paid_cache,
+                "midcap_accum": self.midcap_accum,
+                "midcap_accum_alerted": sorted(self.midcap_accum_alerted_set)[-300:],
                 "helius_day": helius_day,
                 "helius_credits_today": helius_used,
                 "saved_at": int(time.time()),
@@ -1570,6 +1607,24 @@ class ElysiumFomoRadar:
                     if isinstance(rec, dict) and rec.get("revival_alerted")
                 }
             )[-300:],
+            "fading_peak_alerted": sorted(
+                getattr(self, "fading_peak_alerted_set", set())
+                | {
+                    str(k).lower()
+                    for k, rec in self.tracked_alerts.items()
+                    if isinstance(rec, dict) and rec.get("fading_peak_alerted")
+                }
+            )[-300:],
+            "midcap_accum": {
+                str(k).lower(): dict(v)
+                for k, v in sorted(
+                    (getattr(self, "midcap_accum", None) or {}).items(),
+                    key=lambda kv: max((float((b or {}).get("last_ts") or 0.0) for b in ((kv[1] or {}).get("buyers") or {}).values()), default=0.0),
+                    reverse=True,
+                )[:200]
+                if isinstance(v, dict) and isinstance(v.get("buyers"), dict)
+            },
+            "midcap_accum_alerted": sorted(getattr(self, "midcap_accum_alerted_set", set()))[-300:],
             "security_blocked_ca": {
                 str(k).lower(): {
                     "ts": round(float(v.get("ts") or 0.0), 1),
@@ -1694,6 +1749,7 @@ class ElysiumFomoRadar:
             ("weak_5m_alerted", "weak_5m_alerted_set", "weak_5m_alerted"),
             ("lp_drain_alerted", "lp_drain_alerted_set", "lp_drain_alerted"),
             ("revival_alerted", "revival_alerted_set", "revival_alerted"),
+            ("fading_peak_alerted", "fading_peak_alerted_set", "fading_peak_alerted"),
         ):
             raw_lst = data.get(list_key)
             if isinstance(raw_lst, list):
@@ -1713,6 +1769,43 @@ class ElysiumFomoRadar:
                         tr_f[rec_flag] = True
                         changed = True
         sec_blk = data.get("security_blocked_ca")
+        raw_ma = data.get("midcap_accum")
+        if isinstance(raw_ma, dict):
+            dst_ma = getattr(self, "midcap_accum", None)
+            if not isinstance(dst_ma, dict):
+                dst_ma = {}
+                self.midcap_accum = dst_ma
+            for mk, mv in raw_ma.items():
+                if not isinstance(mv, dict) or not isinstance(mv.get("buyers"), dict):
+                    continue
+                mkl = str(mk).lower()
+                cur_b = dst_ma.setdefault(mkl, {"buyers": {}})["buyers"]
+                for hk, bv in mv["buyers"].items():
+                    if not isinstance(bv, dict):
+                        continue
+                    lt = float(bv.get("last_ts") or 0.0)
+                    if lt <= 0.0 or (now - lt) > 86_400.0:
+                        continue
+                    hkl = str(hk).lower()
+                    ex_b = cur_b.get(hkl)
+                    if ex_b is None or lt > float(ex_b.get("last_ts") or 0.0):
+                        cur_b[hkl] = {
+                            "handle": str(bv.get("handle") or hk),
+                            "usd": max(float((ex_b or {}).get("usd") or 0.0), float(bv.get("usd") or 0.0)),
+                            "is_proven": bool((ex_b or {}).get("is_proven") or bv.get("is_proven")),
+                            "first_ts": min(float((ex_b or {}).get("first_ts") or lt), float(bv.get("first_ts") or lt)),
+                            "last_ts": lt,
+                        }
+                        changed = True
+                if not cur_b:
+                    dst_ma.pop(mkl, None)
+        raw_maa = data.get("midcap_accum_alerted")
+        if isinstance(raw_maa, list):
+            for x in raw_maa:
+                xs = str(x or "").strip().lower()
+                if xs and xs not in self.midcap_accum_alerted_set:
+                    self.midcap_accum_alerted_set.add(xs)
+                    changed = True
         if isinstance(sec_blk, dict):
             dst_blk = getattr(self, "security_blocked_ca", None)
             if not isinstance(dst_blk, dict):
@@ -1821,6 +1914,7 @@ class ElysiumFomoRadar:
                         "weak_5m_alerted": ca_l in getattr(self, "weak_5m_alerted_set", set()),
                         "lp_drain_alerted": ca_l in getattr(self, "lp_drain_alerted_set", set()),
                         "revival_alerted": ca_l in getattr(self, "revival_alerted_set", set()),
+                        "fading_peak_alerted": ca_l in getattr(self, "fading_peak_alerted_set", set()),
                         "entry_liq": float(item.get("entry_liq") or 0.0),
                         "peak_liq": float(item.get("peak_liq") or item.get("entry_liq") or 0.0),
                         "peak_liq_mcap": float(item.get("peak_liq_mcap") or entry_mc),
@@ -2024,6 +2118,26 @@ class ElysiumFomoRadar:
             self.lp_drain_alerted_set &= set(self.tracked_alerts.keys())
         if len(self.revival_alerted_set) > 500:
             self.revival_alerted_set &= set(self.tracked_alerts.keys())
+        if len(self.fading_peak_alerted_set) > 500:
+            self.fading_peak_alerted_set &= set(self.tracked_alerts.keys())
+        for mk in list(self.midcap_accum.keys()):
+            mb = (self.midcap_accum.get(mk) or {}).get("buyers")
+            if not isinstance(mb, dict):
+                self.midcap_accum.pop(mk, None)
+                continue
+            for bh in [k for k, v in mb.items() if (now_ts - float((v or {}).get("last_ts") or 0.0)) > 86_400.0]:
+                mb.pop(bh, None)
+            if not mb:
+                self.midcap_accum.pop(mk, None)
+        if len(self.midcap_accum) > 400:
+            ord_ma = sorted(
+                self.midcap_accum.items(),
+                key=lambda kv: max((float((b or {}).get("last_ts") or 0.0) for b in ((kv[1] or {}).get("buyers") or {}).values()), default=0.0),
+                reverse=True,
+            )
+            self.midcap_accum = dict(ord_ma[:400])
+        if len(self.midcap_accum_alerted_set) > 500:
+            self.midcap_accum_alerted_set &= set(self.midcap_accum.keys())
         for sb_k in list(self._proven_shadow_buyers.keys()):
             if sb_k not in self.tracked_alerts and sb_k not in self.token_buyers:
                 self._proven_shadow_buyers.pop(sb_k, None)
@@ -2231,6 +2345,54 @@ class ElysiumFomoRadar:
         self.onchain_sent_at[token_address.lower()] = time.time()
         self.save_state()
 
+    def record_midcap_accum_buy(
+        self,
+        chain: str,
+        token_address: str,
+        handle: str,
+        buy_usd: float,
+        mcap_val: float,
+        *,
+        is_proven: bool = False,
+        ts: float | None = None,
+    ) -> dict[str, Any] | None:
+        ch = str(chain or "").strip().lower()
+        ca_l = str(token_address or "").strip().lower()
+        h_raw = str(handle or "").strip().lstrip("@")
+        h_low = h_raw.lower()
+        if ch not in ("solana", "base", "bsc", "ethereum") or not ca_l or not h_low:
+            return None
+        if float(mcap_val or 0.0) < 150_000.0 or float(buy_usd or 0.0) < 300.0:
+            return None
+        now = float(ts if ts is not None else time.time())
+        key = f"{ch}:{ca_l}"
+        bucket = self.midcap_accum.setdefault(key, {"buyers": {}})
+        buyers = bucket.setdefault("buyers", {})
+        for bh in [k for k, v in buyers.items() if (now - float((v or {}).get("last_ts") or 0.0)) > 86_400.0]:
+            buyers.pop(bh, None)
+        cur = buyers.get(h_low)
+        if cur is None:
+            buyers[h_low] = {
+                "handle": h_raw,
+                "usd": round(float(buy_usd), 1),
+                "is_proven": bool(is_proven),
+                "first_ts": round(now, 1),
+                "last_ts": round(now, 1),
+            }
+        else:
+            cur["usd"] = round(float(cur.get("usd") or 0.0) + float(buy_usd), 1)
+            cur["is_proven"] = bool(cur.get("is_proven") or is_proven)
+            cur["first_ts"] = round(min(float(cur.get("first_ts") or now), now), 1)
+            cur["last_ts"] = round(max(float(cur.get("last_ts") or now), now), 1)
+        if len(self.midcap_accum) > 400:
+            oldest_k = min(
+                self.midcap_accum.keys(),
+                key=lambda k: max((float((b or {}).get("last_ts") or 0.0) for b in ((self.midcap_accum[k] or {}).get("buyers") or {}).values()), default=0.0),
+            )
+            self.midcap_accum.pop(oldest_k, None)
+        self._dirty = True
+        return bucket
+
     def register_alert_for_exit_tracking(
         self,
         token_address: str,
@@ -2299,6 +2461,7 @@ class ElysiumFomoRadar:
                 "weak_5m_alerted": False,
                 "lp_drain_alerted": False,
                 "revival_alerted": False,
+                "fading_peak_alerted": False,
                 "entry_liq": float(entry_liq or 0.0),
                 "peak_liq": float(entry_liq or 0.0),
                 "peak_liq_mcap": float(entry_mcap or 0.0),

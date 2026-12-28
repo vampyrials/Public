@@ -9785,6 +9785,191 @@ vm.runInContext(src + '; this.handleScheduledWatchdog = handleScheduledWatchdog;
                             seg = ast.get_source_segment(src_txt, part.value) or ""
                             self.assertNotIn("\\", seg, msg=f"Backslash in f-string expression in {rel}: {seg}")
 
+    def test_v129_midcap_accum_jeet_filter_evm_miner_and_fading_peak(self) -> None:
+        import ast
+        import asyncio
+        import tempfile
+        import time
+        from pathlib import Path
+        from unittest import mock
+
+        from alpha_hunter import AlphaHunter
+        from fomo_tracker import ElysiumFomoRadar, FomoDirectory
+        from formatting_ui import (
+            evaluate_fading_peak_signal,
+            evaluate_midcap_accumulation,
+            format_fading_peak_reply,
+        )
+        from trader_stats import TraderStatsEngine
+
+        # 1. 24h Midcap Stealth Accumulation + persistence
+        with tempfile.TemporaryDirectory() as td:
+            empty_dir = FomoDirectory(Path(td) / "fomo.json")
+            fr = ElysiumFomoRadar(empty_dir, state_path=None)
+            now_f = time.time()
+            pair_ok = {"priceChange": {"h1": 12.0, "m5": 5.0}}
+            pair_chased = {"priceChange": {"h1": 40.0, "m5": 5.0}}
+            # Reject <$150K or elysium
+            self.assertIsNone(fr.record_midcap_accum_buy("elysium", "0x" + "1" * 40, "w1", 5000, 400_000, ts=now_f))
+            self.assertIsNone(fr.record_midcap_accum_buy("solana", "mint1", "w1", 5000, 100_000, ts=now_f))
+            # 3 whales / $12K over 4h at $450K MC / $80K Liq
+            ca_sol = "Accum11111111111111111111111111111111111111"
+            fr.record_midcap_accum_buy("solana", ca_sol, "w1", 4000, 450_000, ts=now_f - 4 * 3600)
+            fr.record_midcap_accum_buy("solana", ca_sol, "w2", 4000, 450_000, ts=now_f - 2 * 3600)
+            rec_acc = fr.record_midcap_accum_buy("solana", ca_sol, "w3", 4000, 450_000, ts=now_f)
+            # Reject <$200K MC, <$50K Liq, chased h1
+            self.assertIsNone(evaluate_midcap_accumulation(rec_acc, pair_ok, 180_000, 80_000, 60, now_ts=now_f))
+            self.assertIsNone(evaluate_midcap_accumulation(rec_acc, pair_ok, 450_000, 40_000, 60, now_ts=now_f))
+            self.assertIsNone(evaluate_midcap_accumulation(rec_acc, pair_chased, 450_000, 80_000, 60, now_ts=now_f))
+            ev_acc = evaluate_midcap_accumulation(rec_acc, pair_ok, 450_000, 80_000, 60, now_ts=now_f)
+            self.assertIsNotNone(ev_acc)
+            self.assertEqual(ev_acc["whale_cnt"], 3)
+            self.assertAlmostEqual(ev_acc["span_hours"], 4.0, delta=0.1)
+            # 2 Proven whales / $9K over 2h also passes
+            ca_p = "0x" + "2" * 40
+            fr.record_midcap_accum_buy("base", ca_p, "p1", 4500, 500_000, is_proven=True, ts=now_f - 7200)
+            rec_p = fr.record_midcap_accum_buy("base", ca_p, "p2", 4500, 500_000, is_proven=True, ts=now_f)
+            self.assertIsNotNone(evaluate_midcap_accumulation(rec_p, pair_ok, 500_000, 80_000, 90, now_ts=now_f))
+            # Reject <10m span
+            ca_fast = "0x" + "3" * 40
+            fr.record_midcap_accum_buy("base", ca_fast, "p1", 5000, 500_000, is_proven=True, ts=now_f - 120)
+            rec_f = fr.record_midcap_accum_buy("base", ca_fast, "p2", 5000, 500_000, is_proven=True, ts=now_f)
+            self.assertIsNone(evaluate_midcap_accumulation(rec_f, pair_ok, 500_000, 80_000, 90, now_ts=now_f))
+            # Round-trip export/merge
+            fr.midcap_accum_alerted_set.add(f"solana:{ca_sol.lower()}")
+            exp = fr.export_dedup_state()
+            fr2 = ElysiumFomoRadar(empty_dir, state_path=None)
+            fr2.merge_dedup_state(exp)
+            self.assertIn(f"solana:{ca_sol.lower()}", fr2.midcap_accum)
+            self.assertIn(f"solana:{ca_sol.lower()}", fr2.midcap_accum_alerted_set)
+
+            # 2. Real Hold-Time & Jeet-Filter in TraderStatsEngine
+            tse = TraderStatsEngine(Path(td) / "ts.json")
+            for idx in range(3):
+                tok = f"tok{idx}"
+                t_e = now_f - 1800
+                tse.record_entry("solana", tok, f"T{idx}", "jeeter", 100_000, 1000)
+                tse.active_trades[f"solana:{tok}"]["entries"]["jeeter"]["entry_ts"] = t_e
+                r_ex = tse.record_exit("solana", tok, "jeeter", 112_000, exit_ts=t_e + 180)
+                self.assertTrue(r_ex["is_jeet"])
+                # Double-count blocked
+                self.assertIsNone(tse.record_exit("solana", tok, "jeeter", 112_000, exit_ts=t_e + 240))
+            self.assertEqual(tse.get_edge_tier("jeeter", "solana"), "fade")
+            self.assertTrue(tse.is_cross_chain_fade("jeeter"))
+            med_h, j_rate, ec = tse.get_hold_profile("jeeter", "solana")
+            self.assertEqual(ec, 3)
+            self.assertEqual(j_rate, 1.0)
+            self.assertAlmostEqual(med_h, 3.0, delta=0.2)
+
+            # Swinger (3/3 exits at 45m, 2.5x) stays non-fade
+            for idx in range(3):
+                tok = f"sw{idx}"
+                t_e = now_f - 3600
+                tse.record_entry("base", tok, f"S{idx}", "swinger", 100_000, 1000)
+                tse.active_trades[f"base:{tok}"]["entries"]["swinger"]["entry_ts"] = t_e
+                r_sw = tse.record_exit("base", tok, "swinger", 250_000, exit_ts=t_e + 2700)
+                self.assertFalse(r_sw["is_jeet"])
+            self.assertFalse(tse.is_cross_chain_fade("swinger"))
+
+            # 3. Clean Multi-EVM AlphaHunter (Base/BSC/ETH + nonce anti-bot + no fake 4x)
+            ah = AlphaHunter(Path(td) / "aw.json")
+            eoa_good = "0x" + "a" * 40
+            eoa_burner = "0x" + "b" * 40
+            eoa_bot = "0x" + "c" * 40
+            contract_a = "0x" + "d" * 40
+            ca_eth = "0x" + "e" * 40
+
+            async def _fake_post(_url, json=None, **_kw):
+                batch = json or []
+                out = []
+                for item in batch:
+                    a = item["params"][0]
+                    if item["method"] == "eth_getCode":
+                        res = "0x6001" if a == contract_a else "0x"
+                    else:
+                        res = hex(1 if a == eoa_burner else (3000 if a == eoa_bot else 42))
+                    out.append({"id": item["id"], "result": res})
+                return mock.MagicMock(status_code=200, json=lambda: out)
+
+            async def _fake_gt_get(url, **_kw):
+                if "trending_pools" in url:
+                    return mock.MagicMock(
+                        status_code=200,
+                        json=lambda: {
+                            "data": [
+                                {
+                                    "id": f"eth_{'0x' + '4' * 40}",
+                                    "attributes": {
+                                        "name": "FLAT / WETH",
+                                        "market_cap_usd": 600_000,
+                                        "reserve_in_usd": 80_000,
+                                        "price_change_percentage": {"h24": 20.0, "h6": 10.0},
+                                        "address": "0x" + "4" * 40,
+                                    },
+                                    "relationships": {"base_token": {"data": {"id": f"eth_{'0x' + '5' * 40}"}}},
+                                },
+                                {
+                                    "id": f"eth_{'0x' + '6' * 40}",
+                                    "attributes": {
+                                        "name": "REAL / WETH",
+                                        "market_cap_usd": 500_000,
+                                        "reserve_in_usd": 70_000,
+                                        "price_change_percentage": {"h24": 350.0, "h6": 100.0},
+                                        "address": "0x" + "6" * 40,
+                                    },
+                                    "relationships": {"base_token": {"data": {"id": f"eth_{ca_eth}"}}},
+                                },
+                            ]
+                        },
+                    )
+                return mock.MagicMock(
+                    status_code=200,
+                    json=lambda: {
+                        "data": [
+                            {"attributes": {"kind": "buy", "tx_from_address": w, "block_timestamp": "2026-12-28T10:00:00Z"}}
+                            for w in (eoa_good, eoa_burner, eoa_bot, contract_a)
+                        ]
+                    },
+                )
+
+            fc_ah = mock.MagicMock(get=_fake_gt_get, post=_fake_post)
+            scanned = asyncio.run(ah.discover_evm_from_geckoterminal_trending(fc_ah, chains=("ethereum",), min_interval_sec=0.0))
+            self.assertEqual(scanned, 1)
+            self.assertIn(f"ethereum:{ca_eth}", ah.evm_analyzed_winners)
+            self.assertIn(eoa_good, ah.evm_early_candidates)
+            self.assertNotIn(eoa_burner, ah.evm_early_candidates)
+            self.assertNotIn(eoa_bot, ah.evm_early_candidates)
+            self.assertNotIn(contract_a, ah.evm_early_candidates)
+
+            # 4. FADING PEAK evaluator + formatter + persistence
+            fp_rec = {"entry_mcap": 100_000.0, "peak_mcap": 320_000.0}
+            fp_pair = {"txns": {"m5": {"buys": 6, "sells": 14}}, "volume": {"m5": 12_000.0}}
+            sig_fp = evaluate_fading_peak_signal(fp_rec, fp_pair, 236_800.0, 40_000.0, 45.0)
+            self.assertIsNotNone(sig_fp)
+            self.assertIn("FADING PEAK", format_fading_peak_reply("solana", ca_sol, "TEST", 236_800.0, sig_fp))
+            self.assertIsNone(evaluate_fading_peak_signal(fp_rec, {"txns": {"m5": {"buys": 11, "sells": 9}}, "volume": {"m5": 12_000.0}}, 236_800.0, 40_000.0, 45.0))
+            self.assertIsNone(evaluate_fading_peak_signal(fp_rec, fp_pair, 270_000.0, 40_000.0, 45.0))
+            self.assertIsNone(evaluate_fading_peak_signal(fp_rec, fp_pair, 190_000.0, 40_000.0, 45.0))
+            self.assertIsNone(evaluate_fading_peak_signal({"entry_mcap": 100_000.0, "peak_mcap": 180_000.0}, fp_pair, 130_000.0, 40_000.0, 45.0))
+
+            fr.register_alert_for_exit_tracking(ca_sol, "TEST", 100_000.0, [("-1001", 1, 2062)], ca_sol, "w1", chain="solana")
+            fr.tracked_alerts[ca_sol.lower()]["fading_peak_alerted"] = True
+            fr3 = ElysiumFomoRadar(empty_dir, state_path=None)
+            fr3.merge_dedup_state(fr.export_dedup_state())
+            self.assertTrue(fr3.tracked_alerts[ca_sol.lower()]["fading_peak_alerted"])
+
+        # 5. Python 3.11 AST f-string backslash check
+        root = Path(__file__).resolve().parent.parent
+        for rel in ("formatting_ui.py", "fomo_tracker.py", "trader_stats.py", "alpha_hunter.py", "main.py", "callouts_engine.py"):
+            src_txt = (root / rel).read_text(encoding="utf-8")
+            tree = ast.parse(src_txt, filename=rel)
+            for node in ast.walk(tree):
+                if isinstance(node, ast.JoinedStr):
+                    for part in node.values:
+                        if isinstance(part, ast.FormattedValue):
+                            seg = ast.get_source_segment(src_txt, part.value) or ""
+                            self.assertNotIn("\\", seg, msg=f"Backslash in f-string expression in {rel}: {seg}")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1202,6 +1202,120 @@ def format_revival_reply(chain_id: str, ca: str, sym_raw: str, cur_mcap: float, 
     )
 
 
+def evaluate_fading_peak_signal(
+    rec: dict[str, Any],
+    best_pair: dict[str, Any] | None,
+    cur_mcap: float,
+    liq_usd: float,
+    age_since_alert_min: float,
+) -> dict[str, Any] | None:
+    """Early take-profit warning on a 2x+ runner showing real distribution (-22..-34% off ATH, >=62% sells)."""
+    if not isinstance(rec, dict) or not isinstance(best_pair, dict):
+        return None
+    if rec.get("fading_peak_alerted") or float(age_since_alert_min or 0.0) > 24.0 * 60.0:
+        return None
+    entry_mcap = float(rec.get("entry_mcap") or 0.0)
+    peak_mcap = float(rec.get("peak_mcap") or 0.0)
+    liq_f = float(liq_usd or 0.0)
+    if entry_mcap <= 0.0 or peak_mcap < entry_mcap * 2.0 or cur_mcap < entry_mcap * 1.15:
+        return None
+    if liq_f < 10_000.0 or is_one_sided_dex_pair(best_pair):
+        return None
+    drawdown_pct = ((peak_mcap - cur_mcap) / peak_mcap) * 100.0
+    if not (22.0 <= drawdown_pct <= 34.0):
+        return None
+    tx_m5 = (best_pair.get("txns") or {}).get("m5") or {}
+    b5 = int(tx_m5.get("buys") or 0)
+    s5 = int(tx_m5.get("sells") or 0)
+    tot5 = b5 + s5
+    if tot5 < 10:
+        return None
+    buys_pct_m5 = b5 / tot5
+    if buys_pct_m5 > 0.38:
+        return None
+    vol_m5 = float((best_pair.get("volume") or {}).get("m5") or 0.0)
+    if vol_m5 < max(5_000.0, liq_f * 0.15):
+        return None
+    return {
+        "drawdown_pct": drawdown_pct,
+        "peak_mult": peak_mcap / entry_mcap,
+        "buys_pct": buys_pct_m5 * 100.0,
+        "vol_m5": vol_m5,
+    }
+
+
+def format_fading_peak_reply(chain_id: str, ca: str, sym_raw: str, cur_mcap: float, sig: dict[str, Any]) -> str:
+    g_url = html.escape(format_gmgn_token_url(chain_id, ca), quote=True)
+    sym = html.escape(str(sym_raw or "TOKEN").lstrip("$"))
+    return (
+        f'⚠️ <b>FADING PEAK</b> · <a href="{g_url}"><b>${sym}</b></a> · '
+        f'<code>-{float(sig["drawdown_pct"]):.0f}% off ×{float(sig["peak_mult"]):.1f}</code> · '
+        f'<code>{float(sig["buys_pct"]):.0f}% B</code> · MC <code>{format_usd(cur_mcap)}</code>'
+    )
+
+
+def evaluate_midcap_accumulation(
+    accum_rec: dict[str, Any] | None,
+    best_pair: dict[str, Any] | None,
+    mcap_val: float,
+    liq_usd: float,
+    age_min: float | None,
+    *,
+    now_ts: float | None = None,
+) -> dict[str, Any] | None:
+    """Detects 24h multi-wave stealth whale accumulation on liquid midcaps ($200K-$10M, Liq >= $50K)."""
+    if not isinstance(accum_rec, dict) or not isinstance(best_pair, dict):
+        return None
+    mc_f = float(mcap_val or 0.0)
+    liq_f = float(liq_usd or 0.0)
+    if not (200_000.0 <= mc_f <= 10_000_000.0) or liq_f < 50_000.0:
+        return None
+    if age_min is not None and float(age_min) < 30.0:
+        return None
+    if is_one_sided_dex_pair(best_pair):
+        return None
+    pc = best_pair.get("priceChange") or {}
+    try:
+        pc_h1 = float(pc.get("h1") or 0.0)
+        pc_m5 = float(pc.get("m5") or 0.0)
+    except (TypeError, ValueError):
+        return None
+    if pc_h1 >= 35.0 or pc_m5 >= 18.0:
+        return None
+    now = float(now_ts if now_ts is not None else time.time())
+    buyers_map = accum_rec.get("buyers") if isinstance(accum_rec.get("buyers"), dict) else {}
+    fresh_buyers: list[dict[str, Any]] = []
+    for b in buyers_map.values():
+        if not isinstance(b, dict):
+            continue
+        last_t = float(b.get("last_ts") or 0.0)
+        if last_t <= 0.0 or (now - last_t) > 86_400.0:
+            continue
+        usd_v = float(b.get("usd") or 0.0)
+        if usd_v < 300.0:
+            continue
+        fresh_buyers.append(b)
+    if len(fresh_buyers) < 2:
+        return None
+    min_ts = min(float(b.get("first_ts") or b.get("last_ts") or now) for b in fresh_buyers)
+    max_ts = max(float(b.get("last_ts") or now) for b in fresh_buyers)
+    span_min = max(0.0, (max_ts - min_ts) / 60.0)
+    if span_min < 10.0:
+        return None
+    whale_cnt = len(fresh_buyers)
+    proven_cnt = sum(1 for b in fresh_buyers if b.get("is_proven"))
+    total_usd = sum(float(b.get("usd") or 0.0) for b in fresh_buyers)
+    if not ((whale_cnt >= 3 and total_usd >= 10_000.0) or (proven_cnt >= 2 and total_usd >= 8_000.0)):
+        return None
+    return {
+        "whale_cnt": whale_cnt,
+        "proven_cnt": proven_cnt,
+        "total_usd": round(total_usd, 1),
+        "span_hours": round(span_min / 60.0, 1),
+        "buyers": {str(b.get("handle") or "whale"): float(b.get("usd") or 0.0) for b in fresh_buyers},
+    }
+
+
 def select_best_pair(pairs: list[dict[str, Any]], chain_id: str, token_address: str) -> dict[str, Any] | None:
     """Выбирает основной ЖИВОЙ и сбалансированный пул строго этого токена в нужной сети (защита от мёртвых/односторонних пулов)."""
     target_addr = token_address.lower()

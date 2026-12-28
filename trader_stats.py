@@ -7,6 +7,7 @@ import json
 import logging
 import math
 import os
+import statistics
 import time
 from pathlib import Path
 from typing import Any
@@ -566,6 +567,79 @@ class TraderStatsEngine:
         if is_rug and len(hist) >= 2 and int(hist[-1][1]) == 1 and int(hist[-2][1]) == 1:
             self.rug_cooldown_until[h_key] = time.time() + 7 * 86400.0
 
+    def record_exit(
+        self,
+        chain_id: str,
+        token_address: str,
+        handle: str,
+        exit_mcap: float,
+        *,
+        exit_ts: float | None = None,
+        is_full_exit: bool = True,
+    ) -> dict[str, Any] | None:
+        """Tracks real hold time and exit multiple to auto-fade serial jeets dumping on the group."""
+        _ = is_full_exit
+        ch = str(chain_id or "").strip().lower()
+        ca = str(token_address or "").strip().lower()
+        h_key = str(handle or "").strip().lower().lstrip("@")
+        if not ch or not ca or not h_key:
+            return None
+        t_key = f"{ch}:{ca}"
+        trade = self.active_trades.get(t_key)
+        if not isinstance(trade, dict):
+            return None
+        entries = trade.get("entries") or {}
+        entry = entries.get(h_key) if isinstance(entries, dict) else None
+        if not isinstance(entry, dict) or entry.get("exit_recorded"):
+            return None
+        now = float(exit_ts if exit_ts is not None else time.time())
+        ent_ts = float(entry.get("entry_ts") or now)
+        ent_mc = _safe_positive_float(entry.get("entry_mcap"))
+        ex_mc = _safe_positive_float(exit_mcap)
+        hold_min = max(0.0, (now - ent_ts) / 60.0)
+        exit_mult = (ex_mc / ent_mc) if (ent_mc > 0.0 and ex_mc > 0.0) else 0.0
+        is_jeet = bool(hold_min <= 5.0 or (hold_min <= 15.0 and 0.0 < exit_mult < 1.35))
+        entry["exit_recorded"] = True
+        entry["exit_ts"] = round(now, 1)
+        if ex_mc > 0.0:
+            entry["exit_mcap"] = round(ex_mc, 1)
+        traders_map = self._traders_map_for(ch)
+        rec = traders_map.setdefault(
+            h_key,
+            {
+                "handle": str(entry.get("handle") or handle).strip().lstrip("@"),
+                "total_calls": 0,
+                "wins_2x": 0,
+                "wins_3x": 0,
+                "rugs": 0,
+                "sum_peak_mult": 0.0,
+                "sum_buy_usd": 0.0,
+            },
+        )
+        rec["exit_calls"] = int(rec.get("exit_calls") or 0) + 1
+        if is_jeet:
+            rec["jeet_exits"] = int(rec.get("jeet_exits") or 0) + 1
+        hh = list(rec.get("hold_mins_hist") or [])
+        hh.append(round(hold_min, 1))
+        rec["hold_mins_hist"] = hh[-12:]
+        if exit_mult > 0.0:
+            rec["sum_exit_mult"] = round(float(rec.get("sum_exit_mult") or 0.0) + min(exit_mult, 25.0), 2)
+            rec["exit_mult_calls"] = int(rec.get("exit_mult_calls") or 0) + 1
+        self.save()
+        return {"hold_min": round(hold_min, 1), "exit_mult": round(exit_mult, 2), "is_jeet": is_jeet}
+
+    def get_hold_profile(self, handle: str, chain_id: str = "solana") -> tuple[float | None, float | None, int]:
+        rec = self._resolve_combined_rec(handle.strip().lower().lstrip("@"), str(chain_id or "solana").lower())
+        if not rec:
+            return None, None, 0
+        ec = int(rec.get("exit_calls") or 0)
+        if ec <= 0:
+            return None, None, 0
+        je = int(rec.get("jeet_exits") or 0)
+        hh = [float(x) for x in (rec.get("hold_mins_hist") or []) if isinstance(x, (int, float))]
+        med_h = round(float(statistics.median(hh)), 1) if hh else None
+        return med_h, round(je / ec, 3), ec
+
     def _record_pair_outcome(
         self,
         buyers: list[str],
@@ -1119,6 +1193,20 @@ class TraderStatsEngine:
                 or (agg_n >= AUTO_MUTE_MIN_CALLS and agg_wr2 <= AUTO_MUTE_MAX_WR2)
             ):
                 return True
+        sol_r = self.sol_traders.get(h) if isinstance(self.sol_traders, dict) else None
+        if isinstance(sol_r, dict):
+            s_ec = int(sol_r.get("exit_calls") or 0)
+            if s_ec >= 3 and (int(sol_r.get("jeet_exits") or 0) / s_ec) >= 0.45:
+                return True
+        evm_ec = 0
+        evm_je = 0
+        for ch_k in ("base", "ethereum", "bsc"):
+            er = (self.evm_chain_traders.get(ch_k) or {}).get(h)
+            if isinstance(er, dict):
+                evm_ec += int(er.get("exit_calls") or 0)
+                evm_je += int(er.get("jeet_exits") or 0)
+        if evm_ec >= 3 and (evm_je / evm_ec) >= 0.45:
+            return True
         return False
 
     def get_edge_tier(
@@ -1152,12 +1240,15 @@ class TraderStatsEngine:
         avg_mult = float(rec.get("sum_peak_mult") or 0.0) / n
         sim_n = int(rec.get("sim_roi_calls") or 0)
         avg_sim_roi = (float(rec.get("sum_sim_roi") or 0.0) / sim_n) if sim_n > 0 else None
+        exit_n = int(rec.get("exit_calls") or 0)
+        jeet_rate = (int(rec.get("jeet_exits") or 0) / exit_n) if exit_n > 0 else 0.0
         if (
             (n >= 3 and rug_rate >= 0.30)
             or (rugs >= 3 and rug_rate >= 0.25)
             or (n >= 6 and w2 == 0)
             or (n >= AUTO_MUTE_MIN_CALLS and wr2 <= AUTO_MUTE_MAX_WR2)
             or (sim_n >= 6 and avg_sim_roi is not None and avg_sim_roi <= -25.0)
+            or (exit_n >= 3 and jeet_rate >= 0.45)
         ):
             return "fade"
         sim_ok_proven = (sim_n < 5) or (avg_sim_roi is not None and avg_sim_roi >= 5.0)
@@ -1186,6 +1277,11 @@ class TraderStatsEngine:
             agg_sum_m = 0.0
             agg_sum_sim = 0.0
             agg_sim_n = 0
+            agg_ec = 0
+            agg_je = 0
+            agg_hh: list[float] = []
+            agg_sum_em = 0.0
+            agg_emc = 0
             agg_recent: list[Any] = []
             for ch_k in ("base", "ethereum", "bsc"):
                 r_ch = (self.evm_chain_traders.get(ch_k) or {}).get(h_low)
@@ -1197,6 +1293,11 @@ class TraderStatsEngine:
                     agg_sum_m += float(r_ch.get("sum_peak_mult") or 0.0)
                     agg_sum_sim += float(r_ch.get("sum_sim_roi") or 0.0)
                     agg_sim_n += int(r_ch.get("sim_roi_calls") or 0)
+                    agg_ec += int(r_ch.get("exit_calls") or 0)
+                    agg_je += int(r_ch.get("jeet_exits") or 0)
+                    agg_hh.extend(float(x) for x in (r_ch.get("hold_mins_hist") or []) if isinstance(x, (int, float)))
+                    agg_sum_em += float(r_ch.get("sum_exit_mult") or 0.0)
+                    agg_emc += int(r_ch.get("exit_mult_calls") or 0)
                     agg_recent.extend(x for x in (r_ch.get("recent") or []) if isinstance(x, list) and len(x) >= 2)
             if agg_calls > n:
                 return {
@@ -1207,6 +1308,11 @@ class TraderStatsEngine:
                     "sum_peak_mult": agg_sum_m,
                     "sum_sim_roi": agg_sum_sim,
                     "sim_roi_calls": agg_sim_n,
+                    "exit_calls": agg_ec,
+                    "jeet_exits": agg_je,
+                    "hold_mins_hist": agg_hh[-12:],
+                    "sum_exit_mult": agg_sum_em,
+                    "exit_mult_calls": agg_emc,
                     "recent": agg_recent[-10:],
                 }
         return rec if isinstance(rec, dict) else None

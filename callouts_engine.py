@@ -30,6 +30,7 @@ from formatting_ui import (
     confirm_peak_mcap_tick,
     crossed_x_milestones,
     detect_onchain_catalyst,
+    evaluate_fading_peak_signal,
     evaluate_lp_drain_signal,
     evaluate_revival_signal,
     evaluate_weak_5m_signal,
@@ -37,6 +38,7 @@ from formatting_ui import (
     extract_links,
     extract_risk_flags,
     format_buyer_links_html,
+    format_fading_peak_reply,
     format_fomo_token_url,
     format_gmgn_token_url,
     format_lp_drain_reply,
@@ -3624,6 +3626,26 @@ class CalloutsEngine:
                         except Exception as exc_rv:
                             logger.debug("CALLOUTS REVIVAL send error (%s): %s", sym_disp, _redact_err(exc_rv, token))
 
+                    co_fp_sig = evaluate_fading_peak_signal(rec, bp, cur_mc, liq_u, age_min)
+                    if co_fp_sig is not None:
+                        rec["fading_peak_alerted"] = True
+                        try:
+                            await client.post(
+                                f"https://api.telegram.org/bot{token}/sendMessage",
+                                json={
+                                    "chat_id": target_chat,
+                                    "message_thread_id": self._target_thread_id(group_ui),
+                                    "reply_to_message_id": int(rec["msg_id"]),
+                                    "text": format_fading_peak_reply(ch, ca, sym_real, cur_mc, co_fp_sig),
+                                    "parse_mode": "HTML",
+                                    "disable_web_page_preview": True,
+                                    "disable_notification": True,
+                                },
+                                timeout=8.0,
+                            )
+                        except Exception as exc_fp:
+                            logger.debug("CALLOUTS FADING PEAK send error (%s): %s", sym_disp, _redact_err(exc_fp, token))
+
                 marks = rec.setdefault("reprice_marks", set())
                 last_m = float(rec.get("last_reprice_mult") or 1.0)
                 if age_min <= 30.0:
@@ -4056,6 +4078,7 @@ class CalloutsEngine:
                 "weak_5m_alerted": bool(rec.get("weak_5m_alerted")),
                 "lp_drain_alerted": bool(rec.get("lp_drain_alerted")),
                 "revival_alerted": bool(rec.get("revival_alerted")),
+                "fading_peak_alerted": bool(rec.get("fading_peak_alerted")),
                 "buyers": sorted(str(b) for b in buyers)[:25],
                 "buyers_usd": buyers_usd,
                 "growing_marks": sorted(int(m) for m in growing_marks if str(m).isdigit()),
@@ -4117,6 +4140,7 @@ class CalloutsEngine:
                         "weak_5m_alerted": bool(rec.get("weak_5m_alerted")),
                         "lp_drain_alerted": bool(rec.get("lp_drain_alerted")),
                         "revival_alerted": bool(rec.get("revival_alerted")),
+                        "fading_peak_alerted": bool(rec.get("fading_peak_alerted")),
                         "buyers": set(str(b) for b in (buyers_raw if isinstance(buyers_raw, list) else [])),
                         "buyers_usd": _sanitize_buyers_usd_map(
                             buyers_usd_raw,
