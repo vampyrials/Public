@@ -279,11 +279,11 @@ class GroupUIConfig:
         """Автоматически создаёт 3 чистые ветки в приватной супергруппе с Topics."""
         base_tg = f"https://api.telegram.org/bot{bot_token}"
         topic_specs = [
-            ("multichain", "🌐 EVM MULTICHAIN"),
-            ("solana", "🟢 SOLANA"),
-            ("hyperliquid", "📈 HYPERLIQUID"),
-            ("polymarket", "🎯 POLYMARKET"),
-            ("digest", "📊 PULSE & DIGEST"),
+            ("multichain", "EVM MULTICHAIN"),
+            ("solana", "SOLANA"),
+            ("hyperliquid", "HYPERLIQUID"),
+            ("polymarket", "POLYMARKET"),
+            ("digest", "PULSE & DIGEST"),
         ]
 
         created: dict[str, int] = {}
@@ -325,11 +325,11 @@ class GroupUIConfig:
         self.save()
         return (
             True,
-            "✅ <b>Private group connected!</b> Created 4 topics:\n"
-            "• 🌐 <b>EVM MULTICHAIN</b> — BSC, Base, ETH & Elysium + daily report\n"
-            "• 🟢 <b>SOLANA</b> — smart money signals, migrations & insiders\n"
-            "• 📈 <b>HYPERLIQUID</b> — whales, squeezes, basis & OI surges\n"
-            "• 🎯 <b>POLYMARKET</b> — whale bets, fresh wallets & odds spikes",
+            "✅ <b>Private group connected!</b> Created topics:\n"
+            "• <b>EVM MULTICHAIN</b> — BSC, Base, ETH + daily report\n"
+            "• <b>SOLANA</b> — smart money signals, migrations & insiders\n"
+            "• <b>HYPERLIQUID</b> — whales, squeezes, basis & OI surges\n"
+            "• <b>POLYMARKET</b> — whale bets, fresh wallets & odds spikes",
         )
 
     async def delete_forum_topic(

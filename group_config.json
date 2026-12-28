@@ -1,19 +1,19 @@
 {
   "group_chat_id": "-1006018703691",
   "topics": {
-    "combo": 1141,
-    "solana": 1142,
-    "multichain": 1143,
+    "combo": 2061,
+    "solana": 2062,
+    "multichain": 2063,
     "hyperliquid": 926,
     "polymarket": 927,
-    "callouts": 1144,
-    "digest": 1137
+    "callouts": 2064,
+    "digest": 2065
   },
   "send_to_dm": false,
   "fomo_ref": "",
   "use_preset_emojis": false,
   "custom_emojis": {},
   "muted_traders": [],
-  "last_digest_pin_msg_id": 2036,
-  "live_traders_msg_id": 1231
+  "last_digest_pin_msg_id": 0,
+  "live_traders_msg_id": 0
 }

@@ -17,9 +17,9 @@ import httpx
 logger = logging.getLogger("hex-oracle")
 
 HL_TOPIC_SLOT = "hyperliquid"
-HL_TOPIC_TITLE = "📈 HYPERLIQUID"
+HL_TOPIC_TITLE = "HYPERLIQUID"
 PM_TOPIC_SLOT = "polymarket"
-PM_TOPIC_TITLE = "🎯 POLYMARKET"
+PM_TOPIC_TITLE = "POLYMARKET"
 
 HL_INFO_URL = "https://api.hyperliquid.xyz/info"
 HL_LEADERBOARD_URL = "https://stats-data.hyperliquid.xyz/Mainnet/leaderboard"
@@ -272,7 +272,7 @@ def _short_addr(addr: str) -> str:
     return s
 
 
-def _prob_bar(prob: float, up: bool = True, width: int = 8) -> str:
+def _prob_bar(prob: float, up: bool = True, width: int = 5) -> str:
     _ = up
     p = max(0.0, min(1.0, float(prob or 0.0)))
     w = max(1, int(width))
@@ -1351,7 +1351,7 @@ class MacroRadarsEngine:
         else:
             dom = f"{int(round((su / tot) * 100.0))}% SHORT"
         lbl = "Other Whales" if is_excluded else "Whales"
-        return f"<b>{lbl}</b> {bar_s} <b>{dom}</b> (<code>{_fmt_usd(lu)}</code> / <code>{_fmt_usd(su)}</code>)"
+        return f"<b>{lbl}</b> {bar_s} <b>{dom}</b> (<code>{_fmt_usd(lu)}/{_fmt_usd(su)}</code>)"
 
     async def _fetch_hl_cross_funding_data(self, client: httpx.AsyncClient, coin: str) -> dict[str, float]:
         now_m = time.monotonic()
@@ -3231,9 +3231,10 @@ class MacroRadarsEngine:
                     for b in cl_rows[-4:]
                 ]
                 end_part_cl = f" · <b>Ends</b> {end_str}" if end_str else ""
-                cl_bar = f"<code>{_prob_bar(w_avg_px, width=8)}</code>"
+                cl_bar = f"<code>{_prob_bar(w_avg_px, width=5)}</code>"
                 cl_bq = [
-                    f"<b>{safe_out}</b> {cl_bar} <code>{_fmt_usd(cl_tot_usd)}</code> @ <code>{int(round(w_avg_px * 100.0))}¢</code> → <code>{w_mult:.2f}×</code> (<code>+{_fmt_usd(w_prof)}</code>){end_part_cl}",
+                    f"<b>{safe_out}</b> {cl_bar} <code>{_fmt_usd(cl_tot_usd)}</code> @ <code>{int(round(w_avg_px * 100.0))}¢</code> → <code>{w_mult:.2f}×</code>",
+                    f"<b>Profit</b> <code>+{_fmt_usd(w_prof)}</code>{end_part_cl}",
                     f"↳ <b>{len(cl_rows)} wallets:</b> " + ", ".join(who_bits),
                 ]
                 if thin_warn:
@@ -3335,17 +3336,17 @@ class MacroRadarsEngine:
                 player_line = " · ".join(bits_p)
 
             end_part = f" · <b>Ends</b> {end_str}" if end_str else ""
-            pm_bar = f"<code>{_prob_bar(avg_px, width=8)}</code>"
+            pm_bar = f"<code>{_prob_bar(avg_px, width=5)}</code>"
             if side == "SELL":
                 bet_line = f"<b>Sold {safe_out}</b> {pm_bar} <code>{_fmt_usd(total_usd)}</code> @ <code>{int(round(avg_px * 100.0))}¢</code>"
+                bq_lines = [bet_line, f"↳ {player_line}{end_part}"]
             else:
                 pos_note = f" (pos <code>{_fmt_usd(market_pos_usd)}</code>)" if market_pos_usd >= total_usd * 1.35 else ""
-                bet_line = (
-                    f"<b>{safe_out}</b> {pm_bar} <code>{_fmt_usd(total_usd)}</code> @ <code>{int(round(avg_px * 100.0))}¢</code> → "
-                    f"<code>{mult:.2f}×</code> (<code>+{_fmt_usd(profit_usd)}</code>){pos_note}"
-                )
-
-            bq_lines = [bet_line, f"↳ {player_line}{end_part}"]
+                bq_lines = [
+                    f"<b>{safe_out}</b> {pm_bar} <code>{_fmt_usd(total_usd)}</code> @ <code>{int(round(avg_px * 100.0))}¢</code> → <code>{mult:.2f}×</code>",
+                    f"<b>Profit</b> <code>+{_fmt_usd(profit_usd)}</code>{pos_note}{end_part}",
+                    f"↳ {player_line}",
+                ]
             if thin_warn:
                 bq_lines.append("⚠️ <b>Thin book</b>")
 
@@ -3558,7 +3559,7 @@ class MacroRadarsEngine:
             new_i = int(round(p0 * 100.0))
             diff_pct = new_i - old_i
             mins = max(1, int(round(best_age / 60.0)))
-            bar = _prob_bar(p0, up=up)
+            bar = _prob_bar(p0, up=up, width=5)
             pm_url = f"https://polymarket.com/event/{quote(slug, safe='')}"
             safe_q = html.escape(question[:180])
             out_lbl = "YES" if outcome_label.lower() == "yes" else outcome_label[:24]
@@ -3577,7 +3578,7 @@ class MacroRadarsEngine:
                 continue
 
             bq_lines = [
-                f"<b>{safe_out}</b> <code>{bar}</code> <code>{old_i}% → {new_i}%</code> (<code>{diff_pct:+d}%</code> in {mins}m)",
+                f"<b>{safe_out}</b> <code>{bar}</code> <code>{old_i}%→{new_i}%</code> (<code>{diff_pct:+d}%</code> · {mins}m)",
                 f"<b>Vol</b> <code>{_fmt_usd(vol24)}</code>/24h · <b>Ends</b> {end_str}",
             ]
 

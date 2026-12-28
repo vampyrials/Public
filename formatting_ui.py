@@ -43,7 +43,7 @@ def format_usd(value: float | None) -> str:
     return f"{sign}${av:.0f}"
 
 
-def format_terminal_bar(pct: float, width: int = 8) -> str:
+def format_terminal_bar(pct: float, width: int = 5) -> str:
     """Monochrome terminal block gauge using ▓/░ characters."""
     p = max(0.0, min(100.0, float(pct or 0.0)))
     w = max(1, int(width))

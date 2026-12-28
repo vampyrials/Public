@@ -9008,6 +9008,28 @@ class TestSmokeAndRegressions(unittest.TestCase):
             )[0]
         )
 
+    def test_v126_no_vol_breakout_apex_emoji_free_topics_and_compact_bars(self) -> None:
+        import inspect
+        import callouts_engine as ce_mod
+        from formatting_ui import format_terminal_bar
+        import macro_radars as mr_mod
+        import main as bot_main
+
+        # 1. volume_breakout never auto-mirrors into APEX
+        vb_src = inspect.getsource(bot_main._evaluate_and_send_volume_breakout)
+        self.assertNotIn("_mirror_apex_signal", vb_src)
+
+        # 2. Emoji-free topic titles
+        self.assertEqual(mr_mod.HL_TOPIC_TITLE, "HYPERLIQUID")
+        self.assertEqual(mr_mod.PM_TOPIC_TITLE, "POLYMARKET")
+        self.assertEqual(ce_mod.CALLOUTS_TOPIC_TITLE, "CALLOUTS")
+
+        # 3. Compact 5-block default gauges for Windows/mobile safety (explicit width still works)
+        self.assertEqual(len(format_terminal_bar(65)), 5)
+        self.assertEqual(len(mr_mod._prob_bar(0.65)), 5)
+        self.assertEqual(len(format_terminal_bar(65, width=8)), 8)
+        self.assertEqual(len(mr_mod._prob_bar(0.65, width=8)), 8)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -94,7 +94,7 @@ def _is_low_effort_callout_thesis(text: str, is_vip: bool = False) -> bool:
     return False
 
 CALLOUTS_TOPIC_SLOT = "callouts"
-CALLOUTS_TOPIC_TITLE = "📣 CALLOUTS"
+CALLOUTS_TOPIC_TITLE = "CALLOUTS"
 
 CHAIN_BADGES: dict[str, str] = {
     "elysium": "ELY",

@@ -1714,7 +1714,7 @@ def render_digest_card_png(
     if runners:
         max_m = max([max(0.0, float(r.get("peak_mult") or 1.0)) for r in runners] + [2.0])
         sqrt_max = math.sqrt(max_m)
-        bar_x0, bar_max_w = 500, 668
+        bar_x0, bar_max_w = 500, 620
         for i, item in enumerate(runners):
             yy = 392 + i * 82
             if i % 2 == 1:
@@ -2178,7 +2178,7 @@ def render_market_pulse_png(
         sh = (cv / tot_v) if tot_v > 0 else 0.0
         col = cc_map.get(cl, X_BLUE)
         _draw_chain_pill(draw, px1 + 34, yy + 3, cl.lower(), f_ch_sm, height=36, canvas=img)
-        bx0, bmw = px1 + 148, pw - 520
+        bx0, bmw = px1 + 148, pw - 565
         _draw_liquid_bar(img, bx0, yy + 10, bx0 + bmw, yy + 31, sh if cv > 0 else 0.0, col, min_px=18)
         draw = ImageDraw.Draw(img)
         if ok and tot_v > 0:

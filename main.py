@@ -2634,7 +2634,7 @@ async def post_and_pin_digest(
         logger.debug("Digest top_runners merge error: %s", exc)
 
     if _GROUP_UI is not None and _GROUP_UI.group_chat_id and not _GROUP_UI.topics.get("digest"):
-        new_dtid = await _GROUP_UI.ensure_topic(client, cfg.telegram_bot_token, "digest", "📊 PULSE & DIGEST")
+        new_dtid = await _GROUP_UI.ensure_topic(client, cfg.telegram_bot_token, "digest", "PULSE & DIGEST")
         if new_dtid:
             try:
                 await _GROUP_UI.sync_to_github(client)
@@ -3418,32 +3418,6 @@ async def _evaluate_and_send_volume_breakout(
                 entry_mcap=mcap_val, liq_usd=liq_usd, alpha_score=70, whales=1,
                 lead="vol_radar", msg_id=int(targets[0][1]), thread_id=targets[0][2],
             )
-            if (
-                mcap_val >= 300_000.0
-                and liq_usd >= 50_000.0
-                and v1_v >= 150_000.0
-                and (accel_v >= 2.0 or (v1_v >= 250_000.0 and v5_v >= 25_000.0))
-                and bp_v >= 57.0
-                and float(cand.get("pc_5m") or 0.0) >= 6.0
-                and float(cand.get("pc_1h") or 0.0) >= 15.0
-                and (liq_usd / mcap_val) >= 0.08
-                and (age_min is None or age_min >= 30.0)
-                and sec_ok_vb
-                and top10_vb <= 25.0
-                and dev_pct_vb <= 5.0
-                and bundle_pct_vb < 15.0
-            ):
-                _spawn_bg(
-                    _mirror_apex_signal(
-                        client, cfg, source=branch.upper(), dedup_key=ca_l,
-                        title=f"${sym_raw} · VOL BREAKOUT",
-                        body_lines=[
-                            " · ".join(sub_bits),
-                            build_metrics_blockquote(mcap_val, liq_usd, age_min=age_min, sec_text=sec_text_vb).replace("<blockquote>", "").replace("</blockquote>", ""),
-                        ],
-                        ca=ca, chain=ch, entry_mcap=mcap_val, liq_usd=liq_usd, age_min=age_min, markup=markup, photo_bytes=chart_png,
-                    )
-                )
             logger.info("🚀 VOLUME BREAKOUT (%s): $%s (MC %s, Liq %s, 5m %s, %.1fx)", ch, sym_raw, format_usd(mcap_val), format_usd(liq_usd), format_usd(v5_v), accel_v)
             return True
     except asyncio.CancelledError:
@@ -6282,7 +6256,7 @@ async def _handle_multichain_evm_ws_event(
     # Авто-создание топика 🌐 EVM MULTICHAIN перед отправкой карточек
     had_topic = bool(_GROUP_UI and _GROUP_UI.topics.get("multichain"))
     if _GROUP_UI is not None and _GROUP_UI.group_chat_id and not had_topic:
-        tid = await _GROUP_UI.ensure_topic(client, cfg.telegram_bot_token, "multichain", "🌐 EVM MULTICHAIN")
+        tid = await _GROUP_UI.ensure_topic(client, cfg.telegram_bot_token, "multichain", "EVM MULTICHAIN")
         if tid:
             _spawn_bg(_GROUP_UI.sync_to_github(client))
 
@@ -9103,7 +9077,7 @@ async def main() -> None:
     ) as client:
         if _GROUP_UI is not None and _GROUP_UI.group_chat_id:
             if not _GROUP_UI.topics.get("digest"):
-                dtid = await _GROUP_UI.ensure_topic(client, cfg.telegram_bot_token, "digest", "📊 PULSE & DIGEST")
+                dtid = await _GROUP_UI.ensure_topic(client, cfg.telegram_bot_token, "digest", "PULSE & DIGEST")
                 if dtid:
                     try:
                         await _GROUP_UI.sync_to_github(client)
@@ -9112,7 +9086,7 @@ async def main() -> None:
             combo_tid_boot = _GROUP_UI.topics.get("combo")
             if combo_tid_boot:
                 await _GROUP_UI.rename_forum_topic(
-                    client, cfg.telegram_bot_token, int(combo_tid_boot), "🔥 APEX · BEST ONLY"
+                    client, cfg.telegram_bot_token, int(combo_tid_boot), "APEX · BEST ONLY"
                 )
         if cfg.enable_macro_radars and _MACRO_RADARS is not None and _GROUP_UI is not None and _GROUP_UI.group_chat_id:
             await _MACRO_RADARS.ensure_topics(client, cfg, _GROUP_UI)
