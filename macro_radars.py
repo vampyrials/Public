@@ -62,9 +62,9 @@ HL_WHALE_MIN_WEEK_PNL_USD = 35_000.0
 HL_WHALE_MIN_WEEK_ROI = 0.08
 HL_WHALE_LIMIT = HL_WHALE_MONTH_LIMIT + HL_WHALE_WEEK_EXTRA
 HL_ORDER_WALL_MIN_USD = 50_000.0
-HL_POS_MIN_USD = 250_000.0
+HL_POS_MIN_USD = 150_000.0
 HL_MAJOR_COINS = {"BTC", "ETH", "SOL"}
-HL_MAJOR_POS_MIN_USD = 500_000.0
+HL_MAJOR_POS_MIN_USD = 400_000.0
 HL_MAJOR_PCT_ACCT_MIN = 0.10
 HL_MAJOR_ABS_OVERRIDE_USD = 1_500_000.0
 HL_WHALE_COIN_COOLDOWN_SEC = 2 * 3600.0
@@ -94,12 +94,12 @@ HL_OI_COOLDOWN_SEC = 6 * 3600.0
 HL_PREMIUM_DISLOC_PCT = 0.60
 HL_PREMIUM_COOLDOWN_SEC = 6 * 3600.0
 
-PM_MIN_LIQ_USD = 30_000.0
-PM_MIN_VOL24_USD = 60_000.0
-PM_MIN_PROB_DELTA = 0.10
+PM_MIN_LIQ_USD = 50_000.0
+PM_MIN_VOL24_USD = 100_000.0
+PM_MIN_PROB_DELTA = 0.14
 PM_COOLDOWN_SEC = 6 * 3600.0
-PM_REFIRE_DELTA = 0.22
-PM_MAX_SHOCKS_24H = 2
+PM_REFIRE_DELTA = 0.25
+PM_MAX_SHOCKS_24H = 1
 PM_WHALE_MIN_USD = 25_000.0
 PM_SMART_OR_FRESH_MIN_USD = 15_000.0
 PM_FRESH_INSIDER_MIN_USD = 10_000.0
@@ -107,7 +107,7 @@ PM_NICHE_INSIDER_MIN_USD = 15_000.0
 PM_NICHE_MAX_VOL24_USD = 500_000.0
 PM_SHARK_MIN_USD = 15_000.0
 PM_SHARK_SELL_MIN_USD = 20_000.0
-PM_ALLIN_CONVICTION_MIN_USD = 5_000.0
+PM_ALLIN_CONVICTION_MIN_USD = 10_000.0
 PM_BIG_BET_MIN_USD = 20_000.0
 PM_BIG_POS_TOTAL_MIN_USD = 50_000.0
 PM_CLUSTER_TRACK_MIN_USD = 8_000.0
@@ -1955,12 +1955,19 @@ class MacroRadarsEngine:
                     alerts_sent += 1
                     continue
 
-                # Анти-спам: кулдаун на пару (кит, монета)
+                # v10: For solo $150K-$250K positions require >=10% account conviction
+                if notional < 250_000.0 and not (margin_av > 0.0 and notional >= margin_av * 0.10):
+                    continue
+
+                # Анти-спам: кулдаун на пару (кит, монета) + пер-коин соло дедуп (кластеры/синхро-флипы обходят)
                 whale_coin_cd = f"hl_wc:{addr}:{coin}"
                 whale_global_cd = f"hl_wg:{addr}"
+                coin_solo_cd = f"hl_coin_solo:{coin}:{side}"
                 if self._on_cooldown(whale_coin_cd, HL_WHALE_COIN_COOLDOWN_SEC, now):
                     continue
                 if self._on_cooldown(whale_global_cd, HL_WHALE_GLOBAL_COOLDOWN_SEC, now):
+                    continue
+                if self._on_cooldown(coin_solo_cd, 3 * 3600.0, now):
                     continue
                 pos_cd_key = f"hl_pos:{addr}:{coin}:{side}"
                 if self._on_cooldown(pos_cd_key, HL_POS_COOLDOWN_SEC, now):
@@ -1968,6 +1975,7 @@ class MacroRadarsEngine:
                 self.cooldowns[pos_cd_key] = now
                 self.cooldowns[whale_coin_cd] = now
                 self.cooldowns[whale_global_cd] = now
+                self.cooldowns[coin_solo_cd] = now
 
                 side_icon = "🟢" if side == "LONG" else "🔴"
                 if action_tag == "ADD":
@@ -2024,6 +2032,8 @@ class MacroRadarsEngine:
                     extra_bits_hl.append(f"⚠️ Hedge ({'SHORT' if side == 'LONG' else 'LONG'} book)")
                 if extra_bits_hl:
                     bq_lines.append(" · ".join(extra_bits_hl))
+                if bias_line:
+                    bq_lines.append(bias_line)
 
                 text = (
                     f"{side_icon} <b>{side} · ${safe_coin} · {short_act}</b>\n"
@@ -3132,12 +3142,12 @@ class MacroRadarsEngine:
             is_all_in = bool(
                 side == "BUY"
                 and total_usd >= PM_ALLIN_CONVICTION_MIN_USD
-                and conviction_pct >= 60
-                and 0.10 <= avg_px <= 0.80
+                and conviction_pct >= 65
+                and 0.10 <= avg_px <= 0.72
             )
             is_big_pos = bool(
                 side == "BUY"
-                and avg_px <= 0.80
+                and avg_px <= 0.75
                 and (all_time_pnl is None or float(all_time_pnl) >= -10_000.0)
                 and (
                     total_usd >= PM_BIG_BET_MIN_USD
@@ -3149,11 +3159,17 @@ class MacroRadarsEngine:
             if not (cluster_fired or is_insider or is_shark or is_all_in or is_big_pos):
                 continue
 
+            mkt_solo_cd = f"pm_mkt_solo:{cond_id}"
+            if not cluster_fired and cond_id and self._on_cooldown(mkt_solo_cd, 6 * 3600.0, now):
+                continue
+
             topic_ok = await self._ensure_slot_topic(client, cfg, group_ui, PM_TOPIC_SLOT, PM_TOPIC_TITLE)
             if not topic_ok:
                 continue
 
             self.cooldowns[cd_key] = now
+            if not cluster_fired and cond_id:
+                self.cooldowns[mkt_solo_cd] = now
             self._dirty = True
 
             badge = _pm_category_badge(item["title"], ev_slug)
@@ -3490,7 +3506,7 @@ class MacroRadarsEngine:
                         best_ref_p = pt_p
                         best_age = age
 
-            min_req_delta = 0.09 if is_under_24h else PM_MIN_PROB_DELTA
+            min_req_delta = 0.12 if is_under_24h else PM_MIN_PROB_DELTA
             if abs(best_delta) < min_req_delta:
                 continue
             if not ((0.05 <= p0 <= 0.95) or (0.05 <= best_ref_p <= 0.95)):
@@ -3547,14 +3563,14 @@ class MacroRadarsEngine:
             clob_det = await _fetch_clob_details(client, tid0, outcome_label=out_lbl)
             tot_book = float((clob_det or {}).get("total_usd") or 0.0)
             spread_c = float((clob_det or {}).get("spread_c") or 0.0)
-            thin_warn = (0.0 < tot_book < 1_000.0) or (spread_c >= 6.0)
+            thin_warn = (0.0 < tot_book < 1_500.0) or (spread_c >= 8.0)
+            if thin_warn:
+                continue
 
             bq_lines = [
                 f"<b>{safe_out}</b> <code>{old_i}% → {new_i}%</code> (<code>{diff_pct:+d}%</code> in {mins}m)",
                 f"<b>Vol</b> <code>{_fmt_usd(vol24)}</code>/24h · <b>Ends</b> {end_str}",
             ]
-            if thin_warn:
-                bq_lines.append("⚠️ <b>Thin book</b>")
 
             text = (
                 f"{arrow} <b>{hdr_txt} · {badge}</b>\n"

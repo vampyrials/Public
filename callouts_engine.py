@@ -2077,11 +2077,14 @@ class CalloutsEngine:
         if alert_type == "thesis" and thesis_text.strip():
             if _is_low_effort_callout_thesis(thesis_text, is_vip=is_vip):
                 return (False, False, "", co_cnt)
-            # Item #17: zero liq bypass for pinned_vips — enforce liquidity floor for ALL theses!
-            if liq_usd <= 0.0 or liq_usd < 15_000.0:
-                return (False, False, "", co_cnt)
-            if mcap_usd > 10_000_000.0 and usd_val < 2_500.0:
-                return (False, False, "", co_cnt)
+            # v10: Keep thesis replies on active cards, require midcap/micro band + skin-in-the-game for NEW standalone thesis cards
+            if not has_active_callout:
+                if liq_usd <= 0.0 or liq_usd < 25_000.0:
+                    return (False, False, "", co_cnt)
+                if mcap_usd > 0.0 and not (50_000.0 <= mcap_usd <= 1_500_000.0):
+                    return (False, False, "", co_cnt)
+                if usd_val < 500.0:
+                    return (False, False, "", co_cnt)
             return (True, is_vip, "vip_thesis" if is_vip else "thesis", max(1, co_cnt))
         if alert_type == "buy":
             # Fail-closed Dead-LP & microcap shield for NEW callout cards (zero VIP LP bypass!)

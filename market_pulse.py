@@ -735,6 +735,34 @@ def build_market_pulse_html(
             sig_lines.append(f"{i}. {sym_html} <i>{html.escape(ch_raw)}</i> <b>×{float(it.get('peak_mult') or 0.0):.1f}</b>{mc_s}")
         lines.append(f"<blockquote><b>TOP CALLS 24H ({len(tok_sigs)})</b>\n" + "\n".join(sig_lines) + "</blockquote>")
 
+    # Compact HL Whales Bias line
+    if isinstance(hl_coin_bias, dict):
+        hl_b_bits: list[str] = []
+        for c_hl in ("BTC", "ETH", "SOL"):
+            rec_hl = hl_coin_bias.get(c_hl)
+            if not isinstance(rec_hl, dict):
+                continue
+            lu = float(rec_hl.get("long_usd") or 0.0)
+            su = float(rec_hl.get("short_usd") or 0.0)
+            tot_hl = lu + su
+            if tot_hl <= 0.0:
+                continue
+            dom_hl = f"{int(round(lu / tot_hl * 100.0))}% L" if lu >= su else f"{int(round(su / tot_hl * 100.0))}% S"
+            hl_b_bits.append(f"{c_hl} <code>{dom_hl}</code>")
+        if hl_b_bits:
+            lines.append("<b>HL Whales:</b> " + " · ".join(hl_b_bits))
+
+    # Compact Top PM Smart Bet line
+    pm_sigs = [x for x in (bot_pm_signals or []) if isinstance(x, dict)]
+    if pm_sigs:
+        top_pm = pm_sigs[0]
+        pm_usd_s = _fmt_usd_short(float(top_pm.get("usd") or 0.0))
+        pm_out_s = html.escape(str(top_pm.get("outcome") or "YES").upper()[:6])
+        pm_px_i = int(round(max(0.01, min(0.99, float(top_pm.get("entry_px") or 0.5))) * 100.0))
+        pm_t_s = html.escape(str(top_pm.get("title") or "").strip()[:48])
+        if pm_t_s:
+            lines.append(f"<b>PM:</b> <code>{pm_usd_s} {pm_out_s} {pm_px_i}¢</code> — {pm_t_s}")
+
     # Top 3 accurate carries
     carries = [c for c in (top_carries or []) if isinstance(c, dict) and float(c.get("spread_apr") or 0.0) >= 15.0][:3]
     if not carries and isinstance(top_carry, dict) and float(top_carry.get("spread_apr") or 0.0) >= 15.0:

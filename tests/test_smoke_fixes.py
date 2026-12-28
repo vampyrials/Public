@@ -32,7 +32,6 @@ class TestSmokeAndRegressions(unittest.TestCase):
             "digest_ui",
             "chart_renderer",
             "cloud_bridge",
-            "elysium_explorer",
             "evm_wss_radar",
             "solana_explorer",
             "fomo_tracker",
@@ -1462,8 +1461,10 @@ class TestSmokeAndRegressions(unittest.TestCase):
         self.assertNotIn("$REBOUND", html_pulse)
         self.assertIn("$ALPHA", html_pulse)
         self.assertIn("gmgn.ai/sol/token/SMARTADDR999", html_pulse)
-        # Compact Market Pulse caption omits truncated PM questions & duplicate Liq Magnets (already on PNG)
-        self.assertNotIn("Will BTC hit $100K", html_pulse)
+        # v10 Market Pulse caption includes compact HL Whales bias & Top PM smart bet (stays <= 1000 chars)
+        self.assertIn("HL Whales:", html_pulse)
+        self.assertIn("PM:", html_pulse)
+        self.assertIn("Will BTC hit $100K", html_pulse)
         self.assertNotIn("Liq Magnets:", html_pulse)
         self.assertIn("82%", html_pulse)
 
@@ -5925,7 +5926,11 @@ class TestSmokeAndRegressions(unittest.TestCase):
         self.assertFalse(eng.evaluate_trigger(chain="base", ca=ca_t, handle="vipx", alert_type="buy", usd_val=600.0, liq_usd=30_000.0, is_muted=False, already_alerted_in_main_feed=True)[0])
         ok_v, snd_v, r_v, _ = eng.evaluate_trigger(chain="base", ca=ca_t, handle="vipx", alert_type="buy", usd_val=600.0, liq_usd=30_000.0, is_muted=False, already_alerted_in_main_feed=False)
         self.assertTrue(ok_v and snd_v and r_v == "pinned_vip_solo")
-        ok_th, _, r_th, _ = eng.evaluate_trigger(chain="base", ca=ca_t, handle="w2", alert_type="thesis", usd_val=0.0, liq_usd=20_000.0, is_muted=False, thesis_text="Solid product, early liquidity and real team shipping daily")
+        # v10: Flat $0 skin-in-the-game or >$1.5M standalone thesis blocked; active-card reply & $500+ midcap allowed
+        self.assertFalse(eng.evaluate_trigger(chain="base", ca=ca_t, handle="w2", alert_type="thesis", usd_val=0.0, liq_usd=30_000.0, is_muted=False, mcap_usd=180_000.0, thesis_text="Solid product, early liquidity and real team shipping daily")[0])
+        self.assertFalse(eng.evaluate_trigger(chain="base", ca=ca_t, handle="w2", alert_type="thesis", usd_val=1_000.0, liq_usd=50_000.0, is_muted=False, mcap_usd=2_500_000.0, thesis_text="Solid product, early liquidity and real team shipping daily")[0])
+        self.assertTrue(eng.evaluate_trigger(chain="base", ca=ca_t, handle="w2", alert_type="thesis", usd_val=0.0, liq_usd=10_000.0, is_muted=False, mcap_usd=2_500_000.0, has_active_callout=True, thesis_text="Still holding my conviction on this breakout")[0])
+        ok_th, _, r_th, _ = eng.evaluate_trigger(chain="base", ca=ca_t, handle="w2", alert_type="thesis", usd_val=600.0, liq_usd=30_000.0, is_muted=False, mcap_usd=180_000.0, thesis_text="Solid product, early liquidity and real team shipping daily")
         self.assertTrue(ok_th and r_th == "thesis")
 
         # 3. 1-line CT degen replies: ADDED (silent), SOLD HALF (silent), OUT (loud <=4h, silent >4h), JEETED (no blockquote)
@@ -6063,7 +6068,7 @@ class TestSmokeAndRegressions(unittest.TestCase):
         from fomo_tracker import ElysiumFomoRadar
 
         now_ts = int(time.time())
-        now_iso = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        now_iso = (datetime.now(timezone.utc) - timedelta(hours=5)).isoformat().replace("+00:00", "Z")
 
         # 1a) No fake est_mult=4.0 on flat/red $500K+ trending pools & $300K floor
         self.assertEqual(ah_mod.SOL_WINNER_MIN_PEAK_MCAP, 300_000.0)
@@ -7709,11 +7714,11 @@ class TestSmokeAndRegressions(unittest.TestCase):
         self.assertIsNotNone(cand_jup)
         self.assertEqual(cand_jup["chain"], "solana")
         self.assertGreaterEqual(cand_jup["accel"], 1.4)
-        self.assertIsNone(evaluate_jupiter_volume_candidate({**jup_base, "organicScore": 50.0}))
+        self.assertIsNone(evaluate_jupiter_volume_candidate({**jup_base, "organicScore": 45.0}))
         self.assertIsNone(evaluate_jupiter_volume_candidate({**jup_base, "stats1h": {**jup_base["stats1h"], "priceChange": 0.3}}))
         self.assertIsNone(evaluate_jupiter_volume_candidate({**jup_base, "stats5m": {**jup_base["stats5m"], "buyVolume": 2_000.0, "sellVolume": 1_000.0}}))
-        self.assertIsNone(evaluate_jupiter_volume_candidate({**jup_base, "liquidity": 25_000.0}))
-        self.assertIsNone(evaluate_jupiter_volume_candidate({**jup_base, "mcap": 2_500_000.0}))
+        self.assertIsNone(evaluate_jupiter_volume_candidate({**jup_base, "liquidity": 15_000.0}))
+        self.assertIsNone(evaluate_jupiter_volume_candidate({**jup_base, "mcap": 5_000_000.0}))
 
         ca_evm = "0x9999999999999999999999999999999999999999"
         evm_pair = {
@@ -7729,9 +7734,9 @@ class TestSmokeAndRegressions(unittest.TestCase):
         self.assertIsNotNone(cand_evm)
         self.assertEqual(cand_evm["chain"], "bsc")
         self.assertIsNone(evaluate_evm_volume_candidate("bsc", ca_evm, {**evm_pair, "priceChange": {"m5": 0.2, "h1": 0.5}}))
-        self.assertIsNone(evaluate_evm_volume_candidate("bsc", ca_evm, {**evm_pair, "volume": {"m5": 5_000.0, "h1": 90_000.0}}))
-        self.assertIsNone(evaluate_evm_volume_candidate("bsc", ca_evm, {**evm_pair, "liquidity": {"usd": 20_000.0}}))
-        self.assertIsNone(evaluate_evm_volume_candidate("bsc", ca_evm, {**evm_pair, "marketCap": 2_400_000.0}))
+        self.assertIsNone(evaluate_evm_volume_candidate("bsc", ca_evm, {**evm_pair, "volume": {"m5": 3_000.0, "h1": 90_000.0}}))
+        self.assertIsNone(evaluate_evm_volume_candidate("bsc", ca_evm, {**evm_pair, "liquidity": {"usd": 15_000.0}}))
+        self.assertIsNone(evaluate_evm_volume_candidate("bsc", ca_evm, {**evm_pair, "marketCap": 5_000_000.0}))
 
         # 4. _incubate_early_token aborts -7% bleed (0.93x), passes +4% healthy hold (1.04x)
         ca_inc = "SoIncubate111111111111111111111111111111111"
@@ -8103,6 +8108,315 @@ class TestSmokeAndRegressions(unittest.TestCase):
             "transaction": {"message": {"accountKeys": [{"pubkey": w_pk, "signer": True}]}},
         }
         self.assertIsNone(se.parse_solana_wallet_buy_tx(tx_glitch, w_pk, sol_usd_ref=180.0))
+
+    def test_v10_clean_swing_overhaul(self) -> None:
+        import json
+        import callouts_engine as ce_mod
+        import digest_ui
+        import formatting_ui as fui
+        import macro_radars as mr_mod
+        import main as bot_main
+        import market_pulse
+        from fomo_tracker import ElysiumFomoRadar
+        from scam_firewall import evaluate_evm_volume_candidate, evaluate_jupiter_volume_candidate
+        from trader_stats import TraderStatsEngine
+
+        # 1. select_best_pair chooses balanced Raydium over dead 85%-one-sided Meteora DLMM
+        ca_pepad = "FeLqiGuEe4sFdyTeTd4Y2yMmuNHwjLE69vvcdfaSpepe"
+        meteora_dead = {
+            "chainId": "solana",
+            "dexId": "meteora",
+            "pairAddress": "3WP5fg7t9Fpe75frLu6odk2fSb4EYFBMwi8QxHJ3aDqX",
+            "baseToken": {"address": ca_pepad, "symbol": "PEPAD"},
+            "priceUsd": "0.0003122",
+            "priceNative": "0.00000523",
+            "marketCap": 312_294.0,
+            "liquidity": {"base": 265_479_359.0, "quote": 245.76, "usd": 97_697.36},
+            "volume": {"m5": 0.0, "h1": 0.0, "h6": 257.12, "h24": 1442.76},
+            "txns": {"m5": {"buys": 0, "sells": 0}, "h1": {"buys": 0, "sells": 0}},
+        }
+        raydium_live = {
+            "chainId": "solana",
+            "dexId": "raydium",
+            "pairAddress": "5Q6p8ocUwhdubjQDbAkCoSPWznefd6QZZV9cy8MyCdSB",
+            "baseToken": {"address": ca_pepad, "symbol": "PEPAD"},
+            "priceUsd": "0.0002729",
+            "priceNative": "0.00000457",
+            "marketCap": 272_962.0,
+            "liquidity": {"base": 63_895_220.0, "quote": 292.30, "usd": 34_908.57},
+            "volume": {"m5": 0.0, "h1": 563.38, "h6": 3681.32, "h24": 12677.31},
+            "txns": {"m5": {"buys": 0, "sells": 0}, "h1": {"buys": 1, "sells": 2}},
+        }
+        self.assertTrue(fui.is_one_sided_dex_pair(meteora_dead))
+        self.assertFalse(fui.is_one_sided_dex_pair(raydium_live))
+        picked = fui.select_best_pair([meteora_dead, raydium_live], "solana", ca_pepad)
+        self.assertIsNotNone(picked)
+        self.assertEqual(picked["pairAddress"], raydium_live["pairAddress"])
+
+        # check_tracked_alerts suppresses fake 2x reply on dead-volume or one-sided pool
+        with tempfile.TemporaryDirectory() as td:
+            fr_x = ElysiumFomoRadar(Path(td) / "fomo.json")
+            fr_x.tracked_alerts[ca_pepad.lower()] = {
+                "chain": "solana",
+                "raw_address": ca_pepad,
+                "symbol": "PEPAD",
+                "entry_mcap": 147_356.0,
+                "peak_mcap": 211_453.0,
+                "targets": [["-1001", 1535, 1142]],
+                "alerted_at_ts": time.time() - 3600.0,
+            }
+            sent_ms: list[str] = []
+
+            async def _cap_ms(_cl, _cfg, txt, **_kw):
+                sent_ms.append(str(txt))
+                return 1
+
+            fake_cfg_x = SimpleNamespace(telegram_bot_token="t", enable_fomo_radar=True, fomo_ref="", gmgn_url_template="https://gmgn.ai/{chain}/token/{address}")
+            fake_stats_x = SimpleNamespace(paused=False, alerts_sent=0)
+            old_ms_mono = bot_main._LAST_MILESTONE_CHECK_MONO
+            try:
+                with (
+                    patch.object(bot_main, "request_json_safe", new=AsyncMock(return_value={"pairs": [meteora_dead]})),
+                    patch.object(bot_main, "fetch_jupiter_v3_prices", new=AsyncMock(return_value={})),
+                    patch.object(bot_main, "send_telegram_message", side_effect=_cap_ms),
+                    patch.object(bot_main, "_render_live_chart_for_pair", new=AsyncMock(return_value=None)),
+                    patch.object(bot_main, "edit_alert_smart", new=AsyncMock()),
+                    patch.object(bot_main, "edit_telegram_reply_markup", new=AsyncMock()),
+                ):
+                    # 2 ticks to satisfy peak confirmation
+                    bot_main._LAST_MILESTONE_CHECK_MONO = 0.0
+                    asyncio.run(bot_main.process_fomo_radar_milestones(None, fake_cfg_x, fr_x, fake_stats_x))
+                    bot_main._LAST_MILESTONE_CHECK_MONO = 0.0
+                    asyncio.run(bot_main.process_fomo_radar_milestones(None, fake_cfg_x, fr_x, fake_stats_x))
+            finally:
+                bot_main._LAST_MILESTONE_CHECK_MONO = old_ms_mono
+            self.assertEqual(sent_ms, [])
+
+        # 2. Calibrated Jupiter & EVM volume breakout candidates accept $60K-$3M organic runners
+        jup_mid = {
+            "id": "SoOrgBreak11111111111111111111111111111111",
+            "symbol": "ORGBRK",
+            "mcap": 90_000.0,
+            "liquidity": 24_000.0,
+            "holderCount": 220,
+            "organicScore": 60.0,
+            "audit": {"mintAuthorityDisabled": True, "freezeAuthorityDisabled": True, "devBalancePercentage": 1.0, "devMints": 1},
+            "stats5m": {"buyVolume": 6_000.0, "sellVolume": 3_000.0, "numOrganicBuyers": 6, "numBuys": 12, "numSells": 6, "priceChange": 8.0},
+            "stats1h": {"buyVolume": 32_000.0, "sellVolume": 20_000.0, "priceChange": 25.0},
+        }
+        self.assertIsNotNone(evaluate_jupiter_volume_candidate(jup_mid))
+        self.assertIsNone(evaluate_jupiter_volume_candidate({**jup_mid, "organicScore": 50.0}))
+
+        ca_ev = "0x8888888888888888888888888888888888888888"
+        ev_mid = {
+            "chainId": "bsc",
+            "baseToken": {"address": ca_ev, "symbol": "EVMBREAK"},
+            "marketCap": 2_800_000.0,
+            "liquidity": {"usd": 240_000.0},
+            "volume": {"m5": 42_000.0, "h1": 240_000.0},
+            "txns": {"m5": {"buys": 12, "sells": 6}, "h1": {"buys": 60, "sells": 40}},
+            "priceChange": {"m5": 6.0, "h1": 28.0},
+        }
+        self.assertIsNotNone(evaluate_evm_volume_candidate("bsc", ca_ev, ev_mid))
+        self.assertIsNone(evaluate_evm_volume_candidate("bsc", ca_ev, {**ev_mid, "liquidity": {"usd": 18_000.0}}))
+
+        # 3. callouts_engine standalone thesis skin-in-the-game & band gate + active reply allowed
+        eng_th = ce_mod.CalloutsEngine()
+        eng_th.pinned_vips = {"vip1"}
+        self.assertFalse(eng_th.evaluate_trigger(chain="solana", ca=ca_pepad, handle="vip1", alert_type="thesis", usd_val=0.0, liq_usd=40_000.0, mcap_usd=200_000.0, is_muted=False, thesis_text="Long detailed thesis about this token")[0])
+        self.assertFalse(eng_th.evaluate_trigger(chain="solana", ca=ca_pepad, handle="vip1", alert_type="thesis", usd_val=2_000.0, liq_usd=80_000.0, mcap_usd=2_500_000.0, is_muted=False, thesis_text="Long detailed thesis about this mega cap")[0])
+        self.assertTrue(eng_th.evaluate_trigger(chain="solana", ca=ca_pepad, handle="vip1", alert_type="thesis", usd_val=0.0, liq_usd=10_000.0, mcap_usd=3_000_000.0, is_muted=False, has_active_callout=True, thesis_text="Reply thesis on active card stays allowed")[0])
+        ok_vp, _, r_vp, _ = eng_th.evaluate_trigger(chain="solana", ca=ca_pepad, handle="vip1", alert_type="buy", usd_val=500.0, liq_usd=30_000.0, mcap_usd=120_000.0, is_muted=False)
+        self.assertTrue(ok_vp and r_vp == "pinned_vip_solo")
+
+        # 4. _is_clean_swing_trader & unblocked EVM 2 WHALES combo without has_ultra_in_combo deadlock
+        with tempfile.TemporaryDirectory() as td:
+            ts_sw = TraderStatsEngine(Path(td) / "ts.json")
+            ts_sw.sol_traders["swing_ok"] = {"total_calls": 4, "wins_2x": 2, "rugs": 0, "sum_peak_mult": 10.0}
+            ts_sw.sol_traders["rug_boy"] = {"total_calls": 4, "wins_2x": 1, "rugs": 3, "sum_peak_mult": 5.0}
+            with (
+                patch.object(bot_main, "_TRADER_STATS", ts_sw),
+                patch.object(bot_main, "_GROUP_UI", None),
+                patch.object(bot_main, "_CALLOUTS", None),
+                patch.object(bot_main, "_FOMO_DIR", None),
+            ):
+                self.assertTrue(bot_main._is_clean_swing_trader("swing_ok", "solana"))
+                self.assertFalse(bot_main._is_clean_swing_trader("rug_boy", "solana"))
+
+            fr_ev = ElysiumFomoRadar(Path(td) / "fomo_ev.json")
+            ca_2w = "0x7777777777777777777777777777777777777777"
+            pair_2w = {
+                "chainId": "bsc",
+                "pairAddress": "0x6666666666666666666666666666666666666666",
+                "baseToken": {"address": ca_2w, "symbol": "TWOWH"},
+                "marketCap": 120_000.0,
+                "liquidity": {"usd": 35_000.0},
+                "volume": {"m5": 15_000.0, "h1": 50_000.0},
+                "txns": {"m5": {"buys": 14, "sells": 6}, "h1": {"buys": 60, "sells": 30}},
+                "priceChange": {"m5": 8.0, "h1": 22.0},
+            }
+            sent_2w: list[str] = []
+
+            async def _fake_bcast_2w(_cl, _cfg, slot, txt, _mk, **_kw):
+                sent_2w.append(f"{slot}:{txt}")
+                return [("-1001", 777, 1143)]
+
+            cfg_2w = SimpleNamespace(enable_fomo_radar=True, telegram_bot_token="t", fomo_ref="", gmgn_url_template="https://gmgn.ai/{chain}/token/{address}")
+            stats_2w = SimpleNamespace(paused=False, alerts_sent=0)
+            with (
+                patch.object(bot_main, "_EARLY_HOLD_CONFIRM_SEC", 0.0),
+                patch.object(bot_main, "_TRADER_STATS", ts_sw),
+                patch.object(bot_main, "_FOMO_DIR", None),
+                patch.object(bot_main, "_CALLOUTS", None),
+                patch.object(bot_main, "_GROUP_UI", None),
+                patch.object(bot_main, "_ALPHA_HUNTER", None),
+                patch.object(bot_main, "fetch_dex_token_cached", new=AsyncMock(return_value={"pairs": [pair_2w]})),
+                patch.object(bot_main, "evaluate_evm_firewall", new=AsyncMock(return_value=(True, "", {"ok": True, "sec_text": "🟢 Clean"}))),
+                patch.object(bot_main, "check_chain_dex_paid", new=AsyncMock(return_value={})),
+                patch.object(bot_main, "_render_live_chart_for_pair", new=AsyncMock(return_value=None)),
+                patch.object(bot_main, "verify_twitter_url", new=AsyncMock(return_value=False)),
+                patch.object(bot_main, "broadcast_alert", side_effect=_fake_bcast_2w),
+                patch.object(bot_main, "_mirror_apex_signal", new=AsyncMock(return_value=False)),
+            ):
+                asyncio.run(bot_main._handle_multichain_evm_ws_event(
+                    None, cfg_2w, fr_ev, stats_2w,
+                    {"chain": "bsc", "alert_type": "buy", "trader": "norm1", "token_address": ca_2w, "token": "TWOWH", "usd_value": 800.0},
+                ))
+                asyncio.run(bot_main._handle_multichain_evm_ws_event(
+                    None, cfg_2w, fr_ev, stats_2w,
+                    {"chain": "bsc", "alert_type": "buy", "trader": "norm2", "token_address": ca_2w, "token": "TWOWH", "usd_value": 900.0},
+                ))
+            self.assertEqual(len(sent_2w), 1)
+            self.assertIn("2 WHALES · $TWOWH", sent_2w[0])
+
+        # 5. Polymarket v10 rules: up-or-down filter, $10K/72c conviction, max shocks=1, constants
+        self.assertEqual(mr_mod.PM_ALLIN_CONVICTION_MIN_USD, 10_000.0)
+        self.assertEqual(mr_mod.PM_MIN_LIQ_USD, 50_000.0)
+        self.assertEqual(mr_mod.PM_MIN_VOL24_USD, 100_000.0)
+        self.assertEqual(mr_mod.PM_MIN_PROB_DELTA, 0.14)
+        self.assertEqual(mr_mod.PM_MAX_SHOCKS_24H, 1)
+        self.assertEqual(mr_mod.HL_POS_MIN_USD, 150_000.0)
+        self.assertEqual(mr_mod.HL_MAJOR_POS_MIN_USD, 400_000.0)
+        self.assertTrue(mr_mod._is_crypto_price_ladder("Bitcoin Up or Down on December 28?", "bitcoin-up-or-down-dec-28"))
+
+        # Verify thin-book skip on PM odds shift
+        with tempfile.TemporaryDirectory() as td:
+            mr = mr_mod.MacroRadarsEngine(Path(td) / "macro.json")
+            now_pm = time.time()
+            mr.pm_snapshots["m1"] = {"p": 0.40, "ts": now_pm - 600.0, "hist": [[now_pm - 600.0, 0.40]]}
+            pm_mkt = {
+                "id": "m1",
+                "conditionId": "c1",
+                "question": "Will X pass before March?",
+                "slug": "will-x-pass",
+                "liquidityNum": 80_000.0,
+                "volume24hr": 150_000.0,
+                "outcomes": '["Yes","No"]',
+                "outcomePrices": '["0.60","0.40"]',
+                "clobTokenIds": '["tok1","tok2"]',
+                "endDate": (datetime.now(timezone.utc) + timedelta(days=30)).isoformat().replace("+00:00", "Z"),
+            }
+            fake_cli_pm = SimpleNamespace(get=AsyncMock(side_effect=[
+                SimpleNamespace(status_code=200, json=lambda: [pm_mkt]),
+                SimpleNamespace(status_code=200, json=lambda: []),
+                SimpleNamespace(status_code=200, json=lambda: []),
+            ]))
+            sent_pm: list[str] = []
+
+            async def _cap_pm(_cl, _cfg, _slot, txt, **_kw):
+                sent_pm.append(str(txt))
+                return []
+
+            with (
+                patch.object(mr, "_ensure_slot_topic", new=AsyncMock(return_value=True)),
+                patch.object(mr_mod, "_fetch_clob_details", new=AsyncMock(return_value={"total_usd": 800.0, "spread_c": 10.0})),
+            ):
+                asyncio.run(mr._poll_polymarket(fake_cli_pm, SimpleNamespace(), SimpleNamespace(group_chat_id="-1", topics={"polymarket": 927}), _cap_pm))
+            self.assertEqual(sent_pm, [])
+
+        # Verify pm_mkt_solo dedup skips second solo alert on same market
+        with tempfile.TemporaryDirectory() as td:
+            mr_w = mr_mod.MacroRadarsEngine(Path(td) / "macro_w.json")
+            now_w = time.time()
+            mr_w.cooldowns["pm_mkt_solo:cond_dedup"] = now_w - 60.0
+            pm_trade = {
+                "conditionId": "cond_dedup",
+                "asset": "tok_d",
+                "proxyWallet": "0x1111111111111111111111111111111111111111",
+                "pseudonym": "whale1",
+                "side": "BUY",
+                "outcome": "Yes",
+                "price": 0.45,
+                "size": 40_000.0,
+                "timestamp": int(now_w),
+                "transactionHash": "0xtx1",
+                "title": "Will Y happen?",
+                "eventSlug": "will-y-happen",
+            }
+            fake_cli_w = SimpleNamespace(get=AsyncMock(return_value=SimpleNamespace(status_code=200, json=lambda: {"data": [pm_trade]})))
+            sent_pw: list[str] = []
+
+            async def _cap_pw(_cl, _cfg, _slot, txt, **_kw):
+                sent_pw.append(str(txt))
+                return []
+
+            with (
+                patch.object(mr_w, "_refresh_pm_leaderboard", new=AsyncMock(return_value=True)),
+                patch.object(mr_w, "_ensure_slot_topic", new=AsyncMock(return_value=True)),
+                patch.object(mr_w, "_fetch_pm_wallet_intel", new=AsyncMock(return_value={"is_fresh": False, "n_acts": 10, "n_mkts": 5, "conviction_pct": 80, "all_time_pnl": 5000.0})),
+            ):
+                mr_w.pm_leaderboard_ts = now_w
+                mr_w.pm_last_trade_ts = now_w - 300.0
+                asyncio.run(mr_w._poll_pm_whales(fake_cli_w, SimpleNamespace(), SimpleNamespace(group_chat_id="-1", topics={"polymarket": 927}), _cap_pw))
+            self.assertEqual(sent_pw, [])
+
+        # 6. Hyperliquid hl_coin_solo dedup skips second whale solo on same coin+side
+        with tempfile.TemporaryDirectory() as td:
+            mr_hl = mr_mod.MacroRadarsEngine(Path(td) / "macro_hl.json")
+            now_hl = time.time()
+            mr_hl.hl_leaderboard_ts = now_hl
+            mr_hl.hl_whales = [{"addr": "0x2222222222222222222222222222222222222222", "name": "WhaleB", "account_value": 1_000_000.0, "month_pnl": 100_000.0, "month_roi": 0.15}]
+            mr_hl.hl_whale_positions = {"0x2222222222222222222222222222222222222222": {"BTC": {"side": "LONG", "notional": 100_000.0, "entry_px": 50_000.0, "upnl": 0.0, "liq_px": 0.0, "lev": 5, "lev_type": "cross", "ts": now_hl - 30.0}}}
+            mr_hl.cooldowns["hl_coin_solo:ZEC:SHORT"] = now_hl - 60.0
+            mr_hl.cooldowns["hl_conf:ZEC:SHORT"] = now_hl - 60.0
+            fake_st = {
+                "marginSummary": {"accountValue": "1000000"},
+                "assetPositions": [{"position": {"coin": "ZEC", "szi": "-500", "positionValue": "300000", "entryPx": "600", "unrealizedPnl": "0", "liquidationPx": "900", "leverage": {"value": 3, "type": "cross"}}}],
+            }
+            fake_cli_hl = SimpleNamespace(post=AsyncMock(return_value=SimpleNamespace(status_code=200, json=lambda: fake_st)))
+            sent_hl: list[str] = []
+
+            async def _cap_hl(_cl, _cfg, _slot, txt, **_kw):
+                sent_hl.append(str(txt))
+                return []
+
+            with patch.object(mr_hl, "_ensure_slot_topic", new=AsyncMock(return_value=True)):
+                asyncio.run(mr_hl._poll_hl_whales(fake_cli_hl, SimpleNamespace(), SimpleNamespace(group_chat_id="-1", topics={"hyperliquid": 926}), _cap_hl))
+            self.assertEqual(sent_hl, [])
+
+        # 7. Pulse renders HL Whales bias & Top PM smart bet <= 1000 chars; Digest traders shows WR 2x+
+        mp_v10 = market_pulse.build_market_pulse_html(
+            {},
+            hl_coin_bias={"BTC": {"long_usd": 6_800_000.0, "short_usd": 3_200_000.0}, "SOL": {"long_usd": 2_000_000.0, "short_usd": 8_000_000.0}},
+            bot_token_signals=[{"symbol": "ORGBRK", "chain": "SOL", "ca": ca_pepad, "peak_mult": 3.4, "entry_mcap": 110_000.0}],
+            bot_pm_signals=[{"title": "Will Jon Ossoff win nomination?", "outcome": "Yes", "entry_px": 0.23, "usd": 24_000.0}],
+            top_carries=[{"coin": "HYPE", "spread_apr": 45.0, "short_v": "HL", "long_v": "Bybit"}],
+            slot_label="13:00 MSK",
+        )
+        self.assertIn("<b>HL Whales:</b> BTC <code>68% L</code> · SOL <code>80% S</code>", mp_v10)
+        self.assertIn("<b>PM:</b> <code>$24K YES 23¢</code>", mp_v10)
+        self.assertLessEqual(len(mp_v10.encode("utf-16-le")) // 2, 1000)
+
+        dg_tr = digest_ui.format_digest_tab_caption(
+            "traders",
+            {
+                "date_str": "28.12.2026",
+                "solana": {"top_snipers": [{"handle": "bystevenr", "wallet": "W1", "n": 54, "wins_2x": 31, "avg_mult": 3.1, "rugs": 8}]},
+                "multichain": {"top_snipers": [{"handle": "small", "wallet": "0x123", "chain_id": "bsc", "n": 3, "wins_2x": 2, "avg_mult": 2.5, "rugs": 0}]},
+            },
+        )
+        self.assertIn("57% 2x", dg_tr)
+        self.assertIn("67% 2x", dg_tr)
 
 
 if __name__ == "__main__":

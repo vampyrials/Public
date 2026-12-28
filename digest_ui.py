@@ -92,11 +92,16 @@ def format_digest_tab_caption(
             for i, t in enumerate(evm_snipers, 1):
                 h = str(t.get("handle") or "")
                 rugs_t = int(t.get("rugs") or 0)
+                n_t = int(t.get("n") or 0)
                 rug_s = f" · {rugs_t}r" if rugs_t else ""
+                wr_v = t.get("wr_2x")
+                if wr_v is None and n_t > 0 and t.get("wins_2x") is not None:
+                    wr_v = float(t.get("wins_2x") or 0) / float(n_t) * 100.0
+                wr_s = f"<code>{int(round(float(wr_v)))}% 2x</code> · " if wr_v is not None else ""
                 bq.append(
                     f"{i}. {_trader_label_html(h, str(t.get('wallet') or ''), str(t.get('chain_id') or 'base'))} · "
-                    f"<code>×{float(t.get('avg_mult') or 0.0):.1f}</code> · "
-                    f"{int(t.get('n') or 0)}c{rug_s}"
+                    f"{wr_s}<code>×{float(t.get('avg_mult') or 0.0):.1f}</code> · "
+                    f"{n_t}c{rug_s}"
                 )
             lines.append("<blockquote>" + "\n".join(bq) + "</blockquote>")
         else:
@@ -125,11 +130,16 @@ def format_digest_tab_caption(
             for i, t in enumerate(sol_snipers, 1):
                 h = str(t.get("handle") or "")
                 rugs_t = int(t.get("rugs") or 0)
+                n_t = int(t.get("n") or 0)
                 rug_s = f" · {rugs_t}r" if rugs_t else ""
+                wr_v = t.get("wr_2x")
+                if wr_v is None and n_t > 0 and t.get("wins_2x") is not None:
+                    wr_v = float(t.get("wins_2x") or 0) / float(n_t) * 100.0
+                wr_s = f"<code>{int(round(float(wr_v)))}% 2x</code> · " if wr_v is not None else ""
                 sbq.append(
                     f"{i}. {_trader_label_html(h, str(t.get('wallet') or ''), 'solana')} · "
-                    f"<code>×{float(t.get('avg_mult') or 0.0):.1f}</code> · "
-                    f"{int(t.get('n') or 0)}c{rug_s}"
+                    f"{wr_s}<code>×{float(t.get('avg_mult') or 0.0):.1f}</code> · "
+                    f"{n_t}c{rug_s}"
                 )
             lines.append("<blockquote>" + "\n".join(sbq) + "</blockquote>")
         if sol_muted:

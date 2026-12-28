@@ -995,8 +995,30 @@ def _pair_txns_count(pair: dict[str, Any], tf: str) -> int:
         return 0
 
 
+def is_one_sided_dex_pair(p: dict[str, Any] | None) -> bool:
+    """Returns True when DexScreener liquidity is heavily one-sided (<20% quote token, e.g. empty DLMM bins)."""
+    if not isinstance(p, dict):
+        return False
+    liq_obj = p.get("liquidity") if isinstance(p.get("liquidity"), dict) else {}
+    liq = float(liq_obj.get("usd") or 0.0) if liq_obj else 0.0
+    q_amt = float(liq_obj.get("quote") or 0.0) if liq_obj else 0.0
+    b_amt = float(liq_obj.get("base") or 0.0) if liq_obj else 0.0
+    try:
+        px_usd = float(p.get("priceUsd") or 0.0)
+        px_nat = float(p.get("priceNative") or 0.0)
+    except (TypeError, ValueError):
+        return False
+    if liq > 0.0 and q_amt > 0.0 and b_amt > 0.0 and px_usd > 0.0 and px_nat > 0.0:
+        q_usd_val = q_amt * (px_usd / px_nat)
+        b_usd_val = b_amt * px_usd
+        tot_est = b_usd_val + q_usd_val
+        if 0.5 * liq <= tot_est <= 2.0 * liq and (q_usd_val / max(tot_est, 1.0)) < 0.20:
+            return True
+    return False
+
+
 def select_best_pair(pairs: list[dict[str, Any]], chain_id: str, token_address: str) -> dict[str, Any] | None:
-    """Выбирает основной ЖИВОЙ пул строго этого токена в нужной сети (защита от мёртвых/боковых пулов)."""
+    """Выбирает основной ЖИВОЙ и сбалансированный пул строго этого токена в нужной сети (защита от мёртвых/односторонних пулов)."""
     target_addr = token_address.lower()
     target_chain = chain_id.lower()
     matching = [
@@ -1019,9 +1041,16 @@ def select_best_pair(pairs: list[dict[str, Any]], chain_id: str, token_address: 
             _pair_txns_count(p, "h1"),
         )
 
+    # Prefer balanced pools whenever balanced liquid pools (>= $5K) exist
+    balanced_liquid = [
+        p for p in sane
+        if _pair_metric(p, "liquidity", "usd") >= 5_000.0 and not is_one_sided_dex_pair(p)
+    ]
+    pool_space = balanced_liquid if balanced_liquid else sane
+
     active_liquid = [
         p
-        for p in sane
+        for p in pool_space
         if _pair_metric(p, "liquidity", "usd") >= 1_000.0
         and (
             _pair_txns_count(p, "h1") >= 1
@@ -1034,6 +1063,7 @@ def select_best_pair(pairs: list[dict[str, Any]], chain_id: str, token_address: 
         top = max(active_liquid, key=_rank_key)
         top_liq = _pair_metric(top, "liquidity", "usd")
         top_vol_h1 = _pair_metric(top, "volume", "h1")
+        top_vol_h24 = _pair_metric(top, "volume", "h24")
         top_tx_h1 = _pair_txns_count(top, "h1")
         top_tx_m5 = _pair_txns_count(top, "m5")
         if top_tx_m5 == 0 and (top_vol_h1 < 1_000.0 or top_tx_h1 == 0):
@@ -1047,12 +1077,23 @@ def select_best_pair(pairs: list[dict[str, Any]], chain_id: str, token_address: 
             ]
             if override:
                 return max(override, key=lambda p: (_pair_metric(p, "volume", "h1"), _pair_txns_count(p, "m5"), _pair_metric(p, "liquidity", "usd")))
+        if top_vol_h1 < 500.0 and top_vol_h24 < 5_000.0:
+            dead_override = [
+                p
+                for p in pool_space
+                if p is not top
+                and not is_one_sided_dex_pair(p)
+                and _pair_metric(p, "liquidity", "usd") >= max(10_000.0, top_liq * 0.20)
+                and _pair_metric(p, "volume", "h24") >= max(5_000.0, top_vol_h24 * 5.0)
+            ]
+            if dead_override:
+                return max(dead_override, key=lambda p: (_pair_metric(p, "volume", "h24"), _pair_metric(p, "volume", "h1"), _pair_metric(p, "liquidity", "usd")))
         return top
 
-    quiet_liquid = [p for p in sane if _pair_metric(p, "liquidity", "usd") >= 1_000.0]
+    quiet_liquid = [p for p in pool_space if _pair_metric(p, "liquidity", "usd") >= 1_000.0]
     if quiet_liquid:
         return max(quiet_liquid, key=_rank_key)
-    return max(sane, key=_rank_key)
+    return max(pool_space, key=_rank_key)
 
 
 def apply_jupiter_price_overlay(

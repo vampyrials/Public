@@ -11,7 +11,6 @@ from typing import Any
 
 import httpx
 
-from elysium_explorer import _explorer_get_raw
 from fomo_tracker import (
     V4_POOL_MANAGER_ADDR,
     _parse_hex_uint,
@@ -471,7 +470,9 @@ class AlphaHunter:
         return self.shadow_wallets.get(wallet.lower())
 
     async def _explorer_get(self, client: httpx.AsyncClient, params: dict[str, Any]) -> Any:
-        return await _explorer_get_raw(client, params, timeout=12.0, max_retries=2)
+        # Elysium explorer is retired (v10); kept as a no-op stub for backward test compatibility.
+        _ = (client, params)
+        return None
 
     async def _batch_is_eoa(self, client: httpx.AsyncClient, addrs: list[str]) -> dict[str, bool]:
         """Fail-closed batch eth_getCode с мягким pacing и ретраем при RPC rate-limit (-32017 / 429)."""
@@ -1785,7 +1786,7 @@ class AlphaHunter:
                 liq = float(attrs.get("reserve_in_usd") or 0.0)
             except Exception:
                 continue
-            if fdv < SOL_WINNER_MIN_PEAK_MCAP or (liq > 0.0 and liq < 25_000.0):
+            if fdv < max(350_000.0, SOL_WINNER_MIN_PEAK_MCAP) or (liq > 0.0 and liq < 30_000.0):
                 continue
             pc_obj = attrs.get("price_change_percentage") or {}
             try:
@@ -1801,7 +1802,9 @@ class AlphaHunter:
             if created_str:
                 try:
                     dt = datetime.fromisoformat(created_str.replace("Z", "+00:00"))
-                    if (now_ts - dt.timestamp()) > 7 * 86400.0:
+                    pool_age_s = now_ts - dt.timestamp()
+                    # Survivor Age Gate: learn repeat buyers ONLY from survived runners (3h..7d old)
+                    if pool_age_s < 3 * 3600.0 or pool_age_s > 7 * 86400.0:
                         continue
                 except Exception:
                     pass
@@ -2126,7 +2129,7 @@ class AlphaHunter:
                     liq = float(attrs.get("reserve_in_usd") or 0.0)
                 except Exception:
                     continue
-                if fdv < 250_000.0 or (liq > 0.0 and liq < 25_000.0):
+                if fdv < 350_000.0 or (liq > 0.0 and liq < 30_000.0):
                     continue
                 pc_obj = attrs.get("price_change_percentage") or {}
                 try:
@@ -2147,7 +2150,9 @@ class AlphaHunter:
                 if created_str:
                     try:
                         dt = datetime.fromisoformat(created_str.replace("Z", "+00:00"))
-                        if (now_ts - dt.timestamp()) > 7 * 86400.0:
+                        pool_age_s = now_ts - dt.timestamp()
+                        # Survivor Age Gate: learn repeat buyers ONLY from survived runners (3h..7d old)
+                        if pool_age_s < 3 * 3600.0 or pool_age_s > 7 * 86400.0:
                             continue
                     except Exception:
                         pass
