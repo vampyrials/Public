@@ -6723,7 +6723,8 @@ class TestSmokeAndRegressions(unittest.TestCase):
         self.assertFalse(sf.evaluate_solana_firewall(dict(clean_sol_snap, people_top20_pct=41.0), clean_sol_bundle, clean_sol_pair, 250_000.0, 35_000.0)[0])
         self.assertFalse(sf.evaluate_solana_firewall(dict(clean_sol_snap, total_holders=45), clean_sol_bundle, clean_sol_pair, 250_000.0, 35_000.0)[0])
         self.assertFalse(sf.evaluate_solana_firewall(dict(clean_sol_snap, creator_tokens_cnt=5), clean_sol_bundle, clean_sol_pair, 250_000.0, 35_000.0)[0])
-        self.assertFalse(sf.evaluate_solana_firewall(dict(clean_sol_snap, graph_insiders_detected=10), clean_sol_bundle, clean_sol_pair, 250_000.0, 35_000.0)[0])
+        self.assertFalse(sf.evaluate_solana_firewall(dict(clean_sol_snap, graph_insiders_detected=35), clean_sol_bundle, clean_sol_pair, 250_000.0, 35_000.0)[0])
+        self.assertTrue(sf.evaluate_solana_firewall(dict(clean_sol_snap, total_holders=5000, graph_insiders_detected=200), clean_sol_bundle, clean_sol_pair, 250_000.0, 35_000.0)[0])
         self.assertFalse(sf.evaluate_solana_firewall(clean_sol_snap, clean_sol_bundle, {"marketCap": 100_000.0, "liquidity": {"usd": 8_000.0}}, 100_000.0, 8_000.0)[0])
         wash_pair = {"marketCap": 100_000.0, "liquidity": {"usd": 12_000.0}, "volume": {"h1": 250_000.0}, "txns": {"h1": {"buys": 10_000, "sells": 10_000}}}
         self.assertFalse(sf.evaluate_solana_firewall(clean_sol_snap, clean_sol_bundle, wash_pair, 100_000.0, 12_000.0)[0])
@@ -8603,6 +8604,154 @@ class TestSmokeAndRegressions(unittest.TestCase):
             self.assertNotIn("fomo.family", sample)
             no_tags = re.sub(r"<a\b[^>]*>.*?</a>", "", sample, flags=re.DOTALL)
             self.assertIsNone(re.search(r"(?<![A-Za-z0-9_])@[A-Za-z0-9_]{2,}", no_tags))
+
+    def test_v123_audit_calibration_multipool_tiers_callouts_and_fade_sync(self) -> None:
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        import callouts_engine as ce_mod
+        import main as bot_main
+        import scam_firewall as sf
+        from tools.pull_learning_snapshot import build_verdicts_lines, sync_whales_folder
+        from trader_stats import TraderStatsEngine
+
+        # 1. Item 1: Calibrated Jupiter/EVM Volume Breakouts + rate-aware Solana Firewall
+        jup_clean = {
+            "id": "SoCalibClean1111111111111111111111111111111",
+            "symbol": "CLNRUN",
+            "mcap": 308_000.0,
+            "liquidity": 35_300.0,
+            "holderCount": 1566,
+            "organicScore": 60.0,
+            "audit": {
+                "mintAuthorityDisabled": True,
+                "freezeAuthorityDisabled": True,
+                "devBalancePercentage": 1.0,
+                "topHoldersPercentage": 20.0,
+                "devMints": 24,
+            },
+            "stats5m": {
+                "buyVolume": 17_500.0,
+                "sellVolume": 13_000.0,
+                "numOrganicBuyers": 3,
+                "numTraders": 45,
+                "numBuys": 30,
+                "numSells": 20,
+                "priceChange": 18.0,
+            },
+            "stats1h": {
+                "buyVolume": 66_000.0,
+                "sellVolume": 56_000.0,
+                "priceChange": 55.0,
+            },
+        }
+        self.assertIsNotNone(sf.evaluate_jupiter_volume_candidate(jup_clean))
+        self.assertIsNone(sf.evaluate_jupiter_volume_candidate({**jup_clean, "organicScore": 45.0}))
+        self.assertIsNone(sf.evaluate_jupiter_volume_candidate({**jup_clean, "audit": {**jup_clean["audit"], "topHoldersPercentage": 40.0}}))
+        self.assertIsNone(sf.evaluate_jupiter_volume_candidate({**jup_clean, "stats5m": {**jup_clean["stats5m"], "buyVolume": 1_500.0, "sellVolume": 1_000.0}}))
+
+        ca_ev = "0x5555555555555555555555555555555555555555"
+        ev_clean = {
+            "chainId": "base",
+            "baseToken": {"address": ca_ev, "symbol": "EVCLN"},
+            "marketCap": 250_000.0,
+            "liquidity": {"usd": 50_000.0},
+            "volume": {"m5": 10_000.0, "h1": 80_000.0},
+            "txns": {"m5": {"buys": 10, "sells": 6}, "h1": {"buys": 60, "sells": 40}},
+            "priceChange": {"m5": 6.0, "h1": 24.0},
+        }
+        self.assertIsNotNone(sf.evaluate_evm_volume_candidate("base", ca_ev, ev_clean))
+        self.assertIsNone(sf.evaluate_evm_volume_candidate("base", ca_ev, {**ev_clean, "volume": {"m5": 2_000.0, "h1": 80_000.0}}))
+        self.assertIsNone(sf.evaluate_evm_volume_candidate("base", ca_ev, {**ev_clean, "priceChange": {"m5": 0.2, "h1": 0.5}}))
+
+        base_snap = {
+            "ok": True, "lp_locked_pct": 100.0, "rugged": False, "danger_risks": [],
+            "mint_active": False, "freeze_active": False, "has_toxic_ext": False,
+            "creator": "DevCalib1111111111111111111111111111111111", "creator_pct": 0.0,
+            "top1_pct": 3.0, "people_top10_pct": 20.0, "people_top20_pct": 29.0,
+            "insider_networks_pct": 0.0, "total_holders": 5000, "creator_tokens_cnt": 7, "graph_insiders_detected": 200,
+        }
+        clean_b = {"checked": True, "pct": 3.0, "fresh_pct": 2.0, "early_insiders_pct": 1.0, "same_slot_buyers": 1}
+        clean_p = {"marketCap": 600_000.0, "liquidity": {"usd": 80_000.0}, "volume": {"h1": 60_000.0}, "txns": {"h1": {"buys": 120, "sells": 80}}}
+        self.assertTrue(sf.evaluate_solana_firewall(base_snap, clean_b, clean_p, 600_000.0, 80_000.0)[0])
+        # Small 190-holder rug with 20 graph insiders (10.5%) MUST stay blocked
+        self.assertFalse(sf.evaluate_solana_firewall({**base_snap, "total_holders": 190, "creator_tokens_cnt": 1, "graph_insiders_detected": 20}, clean_b, clean_p, 120_000.0, 25_000.0)[0])
+
+        # 2. Item 2: Multi-pool volume aggregation + combo-aware floor ($SLIK-like)
+        ca_slik = "SLikMultiPool111111111111111111111111111111"
+        p_main = {
+            "chainId": "solana", "pairAddress": "poolA",
+            "baseToken": {"address": ca_slik, "symbol": "SLIK"},
+            "liquidity": {"usd": 30_000.0},
+            "volume": {"m5": 1_500.0, "h1": 3_000.0},
+            "txns": {"m5": {"buys": 3, "sells": 1}, "h1": {"buys": 4, "sells": 2}},
+        }
+        p_side = {
+            "chainId": "solana", "pairAddress": "poolB",
+            "baseToken": {"address": ca_slik, "symbol": "SLIK"},
+            "liquidity": {"usd": 10_000.0},
+            "volume": {"m5": 2_000.0, "h1": 5_000.0},
+            "txns": {"m5": {"buys": 4, "sells": 1}, "h1": {"buys": 6, "sells": 2}},
+        }
+        # Solo still blocked on low combined volume ($8K h1 < $15K solo floor)
+        self.assertFalse(sf.check_entry_volume_quality(p_main, 110_000.0, 30_000.0, age_min=60.0, pairs=[p_main, p_side], whale_count=1)[0])
+        # 3-whale combo passes across aggregated live pools ($8K h1, 14 txns, 71% buys)
+        self.assertTrue(sf.check_entry_volume_quality(p_main, 110_000.0, 30_000.0, age_min=60.0, pairs=[p_main, p_side], whale_count=3)[0])
+
+        # 3. Item 3: AUTO_ULTRA restored + combined EVM fade + _is_clean_swing_trader
+        with tempfile.TemporaryDirectory() as td:
+            eng = TraderStatsEngine(Path(td) / "ts.json")
+            eng.sol_traders["notarandomuser"] = {"total_calls": 20, "wins_2x": 11, "rugs": 1, "sum_peak_mult": 56.4}
+            eng.evm_chain_traders["bsc"]["splitrug"] = {"total_calls": 2, "wins_2x": 0, "rugs": 1, "sum_peak_mult": 2.1}
+            eng.evm_chain_traders["base"]["splitrug"] = {"total_calls": 1, "wins_2x": 0, "rugs": 1, "sum_peak_mult": 1.1}
+            eng.evm_chain_traders["bsc"]["evmgood"] = {"total_calls": 2, "wins_2x": 2, "rugs": 0, "sum_peak_mult": 5.2}
+            self.assertEqual(eng.get_tier("notarandomuser", set(), set(), "solana"), "ultra")
+            self.assertTrue(eng.is_cross_chain_fade("splitrug"))
+            self.assertEqual(eng.get_tier("splitrug", set(), set(), "bsc"), "muted")
+            with (
+                patch.object(bot_main, "_TRADER_STATS", eng),
+                patch.object(bot_main, "_GROUP_UI", None),
+                patch.object(bot_main, "_CALLOUTS", None),
+                patch.object(bot_main, "_FOMO_DIR", None),
+            ):
+                self.assertTrue(bot_main._is_clean_swing_trader("evmgood", "bsc"))
+                self.assertFalse(bot_main._is_clean_swing_trader("splitrug", "bsc"))
+
+        # 4. Item 4: CALLOUTS clean_swing_solo + Obsidian trader_stats_fades sync
+        co = ce_mod.CalloutsEngine()
+        co.pinned_vips = {"vip1"}
+        ok_cs, snd_cs, r_cs, _ = co.evaluate_trigger(
+            chain="solana", ca=ca_slik, handle="proven1", alert_type="buy",
+            usd_val=700.0, liq_usd=30_000.0, mcap_usd=120_000.0, is_muted=False,
+            already_alerted_in_main_feed=False, is_clean_swing=True,
+        )
+        self.assertTrue(ok_cs and r_cs == "clean_swing_solo" and not snd_cs)
+        self.assertFalse(co.evaluate_trigger(
+            chain="solana", ca=ca_slik, handle="proven1", alert_type="buy",
+            usd_val=700.0, liq_usd=30_000.0, mcap_usd=120_000.0, is_muted=False,
+            already_alerted_in_main_feed=True, is_clean_swing=True,
+        )[0])
+        self.assertFalse(co.evaluate_trigger(
+            chain="solana", ca=ca_slik, handle="proven1", alert_type="buy",
+            usd_val=700.0, liq_usd=15_000.0, mcap_usd=120_000.0, is_muted=False,
+            already_alerted_in_main_feed=False, is_clean_swing=True,
+        )[0])
+
+        pstate = {
+            "pinned_vips": [],
+            "trader_rep_summary": {"saiyancryptoz": {"rep_sum": 26, "events_cnt": 5, "flipper_cnt": 0}},
+            "funding_hops": [], "private_insiders": [], "dev_insider_graph": [], "pre_dexpaid_graph": [],
+        }
+        v_lines = "\n".join(build_verdicts_lines(setup_rows=[], ledger={}, private_state=pstate, trader_stats_fades={"saiyancryptoz"}))
+        sec_boost, sec_mute = v_lines.split("### 🔴 Отключить / Кандидаты в мьют", 1)
+        self.assertNotIn("saiyancryptoz", sec_boost)
+        self.assertIn("saiyancryptoz", sec_mute)
+        self.assertIn("`fade`", sec_mute)
+        with tempfile.TemporaryDirectory() as td:
+            vp = Path(td)
+            sync_whales_folder(vault=vp, now_iso="2026-12-28 17:00 UTC", ledger={}, private_state=pstate, trader_stats_fades={"saiyancryptoz"})
+            whale_md = (vp / "🐋 Киты" / "saiyancryptoz.md").read_text(encoding="utf-8")
+            self.assertIn("status: fade", whale_md)
 
 
 if __name__ == "__main__":

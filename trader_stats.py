@@ -99,8 +99,8 @@ AUTO_MUTE_MAX_WR2 = 0.15
 
 AUTO_ULTRA_MIN_CALLS = 8
 AUTO_ULTRA_MIN_WR2 = 0.45
-AUTO_ULTRA_MIN_AVG_MULT = 3.0
-AUTO_ULTRA_MAX_RUG_RATE = 0.10
+AUTO_ULTRA_MIN_AVG_MULT = 2.5
+AUTO_ULTRA_MAX_RUG_RATE = 0.15
 BOOTSTRAP_ULTRA_MIN_PNL_7D = 15_000.0
 BOOTSTRAP_ULTRA_MIN_PNL_30D = 75_000.0
 BOOTSTRAP_ULTRA_MIN_BALANCE_USD = 250_000.0
@@ -1068,6 +1068,26 @@ class TraderStatsEngine:
                 or (rugs >= 3 and rug_rate >= 0.25)
                 or (n >= 6 and w2 == 0)
                 or (n >= AUTO_MUTE_MIN_CALLS and wr2 <= AUTO_MUTE_MAX_WR2)
+            ):
+                return True
+        # Combined EVM check catches cross-chain ruggers split across bsc/base/ethereum
+        agg_n = 0
+        agg_w2 = 0
+        agg_rugs = 0
+        for ch_k in ("base", "ethereum", "bsc"):
+            r_ch = (self.evm_chain_traders.get(ch_k) or {}).get(h)
+            if isinstance(r_ch, dict):
+                agg_n += int(r_ch.get("total_calls") or 0)
+                agg_w2 += int(r_ch.get("wins_2x") or 0)
+                agg_rugs += int(r_ch.get("rugs") or 0)
+        if agg_n >= 3:
+            agg_rr = agg_rugs / agg_n
+            agg_wr2 = agg_w2 / agg_n
+            if (
+                agg_rr >= 0.30
+                or (agg_rugs >= 3 and agg_rr >= 0.25)
+                or (agg_n >= 6 and agg_w2 == 0)
+                or (agg_n >= AUTO_MUTE_MIN_CALLS and agg_wr2 <= AUTO_MUTE_MAX_WR2)
             ):
                 return True
         return False

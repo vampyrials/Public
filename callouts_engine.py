@@ -2051,6 +2051,7 @@ class CalloutsEngine:
         already_alerted_in_main_feed: bool = False,
         is_confirmed_insider: bool = False,
         has_active_callout: bool = False,
+        is_clean_swing: bool = False,
     ) -> tuple[bool, bool, str, int]:
         """
         Insider scoring & anti-spam filter: returns (should_fire, sound_on, trigger_reason, co_buyers_count).
@@ -2091,21 +2092,31 @@ class CalloutsEngine:
                     return (False, False, "", co_cnt)
                 if mcap_usd > 0.0 and mcap_usd < 55_000.0:
                     return (False, False, "", co_cnt)
-            # v7.2: NEW CALLOUTS cards are strictly Thesis + Pinned VIP solo; SOLANA/EVM own whale consensus & on-chain insiders.
-            if not is_vip:
+            # v12.3: NEW CALLOUTS cards allow Thesis + Pinned VIP solo + Proven/Clean Swing solo.
+            is_eligible_solo = is_vip or bool(is_clean_swing)
+            if not is_eligible_solo:
                 if has_active_callout and co_cnt >= 2:
                     return (True, False, "consensus", co_cnt)
                 return (False, False, "", co_cnt)
             if already_alerted_in_main_feed and not has_active_callout:
                 return (False, False, "", co_cnt)
+            ch_l = str(chain or "").strip().lower()
             if usd_val > 0.0:
-                if str(chain or "").strip().lower() == "bsc":
-                    min_vip = 600.0
+                if is_vip:
+                    if ch_l == "bsc":
+                        min_solo = 600.0
+                    else:
+                        min_solo = 400.0 if mcap_usd > 100_000.0 else 300.0
                 else:
-                    min_vip = 400.0 if mcap_usd > 100_000.0 else 300.0
-                if usd_val < min_vip:
+                    if ch_l in ("bsc", "base", "ethereum"):
+                        min_solo = 600.0
+                    else:
+                        min_solo = 500.0 if mcap_usd > 100_000.0 else 400.0
+                if usd_val < min_solo:
                     return (False, False, "", co_cnt)
-            return (True, True, "pinned_vip_solo", max(1, co_cnt))
+            if is_vip:
+                return (True, True, "pinned_vip_solo", max(1, co_cnt))
+            return (True, bool(usd_val >= 1000.0), "clean_swing_solo", max(1, co_cnt))
         return (False, False, "", co_cnt)
 
     def check_crowd_top(
@@ -2292,6 +2303,7 @@ class CalloutsEngine:
         is_confirmed_insider: bool = False,
         sec_text: str = "",
         author_exited: bool = False,
+        is_clean_swing: bool = False,
     ) -> dict[str, Any] | None:
         ch = str(chain or "elysium").lower()
         ca_norm = _norm_ca(ca)
@@ -2532,6 +2544,7 @@ class CalloutsEngine:
             already_alerted_in_main_feed=(already_alerted_in_main_feed and not has_active_callout_card),
             is_confirmed_insider=is_confirmed_insider,
             has_active_callout=has_active_callout_card,
+            is_clean_swing=is_clean_swing,
         )
         if not should_fire or not group_ui or not getattr(group_ui, "group_chat_id", ""):
             return None
@@ -2682,6 +2695,7 @@ class CalloutsEngine:
             "vip_thesis": "★ <b>VIP THESIS</b>",
             "thesis": "💬 <b>THESIS</b>",
             "pinned_vip_solo": "★ <b>VIP</b>",
+            "clean_swing_solo": "🎯 <b>PROVEN</b>",
         }
         r_badge = reason_meta.get(reason, "<b>SIGNAL</b>")
         extra_co_tags: list[str] = []
@@ -2707,7 +2721,13 @@ class CalloutsEngine:
         else:
             sitg_part = ""
         lead_links = _buyer_links_html(h_clean, fomo_dir=fomo_dir, wallet=wallet, chain=ch, bold_handle=True)
-        trader_line = f"↳ {lead_links}{sitg_part}{rep_part}{conv_part}"
+        edge_b = (
+            trader_stats.format_trader_edge_badge(h_clean, chain_id=ch, buy_usd=float(usd_val or 0.0))
+            if (trader_stats is not None and hasattr(trader_stats, "format_trader_edge_badge"))
+            else ""
+        )
+        edge_part = f" · <i>({html.escape(edge_b)})</i>" if edge_b else ""
+        trader_line = f"↳ {lead_links}{edge_part}{sitg_part}{rep_part}{conv_part}"
 
         is_combo_co = len(all_buyer_keys) >= 2 and not is_real_quote
         cap_lines: list[str] = [header_line]

@@ -313,11 +313,51 @@ def aggregate_setup_ev(ledger: dict[str, Any], now_ts: float | None = None) -> l
     return rows
 
 
+def _load_trader_stats_fades(repo_root: Path = REPO_ROOT) -> set[str]:
+    """Loads cross-chain fade handles from local trader_stats.json so Obsidian verdicts stay aligned."""
+    ts_path = repo_root / "trader_stats.json"
+    if not ts_path.exists():
+        return set()
+    try:
+        repo_s = str(repo_root)
+        if repo_s not in sys.path:
+            sys.path.insert(0, repo_s)
+        from trader_stats import TraderStatsEngine
+
+        eng = TraderStatsEngine(ts_path)
+        fades: set[str] = set()
+        now_ts = datetime.now(timezone.utc).timestamp()
+        all_h: set[str] = set()
+        all_h.update(str(k).strip().lstrip("@").lower() for k in (eng.sol_traders or {}).keys())
+        for ch_map in (eng.evm_chain_traders or {}).values():
+            if isinstance(ch_map, dict):
+                all_h.update(str(k).strip().lstrip("@").lower() for k in ch_map.keys())
+        all_h.update(
+            str(k).strip().lstrip("@").lower()
+            for k, v in (eng.rug_cooldown_until or {}).items()
+            if float(v or 0.0) > now_ts
+        )
+        for h in all_h:
+            if not h:
+                continue
+            if eng.is_cross_chain_fade(h, now_ts=now_ts):
+                fades.add(h)
+                continue
+            for ch in ("solana", "bsc", "base", "ethereum"):
+                if eng.get_edge_tier(h, ch) == "fade":
+                    fades.add(h)
+                    break
+        return fades
+    except Exception:
+        return set()
+
+
 def build_verdicts_lines(
     *,
     setup_rows: list[dict[str, Any]],
     ledger: dict[str, Any],
     private_state: dict[str, Any],
+    trader_stats_fades: set[str] | None = None,
 ) -> list[str]:
     """Deterministic (0% AI) auto-verdicts: what prints money vs what to mute/cut."""
     boost_setups = [
@@ -331,6 +371,7 @@ def build_verdicts_lines(
 
     rep_map = private_state.get("trader_rep_summary") if isinstance(private_state.get("trader_rep_summary"), dict) else {}
     pinned_set = {str(x).lower() for x in (private_state.get("pinned_vips") or [])}
+    fade_set = {str(x).strip().lstrip("@").lower() for x in (trader_stats_fades or set()) if str(x).strip()}
 
     # Combine clean ledger + D1 rep_summary for trader verdicts
     ledger_by_trader: dict[str, list[dict[str, Any]]] = defaultdict(list)
@@ -356,7 +397,9 @@ def build_verdicts_lines(
         star = " ★" if h in pinned_set else ""
         disp_lbl = h if _looks_like_wallet_label(h) else f"@{h}"
         whale_link = f"[[🐋 Киты/{fn}|{disp_lbl}]]"
-        if (l_wins >= 2 and l_rugs == 0) or (rep_sum >= 3 and flips == 0 and ev_cnt >= 2):
+        if h in fade_set:
+            mute_scored.append(((100 + l_rugs, flips, -rep_sum), f"{whale_link}{star} (rep `{rep_sum:+d}`, flips: `{flips}`, rugs: `{l_rugs}`, `fade`)"))
+        elif (l_wins >= 2 and l_rugs == 0) or (rep_sum >= 3 and flips == 0 and ev_cnt >= 2):
             top_scored.append(((l_wins, rep_sum), f"{whale_link}{star} (rep `{rep_sum:+d}`, 2x+: `{l_wins}/{l_n}`)"))
         elif flips >= 2 or rep_sum <= -3 or (l_n >= 4 and l_wins == 0) or l_rugs >= 2:
             mute_scored.append(((l_rugs, flips, -rep_sum), f"{whale_link}{star} (rep `{rep_sum:+d}`, flips: `{flips}`, rugs: `{l_rugs}`)"))
@@ -422,6 +465,7 @@ def build_scoreboard_md(
     setup_rows: list[dict[str, Any]],
     learning_7d: dict[str, Any],
     private_state: dict[str, Any] | None = None,
+    trader_stats_fades: set[str] | None = None,
 ) -> str:
     anomalies = [
         (rec, _ledger_anomaly_reason(rec))
@@ -448,6 +492,7 @@ def build_scoreboard_md(
             setup_rows=setup_rows,
             ledger=ledger,
             private_state=private_state or {},
+            trader_stats_fades=trader_stats_fades,
         )
     )
     try:
@@ -717,6 +762,7 @@ def sync_whales_folder(
     now_iso: str,
     ledger: dict[str, Any],
     private_state: dict[str, Any] | None = None,
+    trader_stats_fades: set[str] | None = None,
 ) -> int:
     """Generates/updates per-whale Markdown notes in 🐋 Киты/ from ledger + D1 rep_summary + pinned VIPs."""
     whales_dir = vault / "🐋 Киты"
@@ -724,6 +770,7 @@ def sync_whales_folder(
     pstate = private_state or {}
     rep_map = pstate.get("trader_rep_summary") if isinstance(pstate.get("trader_rep_summary"), dict) else {}
     pinned_set = {str(x).strip().lower() for x in (pstate.get("pinned_vips") or []) if str(x).strip()}
+    fade_set = {str(x).strip().lstrip("@").lower() for x in (trader_stats_fades or set()) if str(x).strip()}
 
     by_whale: dict[str, list[dict[str, Any]]] = defaultdict(list)
     wallet_to_key: dict[str, str] = {}
@@ -754,6 +801,8 @@ def sync_whales_folder(
         reverse=True,
     )
     verdict_keys: set[str] = set()
+    known_keys = set(by_whale.keys()) | set(rep_map.keys()) | pinned_set
+    verdict_keys.update(fade_set & known_keys)
     for r_ins in (pstate.get("private_insiders") or []):
         if isinstance(r_ins, dict):
             mv = str(r_ins.get("matched_vip") or "").strip().lstrip("@").lower()
@@ -790,7 +839,7 @@ def sync_whales_folder(
         flips = int(rep.get("flipper_cnt") or 0)
         is_vip = h_low in pinned_set
         chains = sorted({str(x.get("chain") or "") for x in items if x.get("chain")})
-        if flips >= 2 or rep_sum <= -3 or (n >= 4 and wins_2x == 0) or rugs >= 2:
+        if h_low in fade_set or flips >= 2 or rep_sum <= -3 or (n >= 4 and wins_2x == 0) or rugs >= 2:
             status = "fade"
         elif is_vip or (wins_2x >= 2 and rugs == 0) or rep_sum >= 3:
             status = "core"
@@ -1318,6 +1367,7 @@ def main() -> int:
     day_str = now_utc.strftime("%Y-%m-%d")
 
     setup_rows = aggregate_setup_ev(ledger)
+    ts_fades = _load_trader_stats_fades(REPO_ROOT)
 
     vault: Path = args.vault
     audits_dir = vault / "📅 Отчёты"
@@ -1331,6 +1381,7 @@ def main() -> int:
             setup_rows=setup_rows,
             learning_7d=learning_7d,
             private_state=private_state,
+            trader_stats_fades=ts_fades,
         ),
         encoding="utf-8",
     )
@@ -1350,7 +1401,13 @@ def main() -> int:
         ),
         encoding="utf-8",
     )
-    whales_cnt = sync_whales_folder(vault=vault, now_iso=now_iso, ledger=ledger, private_state=private_state)
+    whales_cnt = sync_whales_folder(
+        vault=vault,
+        now_iso=now_iso,
+        ledger=ledger,
+        private_state=private_state,
+        trader_stats_fades=ts_fades,
+    )
     graph_cnt = sync_connections_graph(vault=vault, now_iso=now_iso, private_state=private_state)
     cleanup_vault_junk(vault)
 

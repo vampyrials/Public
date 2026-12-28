@@ -3524,7 +3524,7 @@ async def process_volume_breakout_radar(
                     sk = f"{evm_ch}:{addr}"
                     if sk not in _VOL_RADAR_SEEN and addr not in fomo_radar.tracked_alerts and not fomo_radar.is_security_blocked(evm_ch, addr):
                         evm_addrs.append(addr)
-                if len(evm_addrs) >= 5:
+                if len(evm_addrs) >= 8:
                     break
         if evm_addrs:
             ds_res = await asyncio.gather(
@@ -5002,6 +5002,8 @@ def _is_clean_swing_trader(handle: str, chain: str) -> bool:
     ch_l = str(chain or "").strip().lower()
     prof = (_FOMO_DIR.by_handle or {}).get(hl) if _FOMO_DIR is not None else None
     t = _TRADER_STATS.get_tier(h, set(), set(), chain_id=ch_l, fomo_profile=prof)
+    if t == "muted":
+        return False
     if t in ("ultra", "vip"):
         return True
     rec: dict[str, Any] | None = None
@@ -5009,6 +5011,17 @@ def _is_clean_swing_trader(handle: str, chain: str) -> bool:
         sol_map = getattr(_TRADER_STATS, "sol_traders", None) or {}
         if isinstance(sol_map.get(hl), dict):
             rec = sol_map.get(hl)
+        if isinstance(rec, dict):
+            n_c = int(rec.get("total_calls") or 0)
+            w2_c = int(rec.get("wins_2x") or 0)
+            rg_c = int(rec.get("rugs") or 0)
+            avg_m = (float(rec.get("sum_peak_mult") or 0.0) / n_c) if n_c > 0 else 0.0
+            if n_c >= 3 and (rg_c / n_c) <= 0.20 and (
+                (w2_c / n_c) >= 0.35
+                or (w2_c >= 2 and avg_m >= 2.2)
+                or (w2_c >= 1 and rg_c == 0 and avg_m >= 3.0)
+            ):
+                return True
     else:
         if hasattr(_TRADER_STATS, "_resolve_combined_rec"):
             rec = _TRADER_STATS._resolve_combined_rec(hl, ch_l)
@@ -5016,12 +5029,19 @@ def _is_clean_swing_trader(handle: str, chain: str) -> bool:
             ch_map = (getattr(_TRADER_STATS, "evm_chain_traders", None) or {}).get(ch_l) or {}
             if isinstance(ch_map.get(hl), dict):
                 rec = ch_map.get(hl)
-    if isinstance(rec, dict):
-        n_c = int(rec.get("total_calls") or 0)
-        w2_c = int(rec.get("wins_2x") or 0)
-        rg_c = int(rec.get("rugs") or 0)
-        if n_c >= 3 and (w2_c / n_c) >= 0.35 and (rg_c / n_c) <= 0.25:
-            return True
+        if isinstance(rec, dict):
+            n_c = int(rec.get("total_calls") or 0)
+            w2_c = int(rec.get("wins_2x") or 0)
+            rg_c = int(rec.get("rugs") or 0)
+            avg_m = (float(rec.get("sum_peak_mult") or 0.0) / n_c) if n_c > 0 else 0.0
+            if (
+                n_c >= 3
+                and (rg_c / n_c) <= 0.20
+                and ((w2_c / n_c) >= 0.33 or (w2_c >= 2 and avg_m >= 1.9))
+            ):
+                return True
+            if n_c == 2 and w2_c == 2 and rg_c == 0 and avg_m >= 2.2:
+                return True
     return False
 
 
@@ -5679,13 +5699,13 @@ async def _handle_solana_ws_event(
             if is_pinned_vip_sol and _CALLOUTS is None and usd_val >= 600.0 and 50_000.0 <= mcap_val <= 1_000_000.0 and liq_usd >= 20_000.0:
                 sol_ms = 1
                 trigger_kind = "ultra_solo"
-            elif in_entry_range and cur_tier == "ultra" and mcap_val >= 50_000.0 and usd_val >= 600.0:
+            elif in_entry_range and cur_tier == "ultra" and mcap_val >= 50_000.0 and usd_val >= 600.0 and not (_CALLOUTS is not None and usd_val < 2_000.0):
                 sol_ms = 1
                 trigger_kind = "ultra_solo"
             elif in_entry_range and cur_tier == "vip" and mcap_val >= 50_000.0 and (
                 (conv["is_high"] and conv["ratio"] >= 2.0 and usd_val >= 600.0)
                 or usd_val >= 1_000.0
-            ):
+            ) and not (_CALLOUTS is not None and usd_val < 2_000.0):
                 sol_ms = 1
                 trigger_kind = "ultra_solo"
             elif (
@@ -5694,7 +5714,7 @@ async def _handle_solana_ws_event(
                 and liq_usd >= 20_000.0
                 and usd_val >= 600.0
                 and _is_clean_swing_trader(handle, "solana")
-                and not (is_pinned_vip_sol and _CALLOUTS is not None)
+                and not (_CALLOUTS is not None and usd_val < 2_000.0)
             ):
                 sol_ms = 1
                 trigger_kind = "ultra_solo"
@@ -5829,7 +5849,9 @@ async def _handle_solana_ws_event(
 
         # Entry volume & buy-pressure gate (rejects dead/sell-dominated tokens before incubation/Helius)
         if not has_card:
-            vq_ok_sol, vq_r_sol = check_entry_volume_quality(best_pair, mcap_val, liq_usd, age_min=age_min)
+            vq_ok_sol, vq_r_sol = check_entry_volume_quality(
+                best_pair, mcap_val, liq_usd, age_min=age_min, pairs=pairs, whale_count=max(len(non_muted_buyers), 1)
+            )
             if not vq_ok_sol:
                 logger.info("🛡 Solana volume gate blocked %s $%s: %s", trigger_kind, sym_raw, vq_r_sol)
                 return
@@ -6594,13 +6616,13 @@ async def _handle_multichain_evm_ws_event(
                         mc_ms = cand_ms
                         trigger_kind = "combo"
             elif not sent_milestones and not conv["is_dust"]:
-                if tier == "ultra" and mcap_val >= 50_000.0 and usd_val >= 800.0:
+                if tier == "ultra" and mcap_val >= 50_000.0 and usd_val >= 800.0 and not (_CALLOUTS is not None and usd_val < 2_000.0):
                     mc_ms = 1
                     trigger_kind = "ultra_solo"
                 elif tier == "vip" and mcap_val >= 50_000.0 and (
                     (conv["is_high"] and conv["ratio"] >= 2.0 and usd_val >= 800.0)
                     or usd_val >= 1_200.0
-                ):
+                ) and not (_CALLOUTS is not None and usd_val < 2_000.0):
                     mc_ms = 1
                     trigger_kind = "ultra_solo"
                 elif (
@@ -6608,7 +6630,7 @@ async def _handle_multichain_evm_ws_event(
                     and liq_usd >= 20_000.0
                     and usd_val >= 800.0
                     and _is_clean_swing_trader(handle, chain)
-                    and not (is_pinned_vip_mc and _CALLOUTS is not None)
+                    and not (_CALLOUTS is not None and usd_val < 2_000.0)
                 ):
                     mc_ms = 1
                     trigger_kind = "ultra_solo"
@@ -6702,7 +6724,9 @@ async def _handle_multichain_evm_ws_event(
 
         # Entry volume & buy-pressure gate (before incubation/GoPlus/Honeypot)
         if not has_card:
-            vq_ok_mc, vq_r_mc = check_entry_volume_quality(best_pair, mcap_val, liq_usd, age_min=age_min)
+            vq_ok_mc, vq_r_mc = check_entry_volume_quality(
+                best_pair, mcap_val, liq_usd, age_min=age_min, pairs=pairs, whale_count=max(combo_count, 1)
+            )
             if not vq_ok_mc:
                 logger.info("🛡 Multichain volume gate blocked (%s/%s) $%s: %s", chain, trigger_kind, sym_raw, vq_r_mc)
                 return
@@ -7746,7 +7770,8 @@ async def _handle_solana_shadow_ws_buy(
         if len(proven_in_token) < 2 and usd_est < 350.0:
             return
         vq_sh_ok, vq_sh_reason = check_entry_volume_quality(
-            best_pair, mcap_val, liq_usd, age_min=age_min
+            best_pair, mcap_val, liq_usd, age_min=age_min, pairs=pairs,
+            whale_count=max(len(proven_in_token) + len(fomo_whales_in_token), 2),
         )
         if not vq_sh_ok:
             logger.info("🛡 Solana SHADOW SWING blocked (volume quality): $%s (%s)", sym_raw, vq_sh_reason)
@@ -8206,9 +8231,12 @@ async def _dispatch_callout_ws_event(
             if is_cc_co:
                 logger.info("🛡 CALLOUTS blocked copycat ticker $%s (%s)", sym_h, ca[:8])
                 return
+        is_vip_co = handle.lower() in _CALLOUTS.pinned_vips
+        is_clean_swing_co = _is_clean_swing_trader(handle, ch)
+        is_eligible_co = is_vip_co or is_clean_swing_co
         has_prior_co_buyer = bool(_CALLOUTS.recent_buys.get(pair_key_co))
         age_m_co: float | None = None
-        if alert_type == "thesis" or handle.lower() in _CALLOUTS.pinned_vips or usd_val >= 800.0 or has_prior_co_buyer or not is_new_co_card:
+        if alert_type == "thesis" or is_eligible_co or usd_val >= 800.0 or has_prior_co_buyer or not is_new_co_card:
             tdata = await fetch_dex_token_cached(client, ca, ttl_sec=20.0, timeout=7.0, max_retries=1)
             pairs_raw_co = (tdata or {}).get("pairs") if isinstance(tdata, dict) else None
             if isinstance(pairs_raw_co, list) and pairs_raw_co:
@@ -8220,20 +8248,21 @@ async def _dispatch_callout_ws_event(
                     liq_v = float((bp.get("liquidity") or {}).get("usd") or 0.0)
                     age_m_co = _extract_pair_age_min(bp, pairs_co)
 
-        # v9 Anti-Scam Firewall for ALL NEW CALLOUTS cards (zero bypass for pinned_vips or thesis!)
+        # v9 Anti-Scam Firewall for ALL NEW CALLOUTS cards (zero bypass for pinned_vips, clean_swing, or thesis!)
         fw_creator_co = ""
         fw_sec_text_co = ""
-        is_vip_co = handle.lower() in _CALLOUTS.pinned_vips
         vol_h1_co = float(((bp or {}).get("volume") or {}).get("h1") or 0.0) if isinstance(bp, dict) else 0.0
         if is_new_co_card and bp is not None and alert_type == "thesis" and (mcap_v > 1_500_000.0 or (isinstance(bp.get("volume"), dict) and vol_h1_co < 50_000.0)):
             logger.info("🛡 CALLOUTS thesis filtered (flat/mega $%s MC %s, 1h Vol %s)", sym_h, format_usd(mcap_v), format_usd(vol_h1_co))
             return
         if is_new_co_card and bp is not None and (
-            (alert_type == "buy" and is_vip_co and mcap_v >= 55_000.0 and liq_v >= 25_000.0)
+            (alert_type == "buy" and is_eligible_co and mcap_v >= 55_000.0 and liq_v >= 25_000.0)
             or (alert_type == "thesis" and thesis_text.strip() and not _is_low_effort_thesis(thesis_text) and liq_v >= 15_000.0)
         ):
-            if alert_type == "buy" and is_vip_co:
-                vq_ok_co, vq_r_co = check_entry_volume_quality(bp, mcap_v, liq_v, age_min=age_m_co)
+            if alert_type == "buy" and is_eligible_co:
+                vq_ok_co, vq_r_co = check_entry_volume_quality(
+                    bp, mcap_v, liq_v, age_min=age_m_co, pairs=pairs_co, whale_count=1
+                )
                 if not vq_ok_co:
                     logger.info("🛡 CALLOUTS volume gate blocked @%s $%s: %s", handle, sym_h, vq_r_co)
                     return
@@ -8287,7 +8316,11 @@ async def _dispatch_callout_ws_event(
                 fw_creator_co = str(mc_sec_co.get("creator_address") or "")
                 fw_sec_text_co = str(mc_sec_co.get("sec_text") or "")
 
-            expected_setup_co = ("vip_thesis" if is_vip_co else "thesis") if alert_type == "thesis" else "pinned_vip_solo"
+            expected_setup_co = (
+                ("vip_thesis" if is_vip_co else "thesis")
+                if alert_type == "thesis"
+                else ("pinned_vip_solo" if is_vip_co else "clean_swing_solo")
+            )
             cb_co = _CIRCUIT_BREAKER.evaluate_setup("callouts", expected_setup_co, ch, _LEARNING_LEDGER)
             if cb_co.get("shadow_only"):
                 logger.info("⚡ CircuitBreaker shadow-only callouts/%s (%s): $%s (%s)", expected_setup_co, ch, sym_h, cb_co.get("reason"))
@@ -8299,7 +8332,7 @@ async def _dispatch_callout_ws_event(
 
         if bp is not None and (
             (alert_type == "thesis" and thesis_text.strip() and not _is_low_effort_thesis(thesis_text) and liq_v >= 15_000.0)
-            or (alert_type == "buy" and is_vip_co and liq_v >= 20_000.0)
+            or (alert_type == "buy" and is_eligible_co and liq_v >= 20_000.0)
         ):
             _, _, bpct = extract_buys_sells(bp, age_m_co)
             candlestick_png = await _render_live_chart_for_pair(
@@ -8359,6 +8392,7 @@ async def _dispatch_callout_ws_event(
             is_confirmed_insider=is_confirmed_insider_co,
             sec_text=fw_sec_text_co or str((tracked_rec_co or {}).get("sec_text") or ""),
             author_exited=bool(handle.lower() in {str(x).lower() for x in ((tracked_rec_co or {}).get("exited_handles") or set())}),
+            is_clean_swing=is_clean_swing_co,
         )
         # Items #8 & #9: CROWD TOP & unverified vip_thesis NEVER mirror to APEX.
         # GROWING INTEREST only mirrors when midcap + liquidity + age floors pass.
