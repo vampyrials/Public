@@ -716,15 +716,21 @@ function safeJsonParse(raw, fallback = null) {
 }
 
 async function tgCall(env, method, body) {
-  if (!env.TELEGRAM_BOT_TOKEN) return null;
+  const botTok = String(env.TELEGRAM_BOT_TOKEN || "").trim();
+  if (!botTok) return null;
   try {
-    const r = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/${method}`, {
+    const r = await fetch(`https://api.telegram.org/bot${botTok}/${method}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(2500),
+      signal: AbortSignal.timeout(6000),
     });
-    return await r.json();
+    const data = await r.json();
+    if (!data || !data.ok) {
+      const safeDesc = String(data?.description || "").replace(/bot[^/\s]+/gi, "bot<REDACTED>").slice(0, 160);
+      console.error(JSON.stringify({ event: "tg_api_not_ok", method, status: r.status, desc: safeDesc }));
+    }
+    return data;
   } catch (err) {
     const safeErr = String(err || "").replace(/bot[^/\s]+/gi, "bot<REDACTED>");
     console.error(JSON.stringify({ event: "tg_api_error", method, err: safeErr }));
@@ -1358,17 +1364,18 @@ async function toggleMuteTraderDb(env, handleRaw) {
 }
 
 async function handleTelegramWebhook(request, env, ctx) {
-  if (!env.TG_WEBHOOK_SECRET) {
+  const whSec = String(env.TG_WEBHOOK_SECRET || "").trim();
+  if (!whSec) {
     return jsonResp({ ok: false, error: "webhook_not_configured" }, 503);
   }
-  const hdr = request.headers.get("X-Telegram-Bot-Api-Secret-Token") || "";
-  if (!(await timingSafeEqualStr(hdr, env.TG_WEBHOOK_SECRET))) {
+  const hdr = String(request.headers.get("X-Telegram-Bot-Api-Secret-Token") || "").trim();
+  if (!(await timingSafeEqualStr(hdr, whSec))) {
     return jsonResp({ ok: false, error: "unauthorized" }, 403);
   }
   let update;
   try { update = await request.json(); } catch { return jsonResp({ ok: false }, 400); }
-  const ownerId = String(env.OWNER_CHAT_ID || "");
-  const groupId = String(env.GROUP_CHAT_ID || "");
+  const ownerId = String(env.OWNER_CHAT_ID || "").trim();
+  const groupId = String(env.GROUP_CHAT_ID || "").trim();
   if (!ownerId && !groupId) return jsonResp({ ok: false, error: "ids_not_configured" }, 503);
 
   if (update.callback_query) {
@@ -1383,7 +1390,17 @@ async function handleTelegramWebhook(request, env, ctx) {
     const isPrivateSelf = String(msg.chat?.type || "") === "private" && Boolean(fromId) && chatId === fromId;
     const isAuthorizedChat = Boolean(chatId) && (chatId === ownerId || chatId === groupId);
     const isPosCloseCb = data.startsWith("posc:");
-    if (!isAuthorizedChat && !(isPrivateSelf && isPosCloseCb)) return jsonResp({ ok: true });
+    if (!isAuthorizedChat && !(isPrivateSelf && isPosCloseCb)) {
+      console.error(JSON.stringify({
+        event: "tg_webhook_drop",
+        kind: "cb",
+        chat_len: chatId.length,
+        owner_len: ownerId.length,
+        match_chat: chatId === ownerId,
+        match_from: fromId === ownerId,
+      }));
+      return jsonResp({ ok: true });
+    }
 
     const isPhoto = Boolean(msg.photo && msg.photo.length > 0);
     const cardKey = `${chatId}:${msgId}`;
@@ -2248,7 +2265,19 @@ async function handleTelegramWebhook(request, env, ctx) {
       return jsonResp({ ok: true });
     }
     // В личке владельца принимаем status/portfolio как без слэша, так и с привычным / (UI остаётся без меню слэш-команд)
-    if (!ownerId || chatId !== ownerId || fromId !== ownerId) return jsonResp({ ok: true });
+    if (!ownerId || chatId !== ownerId || fromId !== ownerId) {
+      if (String(msg.chat?.type || "") === "private") {
+        console.error(JSON.stringify({
+          event: "tg_webhook_drop",
+          kind: "msg",
+          chat_len: chatId.length,
+          owner_len: ownerId.length,
+          match_chat: chatId === ownerId,
+          match_from: fromId === ownerId,
+        }));
+      }
+      return jsonResp({ ok: true });
+    }
     const dmCmd = txt.replace(/^\/+/, "").split("@")[0].trim();
     if (dmCmd && /^(?:p|paper|portfolio|портфель|баланс)$/i.test(dmCmd)) {
       const ds = await getFresherDedupState(env);
@@ -2955,7 +2984,23 @@ export default {
         getKvJson(env, "bot_heartbeat", null),
         cardsProm,
       ]);
-      return jsonResp({ ok: true, muted_tokens: mt || {}, muted_traders: mtr || {}, pinned_vips: Array.isArray(pv) ? pv : null, dedup_state: ds && typeof ds === "object" ? ds : null, bot_heartbeat: hb && typeof hb === "object" ? hb : null, recent_cards: rc });
+      return jsonResp({
+        ok: true,
+        muted_tokens: mt || {},
+        muted_traders: mtr || {},
+        pinned_vips: Array.isArray(pv) ? pv : null,
+        dedup_state: ds && typeof ds === "object" ? ds : null,
+        bot_heartbeat: hb && typeof hb === "object" ? hb : null,
+        recent_cards: rc,
+        edge_diag: {
+          owner_last4: String(env.OWNER_CHAT_ID || "").trim().slice(-4),
+          owner_len: String(env.OWNER_CHAT_ID || "").trim().length,
+          owner_raw_len: String(env.OWNER_CHAT_ID || "").length,
+          bot_id: String(env.TELEGRAM_BOT_TOKEN || "").trim().split(":")[0] || "",
+          bot_raw_has_ws: /\s/.test(String(env.TELEGRAM_BOT_TOKEN || "")),
+          group_last4: String(env.GROUP_CHAT_ID || "").trim().slice(-4),
+        },
+      });
     }
     if (path === "/api/private/sync" && request.method === "POST") {
       if (!(await isApiAuthed(request, env))) return jsonResp({ ok: false, error: "unauthorized" }, 401);
