@@ -591,7 +591,10 @@ def build_quant_dossier(
     if isinstance(pt, dict) and isinstance(pt.get("portfolios"), dict):
         champ_sum = _arena_equity_summary(pt)
         arena_rows.append(champ_sum)
-        champ_closed = pt.get("closed_trades") if isinstance(pt.get("closed_trades"), list) else []
+        champ_raw = pt.get("closed_trades") if isinstance(pt.get("closed_trades"), list) else []
+        man_raw = pt.get("manual_closed_trades") if isinstance(pt.get("manual_closed_trades"), list) else []
+        champ_closed = [t for t in champ_raw if isinstance(t, dict) and str(t.get("setup") or "").lower() != "manual_dm"]
+        jup_rts = [float(t["jup_rt_pct"]) for t in (champ_raw + man_raw) if isinstance(t, dict) and t.get("jup_rt_pct") is not None]
         arena_map = pt.get("arena") if isinstance(pt.get("arena"), dict) else {}
         for cid, ch_pt in arena_map.items():
             if not isinstance(ch_pt, dict) or not isinstance(ch_pt.get("portfolios"), dict):
@@ -599,10 +602,19 @@ def build_quant_dossier(
             c_sum = _arena_equity_summary(ch_pt)
             c_sum["profile_id"] = str(cid)
             arena_rows.append(c_sum)
-            ab = paired_arena_ab_test(champ_closed, ch_pt.get("closed_trades") or [])
+            ch_auto = [t for t in (ch_pt.get("closed_trades") or []) if isinstance(t, dict) and str(t.get("setup") or "").lower() != "manual_dm"]
+            ab = paired_arena_ab_test(champ_closed, ch_auto)
             ab["challenger"] = c_sum["label"]
             ab["profile_id"] = str(cid)
             arena_ab.append(ab)
+    else:
+        jup_rts = []
+
+    real_jup_stats = {
+        "n": len(jup_rts),
+        "avg_pct": round(sum(jup_rts) / len(jup_rts), 2) if jup_rts else 0.0,
+        "max_pct": round(max(jup_rts), 2) if jup_rts else 0.0,
+    }
 
     return {
         "generated_at": ts_str,
@@ -620,6 +632,7 @@ def build_quant_dossier(
         "shadow_regret": compute_shadow_regret(ledger),
         "arena": arena_rows,
         "arena_ab": arena_ab,
+        "real_jup_rt_stats": real_jup_stats,
     }
 
 
@@ -712,6 +725,12 @@ def build_quant_lab_md(dossier: dict[str, Any], tribunal_md: str = "") -> str:
                 f"- A/B **`{ab['challenger']}`** vs Champion: `n={ab['n_chal']}/{ab['n_champ']}` · "
                 f"ΔPnL **`${ab['delta_pnl_usd']:+.2f}`** · `P(Better)={ab['prob_chal_better_pct']:.1f}%` → **`{ab['verdict']}`**"
             )
+    jup_st = dossier.get("real_jup_rt_stats") or {}
+    if int(jup_st.get("n") or 0) > 0:
+        lines.append(
+            f"- Реальный Jupiter Round-Trip Drag (`WSOL → MINT → WSOL`): `n={jup_st['n']}` · "
+            f"avg **`{jup_st['avg_pct']:.2f}%`** · max **`{jup_st['max_pct']:.2f}%`**"
+        )
 
     if tribunal_md.strip():
         lines.extend(["", tribunal_md.strip()])

@@ -979,11 +979,85 @@ function formatPaperDashboardHtml(pt) {
       lines.push("⚔️ <b>ARENA</b>\n" + aLines.join("\n"));
     }
   }
-  lines.push("<i>DM tip: type <code>portfolio</code> anytime for instant stats.</i>");
+  lines.push("<i>DM tip: type <code>portfolio</code> or <code>status</code> anytime (0 KV writes).</i>");
   return lines.join("\n");
 }
 
-function buildPaperDashboardMarkup(pt, confirmReset = false) {
+function formatPaperTradesHtml(pt, limit = 12) {
+  const lines = [`📜 <b>RECENT PAPER TRADES</b> · <code>last ${limit}</code>`];
+  const rawAuto = pt && Array.isArray(pt.closed_trades) ? pt.closed_trades : [];
+  const rawMan = pt && Array.isArray(pt.manual_closed_trades) ? pt.manual_closed_trades : [];
+  const combined = rawAuto.concat(rawMan).filter((t) => t && typeof t === "object");
+  combined.sort((a, b) => Number(a.closed_at || 0) - Number(b.closed_at || 0));
+  const items = combined.slice(-limit).reverse();
+  if (items.length === 0) {
+    lines.push("<blockquote>No closed paper trades yet — waiting for live signals.</blockquote>");
+    return lines.join("\n");
+  }
+  const labels = { memes: "MEMES", hyperliquid: "HL", polymarket: "PM" };
+  const rows = items.map((tr) => {
+    const dt = new Date(Number(tr.closed_at || 0) * 1000);
+    const ts = `${String(dt.getUTCMonth() + 1).padStart(2, "0")}-${String(dt.getUTCDate()).padStart(2, "0")} ${String(dt.getUTCHours()).padStart(2, "0")}:${String(dt.getUTCMinutes()).padStart(2, "0")}`;
+    const mkt = labels[tr.market] || "?";
+    const sym = escHtml(String(tr.symbol || "TOKEN").slice(0, 14));
+    const pnl = Number(tr.pnl_usd || 0);
+    const roi = Number(tr.roi_pct || 0);
+    const rsn = escHtml(String(tr.reason || "CLOSE").slice(0, 14));
+    const ico = pnl >= 0 ? "🟢" : "🔴";
+    const manTag = String(tr.setup || "").toLowerCase() === "manual_dm" ? " <code>[M]</code>" : "";
+    const jupN = tr.jup_rt_pct !== null && tr.jup_rt_pct !== undefined && tr.jup_rt_pct !== "" ? Number(tr.jup_rt_pct) : NaN;
+    const jupS = Number.isFinite(jupN) ? ` · Jup ${jupN.toFixed(1)}%` : "";
+    return `${ico} <code>${ts}</code> <code>${mkt}</code> <b>${sym}</b>${manTag} · <code>${_ppSignedUsd(pnl)}</code> (<code>${roi >= 0 ? "+" : ""}${roi.toFixed(0)}%</code>) · <i>${rsn}</i>${jupS}`;
+  });
+  lines.push("<blockquote>" + rows.join("\n") + "</blockquote>");
+  return lines.join("\n");
+}
+
+function formatPaperArenaHtml(pt, minTarget = 30) {
+  if (!pt || typeof pt !== "object" || !pt.portfolios) {
+    return "⚔️ <b>SHADOW ARENA</b>\n<blockquote>Waiting for first sync from the scanner.</blockquote>";
+  }
+  const initDef = Number(pt.initial_usd || 50);
+  const profiles = [[String(pt.label || "Champion"), pt]];
+  if (pt.arena && typeof pt.arena === "object") {
+    for (const [cid, cObj] of Object.entries(pt.arena)) {
+      if (cObj && typeof cObj === "object" && cObj.portfolios) {
+        profiles.push([String(cObj.label || cid), cObj]);
+      }
+    }
+  }
+  const lines = [`⚔️ <b>SHADOW ARENA</b> · <code>${initDef.toFixed(0)} × 3</code>`];
+  const autoCounts = [];
+  for (const [lbl, obj] of profiles) {
+    const oMap = obj.open_positions && typeof obj.open_positions === "object" ? obj.open_positions : {};
+    const oVals = Object.values(oMap).filter((p) => p && typeof p === "object");
+    const eqMap = {};
+    let ti = 0; let te = 0; let ww = 0; let ll = 0;
+    for (const mk of ["memes", "hyperliquid", "polymarket"]) {
+      const pfx = obj.portfolios && typeof obj.portfolios[mk] === "object" ? obj.portfolios[mk] : {};
+      ti += Number(pfx.initial_usd || initDef);
+      const ov = oVals.filter((p) => p.market === mk).reduce((a, p) => a + _ppPositionValue(p), 0);
+      const eqM = Math.max(0, Number(pfx.cash_usd || 0) + ov);
+      eqMap[mk] = eqM;
+      te += eqM;
+      ww += Number(pfx.wins || 0);
+      ll += Number(pfx.losses || 0);
+    }
+    const cList = Array.isArray(obj.closed_trades) ? obj.closed_trades : [];
+    const autoN = cList.filter((t) => t && String(t.setup || "").toLowerCase() !== "manual_dm").length;
+    autoCounts.push(autoN);
+    lines.push(
+      `<blockquote><b>${escHtml(lbl.slice(0, 20))}</b> · <code>$${te.toFixed(2)}</code> (<b>${_ppSignedUsd(te - ti)}</b>)\n` +
+      `M $${eqMap.memes.toFixed(1)} · HL $${eqMap.hyperliquid.toFixed(1)} · PM $${eqMap.polymarket.toFixed(1)}\n` +
+      `<code>${ww}W/${ll}L</code> · auto <code>${autoN}</code> · Open <code>${oVals.length}</code></blockquote>`
+    );
+  }
+  const prog = autoCounts.length > 0 ? Math.min(...autoCounts) : 0;
+  lines.push(`<b>Tribunal Progress:</b> <code>${prog}/${minTarget}</code> auto-trades per profile`);
+  return lines.join("\n");
+}
+
+function buildPaperDashboardMarkup(pt, confirmReset = false, activeTab = "overview") {
   if (confirmReset) {
     return {
       inline_keyboard: [[
@@ -992,14 +1066,71 @@ function buildPaperDashboardMarkup(pt, confirmReset = false) {
       ]],
     };
   }
+  const tab = (activeTab === "trades" || activeTab === "arena") ? activeTab : "overview";
   const paused = Boolean(pt && pt.paused);
   return {
-    inline_keyboard: [[
-      { text: "🔄 Refresh", callback_data: "pp:refresh" },
-      { text: paused ? "▶️ Resume" : "⏸ Pause", callback_data: "pp:toggle" },
-      { text: "🗑 Reset $50", callback_data: "pp:reset" },
-    ]],
+    inline_keyboard: [
+      [
+        { text: (tab === "overview" ? "• " : "") + "📊 Overview", callback_data: "pp:tab:overview" },
+        { text: (tab === "trades" ? "• " : "") + "📜 Trades", callback_data: "pp:tab:trades" },
+        { text: (tab === "arena" ? "• " : "") + "⚔️ Arena", callback_data: "pp:tab:arena" },
+      ],
+      [
+        { text: "🔄 Refresh", callback_data: `pp:refresh:${tab}` },
+        { text: paused ? "▶️ Resume" : "⏸ Pause", callback_data: "pp:toggle" },
+        { text: "🗑 Reset $50", callback_data: "pp:reset" },
+      ],
+    ],
   };
+}
+
+function formatOpsStatusHtml(hb, ds, env, nowSec = Math.floor(Date.now() / 1000)) {
+  const hbTs = hb && typeof hb === "object" ? Number(hb.ts || 0) : 0;
+  const ageSec = hbTs > 0 ? Math.max(0, nowSec - hbTs) : -1;
+  const hbIco = ageSec < 0 ? "⚪" : (ageSec < 720 ? "🟢" : (ageSec < 1500 ? "🟡" : "🔴"));
+  const ageLbl = ageSec < 0 ? "none" : (ageSec >= 60 ? `${Math.round(ageSec / 60)}m ago` : `${Math.round(ageSec)}s ago`);
+  const dsObj = ds && typeof ds === "object" ? ds : {};
+  let dsKb = "0.0";
+  try { dsKb = (JSON.stringify(dsObj).length / 1024).toFixed(1); } catch {}
+  const ledgerCnt = dsObj.learning_ledger && typeof dsObj.learning_ledger === "object" ? Object.keys(dsObj.learning_ledger).length : 0;
+  const macroObj = dsObj.macro && typeof dsObj.macro === "object" ? dsObj.macro : {};
+  const hlCnt = macroObj.hl_tracked_alerts ? Object.keys(macroObj.hl_tracked_alerts).length : 0;
+  const pmCnt = macroObj.pm_tracked_bets ? Object.keys(macroObj.pm_tracked_bets).length : 0;
+  const pt = dsObj.paper_trader && typeof dsObj.paper_trader === "object" ? dsObj.paper_trader : {};
+  const ptOpen = pt.open_positions ? Object.keys(pt.open_positions).length : 0;
+  const ptClosed = Array.isArray(pt.closed_trades) ? pt.closed_trades.length : 0;
+  const streams = dsObj.telemetry && dsObj.telemetry.streams && typeof dsObj.telemetry.streams === "object" ? dsObj.telemetry.streams : {};
+  const stLines = Object.entries(streams).filter(([k]) => k !== "fomo_ws").map(([name, rec]) => {
+    const ok = Boolean(rec && rec.ok);
+    const qm = Math.round(Number(rec?.quiet_s || 0) / 60);
+    const err = rec?.err ? ` · ${escHtml(String(rec.err).slice(0, 28))}` : "";
+    return `${ok ? "🟢" : "🔴"} <code>${escHtml(name.replace("evm_wss:", "").toUpperCase())}</code> quiet <code>${qm}m</code>${err}`;
+  });
+  const wdArmed = Boolean(env && env.GH_PAT);
+  const lines = [
+    `🩺 <b>HEX // OPS STATUS</b> · ${hbIco} <code>${ageLbl}</code>`,
+    `<blockquote>` +
+    `<b>Cycles</b> <code>${Number(hb?.cycles || 0)}</code> · <b>Alerts</b> <code>${Number(hb?.alerts_sent || 0)}</code> · <b>DB</b> <code>${Number(hb?.fomo_db_count || 0)}</code>\n` +
+    `<b>State</b> <code>${dsKb} KB / 1024 KB</code> · <b>Ledger</b> <code>${ledgerCnt}</code>\n` +
+    `<b>Macro</b> HL <code>${hlCnt}</code> / PM <code>${pmCnt}</code> · <b>Paper</b> v<code>${Number(pt.state_ver || 0)}</code> (${ptOpen} open / ${ptClosed} closed)\n` +
+    `<b>Watchdog</b> ${wdArmed ? "🟢 Auto-Restart ARMED (GH_PAT)" : "🟡 DM-Only (add GH_PAT)"}` +
+    `</blockquote>`,
+  ];
+  if (stLines.length > 0) {
+    lines.push("<b>Streams</b>\n" + stLines.join("\n"));
+  }
+  return lines.join("\n");
+}
+
+function buildOpsStatusMarkup(env) {
+  const row = [
+    { text: "🔄 Refresh", callback_data: "wd:status" },
+    { text: "📊 Portfolio", callback_data: "pp:dash" },
+  ];
+  if (env && env.GH_PAT) {
+    row.push({ text: "⚡ Restart Bot", callback_data: "wd:restart" });
+  }
+  return { inline_keyboard: [row] };
 }
 
 function mergeDedupStateForKv(existingState, incomingState, nowSec = Math.floor(Date.now() / 1000)) {
@@ -1978,13 +2109,13 @@ async function handleTelegramWebhook(request, env, ctx) {
       return jsonResp({ ok: true });
     }
 
-    // 5g. Owner-only Paper Auto-Trader ($50 × 3) instant Edge dashboard
+    // 5g. Owner-only Paper Auto-Trader ($50 × 3) instant Edge Command Center (0 KV writes)
     if (data.startsWith("pp:")) {
       if (!isOwner) {
         await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: "Owner only" });
         return jsonResp({ ok: true });
       }
-      if (data === "pp:dash" || data === "pp:refresh" || data === "pp:reset" || data === "pp:reset_cancel") {
+      if (data === "pp:dash" || data.startsWith("pp:tab:") || data === "pp:refresh" || data.startsWith("pp:refresh:") || data === "pp:reset" || data === "pp:reset_cancel") {
         const ds = await getFresherDedupState(env);
         const pt = ds && typeof ds === "object" ? ds.paper_trader : null;
         if (data === "pp:reset" && msgId) {
@@ -1997,17 +2128,23 @@ async function handleTelegramWebhook(request, env, ctx) {
           return jsonResp({ ok: true });
         }
         if (data === "pp:reset_cancel" && msgId) {
+          const curTxt = String(msg.text || "");
+          const curTab = curTxt.includes("RECENT PAPER TRADES") ? "trades" : (curTxt.includes("SHADOW ARENA") ? "arena" : "overview");
           await tgCall(env, "editMessageReplyMarkup", {
             chat_id: chatId,
             message_id: msgId,
-            reply_markup: buildPaperDashboardMarkup(pt, false),
+            reply_markup: buildPaperDashboardMarkup(pt, false, curTab),
           });
           await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: "Cancelled" });
           return jsonResp({ ok: true });
         }
-        const dashHtml = formatPaperDashboardHtml(pt);
-        const dashMk = buildPaperDashboardMarkup(pt, false);
-        if (data === "pp:refresh" && msgId) {
+        let tab = "overview";
+        if (data.startsWith("pp:tab:")) tab = data.slice(7).trim();
+        else if (data.startsWith("pp:refresh:")) tab = data.slice(11).trim();
+        if (tab !== "trades" && tab !== "arena") tab = "overview";
+        const dashHtml = tab === "trades" ? formatPaperTradesHtml(pt) : (tab === "arena" ? formatPaperArenaHtml(pt) : formatPaperDashboardHtml(pt));
+        const dashMk = buildPaperDashboardMarkup(pt, false, tab);
+        if ((data.startsWith("pp:tab:") || data === "pp:refresh" || data.startsWith("pp:refresh:")) && msgId) {
           await tgCall(env, "editMessageText", {
             chat_id: chatId,
             message_id: msgId,
@@ -2026,15 +2163,62 @@ async function handleTelegramWebhook(request, env, ctx) {
             reply_markup: dashMk,
           });
         }
-        await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: "📊 Portfolio updated" });
+        await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: `📊 ${tab.charAt(0).toUpperCase() + tab.slice(1)} updated` });
         return jsonResp({ ok: true });
       }
-      if (data === "pp:toggle" || data === "pp:reset_yes" || data.startsWith("pp:close:")) {
+      if (data === "pp:toggle" || data === "pp:reset_yes" || data.startsWith("pp:close:") || data.startsWith("pp:mbuy:")) {
         await enqueueCommand(env, "callback_query", update);
-        await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: "⏳ Applying..." });
+        await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: data.startsWith("pp:mbuy:") ? "⏳ Opening Paper Buy..." : "⏳ Applying..." });
         return jsonResp({ ok: true });
       }
       await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: "Unknown action" });
+      return jsonResp({ ok: true });
+    }
+
+    // 5h. Owner-only Watchdog & Ops Status controls (0 KV writes on status read)
+    if (data === "wd:status" || data === "wd:restart") {
+      if (!isOwner) {
+        await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: "Owner only" });
+        return jsonResp({ ok: true });
+      }
+      if (data === "wd:restart") {
+        if (!env.GH_PAT) {
+          await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: "Set GH_PAT secret on Worker first" });
+          return jsonResp({ ok: true });
+        }
+        const dRes = await triggerGitHubBotWorkflow(env, nowSec, { minCooldownSec: 600 });
+        await tgCall(env, "answerCallbackQuery", {
+          callback_query_id: cbId,
+          text: dRes.dispatched ? "⚡ GitHub Actions restart dispatched!" : `⏳ Skipped (${dRes.reason})`,
+        });
+        return jsonResp({ ok: true });
+      }
+      const [hb, ds] = await Promise.all([
+        getKvJson(env, "bot_heartbeat", null),
+        getFresherDedupState(env),
+      ]);
+      const stHtml = formatOpsStatusHtml(hb, ds, env, nowSec);
+      const stMk = buildOpsStatusMarkup(env);
+      if (msgId && String(msg.chat?.type || "") === "private" && String(msg.text || "").includes("OPS STATUS")) {
+        await tgCall(env, "editMessageText", {
+          chat_id: chatId,
+          message_id: msgId,
+          text: stHtml,
+          parse_mode: "HTML",
+          disable_web_page_preview: true,
+          reply_markup: stMk,
+        });
+      } else {
+        await tgCall(env, "sendMessage", {
+          chat_id: ownerId,
+          text: stHtml,
+          parse_mode: "HTML",
+          disable_web_page_preview: true,
+          disable_notification: true,
+          reply_markup: stMk,
+        });
+      }
+      await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: "🩺 Status updated" });
       return jsonResp({ ok: true });
     }
 
@@ -2074,7 +2258,22 @@ async function handleTelegramWebhook(request, env, ctx) {
         parse_mode: "HTML",
         disable_web_page_preview: true,
         disable_notification: true,
-        reply_markup: buildPaperDashboardMarkup(pt, false),
+        reply_markup: buildPaperDashboardMarkup(pt, false, "overview"),
+      });
+      return jsonResp({ ok: true });
+    }
+    if (txt && !txt.startsWith("/") && /^(?:s|status|health|статус|здоровье)$/i.test(txt)) {
+      const [hb, ds] = await Promise.all([
+        getKvJson(env, "bot_heartbeat", null),
+        getFresherDedupState(env),
+      ]);
+      await tgCall(env, "sendMessage", {
+        chat_id: ownerId,
+        text: formatOpsStatusHtml(hb, ds, env, Math.floor(Date.now() / 1000)),
+        parse_mode: "HTML",
+        disable_web_page_preview: true,
+        disable_notification: true,
+        reply_markup: buildOpsStatusMarkup(env),
       });
       return jsonResp({ ok: true });
     }
@@ -2660,6 +2859,40 @@ async function handleApiCommandsAck(request, env) {
   return jsonResp({ ok: true, acked: ids.length });
 }
 
+async function triggerGitHubBotWorkflow(env, nowSec = Math.floor(Date.now() / 1000), { minCooldownSec = 1200 } = {}) {
+  if (!env.GH_PAT) return { dispatched: false, reason: "no_gh_pat" };
+  const repo = String(env.GH_REPO || "vampyrials/hex-oracle");
+  if (env.EDGE_KV) {
+    const lastDisp = Number((await env.EDGE_KV.get("kv:watchdog_dispatch_ts")) || 0);
+    if (lastDisp && (nowSec - lastDisp) < minCooldownSec) {
+      return { dispatched: false, reason: "cooldown" };
+    }
+  }
+  try {
+    const res = await fetch(`https://api.github.com/repos/${repo}/actions/workflows/bot.yml/dispatches`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${env.GH_PAT}`,
+        Accept: "application/vnd.github+json",
+        "User-Agent": "hex-oracle-edge-watchdog",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ ref: "main" }),
+      signal: AbortSignal.timeout(8000),
+    });
+    if (res.ok || res.status === 204) {
+      if (env.EDGE_KV) {
+        await env.EDGE_KV.put("kv:watchdog_dispatch_ts", String(nowSec), { expirationTtl: 3600 });
+      }
+      return { dispatched: true, reason: "ok" };
+    }
+    return { dispatched: false, reason: `http_${res.status}` };
+  } catch (err) {
+    console.error(JSON.stringify({ event: "watchdog_dispatch_error", err: String(err) }));
+    return { dispatched: false, reason: "network_error" };
+  }
+}
+
 async function handleScheduledWatchdog(env, nowSec = Math.floor(Date.now() / 1000)) {
   const hb = await getKvJson(env, "bot_heartbeat", null);
   if (!hb || !Number(hb.ts || 0)) {
@@ -2669,33 +2902,9 @@ async function handleScheduledWatchdog(env, nowSec = Math.floor(Date.now() / 100
   if (ageSec < 720) {
     return { status: "healthy", ageSec };
   }
-  let dispatched = false;
+  const dispRes = await triggerGitHubBotWorkflow(env, nowSec, { minCooldownSec: 1200 });
+  const dispatched = Boolean(dispRes.dispatched);
   let notified = false;
-  const repo = String(env.GH_REPO || "vampyrials/hex-oracle");
-  if (env.GH_PAT && env.EDGE_KV) {
-    const lastDisp = Number((await env.EDGE_KV.get("kv:watchdog_dispatch_ts")) || 0);
-    if (!lastDisp || (nowSec - lastDisp) >= 1200) {
-      try {
-        const res = await fetch(`https://api.github.com/repos/${repo}/actions/workflows/bot.yml/dispatches`, {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${env.GH_PAT}`,
-            Accept: "application/vnd.github+json",
-            "User-Agent": "hex-oracle-edge-watchdog",
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({ ref: "main" }),
-          signal: AbortSignal.timeout(8000),
-        });
-        if (res.ok || res.status === 204) {
-          dispatched = true;
-          await env.EDGE_KV.put("kv:watchdog_dispatch_ts", String(nowSec), { expirationTtl: 3600 });
-        }
-      } catch (err) {
-        console.error(JSON.stringify({ event: "watchdog_dispatch_error", err: String(err) }));
-      }
-    }
-  }
   // Silent owner-only DM at >=25m stale (NEVER message GROUP_CHAT_ID)
   if (ageSec >= 1500 && env.OWNER_CHAT_ID && env.TELEGRAM_BOT_TOKEN && env.EDGE_KV) {
     const lastDm = Number((await env.EDGE_KV.get("kv:watchdog_dm_ts")) || 0);

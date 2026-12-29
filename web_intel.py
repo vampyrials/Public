@@ -331,6 +331,103 @@ async def fetch_jupiter_v3_prices(
     return merged
 
 
+_JUPITER_SWAP_QUOTE_URL = "https://lite-api.jup.ag/swap/v1/quote"
+_SOL_NATIVE_MINT = "So11111111111111111111111111111111111111112"
+
+
+async def fetch_jupiter_swap_quote(
+    client: httpx.AsyncClient | None,
+    *,
+    input_mint: str,
+    output_mint: str,
+    amount_raw: int,
+    slippage_bps: int = 300,
+    timeout: float = 2.5,
+) -> dict[str, Any] | None:
+    """Fetches a real $0 Jupiter Swap v1 quote (no wallet/signing required)."""
+    if client is None or not input_mint or not output_mint or int(amount_raw or 0) <= 0:
+        return None
+    try:
+        r = await client.get(
+            _JUPITER_SWAP_QUOTE_URL,
+            params={
+                "inputMint": str(input_mint).strip(),
+                "outputMint": str(output_mint).strip(),
+                "amount": str(int(amount_raw)),
+                "slippageBps": str(int(slippage_bps)),
+            },
+            timeout=timeout,
+        )
+        if r.status_code != 200:
+            return None
+        data = r.json()
+        if not isinstance(data, dict):
+            return None
+        in_amt = int(data.get("inAmount") or 0)
+        out_amt = int(data.get("outAmount") or 0)
+        if in_amt <= 0 or out_amt <= 0:
+            return None
+        try:
+            pi_pct = round(abs(float(data.get("priceImpactPct") or 0.0)) * 100.0, 3)
+        except (TypeError, ValueError):
+            pi_pct = 0.0
+        route_plan = data.get("routePlan")
+        hops = len(route_plan) if isinstance(route_plan, list) and route_plan else 1
+        return {
+            "in_amount": in_amt,
+            "out_amount": out_amt,
+            "price_impact_pct": pi_pct,
+            "hops": hops,
+        }
+    except Exception as exc:
+        logger.debug("Jupiter swap quote error: %s", _redact_secrets(exc))
+        return None
+
+
+async def fetch_solana_roundtrip_quote_impact(
+    client: httpx.AsyncClient | None,
+    *,
+    mint: str,
+    stake_usd: float,
+    sol_usd: float = 150.0,
+    timeout: float = 2.5,
+) -> dict[str, Any] | None:
+    """Measures real on-chain round-trip drag (WSOL -> mint -> WSOL) via Jupiter Quote API ($0)."""
+    clean_mint = str(mint or "").strip()
+    if client is None or not clean_mint or clean_mint == _SOL_NATIVE_MINT or float(stake_usd or 0.0) <= 0.0:
+        return None
+    eff_sol = max(10.0, float(sol_usd or 150.0))
+    lamports = max(1_000_000, int((float(stake_usd) / eff_sol) * 1_000_000_000))
+    buy_q = await fetch_jupiter_swap_quote(
+        client,
+        input_mint=_SOL_NATIVE_MINT,
+        output_mint=clean_mint,
+        amount_raw=lamports,
+        timeout=timeout,
+    )
+    if not buy_q or int(buy_q.get("out_amount") or 0) <= 0:
+        return None
+    sell_q = await fetch_jupiter_swap_quote(
+        client,
+        input_mint=clean_mint,
+        output_mint=_SOL_NATIVE_MINT,
+        amount_raw=int(buy_q["out_amount"]),
+        timeout=timeout,
+    )
+    if sell_q and int(sell_q.get("out_amount") or 0) > 0:
+        rt_drag_pct = round(max(0.0, (1.0 - (int(sell_q["out_amount"]) / float(lamports))) * 100.0), 2)
+        sell_imp = float(sell_q["price_impact_pct"])
+    else:
+        rt_drag_pct = round(float(buy_q["price_impact_pct"]) * 2.0, 2)
+        sell_imp = 0.0
+    return {
+        "buy_impact_pct": float(buy_q["price_impact_pct"]),
+        "sell_impact_pct": sell_imp,
+        "roundtrip_drag_pct": rt_drag_pct,
+        "hops": int(buy_q.get("hops") or 1),
+    }
+
+
 def _is_disallowed_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
     """Blocks private, loopback, link-local, multicast, reserved, unspecified, and IPv4-mapped equivalents."""
     target = ip.ipv4_mapped if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None else ip

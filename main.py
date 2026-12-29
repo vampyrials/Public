@@ -115,6 +115,7 @@ from web_intel import (
     get_cached_live_pair,
     put_cached_live_pair,
     fetch_jupiter_v3_prices,
+    fetch_solana_roundtrip_quote_impact,
     fetch_twitter_info,
     call_llm_with_fallback,
     verify_twitter_url,
@@ -646,14 +647,21 @@ async def run_and_reply_launch_check(
             )
         return
 
-    # При ручном /check добавляем 1 чистый ряд кнопок
+    # При ручном /check добавляем 1 чистый ряд кнопок (🤖 Paper Buy строго в ЛС владельца!)
     check_markup: dict[str, Any] | None = None
     if manual and norm_chain:
-        check_markup = {
-            "inline_keyboard": [[
-                {"text": "GMGN", "url": cfg.gmgn_url_template.format(chain=norm_chain, address=token_address)},
-            ]]
-        }
+        chk_row: list[dict[str, str]] = [
+            {"text": "GMGN", "url": cfg.gmgn_url_template.format(chain=norm_chain, address=token_address)},
+        ]
+        if (
+            not targets
+            and norm_chain in ("solana", "base", "bsc")
+            and str(chat_id or "") == str(cfg.telegram_chat_id)
+            and not str(chat_id or "").startswith("-")
+        ):
+            ch_s = "sol" if norm_chain == "solana" else norm_chain
+            chk_row.append({"text": "🤖 Paper Buy", "callback_data": f"pp:mbuy:{ch_s}:{token_address}"})
+        check_markup = {"inline_keyboard": [chk_row]}
 
     cache_key = f"{norm_chain}:{token_address.lower()}:{'deep' if deep else 'fast'}"
     cached = _LAUNCH_CHECK_CACHE.get(cache_key)
@@ -892,6 +900,13 @@ async def run_and_reply_solana_dm_check(
         tx_label="Solscan",
         chain="solana",
     )
+    if str(target_chat) == str(cfg.telegram_chat_id) and not str(target_chat).startswith("-"):
+        kb_rows = list((markup or {}).get("inline_keyboard") or [])
+        kb_rows.append([
+            {"text": "🤖 Paper Buy", "callback_data": f"pp:mbuy:sol:{clean_mint}"},
+            {"text": "📊 Portfolio", "callback_data": "pp:dash"},
+        ])
+        markup = {"inline_keyboard": kb_rows}
     chart_png = await _render_live_chart_for_pair(
         client, bp, age_min, entry_mcap=mcap_val, buys_pct=buys_pct, network="solana"
     )
@@ -2009,7 +2024,7 @@ async def handle_callback_query(
                 return
             if data.startswith("pp:close:"):
                 pos_id = data[9:].strip()
-                pos_obj = _PAPER_TRADER.open_positions.get(pos_id)
+                pos_obj = _PAPER_TRADER.open_positions.get(pos_id) or _PAPER_TRADER.manual_positions.get(pos_id)
                 if not isinstance(pos_obj, dict):
                     await answer_callback_query(client, cfg, cb_id, "Position already closed")
                     return
@@ -2044,6 +2059,42 @@ async def handle_callback_query(
                     await answer_callback_query(client, cfg, cb_id, "✂️ Paper position closed")
                 else:
                     await answer_callback_query(client, cfg, cb_id, "Could not close")
+                return
+            if data.startswith("pp:mbuy:"):
+                rest_mb = data[8:].strip()
+                ch_short, _, ca_mb = rest_mb.partition(":")
+                ch_mb = {"sol": "solana", "base": "base", "bsc": "bsc"}.get(ch_short.strip().lower(), "")
+                ca_mb = ca_mb.strip()
+                if not ch_mb or not ca_mb:
+                    await answer_callback_query(client, cfg, cb_id, "Unsupported chain")
+                    return
+                bp_mb = get_cached_live_pair(ch_mb, ca_mb, max_age_sec=30.0)
+                if not isinstance(bp_mb, dict):
+                    td_mb = await fetch_dex_token_cached(client, ca_mb, ttl_sec=10.0, timeout=7.0, max_retries=0)
+                    rps_mb = (td_mb or {}).get("pairs") if isinstance(td_mb, dict) else None
+                    if isinstance(rps_mb, list) and rps_mb:
+                        bp_mb = select_best_pair(rps_mb, ch_mb, ca_mb)
+                if not isinstance(bp_mb, dict):
+                    await answer_callback_query(client, cfg, cb_id, "No active DEX pair found")
+                    return
+                mc_mb = float(bp_mb.get("marketCap") or bp_mb.get("fdv") or 0.0)
+                liq_mb = float((bp_mb.get("liquidity") or {}).get("usd") or 0.0)
+                sym_mb = str((bp_mb.get("baseToken") or {}).get("symbol") or "TOKEN").strip().lstrip("$")
+                jq_mb = None
+                if ch_mb == "solana":
+                    sol_usd_mb = float((getattr(_MACRO_RADARS, "_hl_mark_prices", None) or {}).get("SOL") or 150.0)
+                    jq_mb = await fetch_solana_roundtrip_quote_impact(
+                        client, mint=ca_mb, stake_usd=6.0, sol_usd=sol_usd_mb, timeout=2.5
+                    )
+                pos_mb, txt_mb, kb_mb = _PAPER_TRADER.open_manual_meme_position(
+                    chain=ch_mb, ca=ca_mb, symbol=sym_mb, entry_mcap=mc_mb, liq_usd=liq_mb, jup_quote=jq_mb,
+                )
+                if pos_mb is None or not txt_mb:
+                    await answer_callback_query(client, cfg, cb_id, "Skipped (already open / low liq / cash)")
+                    return
+                await _persist_dedup_state_now(client, _FOMO_RADAR_REF)
+                await _paper_send_owner_dm(client, cfg, txt_mb, reply_markup=kb_mb, disable_notification=True)
+                await answer_callback_query(client, cfg, cb_id, f"🤖 Manual Paper Buy: ${sym_mb}"[:120])
                 return
 
         if data.startswith("lt:") and _CALLOUTS is not None:
@@ -5038,6 +5089,22 @@ async def _paper_try_open_meme(
             conviction_tier=conviction_tier, lead=lead, whales=whales,
         )
         if pos is not None and txt:
+            if str(chain or "").lower() == "solana" and client is not None:
+                try:
+                    sol_usd_q = float((getattr(_MACRO_RADARS, "_hl_mark_prices", None) or {}).get("SOL") or 150.0)
+                    jq = await fetch_solana_roundtrip_quote_impact(
+                        client,
+                        mint=ca,
+                        stake_usd=float(pos.get("initial_stake_usd") or 7.5),
+                        sol_usd=sol_usd_q,
+                        timeout=2.5,
+                    )
+                    if jq:
+                        _PAPER_TRADER.attach_jup_quote(str(pos["id"]), jq)
+                        jup_line = f"\n<b>Jup real RT</b> <code>{jq['roundtrip_drag_pct']:.2f}%</code> ({jq['hops']} hop)"
+                        txt = txt.replace("</blockquote>", jup_line + "</blockquote>", 1) if "</blockquote>" in txt else (txt + jup_line)
+                except Exception:
+                    pass
             _DEDUP_PUSH_URGENT = True
             await _paper_send_owner_dm(client, cfg, txt, reply_markup=kb, disable_notification=True)
     except Exception as exc:
@@ -9795,11 +9862,28 @@ async def _maintenance_loop(
                                 _TRADER_STATS.mark_digest_sent()
                                 await _TRADER_STATS.sync_to_github(client)
                                 logger.info("📰 Ежедневный PNG-дайджест FOMO (09:00 МСК) отправлен, закреплён и сохранён!")
+                        global _DEDUP_PUSH_URGENT
+                        if _PAPER_TRADER.should_send_morning_brief(target_msk_hour=9):
+                            brief_html = _PAPER_TRADER.build_morning_brief_html(stream_health=_STREAM_HEALTH)
+                            brief_kb = {"inline_keyboard": [[
+                                {"text": "📊 Portfolio", "callback_data": "pp:dash"},
+                                {"text": "🩺 Status", "callback_data": "wd:status"},
+                            ]]}
+                            if await _paper_send_owner_dm(client, cfg, brief_html, reply_markup=brief_kb, disable_notification=True):
+                                _PAPER_TRADER.mark_morning_brief_sent()
+                                _DEDUP_PUSH_URGENT = True
+                        ready_html = _PAPER_TRADER.check_arena_ready_alert(min_trades=30)
+                        if ready_html:
+                            _DEDUP_PUSH_URGENT = True
+                            await _paper_send_owner_dm(
+                                client, cfg, ready_html,
+                                reply_markup={"inline_keyboard": [[{"text": "⚔️ Arena", "callback_data": "pp:tab:arena"}]]},
+                                disable_notification=False,
+                            )
                     except Exception as exc:
                         logger.debug("Ошибка авто-оценки статистики / дайджеста: %s", _redact_secrets(exc))
 
                 if _CLOUD_BRIDGE is not None and _CLOUD_BRIDGE.is_enabled:
-                    global _DEDUP_PUSH_URGENT
                     now_m = time.monotonic()
                     if (now_m - _CLOUD_BRIDGE.last_state_pull_mono) >= 60.0:
                         _CLOUD_BRIDGE.last_state_pull_mono = now_m

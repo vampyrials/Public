@@ -11226,6 +11226,158 @@ vm.runInNewContext(src, ctx);
         self.assertEqual(aut["buckets"]["FEE_SLIPPAGE_DRAG"]["n"], 1)
         self.assertGreater(aut["total_drag_usd"], 0.0)
 
+    def test_v136_owner_command_center_jup_quote_morning_brief_and_watchdog(self) -> None:
+        import ast
+        import asyncio
+        import subprocess
+        from pathlib import Path
+
+        import web_intel
+        from paper_trader import PaperTraderEngine
+        from tools.quant_lab import build_quant_dossier
+
+        # 1. Real 2-leg Jupiter round-trip quote impact calculation
+        class _MockJupResp:
+            def __init__(self, payload):
+                self.status_code = 200
+                self._payload = payload
+
+            def json(self):
+                return self._payload
+
+        class _MockJupClient:
+            def __init__(self):
+                self.calls = 0
+
+            async def get(self, url, params=None, timeout=2.5):
+                self.calls += 1
+                if self.calls == 1:
+                    return _MockJupResp({"inAmount": "40000000", "outAmount": "1000000", "priceImpactPct": "0.012", "routePlan": [{}, {}]})
+                return _MockJupResp({"inAmount": "1000000", "outAmount": "38800000", "priceImpactPct": "0.013", "routePlan": [{}]})
+
+        jq = asyncio.run(
+            web_intel.fetch_solana_roundtrip_quote_impact(
+                _MockJupClient(), mint="Mint111111111111111111111111111111111111111", stake_usd=6.0, sol_usd=150.0,
+            )
+        )
+        self.assertIsNotNone(jq)
+        self.assertAlmostEqual(jq["buy_impact_pct"], 1.2, places=2)
+        self.assertAlmostEqual(jq["sell_impact_pct"], 1.3, places=2)
+        self.assertAlmostEqual(jq["roundtrip_drag_pct"], 3.0, places=2)
+        self.assertEqual(jq["hops"], 2)
+
+        # 2. Telegram 64-byte callback_data limit check
+        for cb in (
+            "pp:mbuy:sol:" + "A" * 44,
+            "pp:mbuy:base:0x" + "1" * 40,
+            "pp:mbuy:bsc:0x" + "2" * 40,
+            "pp:tab:overview",
+            "pp:refresh:arena",
+            "wd:restart",
+        ):
+            self.assertLessEqual(len(cb.encode("utf-8")), 64, msg=f"callback too long: {cb}")
+
+        # 3. Manual Paper Buy stays isolated from Shadow Arena challengers + carries jup_rt_pct
+        t0 = 1_798_621_200.0  # 2026-12-29 09:00 UTC (12:00 MSK)
+        eng = PaperTraderEngine(initial_usd=50.0)
+        eng.mark_welcomed(now_ts=t0 - 3600.0)
+        p_man, txt_man, _ = eng.open_manual_meme_position(
+            chain="solana", ca="SoMan11111111111111111111111111111111111111", symbol="MYIDEA",
+            entry_mcap=120_000.0, liq_usd=40_000.0, jup_quote=jq, now_ts=t0,
+        )
+        self.assertIsNotNone(p_man)
+        self.assertIn("MANUAL PAPER BUY", txt_man)
+        self.assertIn("Jup real RT", txt_man)
+        self.assertEqual(eng.challengers["chal_a"]._open_count("memes"), 0)
+        self.assertEqual(eng.challengers["chal_b"]._open_count("memes"), 0)
+        self.assertEqual(eng._open_count("memes"), 0)  # manual buy does NOT pollute Champion open_positions!
+        self.assertEqual(eng.portfolios["memes"]["cash_usd"], 50.0)  # Champion cash untouched!
+        self.assertIn(p_man["ca"], {r[1] for r in eng.get_open_meme_targets()})
+        eng.manual_close_position(p_man["id"], mark_val=150_000.0, now_ts=t0 + 60.0)
+        self.assertEqual(eng.manual_closed_trades[-1]["setup"], "manual_dm")
+        self.assertAlmostEqual(eng.manual_closed_trades[-1]["jup_rt_pct"], 3.0, places=2)
+        self.assertEqual(len(eng.closed_trades), 0)
+
+        # 4. 3-tab HTML, Morning Brief & 30/30 Arena Ready Ping
+        self.assertIn("RECENT PAPER TRADES", eng.format_trades_html())
+        self.assertIn("Jup 3.0%", eng.format_trades_html())
+        self.assertIn("Tribunal Progress", eng.format_arena_html())
+        kb_ar = eng.build_dashboard_keyboard(active_tab="arena")
+        self.assertIn("• ⚔️ Arena", kb_ar["inline_keyboard"][0][2]["text"])
+        self.assertEqual(kb_ar["inline_keyboard"][1][0]["callback_data"], "pp:refresh:arena")
+
+        self.assertTrue(eng.should_send_morning_brief(now_ts=t0, target_msk_hour=9))
+        brief = eng.build_morning_brief_html(stream_health={"helius_ws": {"connected": True}}, now_ts=t0)
+        self.assertIn("MORNING BRIEF", brief)
+        self.assertIn("HELIUS_WS", brief)
+        eng.mark_morning_brief_sent(now_ts=t0)
+        self.assertFalse(eng.should_send_morning_brief(now_ts=t0 + 60.0, target_msk_hour=9))
+
+        # Trigger arena ready alert cleanly once when every profile has >=2 auto trades
+        for i in range(2):
+            ca_a = f"SoAut{i}1111111111111111111111111111111111111"
+            p_a, _, _ = eng.open_meme_position(
+                chain="solana", ca=ca_a, symbol=f"AUT{i}", setup="pre_pump",
+                entry_mcap=100_000.0, liq_usd=60_000.0, conviction_tier="buy_1x", now_ts=t0 + i * 100.0,
+            )
+            self.assertIsNotNone(p_a)
+            eng.handle_meme_event(ca=ca_a, kind="dev_dump", cur_mcap=95_000.0, liq_usd=20_000.0, now_ts=t0 + i * 100.0 + 30.0)
+        ready_msg = eng.check_arena_ready_alert(min_trades=2, now_ts=t0 + 300.0)
+        self.assertIsNotNone(ready_msg)
+        self.assertIn("ARENA READY FOR TRIBUNAL", ready_msg)
+        self.assertIsNone(eng.check_arena_ready_alert(min_trades=2, now_ts=t0 + 360.0))
+
+        # Persistence round-trip keeps brief/arena flags
+        snap = eng.export_state()
+        eng2 = PaperTraderEngine(initial_usd=50.0)
+        self.assertTrue(eng2.merge_state(snap))
+        self.assertEqual(eng2.last_brief_day, eng.last_brief_day)
+        self.assertTrue(eng2.arena_ready_notified)
+
+        # 5. Quant Lab excludes manual_dm from arena_ab counts & reports real_jup_rt_stats
+        dos = build_quant_dossier({"dedup_state": {"learning_ledger": {}, "paper_trader": snap}}, now_iso="2026-12-29 02:00 UTC")
+        self.assertEqual(dos["arena_ab"][0]["n_champ"], 2)  # 2 auto trades, manual_dm excluded!
+        self.assertEqual(dos["real_jup_rt_stats"]["n"], 1)
+        self.assertAlmostEqual(dos["real_jup_rt_stats"]["avg_pct"], 3.0, places=2)
+
+        # 6. Worker JS Node VM: 3 tabs, ops status card, and triggerGitHubBotWorkflow cooldown
+        js_check = (
+            "const fs = require('fs'); const vm = require('vm');\n"
+            "let src = fs.readFileSync('cloudflare-worker/src/index.js', 'utf8').replace(/export default \\{[\\s\\S]*$/, '');\n"
+            "let fetchCalls = 0;\n"
+            "const ctx = { URL, Date, Math, Number, String, Boolean, Array, Object, Map, Set, JSON, RegExp, console, TextEncoder, AbortSignal, crypto: {}, fetch: async () => { fetchCalls += 1; return { ok: true, status: 204 }; } };\n"
+            "vm.runInNewContext(src, ctx);\n"
+            "(async () => {\n"
+            "  const pt = { state_ver: 5, initial_usd: 50, label: 'Champ', portfolios: { memes: { initial_usd: 50, cash_usd: 52 }, hyperliquid: { initial_usd: 50, cash_usd: 50 }, polymarket: { initial_usd: 50, cash_usd: 50 } }, closed_trades: [{ closed_at: 1798621200, market: 'memes', symbol: 'MYIDEA', setup: 'manual_dm', pnl_usd: 1.5, roi_pct: 25, reason: 'MANUAL_CLOSE', jup_rt_pct: 2.4 }], arena: { chal_a: { label: 'Midcap Sniper', portfolios: { memes: { initial_usd: 50, cash_usd: 50 }, hyperliquid: { initial_usd: 50, cash_usd: 50 }, polymarket: { initial_usd: 50, cash_usd: 50 } }, closed_trades: [] } } };\n"
+            "  const trH = ctx.formatPaperTradesHtml(pt);\n"
+            "  if (!trH.includes('MYIDEA') || !trH.includes('Jup 2.4%')) throw new Error('Trades tab missing jup_rt');\n"
+            "  const arH = ctx.formatPaperArenaHtml(pt);\n"
+            "  if (!arH.includes('Tribunal Progress')) throw new Error('Arena tab missing progress');\n"
+            "  const stH = ctx.formatOpsStatusHtml({ ts: 1000, cycles: 7, alerts_sent: 2, fomo_db_count: 1053 }, { paper_trader: pt, learning_ledger: { a: {} }, telemetry: { streams: { helius_ws: { ok: true, quiet_s: 60 } } } }, { GH_PAT: 'x' }, 1120);\n"
+            "  if (!stH.includes('OPS STATUS') || !stH.includes('ARMED')) throw new Error('Status card bad: ' + stH);\n"
+            "  const kv = new Map();\n"
+            "  const env = { GH_PAT: 'tok', GH_REPO: 'vampyrials/hex-oracle', EDGE_KV: { get: async (k) => kv.get(k) || null, put: async (k, v) => { kv.set(k, v); } } };\n"
+            "  const d1 = await ctx.triggerGitHubBotWorkflow(env, 2000, { minCooldownSec: 600 });\n"
+            "  const d2 = await ctx.triggerGitHubBotWorkflow(env, 2100, { minCooldownSec: 600 });\n"
+            "  if (!d1.dispatched || d2.dispatched || d2.reason !== 'cooldown' || fetchCalls !== 1) throw new Error('Watchdog cooldown failed');\n"
+            "  console.log('V136_WORKER_CMD_CENTER_OK');\n"
+            "})().catch((e) => { console.error(e); process.exit(1); });\n"
+        )
+        res_js = subprocess.run(["node", "-e", js_check], capture_output=True, text=True, check=False)
+        self.assertEqual(res_js.returncode, 0, msg=res_js.stdout + "\n" + res_js.stderr)
+        self.assertIn("V136_WORKER_CMD_CENTER_OK", res_js.stdout)
+
+        # 7. Python 3.11 f-string backslash AST check
+        for fname in ("web_intel.py", "paper_trader.py", "tools/quant_lab.py"):
+            src_f = Path(fname).read_text(encoding="utf-8")
+            tree_f = ast.parse(src_f, filename=fname)
+            for node in ast.walk(tree_f):
+                if isinstance(node, ast.JoinedStr):
+                    for part in node.values:
+                        if isinstance(part, ast.FormattedValue):
+                            seg = ast.get_source_segment(src_f, part.value) or ""
+                            self.assertNotIn("\\", seg, msg=f"Backslash in {fname} f-string: {seg}")
+
 
 if __name__ == "__main__":
     unittest.main()

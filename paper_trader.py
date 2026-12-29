@@ -284,12 +284,17 @@ class PaperTraderEngine:
         self.updated_ts = 0.0
         self.paused = False
         self.welcomed = False
+        self.last_brief_day: str = ""
+        self.last_brief_eq: dict[str, float] = {}
+        self.arena_ready_notified: bool = False
         now_day = _utc_day(time.time())
         self.portfolios: dict[str, dict[str, Any]] = {
             m: _new_portfolio(self.initial_usd, now_day) for m in PAPER_MARKETS
         }
         self.open_positions: dict[str, dict[str, Any]] = {}
         self.closed_trades: list[dict[str, Any]] = []
+        self.manual_positions: dict[str, dict[str, Any]] = {}
+        self.manual_closed_trades: list[dict[str, Any]] = []
         self.cooldowns: dict[str, float] = {}
         self.challengers: dict[str, PaperTraderEngine] = {}
         if not self.is_shadow and enable_arena:
@@ -343,7 +348,7 @@ class PaperTraderEngine:
         return sum(1 for p in self.open_positions.values() if isinstance(p, dict) and p.get("market") == market)
 
     def has_open_memes(self) -> bool:
-        if self._open_count("memes") > 0:
+        if self._open_count("memes") > 0 or bool(self.manual_positions):
             return True
         return any(ch._open_count("memes") > 0 for ch in self.challengers.values())
 
@@ -354,7 +359,7 @@ class PaperTraderEngine:
         if not self.is_shadow and self.challengers:
             engines.extend(self.challengers.values())
         for eng in engines:
-            for p in eng.open_positions.values():
+            for p in list(eng.open_positions.values()) + list(eng.manual_positions.values()):
                 if not isinstance(p, dict) or p.get("market") != "memes":
                     continue
                 ca_raw = str(p.get("ca") or "").strip()
@@ -471,26 +476,187 @@ class PaperTraderEngine:
             ch_or_side = str(pos.get("side") or "LONG").upper()
         else:
             ch_or_side = str(pos.get("outcome") or "Yes").upper()
-        self.closed_trades.append(
-            {
-                "id": str(pos.get("id") or ""),
-                "market": mkt,
-                "symbol": str(pos.get("symbol") or "TOKEN")[:24],
-                "setup": str(pos.get("setup") or "")[:24],
-                "chain_or_side": ch_or_side,
-                "stake_usd": round(init_stake, 2),
-                "pnl_usd": round(pnl_usd, 3),
-                "roi_pct": round(roi_pct, 1),
-                "fees_usd": round(float(pos.get("total_fees_usd") or 0.0), 3),
-                "reason": str(reason or "CLOSE")[:24],
-                "opened_at": round(float(pos.get("opened_at") or now), 1),
-                "closed_at": round(float(now), 1),
-            }
-        )
+        rec_tr: dict[str, Any] = {
+            "id": str(pos.get("id") or ""),
+            "market": mkt,
+            "symbol": str(pos.get("symbol") or "TOKEN")[:24],
+            "setup": str(pos.get("setup") or "")[:24],
+            "chain_or_side": ch_or_side,
+            "stake_usd": round(init_stake, 2),
+            "pnl_usd": round(pnl_usd, 3),
+            "roi_pct": round(roi_pct, 1),
+            "fees_usd": round(float(pos.get("total_fees_usd") or 0.0), 3),
+            "reason": str(reason or "CLOSE")[:24],
+            "opened_at": round(float(pos.get("opened_at") or now), 1),
+            "closed_at": round(float(now), 1),
+        }
+        jq = pos.get("jup_quote")
+        if isinstance(jq, dict) and jq.get("roundtrip_drag_pct") is not None:
+            rec_tr["jup_rt_pct"] = round(float(jq["roundtrip_drag_pct"]), 2)
+        self.closed_trades.append(rec_tr)
         if len(self.closed_trades) > self._closed_cap:
             self.closed_trades = self.closed_trades[-self._closed_cap :]
 
     # ── Meme entries ──────────────────────────────────────────────────────────
+
+    def attach_jup_quote(self, pos_id: str, jup_quote: dict[str, Any]) -> bool:
+        """Stores real on-chain Jupiter round-trip quote impact diagnostically (does not alter simulated PnL)."""
+        pos = self.open_positions.get(str(pos_id or ""))
+        if not isinstance(pos, dict) or not isinstance(jup_quote, dict):
+            return False
+        pos["jup_quote"] = {
+            "buy_impact_pct": round(float(jup_quote.get("buy_impact_pct") or 0.0), 3),
+            "sell_impact_pct": round(float(jup_quote.get("sell_impact_pct") or 0.0), 3),
+            "roundtrip_drag_pct": round(float(jup_quote.get("roundtrip_drag_pct") or 0.0), 2),
+            "hops": int(jup_quote.get("hops") or 1),
+        }
+        self._bump(time.time())
+        return True
+
+    def open_manual_meme_position(
+        self,
+        *,
+        chain: str,
+        ca: str,
+        symbol: str,
+        entry_mcap: float,
+        liq_usd: float,
+        jup_quote: dict[str, Any] | None = None,
+        stake_usd: float = 6.0,
+        now_ts: float | None = None,
+    ) -> tuple[dict[str, Any] | None, str, dict[str, Any] | None]:
+        """Manual Owner DM Paper Buy — 100% isolated from Champion portfolios, open_positions & Shadow Arena."""
+        now = time.time() if now_ts is None else float(now_ts)
+        ch = str(chain or "").strip().lower()
+        ca_raw = str(ca or "").strip()
+        ca_l = ca_raw.lower()
+        em = float(entry_mcap or 0.0)
+        liq = float(liq_usd or 0.0)
+        if not ca_raw or ch not in MEME_ALLOWED_CHAINS or em <= 0.0 or liq < 5_000.0:
+            return None, "", None
+        if any(
+            isinstance(p, dict) and str(p.get("ca_low") or "") == ca_l
+            for p in self.manual_positions.values()
+        ):
+            return None, "", None
+        if len(self.manual_positions) >= 10:
+            return None, "", None
+        stake = round(max(2.50, min(25.0, float(stake_usd or 6.0))), 2)
+        slip = _meme_slippage_rate(liq, panic=False)
+        entry_fee = _meme_leg_fee(ch, stake)
+        net_after_fee = max(0.0, stake - entry_fee)
+        if net_after_fee <= 0.50:
+            return None, "", None
+        entry_fill_mc = em * (1.0 + slip)
+        pos_id = _short_id("mm", f"{ch}:{ca_l}:{int(now)}")
+        sym = str(symbol or "TOKEN").strip().lstrip("$")[:24] or "TOKEN"
+        pos: dict[str, Any] = {
+            "id": pos_id,
+            "market": "memes",
+            "is_manual": True,
+            "chain": ch,
+            "ca": ca_raw,
+            "ca_low": ca_l,
+            "symbol": sym,
+            "setup": "manual_dm",
+            "conviction": "MANUAL",
+            "lead": "owner",
+            "whales": 1,
+            "entry_mcap": round(em, 2),
+            "entry_fill_mcap": round(entry_fill_mc, 2),
+            "cur_mcap": round(em, 2),
+            "peak_mcap": round(em, 2),
+            "entry_liq": round(liq, 2),
+            "cur_liq": round(liq, 2),
+            "peak_liq": round(liq, 2),
+            "initial_stake_usd": stake,
+            "remaining_stake_usd": round(net_after_fee, 4),
+            "remaining_frac": 1.0,
+            "realized_pnl_usd": round(-entry_fee, 4),
+            "total_fees_usd": round(entry_fee, 4),
+            "tp1_taken": False,
+            "tp1_hits": 0,
+            "sl_hits": 0,
+            "opened_at": round(now, 1),
+        }
+        if isinstance(jup_quote, dict):
+            pos["jup_quote"] = {
+                "buy_impact_pct": round(float(jup_quote.get("buy_impact_pct") or 0.0), 3),
+                "sell_impact_pct": round(float(jup_quote.get("sell_impact_pct") or 0.0), 3),
+                "roundtrip_drag_pct": round(float(jup_quote.get("roundtrip_drag_pct") or 0.0), 2),
+                "hops": int(jup_quote.get("hops") or 1),
+            }
+        self.manual_positions[pos_id] = pos
+        self._bump(now)
+        ch_tag = _CHAIN_TAGS.get(ch, ch.upper())
+        jq_s = ""
+        if isinstance(pos.get("jup_quote"), dict):
+            jq_s = f" · <b>Jup real RT</b> <code>{pos['jup_quote']['roundtrip_drag_pct']:.2f}%</code>"
+        txt = (
+            f"🤖 <b>MANUAL PAPER BUY · ${html.escape(sym)}</b> · <code>{ch_tag}</code> · <code>sandbox</code>\n"
+            f"<blockquote>"
+            f"<b>Stake</b> <code>${stake:.2f}</code> · <b>Fill MC</b> <code>{format_usd(entry_fill_mc)}</code> (<code>+{slip * 100.0:.1f}%</code> slip, fee <code>${entry_fee:.2f}</code>){jq_s}\n"
+            f"<b>Liq</b> <code>{format_usd(liq)}</code> · <i>100% isolated from Champion &amp; Shadow Arena A/B stats.</i>"
+            f"</blockquote>"
+        )
+        return pos, txt, _close_markup(pos)
+
+    def _close_manual_meme_pos(
+        self,
+        pos: dict[str, Any],
+        *,
+        exit_mcap: float,
+        cur_liq: float,
+        reason: str,
+        panic: bool,
+        now: float,
+    ) -> dict[str, Any]:
+        ch = str(pos.get("chain") or "solana")
+        slip = _meme_slippage_rate(cur_liq or float(pos.get("cur_liq") or 0.0), panic=panic)
+        fill_mc = max(0.0, float(exit_mcap or 0.0) * (1.0 - slip))
+        ent_fill = max(1.0, float(pos.get("entry_fill_mcap") or pos.get("entry_mcap") or 1.0))
+        if cur_liq < 1500.0 and fill_mc > ent_fill * 0.15:
+            fill_mc = ent_fill * 0.15
+        mult = max(0.0, fill_mc / ent_fill)
+        rem_basis = float(pos.get("remaining_stake_usd") or 0.0)
+        gross_proc = rem_basis * mult
+        exit_fee = _meme_leg_fee(ch, gross_proc)
+        net_proc = max(0.0, gross_proc - exit_fee)
+        tot_pnl = float(pos.get("realized_pnl_usd") or 0.0) + (net_proc - rem_basis)
+        tot_fees = float(pos.get("total_fees_usd") or 0.0) + exit_fee
+        init_st = max(0.01, float(pos.get("initial_stake_usd") or 1.0))
+        roi_pct = (tot_pnl / init_st) * 100.0
+        rec_m: dict[str, Any] = {
+            "id": str(pos.get("id") or ""),
+            "market": "memes",
+            "symbol": str(pos.get("symbol") or "TOKEN")[:24],
+            "setup": "manual_dm",
+            "chain_or_side": ch,
+            "stake_usd": round(init_st, 2),
+            "pnl_usd": round(tot_pnl, 3),
+            "roi_pct": round(roi_pct, 1),
+            "fees_usd": round(tot_fees, 3),
+            "reason": str(reason or "MANUAL_CLOSE")[:24],
+            "opened_at": round(float(pos.get("opened_at") or now), 1),
+            "closed_at": round(float(now), 1),
+        }
+        jq = pos.get("jup_quote")
+        if isinstance(jq, dict) and jq.get("roundtrip_drag_pct") is not None:
+            rec_m["jup_rt_pct"] = round(float(jq["roundtrip_drag_pct"]), 2)
+        self.manual_positions.pop(str(pos.get("id") or ""), None)
+        self.manual_closed_trades.append(rec_m)
+        if len(self.manual_closed_trades) > 40:
+            self.manual_closed_trades = self.manual_closed_trades[-40:]
+        self._bump(now)
+        ico = "✅" if tot_pnl >= 0.0 else "🛑"
+        txt = (
+            f"{ico} <b>MANUAL CLOSE · ${html.escape(str(pos.get('symbol') or 'TOKEN'))}</b> · <code>{html.escape(reason)}</code>\n"
+            f"<blockquote>"
+            f"<b>PnL</b> <code>{_fmt_signed_usd(tot_pnl)}</code> (<code>{roi_pct:+.1f}%</code>) · <b>Mult</b> <code>×{mult:.2f}</code>\n"
+            f"<b>MC</b> <code>{format_usd(ent_fill)} → {format_usd(fill_mc)}</code> · <i>Sandbox (A/B untouched)</i>"
+            f"</blockquote>"
+        )
+        return {"text": txt, "reply_markup": _portfolio_only_markup(), "loud": True, "urgent": True}
 
     def open_meme_position(
         self,
@@ -816,6 +982,23 @@ class PaperTraderEngine:
             if (not tp1_taken and age_min >= 24 * 60.0 and mc < ent_fill * 1.25) or age_min >= 72 * 60.0:
                 out.append(self._close_meme_leg(pos, frac_of_remaining=1.0, exit_mcap=mc, cur_liq=liq, reason="TIME_STOP", panic=False, now=now, loud=False))
                 continue
+        # Also update manual sandbox positions (100% isolated from Champion & Arena)
+        for mpos in [p for p in list(self.manual_positions.values()) if isinstance(p, dict) and str(p.get("ca_low") or "") == ca_l]:
+            mpos["cur_mcap"] = round(mc, 2)
+            mpos["cur_liq"] = round(liq, 2)
+            if mc > float(mpos.get("peak_mcap") or 0.0):
+                mpos["peak_mcap"] = round(mc, 2)
+            ent_fm = max(1.0, float(mpos.get("entry_fill_mcap") or mpos.get("entry_mcap") or 1.0))
+            if (liq > 0.0 and liq < 1500.0) or mc <= ent_fm * 0.12:
+                out.append(self._close_manual_meme_pos(mpos, exit_mcap=mc, cur_liq=liq, reason="RUG", panic=True, now=now))
+            elif mc <= ent_fm * sl_ratio:
+                mpos["sl_hits"] = int(mpos.get("sl_hits") or 0) + 1
+                if mpos["sl_hits"] >= 2:
+                    out.append(self._close_manual_meme_pos(mpos, exit_mcap=mc, cur_liq=liq, reason="STOP_LOSS", panic=False, now=now))
+            elif mc >= ent_fm * tp1_mult:
+                mpos["tp1_hits"] = int(mpos.get("tp1_hits") or 0) + 1
+                if mpos["tp1_hits"] >= 2:
+                    out.append(self._close_manual_meme_pos(mpos, exit_mcap=mc, cur_liq=liq, reason="TP_TARGET", panic=False, now=now))
         return [] if self.is_shadow else out
 
     def handle_meme_event(
@@ -864,6 +1047,23 @@ class PaperTraderEngine:
                 out.append(self._close_meme_leg(pos, frac_of_remaining=1.0, exit_mcap=mc, cur_liq=liq, reason="FADING_PEAK", panic=False, now=now, loud=True))
             elif ev_k == "lead_out" and (not tp1_taken or mc < peak_mc * 0.88):
                 out.append(self._close_meme_leg(pos, frac_of_remaining=1.0, exit_mcap=mc, cur_liq=liq, reason="LEAD_OUT", panic=False, now=now, loud=True))
+        # Also update manual sandbox positions (100% isolated from Champion & Arena)
+        for mpos in [p for p in list(self.manual_positions.values()) if isinstance(p, dict) and str(p.get("ca_low") or "") == ca_l]:
+            mpos["cur_mcap"] = round(mc, 2)
+            mpos["cur_liq"] = round(liq, 2)
+            if mc > float(mpos.get("peak_mcap") or 0.0):
+                mpos["peak_mcap"] = round(mc, 2)
+            ent_fm = max(1.0, float(mpos.get("entry_fill_mcap") or mpos.get("entry_mcap") or 1.0))
+            if (liq > 0.0 and liq < 1500.0) or mc <= ent_fm * 0.12:
+                out.append(self._close_manual_meme_pos(mpos, exit_mcap=mc, cur_liq=liq, reason="RUG", panic=True, now=now))
+            elif mc <= ent_fm * sl_ratio:
+                mpos["sl_hits"] = int(mpos.get("sl_hits") or 0) + 1
+                if mpos["sl_hits"] >= 2:
+                    out.append(self._close_manual_meme_pos(mpos, exit_mcap=mc, cur_liq=liq, reason="STOP_LOSS", panic=False, now=now))
+            elif mc >= ent_fm * tp1_mult:
+                mpos["tp1_hits"] = int(mpos.get("tp1_hits") or 0) + 1
+                if mpos["tp1_hits"] >= 2:
+                    out.append(self._close_manual_meme_pos(mpos, exit_mcap=mc, cur_liq=liq, reason="TP_TARGET", panic=False, now=now))
         return [] if self.is_shadow else out
 
     # ── Hyperliquid entries & exits ───────────────────────────────────────────
@@ -1126,6 +1326,23 @@ class PaperTraderEngine:
             if age_hr >= 48.0 and abs(move_pct) < 4.0:
                 out.append(self._close_hl_leg(pos, frac_of_remaining=1.0, exit_px=mk, reason="HL_TIME_STOP", now=now, loud=False))
                 continue
+        # Also update manual sandbox positions (100% isolated from Champion & Arena)
+        for mpos in [p for p in list(self.manual_positions.values()) if isinstance(p, dict) and str(p.get("ca_low") or "") == ca_l]:
+            mpos["cur_mcap"] = round(mc, 2)
+            mpos["cur_liq"] = round(liq, 2)
+            if mc > float(mpos.get("peak_mcap") or 0.0):
+                mpos["peak_mcap"] = round(mc, 2)
+            ent_fm = max(1.0, float(mpos.get("entry_fill_mcap") or mpos.get("entry_mcap") or 1.0))
+            if (liq > 0.0 and liq < 1500.0) or mc <= ent_fm * 0.12:
+                out.append(self._close_manual_meme_pos(mpos, exit_mcap=mc, cur_liq=liq, reason="RUG", panic=True, now=now))
+            elif mc <= ent_fm * sl_ratio:
+                mpos["sl_hits"] = int(mpos.get("sl_hits") or 0) + 1
+                if mpos["sl_hits"] >= 2:
+                    out.append(self._close_manual_meme_pos(mpos, exit_mcap=mc, cur_liq=liq, reason="STOP_LOSS", panic=False, now=now))
+            elif mc >= ent_fm * tp1_mult:
+                mpos["tp1_hits"] = int(mpos.get("tp1_hits") or 0) + 1
+                if mpos["tp1_hits"] >= 2:
+                    out.append(self._close_manual_meme_pos(mpos, exit_mcap=mc, cur_liq=liq, reason="TP_TARGET", panic=False, now=now))
         return [] if self.is_shadow else out
 
     def handle_hl_whale_close(
@@ -1161,6 +1378,23 @@ class PaperTraderEngine:
                 px = float(exit_px or pos.get("cur_px") or pos.get("entry_px") or 0.0)
                 if px > 0.0:
                     out.append(self._close_hl_leg(pos, frac_of_remaining=1.0, exit_px=px, reason=reason, now=now, loud=True))
+        # Also update manual sandbox positions (100% isolated from Champion & Arena)
+        for mpos in [p for p in list(self.manual_positions.values()) if isinstance(p, dict) and str(p.get("ca_low") or "") == ca_l]:
+            mpos["cur_mcap"] = round(mc, 2)
+            mpos["cur_liq"] = round(liq, 2)
+            if mc > float(mpos.get("peak_mcap") or 0.0):
+                mpos["peak_mcap"] = round(mc, 2)
+            ent_fm = max(1.0, float(mpos.get("entry_fill_mcap") or mpos.get("entry_mcap") or 1.0))
+            if (liq > 0.0 and liq < 1500.0) or mc <= ent_fm * 0.12:
+                out.append(self._close_manual_meme_pos(mpos, exit_mcap=mc, cur_liq=liq, reason="RUG", panic=True, now=now))
+            elif mc <= ent_fm * sl_ratio:
+                mpos["sl_hits"] = int(mpos.get("sl_hits") or 0) + 1
+                if mpos["sl_hits"] >= 2:
+                    out.append(self._close_manual_meme_pos(mpos, exit_mcap=mc, cur_liq=liq, reason="STOP_LOSS", panic=False, now=now))
+            elif mc >= ent_fm * tp1_mult:
+                mpos["tp1_hits"] = int(mpos.get("tp1_hits") or 0) + 1
+                if mpos["tp1_hits"] >= 2:
+                    out.append(self._close_manual_meme_pos(mpos, exit_mcap=mc, cur_liq=liq, reason="TP_TARGET", panic=False, now=now))
         return [] if self.is_shadow else out
 
     # ── Polymarket entries & exits ────────────────────────────────────────────
@@ -1387,6 +1621,23 @@ class PaperTraderEngine:
                 out.append(self._close_pm_position(pos, exit_px=px, reason="PM_TP", resolved=False, now=now, loud=True))
             elif px <= ent_fill - sl_c or px <= 0.04:
                 out.append(self._close_pm_position(pos, exit_px=px, reason="PM_SL", resolved=False, now=now, loud=True))
+        # Also update manual sandbox positions (100% isolated from Champion & Arena)
+        for mpos in [p for p in list(self.manual_positions.values()) if isinstance(p, dict) and str(p.get("ca_low") or "") == ca_l]:
+            mpos["cur_mcap"] = round(mc, 2)
+            mpos["cur_liq"] = round(liq, 2)
+            if mc > float(mpos.get("peak_mcap") or 0.0):
+                mpos["peak_mcap"] = round(mc, 2)
+            ent_fm = max(1.0, float(mpos.get("entry_fill_mcap") or mpos.get("entry_mcap") or 1.0))
+            if (liq > 0.0 and liq < 1500.0) or mc <= ent_fm * 0.12:
+                out.append(self._close_manual_meme_pos(mpos, exit_mcap=mc, cur_liq=liq, reason="RUG", panic=True, now=now))
+            elif mc <= ent_fm * sl_ratio:
+                mpos["sl_hits"] = int(mpos.get("sl_hits") or 0) + 1
+                if mpos["sl_hits"] >= 2:
+                    out.append(self._close_manual_meme_pos(mpos, exit_mcap=mc, cur_liq=liq, reason="STOP_LOSS", panic=False, now=now))
+            elif mc >= ent_fm * tp1_mult:
+                mpos["tp1_hits"] = int(mpos.get("tp1_hits") or 0) + 1
+                if mpos["tp1_hits"] >= 2:
+                    out.append(self._close_manual_meme_pos(mpos, exit_mcap=mc, cur_liq=liq, reason="TP_TARGET", panic=False, now=now))
         return [] if self.is_shadow else out
 
     def handle_pm_sniper_out(
@@ -1418,6 +1669,23 @@ class PaperTraderEngine:
                 continue
             px = float(sell_px or pos.get("cur_px") or pos.get("entry_px") or 0.5)
             out.append(self._close_pm_position(pos, exit_px=px, reason="PM_SNIPER_OUT", resolved=False, now=now, loud=True))
+        # Also update manual sandbox positions (100% isolated from Champion & Arena)
+        for mpos in [p for p in list(self.manual_positions.values()) if isinstance(p, dict) and str(p.get("ca_low") or "") == ca_l]:
+            mpos["cur_mcap"] = round(mc, 2)
+            mpos["cur_liq"] = round(liq, 2)
+            if mc > float(mpos.get("peak_mcap") or 0.0):
+                mpos["peak_mcap"] = round(mc, 2)
+            ent_fm = max(1.0, float(mpos.get("entry_fill_mcap") or mpos.get("entry_mcap") or 1.0))
+            if (liq > 0.0 and liq < 1500.0) or mc <= ent_fm * 0.12:
+                out.append(self._close_manual_meme_pos(mpos, exit_mcap=mc, cur_liq=liq, reason="RUG", panic=True, now=now))
+            elif mc <= ent_fm * sl_ratio:
+                mpos["sl_hits"] = int(mpos.get("sl_hits") or 0) + 1
+                if mpos["sl_hits"] >= 2:
+                    out.append(self._close_manual_meme_pos(mpos, exit_mcap=mc, cur_liq=liq, reason="STOP_LOSS", panic=False, now=now))
+            elif mc >= ent_fm * tp1_mult:
+                mpos["tp1_hits"] = int(mpos.get("tp1_hits") or 0) + 1
+                if mpos["tp1_hits"] >= 2:
+                    out.append(self._close_manual_meme_pos(mpos, exit_mcap=mc, cur_liq=liq, reason="TP_TARGET", panic=False, now=now))
         return [] if self.is_shadow else out
 
     # ── Controls & Persistence ────────────────────────────────────────────────
@@ -1429,6 +1697,11 @@ class PaperTraderEngine:
         now_ts: float | None = None,
     ) -> dict[str, Any] | None:
         now = time.time() if now_ts is None else float(now_ts)
+        pos_man = self.manual_positions.get(str(pos_id or ""))
+        if isinstance(pos_man, dict):
+            mc_m = float(mark_val or pos_man.get("cur_mcap") or pos_man.get("entry_mcap") or 0.0)
+            liq_m = float(pos_man.get("cur_liq") or pos_man.get("entry_liq") or 0.0)
+            return self._close_manual_meme_pos(pos_man, exit_mcap=mc_m, cur_liq=liq_m, reason="MANUAL_CLOSE", panic=False, now=now)
         pos = self.open_positions.get(str(pos_id or ""))
         if not isinstance(pos, dict):
             return None
@@ -1463,7 +1736,12 @@ class PaperTraderEngine:
         self.portfolios = {m: _new_portfolio(init, now_day) for m in PAPER_MARKETS}
         self.open_positions = {}
         self.closed_trades = []
+        self.manual_positions = {}
+        self.manual_closed_trades = []
         self.cooldowns = {}
+        self.last_brief_day = ""
+        self.last_brief_eq = {}
+        self.arena_ready_notified = False
         for child in self.challengers.values():
             child.reset_all(init, now_ts=now)
         self._bump(now)
@@ -1496,10 +1774,15 @@ class PaperTraderEngine:
             "updated_ts": round(float(self.updated_ts), 3),
             "paused": bool(self.paused),
             "welcomed": bool(self.welcomed),
+            "last_brief_day": str(self.last_brief_day or ""),
+            "last_brief_eq": dict(self.last_brief_eq),
+            "arena_ready_notified": bool(self.arena_ready_notified),
             "initial_usd": float(self.initial_usd),
             "portfolios": self.portfolios,
             "open_positions": self.open_positions,
             "closed_trades": self.closed_trades[-self._closed_cap :],
+            "manual_positions": self.manual_positions,
+            "manual_closed_trades": self.manual_closed_trades[-40:],
             "cooldowns": self.cooldowns,
         }
         if not self.is_shadow and self.challengers:
@@ -1518,6 +1801,10 @@ class PaperTraderEngine:
         self.updated_ts = c_ts
         self.paused = bool(cloud.get("paused"))
         self.welcomed = bool(cloud.get("welcomed"))
+        self.last_brief_day = str(cloud.get("last_brief_day") or "")
+        raw_lbe = cloud.get("last_brief_eq")
+        self.last_brief_eq = {str(k): float(v) for k, v in raw_lbe.items()} if isinstance(raw_lbe, dict) else {}
+        self.arena_ready_notified = bool(cloud.get("arena_ready_notified"))
         self.initial_usd = round(max(1.0, float(cloud.get("initial_usd") or PAPER_INITIAL_USD)), 2)
         now_day = _utc_day(time.time())
         pfs: dict[str, dict[str, Any]] = {}
@@ -1534,6 +1821,10 @@ class PaperTraderEngine:
         self.open_positions = dict(raw_op) if isinstance(raw_op, dict) else {}
         raw_ct = cloud.get("closed_trades")
         self.closed_trades = list(raw_ct)[-self._closed_cap :] if isinstance(raw_ct, list) else []
+        raw_mp = cloud.get("manual_positions")
+        self.manual_positions = dict(raw_mp) if isinstance(raw_mp, dict) else {}
+        raw_mct = cloud.get("manual_closed_trades")
+        self.manual_closed_trades = list(raw_mct)[-40:] if isinstance(raw_mct, list) else []
         raw_cd = cloud.get("cooldowns")
         self.cooldowns = {str(k): float(v) for k, v in raw_cd.items()} if isinstance(raw_cd, dict) else {}
         if not self.is_shadow and isinstance(cloud.get("arena"), dict):
@@ -1605,10 +1896,139 @@ class PaperTraderEngine:
                     f"• <b>{short_lbl}</b> <code>${ce:.2f}</code> ({_fmt_signed_usd(cp)}) · <code>{w}W/{l}L</code> · Open <code>{o}</code>"
                 )
             lines.append("⚔️ <b>ARENA</b>\n" + "\n".join(arena_lines))
-        lines.append("<i>DM tip: type <code>portfolio</code> anytime for instant stats.</i>")
+        lines.append("<i>DM tip: type <code>portfolio</code> or <code>status</code> anytime (0 KV writes).</i>")
         return "\n".join(lines)
 
-    def build_dashboard_keyboard(self, confirm_reset: bool = False) -> dict[str, Any]:
+    def format_trades_html(self, limit: int = 12) -> str:
+        lines: list[str] = [f"📜 <b>RECENT PAPER TRADES</b> · <code>last {limit}</code>"]
+        combined = [t for t in (self.closed_trades + self.manual_closed_trades) if isinstance(t, dict)]
+        combined.sort(key=lambda t: float(t.get("closed_at") or 0.0))
+        items = list(reversed(combined[-max(1, int(limit)) :]))
+        if not items:
+            lines.append("<blockquote>No closed paper trades yet — waiting for live signals.</blockquote>")
+        else:
+            rows: list[str] = []
+            for tr in items:
+                if not isinstance(tr, dict):
+                    continue
+                t_s = datetime.fromtimestamp(float(tr.get("closed_at") or 0.0), tz=timezone.utc).strftime("%m-%d %H:%M")
+                mkt = _MARKET_LABELS.get(str(tr.get("market") or ""), "?")
+                sym = html.escape(str(tr.get("symbol") or "TOKEN")[:14])
+                pnl = float(tr.get("pnl_usd") or 0.0)
+                roi = float(tr.get("roi_pct") or 0.0)
+                rsn = html.escape(str(tr.get("reason") or "CLOSE")[:14])
+                ico = "🟢" if pnl >= 0.0 else "🔴"
+                man_tag = " <code>[M]</code>" if str(tr.get("setup") or "").lower() == "manual_dm" else ""
+                jup_s = f" · Jup {float(tr['jup_rt_pct']):.1f}%" if tr.get("jup_rt_pct") is not None else ""
+                rows.append(
+                    f"{ico} <code>{t_s}</code> <code>{mkt}</code> <b>{sym}</b>{man_tag} · <code>{_fmt_signed_usd(pnl)}</code> (<code>{roi:+.0f}%</code>) · <i>{rsn}</i>{jup_s}"
+                )
+            lines.append("<blockquote>" + "\n".join(rows) + "</blockquote>")
+        return "\n".join(lines)
+
+    def _auto_closed_count(self) -> int:
+        return sum(1 for t in self.closed_trades if isinstance(t, dict) and str(t.get("setup") or "").lower() != "manual_dm")
+
+    def format_arena_html(self, min_target: int = 30) -> str:
+        lines: list[str] = [f"⚔️ <b>SHADOW ARENA</b> · <code>{self.initial_usd:.0f} × 3</code>"]
+        profiles: list[tuple[str, PaperTraderEngine]] = [(self.label or "Champion", self)]
+        for cid, ch in self.challengers.items():
+            profiles.append((ch.label or cid, ch))
+        auto_counts: list[int] = []
+        for lbl, eng in profiles:
+            ac = eng._auto_closed_count()
+            auto_counts.append(ac)
+            tot_eq = eng.total_equity()
+            tot_pnl = tot_eq - eng.total_initial()
+            w, l, o = eng._total_wl_open()
+            m_parts = [f"M ${eng.compute_equity('memes'):.1f}", f"HL ${eng.compute_equity('hyperliquid'):.1f}", f"PM ${eng.compute_equity('polymarket'):.1f}"]
+            lines.append(
+                f"<blockquote>"
+                f"<b>{html.escape(str(lbl)[:20])}</b> · <code>${tot_eq:.2f}</code> (<b>{_fmt_signed_usd(tot_pnl)}</b>)\n"
+                f"{' · '.join(m_parts)}\n"
+                f"<code>{w}W/{l}L</code> · auto <code>{ac}</code> · Open <code>{o}</code>"
+                f"</blockquote>"
+            )
+        prog = min(auto_counts) if auto_counts else 0
+        lines.append(f"<b>Tribunal Progress:</b> <code>{prog}/{min_target}</code> auto-trades per profile")
+        return "\n".join(lines)
+
+    def should_send_morning_brief(self, now_ts: float | None = None, target_msk_hour: int = 9) -> bool:
+        if not self.welcomed:
+            return False
+        now = time.time() if now_ts is None else float(now_ts)
+        msk_ts = now + 3 * 3600.0
+        dt_msk = datetime.fromtimestamp(msk_ts, tz=timezone.utc)
+        if dt_msk.hour < int(target_msk_hour):
+            return False
+        return dt_msk.strftime("%Y-%m-%d") != str(self.last_brief_day or "")
+
+    def mark_morning_brief_sent(self, now_ts: float | None = None) -> None:
+        now = time.time() if now_ts is None else float(now_ts)
+        dt_msk = datetime.fromtimestamp(now + 3 * 3600.0, tz=timezone.utc)
+        self.last_brief_day = dt_msk.strftime("%Y-%m-%d")
+        self.last_brief_eq = {
+            **{m: self.compute_equity(m) for m in PAPER_MARKETS},
+            "total": self.total_equity(),
+        }
+        self._bump(now)
+
+    def build_morning_brief_html(
+        self,
+        stream_health: dict[str, Any] | None = None,
+        now_ts: float | None = None,
+    ) -> str:
+        prev = self.last_brief_eq or {}
+        lines: list[str] = ["🌅 <b>HEX // MORNING BRIEF</b>"]
+        eq_rows: list[str] = []
+        tot_fees = 0.0
+        for m in PAPER_MARKETS:
+            eq = self.compute_equity(m)
+            base = float(prev.get(m) or self.initial_usd)
+            delta = eq - base
+            tot_fees += float((self.portfolios.get(m) or {}).get("fees_paid_usd") or 0.0)
+            eq_rows.append(f"• <b>{_MARKET_LABELS[m]}</b> <code>${eq:.2f}</code> ({_fmt_signed_usd(delta)} / 24h)")
+        tot_eq = self.total_equity()
+        tot_base = float(prev.get("total") or self.total_initial())
+        eq_rows.append(f"<b>TOTAL</b> <code>${tot_eq:.2f}</code> (<b>{_fmt_signed_usd(tot_eq - tot_base)}</b>) · Fees <code>${tot_fees:.2f}</code>")
+        lines.append("<blockquote>" + "\n".join(eq_rows) + "</blockquote>")
+
+        if self.challengers:
+            standings = [(self.label or "Champ", tot_eq, self._auto_closed_count())]
+            for cid, ch in self.challengers.items():
+                standings.append((ch.label or cid, ch.total_equity(), ch._auto_closed_count()))
+            standings.sort(key=lambda x: -x[1])
+            leader_lbl, leader_eq, _ = standings[0]
+            prog = min(x[2] for x in standings)
+            lines.append(
+                f"⚔️ <b>Arena Leader:</b> {html.escape(str(leader_lbl))} (<code>${leader_eq:.2f}</code>) · Tribunal <code>{prog}/30</code>"
+            )
+        if isinstance(stream_health, dict) and stream_health:
+            st_bits = []
+            for sname, srec in sorted(stream_health.items()):
+                if str(sname) == "fomo_ws" or not isinstance(srec, dict):
+                    continue
+                ico = "🟢" if srec.get("connected") else "🔴"
+                st_bits.append(f"{ico}{html.escape(str(sname).replace('evm_wss:', '').upper())}")
+            if st_bits:
+                lines.append("<b>Streams:</b> " + " ".join(st_bits))
+        return "\n".join(lines)
+
+    def check_arena_ready_alert(self, min_trades: int = 30, now_ts: float | None = None) -> str | None:
+        if self.arena_ready_notified or not self.challengers:
+            return None
+        counts = [self._auto_closed_count()] + [ch._auto_closed_count() for ch in self.challengers.values()]
+        if all(c >= int(min_trades) for c in counts):
+            self.arena_ready_notified = True
+            self._bump(time.time() if now_ts is None else float(now_ts))
+            return (
+                f"⚖️ <b>ARENA READY FOR TRIBUNAL</b>\n"
+                f"<blockquote>All profiles reached <b>{min(counts)}/{min_trades}</b> closed auto-trades. "
+                f"Run <code>Quant Lab + 4-Agent Tribunal</code> to crown the winner!</blockquote>"
+            )
+        return None
+
+    def build_dashboard_keyboard(self, confirm_reset: bool = False, active_tab: str = "overview") -> dict[str, Any]:
         if confirm_reset:
             return {
                 "inline_keyboard": [
@@ -1618,13 +2038,19 @@ class PaperTraderEngine:
                     ]
                 ]
             }
+        tab = active_tab if active_tab in ("overview", "trades", "arena") else "overview"
         toggle_lbl = "▶️ Resume" if self.paused else "⏸ Pause"
         return {
             "inline_keyboard": [
                 [
-                    {"text": "🔄 Refresh", "callback_data": "pp:refresh"},
+                    {"text": ("• " if tab == "overview" else "") + "📊 Overview", "callback_data": "pp:tab:overview"},
+                    {"text": ("• " if tab == "trades" else "") + "📜 Trades", "callback_data": "pp:tab:trades"},
+                    {"text": ("• " if tab == "arena" else "") + "⚔️ Arena", "callback_data": "pp:tab:arena"},
+                ],
+                [
+                    {"text": "🔄 Refresh", "callback_data": f"pp:refresh:{tab}"},
                     {"text": toggle_lbl, "callback_data": "pp:toggle"},
                     {"text": "🗑 Reset $50", "callback_data": "pp:reset"},
-                ]
+                ],
             ]
         }
