@@ -2189,10 +2189,14 @@ class TestSmokeAndRegressions(unittest.TestCase):
         sol_lnk = format_buyer_links_html("cupsey", profile_url="https://fomo.family/profile/cupsey", chain="solana", wallet=sol_w)
         self.assertNotIn("fomo.family", sol_lnk)
         self.assertIn(f'href="https://gmgn.ai/sol/address/{sol_w}"', sol_lnk)
-        self.assertIn(f'href="https://pump.fun/profile/{sol_w}"', sol_lnk)
+        self.assertIn(f'href="https://app.cielo.finance/profile/{sol_w}"', sol_lnk)
+        self.assertIn(f'href="https://solscan.io/account/{sol_w}"', sol_lnk)
+        sol_pump_lnk = format_buyer_links_html("cupsey", profile_url="https://fomo.family/profile/cupsey", chain="solana", wallet=sol_w, token_ca="Mint1111pump")
+        self.assertIn(f'href="https://pump.fun/profile/{sol_w}"', sol_pump_lnk)
 
         evm_lnk = format_buyer_links_html("remusofmars", profile_url="https://x.com/remusofmars", chain="base", wallet=evm_w)
         self.assertNotIn("x.com/", evm_lnk)
+        self.assertIn(f'href="https://debank.com/profile/{evm_w}"', evm_lnk)
         self.assertIn(f'href="https://gmgn.ai/base/address/{evm_w}"', evm_lnk)
         self.assertNotIn("pump.fun", evm_lnk)
 
@@ -5415,15 +5419,15 @@ class TestSmokeAndRegressions(unittest.TestCase):
         with patch.object(bot_main, "fetch_elysium_ohlcv", AsyncMock(return_value=([], "5m"))):
             self.assertIsNone(asyncio.run(bot_main._render_live_chart_for_pair(None, pair_no_candles, 10.0, network="solana")))
 
-        # 7. format_buyer_links_html(include_wallet_links=False) omits (GMGN·PF) for combo members, links Shadow directly
+        # 7. format_buyer_links_html(include_wallet_links=False) omits secondary badges; synthetic Shadow links to Solscan
         normal_no_w = format_buyer_links_html("bob", profile_url="https://fomo.family/profile/bob", chain="solana", wallet=sol_ca, include_wallet_links=False)
         self.assertNotIn("fomo.family", normal_no_w)
         self.assertIn(f"https://gmgn.ai/sol/address/{sol_ca}", normal_no_w)
         self.assertNotIn("PF", normal_no_w)
         shadow_no_w = format_buyer_links_html("Shadow AbCd", profile_url="", chain="solana", wallet=sol_ca, include_wallet_links=False)
-        self.assertIn(f"https://gmgn.ai/sol/address/{sol_ca}", shadow_no_w)
+        self.assertIn(f"https://solscan.io/account/{sol_ca}", shadow_no_w)
         self.assertNotIn("(GMGN", shadow_no_w)
-        lead_with_w = format_buyer_links_html("alice", profile_url="https://fomo.family/profile/alice", chain="solana", wallet=sol_ca, include_wallet_links=True)
+        lead_with_w = format_buyer_links_html("alice", profile_url="https://fomo.family/profile/alice", chain="solana", wallet=sol_ca, include_wallet_links=True, token_ca="Demo111pump")
         self.assertNotIn("fomo.family", lead_with_w)
         self.assertIn(f"https://gmgn.ai/sol/address/{sol_ca}", lead_with_w)
         self.assertIn("PF", lead_with_w)
@@ -6559,10 +6563,10 @@ class TestSmokeAndRegressions(unittest.TestCase):
         self.assertIn("X Community", format_socials_inline({"twitter": "https://x.com/i/communities/123456789012345"}) or "")
         self.assertIn("X @real_dev", format_socials_inline({"twitter": "https://x.com/real_dev"}) or "")
 
-        # 3. _profile_url falls back cross-chain (EVM-only trader on Solana tab still gets GMGN link)
+        # 3. _profile_url falls back cross-chain (EVM-only trader on Solana tab still gets smart DeBank link)
         evm_w = "0x1111111111111111111111111111111111111111"
         fake_dir = types.SimpleNamespace(by_handle={"gkisokay": {"solana": "", "evm": evm_w}})
-        self.assertEqual(_profile_url("gkisokay", fomo_dir=fake_dir, chain="solana"), f"https://gmgn.ai/base/address/{evm_w}")
+        self.assertEqual(_profile_url("gkisokay", fomo_dir=fake_dir, chain="solana"), f"https://debank.com/profile/{evm_w}")
 
         # 4. digest_ui resolves wallet via lookup fn, omits bare '@', skips synthetic Fade handles
         old_wl = digest_ui._WALLET_LOOKUP_FN
@@ -10976,9 +10980,9 @@ vm.runInNewContext(src, ctx);
         t0 = 1_798_600_000.0
         eng = PaperTraderEngine(initial_usd=50.0)
         self.assertIn("chal_a", eng.challengers)
-        self.assertIn("chal_b", eng.challengers)
+        self.assertIn("liq40_wide", eng.challengers)
 
-        # 1. Liq=$30K meme: Champion & chal_b enter, chal_a (min_liq=$45K) rejects
+        # 1. Liq=$30K meme: only Champion enters; chal_a (45K) & liq40_wide (40K) reject
         ca_30 = "So30303030303030303030303030303030303030303"
         p_ch, txt_ch, _ = eng.open_meme_position(
             chain="solana", ca=ca_30, symbol="MID30", setup="pre_pump",
@@ -10987,31 +10991,41 @@ vm.runInNewContext(src, ctx);
         self.assertIsNotNone(p_ch)
         self.assertIn("PAPER BUY", txt_ch)
         self.assertEqual(eng.challengers["chal_a"]._open_count("memes"), 0)
-        self.assertEqual(eng.challengers["chal_b"]._open_count("memes"), 1)
+        self.assertEqual(eng.challengers["liq40_wide"]._open_count("memes"), 0)
         self.assertIn("ARENA", eng.format_dashboard_html())
 
-        # chal_b takes TP1 at x1.6 (2-tick) while Champion (x2.0) is still waiting
-        ent_f_b = list(eng.challengers["chal_b"].open_positions.values())[0]["entry_fill_mcap"]
-        self.assertEqual(eng.evaluate_meme_tick(ca=ca_30, cur_mcap=ent_f_b * 1.65, liq_usd=40_000.0, now_ts=t0 + 60.0), [])
-        self.assertEqual(eng.evaluate_meme_tick(ca=ca_30, cur_mcap=ent_f_b * 1.65, liq_usd=40_000.0, now_ts=t0 + 90.0), [])
-        self.assertTrue(list(eng.challengers["chal_b"].open_positions.values())[0]["tp1_taken"])
-        self.assertFalse(list(eng.open_positions.values())[0]["tp1_taken"])
+        # Liq=$42K meme: Champion & liq40_wide enter, chal_a (45K) still rejects
+        ca_42 = "So42424242424242424242424242424242424242424"
+        eng.open_meme_position(
+            chain="solana", ca=ca_42, symbol="MID42", setup="pre_pump",
+            entry_mcap=100_000.0, liq_usd=42_000.0, conviction_tier="buy_1x", now_ts=t0 + 20.0,
+        )
+        self.assertEqual(eng.challengers["chal_a"]._open_count("memes"), 0)
+        self.assertEqual(eng.challengers["liq40_wide"]._open_count("memes"), 1)
+
+        # Both Champion & liq40_wide take TP1 at x2.0 (2-tick)
+        ent_f_l40 = list(eng.challengers["liq40_wide"].open_positions.values())[0]["entry_fill_mcap"]
+        self.assertEqual(eng.evaluate_meme_tick(ca=ca_42, cur_mcap=ent_f_l40 * 2.05, liq_usd=50_000.0, now_ts=t0 + 60.0), [])
+        evs_tp1 = eng.evaluate_meme_tick(ca=ca_42, cur_mcap=ent_f_l40 * 2.05, liq_usd=50_000.0, now_ts=t0 + 90.0)
+        self.assertEqual(len(evs_tp1), 1)
+        self.assertIn("PAPER TP1", evs_tp1[0]["text"])
+        self.assertTrue(list(eng.challengers["liq40_wide"].open_positions.values())[0]["tp1_taken"])
 
         # Union targets include shadow-only open meme positions
-        ca_only_b = "So40404040404040404040404040404040404040404"
+        ca_only_l40 = "So40404040404040404040404040404040404040404"
         eng.open_meme_position(
-            chain="solana", ca=ca_only_b, symbol="ONLYB", setup="ultra_solo",
-            entry_mcap=100_000.0, liq_usd=30_000.0, conviction_tier="buy_05x", now_ts=t0 + 100.0,
+            chain="solana", ca=ca_only_l40, symbol="ONLYL40", setup="ultra_solo",
+            entry_mcap=100_000.0, liq_usd=42_000.0, conviction_tier="buy_05x", now_ts=t0 + 100.0,
         )
-        # Force close Champion ONLY, leaving chal_b open
-        for pid in [k for k, v in list(eng.open_positions.items()) if v.get("ca") == ca_only_b]:
+        # Force close Champion ONLY, leaving liq40_wide open
+        for pid in [k for k, v in list(eng.open_positions.items()) if v.get("ca") == ca_only_l40]:
             eng.manual_close_position(pid, mark_val=100_000.0, now_ts=t0 + 120.0)
         union_cas = {r[1] for r in eng.get_open_meme_targets()}
-        self.assertIn(ca_only_b, union_cas)
+        self.assertIn(ca_only_l40, union_cas)
         self.assertTrue(eng.has_open_memes())
 
         # Shadow challengers NEVER return DM text directly
-        sh_p, sh_txt, sh_kb = eng.challengers["chal_b"].open_meme_position(
+        sh_p, sh_txt, sh_kb = eng.challengers["liq40_wide"].open_meme_position(
             chain="base", ca="0x" + "7" * 40, symbol="SILENT", setup="pre_pump",
             entry_mcap=120_000.0, liq_usd=60_000.0, conviction_tier="buy_1x", now_ts=t0 + 200.0,
         )
@@ -11024,7 +11038,7 @@ vm.runInNewContext(src, ctx);
         self.assertIn("arena", full_snap)
         eng_rt = PaperTraderEngine(initial_usd=50.0)
         self.assertTrue(eng_rt.merge_state(full_snap))
-        self.assertEqual(eng_rt.challengers["chal_b"]._open_count("memes"), eng.challengers["chal_b"]._open_count("memes"))
+        self.assertEqual(eng_rt.challengers["liq40_wide"]._open_count("memes"), eng.challengers["liq40_wide"]._open_count("memes"))
 
         legacy_snap = {k: v for k, v in full_snap.items() if k != "arena"}
         legacy_snap["state_ver"] = 1
@@ -11032,12 +11046,12 @@ vm.runInNewContext(src, ctx);
         eng_leg = PaperTraderEngine(initial_usd=50.0)
         self.assertTrue(eng_leg.merge_state(legacy_snap))
         self.assertIn("chal_a", eng_leg.challengers)
-        self.assertIn("chal_b", eng_leg.challengers)
+        self.assertIn("liq40_wide", eng_leg.challengers)
 
         ver_before = eng.state_ver
         eng.reset_all(50.0, now_ts=t0 + 500.0)
         self.assertGreater(eng.state_ver, ver_before)
-        self.assertEqual(eng.challengers["chal_b"]._open_count("memes"), 0)
+        self.assertEqual(eng.challengers["liq40_wide"]._open_count("memes"), 0)
 
         # 3. Deterministic Quant Lab primitives
         self.assertGreater(wilson_lower_bound(8, 10), 40.0)
@@ -11297,7 +11311,7 @@ vm.runInNewContext(src, ctx);
         self.assertIn("MANUAL PAPER BUY", txt_man)
         self.assertIn("Jup real RT", txt_man)
         self.assertEqual(eng.challengers["chal_a"]._open_count("memes"), 0)
-        self.assertEqual(eng.challengers["chal_b"]._open_count("memes"), 0)
+        self.assertEqual(eng.challengers["liq40_wide"]._open_count("memes"), 0)
         self.assertEqual(eng._open_count("memes"), 0)  # manual buy does NOT pollute Champion open_positions!
         self.assertEqual(eng.portfolios["memes"]["cash_usd"], 50.0)  # Champion cash untouched!
         self.assertIn(p_man["ca"], {r[1] for r in eng.get_open_meme_targets()})
@@ -12257,7 +12271,7 @@ vm.runInNewContext(src, ctx);
         eng = PaperTraderEngine(initial_usd=50.0)
         self.assertEqual(eng._closed_cap, 250)
         self.assertEqual(eng.challengers["chal_a"]._closed_cap, 200)
-        self.assertEqual(eng.challengers["chal_b"]._closed_cap, 200)
+        self.assertEqual(eng.challengers["liq40_wide"]._closed_cap, 200)
         eng.closed_trades = [{"id": f"c{i}", "market": "memes", "closed_at": float(1000 + i)} for i in range(180)]
         eng.challengers["chal_a"].closed_trades = [{"id": f"a{i}", "market": "memes", "closed_at": float(1000 + i)} for i in range(130)]
         eng.manual_closed_trades = [{"id": f"m{i}", "market": "memes", "closed_at": float(1000 + i)} for i in range(60)]
@@ -12394,7 +12408,7 @@ vm.runInNewContext(src, ctx);
         self.assertIn("V1311_WORKER_OK", res_js.stdout)
 
         # 7. Python 3.11 f-string backslash AST check
-        for fname in ("paper_trader.py", "web_intel.py", "fomo_tracker.py", "main.py"):
+        for fname in ("paper_trader.py", "web_intel.py", "fomo_tracker.py", "main.py", "macro_radars.py", "formatting_ui.py", "callouts_engine.py", "market_pulse.py"):
             src_f = Path(fname).read_text(encoding="utf-8")
             tree_f = ast.parse(src_f, filename=fname)
             for node in ast.walk(tree_f):
@@ -12403,6 +12417,356 @@ vm.runInNewContext(src, ctx);
                         if isinstance(part, ast.FormattedValue):
                             seg = ast.get_source_segment(src_f, part.value) or ""
                             self.assertNotIn("\\", seg, msg=f"Backslash in {fname} f-string: {seg}")
+
+    def test_v1312_smart_trader_links_topic_activity_and_arena_learning(self) -> None:
+        from datetime import datetime, timezone
+        from pathlib import Path
+        import tempfile
+        import time
+
+        from callouts_engine import CalloutsEngine, _profile_url
+        import digest_ui
+        from fomo_tracker import FomoDirectory
+        from formatting_ui import format_buyer_links_html, is_synthetic_wallet_label, resolve_trader_links
+        import market_pulse
+        from paper_trader import PaperTraderEngine
+        from tools.quant_lab import compute_loss_autopsy
+        import web_intel
+
+        sol_w = "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin"
+        evm_w = "0x1111111111111111111111111111111111111111"
+
+        # 1. Kolscan x_url parsing + FomoDirectory preservation (keeps FOMO profile intact, attaches x_url)
+        fake_html = (
+            '{\\"wallet_address\\":\\"' + sol_w + '\\",\\"name\\":\\"SolGuy\\",\\"twitter\\":\\"https://x.com/real_solguy\\",\\"profit\\":120.5,\\"wins\\":10,\\"losses\\":2,\\"timeframe\\":7}'
+        )
+        parsed = web_intel.parse_kolscan_leaderboard_html(fake_html, max_wallets=10, sol_usd=150.0)
+        self.assertEqual(len(parsed), 1)
+        self.assertEqual(parsed[0]["x_url"], "https://x.com/real_solguy")
+
+        with tempfile.TemporaryDirectory() as td:
+            kp = Path(td) / "kols.json"
+            kp.write_text('[{"handle":"fomo_guy","solana":"' + sol_w + '","fomo_verified":true}]', encoding="utf-8")
+            fd = FomoDirectory(kp)
+            fd.merge_external_solana_kols(parsed)
+            self.assertEqual(fd.by_solana[sol_w]["handle"], "fomo_guy")
+            self.assertEqual(fd.by_solana[sol_w]["x_url"], "https://x.com/real_solguy")
+            # Second merge for new wallet preserves external_source=kolscan + x_url
+            sol_w2 = "7xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin"
+            fd.merge_external_solana_kols([{"handle": "new_ks", "solana": sol_w2, "x_url": "https://x.com/new_ks", "external_source": "kolscan"}])
+            self.assertEqual(fd.by_solana[sol_w2]["x_url"], "https://x.com/new_ks")
+            self.assertEqual(_profile_url("new_ks", fomo_dir=fd, chain="solana"), f"https://kolscan.io/account/{sol_w2}")
+
+        # 2. Smart link router across all chains/roles + strict anti-fabrication
+        p_ks, s_ks = resolve_trader_links("solana", sol_w, handle="new_ks", verified_x_url="https://x.com/new_ks", source="kolscan")
+        self.assertEqual(p_ks, f"https://kolscan.io/account/{sol_w}")
+        self.assertEqual(s_ks[0], ("𝕏", "https://x.com/new_ks"))
+        self.assertEqual(s_ks[1][0], "Cielo")
+
+        p_ins, s_ins = resolve_trader_links("solana", sol_w, handle="Shadow AbCd")
+        self.assertEqual(p_ins, f"https://solscan.io/account/{sol_w}")
+        self.assertEqual(s_ins[0][0], "ArkM")
+
+        p_pump, s_pump = resolve_trader_links("solana", sol_w, handle="alice", token_ca="abc123pump")
+        self.assertEqual(p_pump, f"https://gmgn.ai/sol/address/{sol_w}")
+        self.assertEqual(s_pump[1][0], "PF")
+
+        p_np, s_np = resolve_trader_links("solana", sol_w, handle="alice", token_ca="abc123ray")
+        self.assertEqual(p_np, f"https://gmgn.ai/sol/address/{sol_w}")
+        self.assertEqual(s_np[1][0], "Solscan")
+
+        p_evm, s_evm = resolve_trader_links("base", evm_w, handle="evmwhale")
+        self.assertEqual(p_evm, f"https://debank.com/profile/{evm_w}")
+        self.assertEqual([lbl for lbl, _ in s_evm], ["Cielo", "GMGN"])
+
+        p_e_ins, s_e_ins = resolve_trader_links("bsc", evm_w, handle="Cand_1111")
+        self.assertTrue(is_synthetic_wallet_label("Cand_1111"))
+        self.assertEqual(p_e_ins, f"https://intel.arkm.com/explorer/address/{evm_w}")
+        self.assertEqual([lbl for lbl, _ in s_e_ins], ["DeBank", "GMGN"])
+
+        p_ink, s_ink = resolve_trader_links("ink", evm_w, handle="l2trader")
+        self.assertEqual(p_ink, f"https://debank.com/profile/{evm_w}")
+        self.assertEqual(s_ink[0], ("InkScan", f"https://explorer.inkonchain.com/address/{evm_w}"))
+
+        p_xl, s_xl = resolve_trader_links("xlayer", evm_w, handle="l2trader")
+        self.assertEqual(p_xl, f"https://debank.com/profile/{evm_w}")
+        self.assertEqual(s_xl[0], ("OKLink", f"https://www.oklink.com/xlayer/address/{evm_w}"))
+
+        # Unverified x.com / fomo.family never pass through
+        bad_lnk = format_buyer_links_html(
+            "alice", profile_url="https://fomo.family/profile/alice",
+            verified_x_url="https://x.com/home", chain="base", wallet=evm_w,
+        )
+        self.assertNotIn("fomo.family", bad_lnk)
+        self.assertNotIn("x.com", bad_lnk)
+
+        # digest_ui uses smart DeBank primary for EVM traders
+        old_wl = digest_ui._WALLET_LOOKUP_FN
+        try:
+            digest_ui._WALLET_LOOKUP_FN = lambda h, ch: (evm_w, "base")
+            self.assertIn(f"https://debank.com/profile/{evm_w}", digest_ui._trader_label_html("evmtop", evm_w, "base"))
+        finally:
+            digest_ui._WALLET_LOOKUP_FN = old_wl
+
+        # 3. CalloutsEngine smart_accum & whale_rotation triggers (pass + reject)
+        ce = CalloutsEngine()
+        now_t = time.time()
+        ca1 = "0x" + "a" * 40
+        ca2 = "0x" + "b" * 40
+        ce.recent_buys[("base", ca1)] = {
+            "rottrader": {"handle": "rottrader", "buy_usd": 600.0, "ts": now_t - 600.0, "mcap": 100_000.0, "had_thesis": False, "wallet": evm_w}
+        }
+        self.assertTrue(ce.is_repeat_accum_buy("base", ca1, "rottrader", usd_val=500.0, mcap_usd=105_000.0, now_ts=now_t))
+        self.assertFalse(ce.is_repeat_accum_buy("base", ca1, "rottrader", usd_val=200.0, mcap_usd=105_000.0, now_ts=now_t))
+        self.assertFalse(ce.is_repeat_accum_buy("base", ca1, "rottrader", usd_val=500.0, mcap_usd=50_000.0, now_ts=now_t))
+
+        ok_sa, _snd_sa, rsn_sa, _cnt_sa = ce.evaluate_trigger(
+            chain="base", ca=ca1, handle="rottrader", alert_type="buy",
+            usd_val=500.0, liq_usd=45_000.0, is_muted=False, mcap_usd=105_000.0, is_repeat_accum=True,
+        )
+        self.assertTrue(ok_sa)
+        self.assertEqual(rsn_sa, "smart_accum")
+        # Dead LP still rejected
+        ok_dead, *_ = ce.evaluate_trigger(
+            chain="base", ca=ca1, handle="rottrader", alert_type="buy",
+            usd_val=500.0, liq_usd=20_000.0, is_muted=False, mcap_usd=105_000.0, is_repeat_accum=True,
+        )
+        self.assertFalse(ok_dead)
+
+        ce.recent_sells["rottrader"] = [{"chain": "base", "ca": ca1, "symbol": "OLD", "usd": 1200.0, "mcap": 150_000.0, "ts": now_t - 300.0}]
+        rot_info = ce.get_recent_rotation("rottrader", exclude_ca=ca2, now_ts=now_t)
+        self.assertIsNotNone(rot_info)
+        self.assertIsNone(ce.get_recent_rotation("rottrader", exclude_ca=ca1, now_ts=now_t))
+        ok_rt, _snd_rt, rsn_rt, _cnt_rt = ce.evaluate_trigger(
+            chain="base", ca=ca2, handle="rottrader", alert_type="buy",
+            usd_val=800.0, liq_usd=40_000.0, is_muted=False, mcap_usd=90_000.0, rotated_from=rot_info,
+        )
+        self.assertTrue(ok_rt)
+        self.assertEqual(rsn_rt, "whale_rotation")
+
+        # 4. 4x/day monotonic Market Pulse slots + Activity 24h line
+        s_am = market_pulse.current_pulse_slot(datetime(2026, 12, 29, 4, 10, tzinfo=timezone.utc))
+        s_day = market_pulse.current_pulse_slot(datetime(2026, 12, 29, 10, 10, tzinfo=timezone.utc))
+        s_eve = market_pulse.current_pulse_slot(datetime(2026, 12, 29, 14, 10, tzinfo=timezone.utc))
+        s_pm = market_pulse.current_pulse_slot(datetime(2026, 12, 29, 18, 10, tzinfo=timezone.utc))
+        self.assertIsNone(market_pulse.current_pulse_slot(datetime(2026, 12, 29, 6, 15, tzinfo=timezone.utc)))
+        self.assertTrue(s_am[0] < s_day[0] < s_eve[0] < s_pm[0])
+        mp_txt = market_pulse.build_market_pulse_html(
+            {},
+            branch_activity={"SOL": 5, "EVM": 3, "L2": 2, "CALL": 4, "HL": 6, "PM": 1},
+            slot_label="17:00 MSK",
+        )
+        self.assertIn("Activity 24h:", mp_txt)
+        self.assertIn("SOL 5 · EVM 3 · L2 2 · CALL 4 · HL 6 · PM 1", mp_txt)
+
+        # 5. PaperTraderEngine: liq40_wide, HL whale_flip/whale_add/prime_squeeze, PM big_pos/$10K, Jup propagation & drag_usd
+        pt = PaperTraderEngine(initial_usd=50.0)
+        self.assertIn("liq40_wide", pt.challengers)
+        self.assertNotIn("chal_b", pt.challengers)
+        p_m, *_ = pt.open_meme_position(
+            chain="solana", ca="SoJup11111111111111111111111111111111111111", symbol="JUPT",
+            setup="smart_accum", entry_mcap=120_000.0, liq_usd=50_000.0, conviction_tier="buy_1x", now_ts=now_t,
+        )
+        self.assertIsNotNone(p_m)
+        self.assertTrue(pt.attach_jup_quote(p_m["id"], {"buy_impact_pct": 1.1, "sell_impact_pct": 1.2, "roundtrip_drag_pct": 2.3, "hops": 2}))
+        self.assertAlmostEqual(list(pt.challengers["chal_a"].open_positions.values())[0]["jup_quote"]["roundtrip_drag_pct"], 2.3, places=2)
+        self.assertAlmostEqual(list(pt.challengers["liq40_wide"].open_positions.values())[0]["jup_quote"]["roundtrip_drag_pct"], 2.3, places=2)
+        pt.manual_close_position(p_m["id"], mark_val=120_000.0, now_ts=now_t + 60.0)
+        self.assertGreater(pt.closed_trades[-1]["slippage_usd"], 0.0)
+        self.assertGreater(pt.closed_trades[-1]["drag_usd"], pt.closed_trades[-1]["fees_usd"])
+
+        self.assertIsNotNone(pt.open_hl_position(coin="ARB", side="LONG", entry_px=1.0, setup="whale_flip", notional_usd=280_000.0, now_ts=now_t)[0])
+        self.assertIsNotNone(pt.open_hl_position(coin="OP", side="SHORT", entry_px=2.0, setup="whale_add", notional_usd=260_000.0, now_ts=now_t)[0])
+        self.assertIsNotNone(pt.open_hl_position(coin="SUI", side="LONG", entry_px=3.0, setup="prime_squeeze", notional_usd=600_000.0, now_ts=now_t)[0])
+        self.assertIsNotNone(pt.open_pm_position(cond_id="c_bp", token_id="tb", outcome="Yes", entry_px=0.40, kind="big_pos", bet_usd=16_000.0, title="Big Pos", now_ts=now_t)[0])
+        self.assertIsNotNone(pt.open_pm_position(cond_id="c_cv", token_id="tc", outcome="No", entry_px=0.50, kind="conviction", bet_usd=11_000.0, title="Conv", now_ts=now_t)[0])
+        self.assertIsNotNone(pt.open_pm_position(cond_id="c_sk", token_id="ts", outcome="Yes", entry_px=0.35, kind="shark", bet_usd=10_500.0, title="Shark", now_ts=now_t)[0])
+
+        # quant_lab compute_loss_autopsy uses drag_usd for FEE_SLIPPAGE_DRAG
+        fake_pt = {
+            "closed_trades": [
+                {"pnl_usd": -0.40, "fees_usd": 0.15, "slippage_usd": 0.35, "drag_usd": 0.50, "reason": "STOP_LOSS"}
+            ] * 10
+        }
+        aut = compute_loss_autopsy({}, paper_trader=fake_pt)
+        self.assertEqual(aut["source"], "paper_trades")
+        self.assertEqual(aut["buckets"]["FEE_SLIPPAGE_DRAG"]["n"], 10)
+        self.assertAlmostEqual(aut["total_drag_usd"], 5.0, places=2)
+
+    def test_v1312_hl_hip3_stocks_market_whales_paper_and_worker(self) -> None:
+        import asyncio
+        import json
+        from pathlib import Path
+        import subprocess
+        import tempfile
+        import types
+
+        import macro_radars
+        from paper_trader import PaperTraderEngine
+
+        # 1. Canonical helpers preserve lowercase HIP-3 dex prefix
+        self.assertEqual(macro_radars.hl_api_coin("XYZ:ant"), "xyz:ANT")
+        self.assertEqual(macro_radars.hl_api_coin("btc"), "BTC")
+        self.assertEqual(macro_radars.hl_coin_dex("XYZ:ant"), "xyz")
+        self.assertEqual(macro_radars.hl_coin_dex("BTC"), "")
+        self.assertEqual(macro_radars.hl_coin_display("xyz:ANT"), ("ANT", "HL · STOCK"))
+        self.assertEqual(macro_radars.hl_coin_display("BTC"), ("BTC", "HL"))
+        self.assertEqual(macro_radars.hl_trade_url("XYZ:ant"), "https://app.hyperliquid.xyz/trade/xyz:ANT")
+
+        # 2. _poll_hl_market: silent 1st seed of HIP-3, new listing on 2nd call, extreme funding on xyz:DRAM, zero CEX arb
+        sent_mkt: list[tuple[str, str, dict | None]] = []
+
+        async def _fake_send_mkt(_c, _cfg, slot, text, reply_markup=None, **_kw):
+            sent_mkt.append((slot, text, reply_markup))
+            return [{"chat_id": "1", "msg_id": len(sent_mkt)}]
+
+        xyz_stage = {"step": 1}
+
+        async def _fake_post_mkt(_url, json=None, **_kw):
+            body = json or {}
+            if body.get("type") == "metaAndAssetCtxs":
+                if body.get("dex") == "xyz":
+                    uni = [{"name": "xyz:ANT", "maxLeverage": 5}, {"name": "xyz:DRAM", "maxLeverage": 5}]
+                    ctxs = [
+                        {"markPx": "150.0", "oraclePx": "150.0", "prevDayPx": "145.0", "dayNtlVlm": "50000000", "openInterest": "200000", "funding": "0.0", "premium": "0.0"},
+                        {"markPx": "40.0", "oraclePx": "40.0", "prevDayPx": "38.0", "dayNtlVlm": "30000000", "openInterest": "200000", "funding": "-0.00015", "premium": "0.0"},
+                    ]
+                    if xyz_stage["step"] >= 2:
+                        uni.append({"name": "xyz:OPENAI", "maxLeverage": 5})
+                        ctxs.append({"markPx": "210.0", "oraclePx": "210.0", "prevDayPx": "200.0", "dayNtlVlm": "10000000", "openInterest": "50000", "funding": "0.0", "premium": "0.0"})
+                    return types.SimpleNamespace(status_code=200, json=lambda u=uni, c=ctxs: [{"universe": u}, c])
+                if body.get("dex") == "io":
+                    return types.SimpleNamespace(status_code=200, json=lambda: [{"universe": []}, []])
+                return types.SimpleNamespace(status_code=200, json=lambda: [{"universe": []}, []])
+            raise AssertionError(f"Unexpected POST on HIP-3 market poll (e.g. CEX arb): {body}")
+
+        class _FakeGui:
+            group_chat_id = "-1001"
+            topics = {"hyperliquid": 926}
+
+        with tempfile.TemporaryDirectory() as td:
+            eng = macro_radars.MacroRadarsEngine(Path(td) / "macro.json")
+            fc = types.SimpleNamespace(post=_fake_post_mkt)
+            fcfg = types.SimpleNamespace(telegram_bot_token="tok")
+            asyncio.run(eng._poll_hl_market(fc, fcfg, _FakeGui(), _fake_send_mkt))
+            self.assertIn("xyz:ANT", eng.hl_known_hip3_perps)
+            # First run: DRAM extreme funding fires, ANT does NOT spam NEW LISTING
+            self.assertEqual(len(sent_mkt), 1)
+            self.assertIn("$DRAM", sent_mkt[0][1])
+            self.assertIn("HL · STOCK", sent_mkt[0][1])
+            self.assertEqual(sent_mkt[0][2]["inline_keyboard"][0][0]["url"], "https://app.hyperliquid.xyz/trade/xyz:DRAM")
+
+            # Second run: new xyz:OPENAI listing fires
+            xyz_stage["step"] = 2
+            asyncio.run(eng._poll_hl_market(fc, fcfg, _FakeGui(), _fake_send_mkt))
+            self.assertEqual(len(sent_mkt), 2)
+            self.assertIn("NEW HL STOCK LISTING", sent_mkt[1][1])
+            self.assertIn("$OPENAI", sent_mkt[1][1])
+            self.assertIn("xyz:OPENAI", eng.hl_known_hip3_perps)
+
+        # 3. _poll_hl_whales merges xyz clearinghouseState & _fetch_hl_candles keeps lowercase xyz: prefix
+        w_addr = "0x" + "e" * 40
+        sent_wh: list[tuple[str, str, dict | None]] = []
+        candle_coins: list[str] = []
+        whale_step = {"n": 1}
+
+        async def _fake_send_wh(_c, _cfg, slot, text, reply_markup=None, **_kw):
+            sent_wh.append((slot, text, reply_markup))
+            return [("-1001", 77, 926)]
+
+        async def _fake_post_wh(_url, json=None, **_kw):
+            b = json or {}
+            t = b.get("type")
+            if t == "clearinghouseState":
+                if b.get("dex") == "xyz":
+                    aps = []
+                    if whale_step["n"] >= 2:
+                        aps = [{"position": {"coin": "xyz:ANT", "szi": "2000", "positionValue": "300000", "entryPx": "150.0", "unrealizedPnl": "5000", "liquidationPx": "120.0", "leverage": {"value": 5, "type": "cross"}}}]
+                    return types.SimpleNamespace(status_code=200, json=lambda a=aps: {"marginSummary": {"accountValue": "1000000"}, "assetPositions": a})
+                return types.SimpleNamespace(status_code=200, json=lambda: {"marginSummary": {"accountValue": "2000000"}, "assetPositions": []})
+            if t == "allMids":
+                if b.get("dex") == "xyz":
+                    return types.SimpleNamespace(status_code=200, json=lambda: {"xyz:ANT": "152.0"})
+                return types.SimpleNamespace(status_code=200, json=lambda: {"BTC": "90000.0"})
+            if t == "frontendOpenOrders":
+                return types.SimpleNamespace(status_code=200, json=lambda: [])
+            if t == "candleSnapshot":
+                candle_coins.append(str((b.get("req") or {}).get("coin") or ""))
+                return types.SimpleNamespace(status_code=200, json=lambda: [])
+            return types.SimpleNamespace(status_code=200, json=lambda: [])
+
+        with tempfile.TemporaryDirectory() as td:
+            eng_w = macro_radars.MacroRadarsEngine(Path(td) / "macro_w.json")
+            eng_w.hl_whales = [{"addr": w_addr, "name": "StockWhale", "account_value": 2_000_000.0, "month_pnl": 100_000.0, "month_roi": 0.1}]
+            eng_w.hl_leaderboard_ts = __import__("time").time()
+            fc_w = types.SimpleNamespace(post=_fake_post_wh)
+            fcfg_w = types.SimpleNamespace(telegram_bot_token="tok")
+            # Seed baseline
+            asyncio.run(eng_w._poll_hl_whales(fc_w, fcfg_w, _FakeGui(), _fake_send_wh))
+            self.assertEqual(len(sent_wh), 0)
+            # Whale opens $300K xyz:ANT long
+            whale_step["n"] = 2
+            asyncio.run(eng_w._poll_hl_whales(fc_w, fcfg_w, _FakeGui(), _fake_send_wh))
+            self.assertEqual(len(sent_wh), 1)
+            self.assertIn("$ANT", sent_wh[0][1])
+            self.assertIn("HL · STOCK", sent_wh[0][1])
+            cb_val = sent_wh[0][2]["inline_keyboard"][0][1]["callback_data"]
+            self.assertEqual(cb_val, f"hlpnl:{w_addr}:xyz:ANT")
+            self.assertEqual(sent_wh[0][2]["inline_keyboard"][0][0]["url"], "https://app.hyperliquid.xyz/trade/xyz:ANT")
+            self.assertEqual(candle_coins, ["xyz:ANT"])
+
+        # 4. PaperTraderEngine handles xyz:ANT open, tick, and close cleanly
+        pt = PaperTraderEngine(initial_usd=50.0)
+        p_st, txt_st, kb_st = pt.open_hl_position(
+            coin="XYZ:ant", side="LONG", entry_px=150.0, setup="whale_open", notional_usd=350_000.0, whale_addr=w_addr, now_ts=1_798_600_000.0,
+        )
+        self.assertIsNotNone(p_st)
+        self.assertEqual(p_st["coin"], "xyz:ANT")
+        self.assertIn("HL · STOCK", txt_st)
+        self.assertEqual(kb_st["inline_keyboard"][0][0]["url"], "https://app.hyperliquid.xyz/trade/xyz:ANT")
+        self.assertEqual(pt.evaluate_hl_ticks({"xyz:ANT": 155.0}, now_ts=1_798_600_060.0), [])
+        evs_st = pt.handle_hl_whale_close(addr=w_addr, coin="xyz:ANT", exit_px=156.0, now_ts=1_798_600_120.0)
+        self.assertEqual(len(evs_st), 1)
+        self.assertIn("HL · STOCK", evs_st[0]["text"])
+
+        # 5. Cloudflare Worker hlpnl:<addr>:xyz:ANT passes dex:"xyz" to clearinghouseState & allMids
+        js_hip3 = (
+            "const fs = require('fs'); const vm = require('vm');\n"
+            "let src = fs.readFileSync('cloudflare-worker/src/index.js', 'utf8');\n"
+            "const mod = {};\n"
+            "src = src.replace('export default {', 'mod.worker = {');\n"
+            "const calls = [];\n"
+            "const tgCalls = [];\n"
+            "const fakeFetch = async (url, opts) => {\n"
+            "  const body = opts && opts.body ? JSON.parse(opts.body) : {};\n"
+            "  if (String(url).includes('hyperliquid.xyz/info')) {\n"
+            "    calls.push(body);\n"
+            "    if (body.type === 'clearinghouseState') return new Response(JSON.stringify({ assetPositions: [{ position: { coin: 'xyz:ANT', szi: '100', positionValue: '15500', unrealizedPnl: '500', leverage: { value: 5 } } }] }), { status: 200 });\n"
+            "    if (body.type === 'allMids') return new Response(JSON.stringify({ 'xyz:ANT': '155.0' }), { status: 200 });\n"
+            "  }\n"
+            "  if (String(url).includes('api.telegram.org')) { tgCalls.push({ url, body }); return new Response(JSON.stringify({ ok: true, result: {} }), { status: 200 }); }\n"
+            "  return new Response('{}', { status: 200 });\n"
+            "};\n"
+            "const ctx = { mod, URL, Date, Math, Number, String, Boolean, Array, Object, Map, Set, JSON, RegExp, console, TextEncoder, Response, Request, Headers, AbortSignal, crypto: {}, fetch: fakeFetch };\n"
+            "vm.runInNewContext(src, ctx);\n"
+            "(async () => {\n"
+            f"  const upd = {{ callback_query: {{ id: 'cb1', from: {{ id: 42 }}, data: 'hlpnl:{w_addr}:xyz:ANT', message: {{ chat: {{ id: -1001 }}, message_id: 55, reply_markup: {{ inline_keyboard: [[{{ text: 'HL · ANT', url: 'https://app.hyperliquid.xyz/trade/xyz:ANT' }}, {{ text: '🔄 Live PnL', callback_data: 'hlpnl:{w_addr}:xyz:ANT' }}]] }} }} }} }};\n"
+            "  const env = { TELEGRAM_BOT_TOKEN: 'tok', TG_WEBHOOK_SECRET: 'sec', OWNER_CHAT_ID: '999', GROUP_CHAT_ID: '-1001' };\n"
+            "  const req = new Request('https://w/telegram/webhook', { method: 'POST', headers: { 'X-Telegram-Bot-Api-Secret-Token': 'sec' }, body: JSON.stringify(upd) });\n"
+            "  ctx.timingSafeEqualStr = async (a, b) => a === b;\n"
+            "  await ctx.mod.worker.fetch(req, env, { waitUntil: () => {} });\n"
+            "  const chCall = calls.find(c => c.type === 'clearinghouseState');\n"
+            "  const mCall = calls.find(c => c.type === 'allMids');\n"
+            "  if (!chCall || chCall.dex !== 'xyz') throw new Error('missing dex=xyz on clearinghouseState: ' + JSON.stringify(chCall));\n"
+            "  if (!mCall || mCall.dex !== 'xyz') throw new Error('missing dex=xyz on allMids: ' + JSON.stringify(mCall));\n"
+            "  const ans = tgCalls.find(c => c.url.includes('answerCallbackQuery'));\n"
+            "  if (!ans || !String(ans.body.text || '').includes('uPnL +$500')) throw new Error('bad toast: ' + JSON.stringify(ans));\n"
+            "  console.log('V1312_HIP3_WORKER_OK');\n"
+            "})().catch((e) => { console.error(e); process.exit(1); });\n"
+        )
+        res_js = subprocess.run(["node", "-e", js_hip3], capture_output=True, text=True, check=False)
+        self.assertEqual(res_js.returncode, 0, msg=res_js.stdout + "\n" + res_js.stderr)
+        self.assertIn("V1312_HIP3_WORKER_OK", res_js.stdout)
 
 
 if __name__ == "__main__":

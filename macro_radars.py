@@ -92,7 +92,7 @@ HL_MAJOR_POS_MIN_USD = 400_000.0
 HL_MAJOR_PCT_ACCT_MIN = 0.10
 HL_MAJOR_ABS_OVERRIDE_USD = 1_500_000.0
 HL_WHALE_COIN_COOLDOWN_SEC = 2 * 3600.0
-HL_WHALE_GLOBAL_COOLDOWN_SEC = 5400.0  # 90m global solo cooldown per whale
+HL_WHALE_GLOBAL_COOLDOWN_SEC = 3600.0  # 60m global solo cooldown per whale
 HL_LIQ_MAGNET_MIN_USD = 1_000_000.0
 HL_LIQ_MAGNET_MAJOR_MIN_USD = 5_000_000.0
 HL_LIQ_MAGNET_PCT = 0.030
@@ -104,19 +104,50 @@ HL_EXIT_MIN_PCT = 0.005
 HL_BIAS_MIN_POS_USD = 25_000.0
 HL_CLOSE_MIN_PREV_USD = 250_000.0
 HL_CLOSE_REMAIN_RATIO = 0.25
-HL_POS_COOLDOWN_SEC = 4 * 3600.0
+HL_POS_COOLDOWN_SEC = 3 * 3600.0
 HL_CONFLUENCE_WINDOW_SEC = 2 * 3600.0
 HL_FLIP_WINDOW_SEC = 4 * 3600.0
 
 HL_MARKET_MIN_VOL24_USD = 20_000_000.0
 HL_MARKET_MIN_OI_USD = 10_000_000.0
-HL_EXTREME_FUNDING_APR = 80.0
-HL_FUNDING_COOLDOWN_SEC = 8 * 3600.0
+HL_HIP3_DEXS: tuple[str, ...] = ("xyz", "io")
+HL_HIP3_WHALE_DEXS: tuple[str, ...] = ("xyz",)
+HL_HIP3_MIN_VOL24_USD = 5_000_000.0
+HL_HIP3_MIN_OI_USD = 5_000_000.0
+HL_HIP3_OI_SURGE_MIN_DELTA_USD = 5_000_000.0
+HL_EXTREME_FUNDING_APR = 60.0
+HL_FUNDING_COOLDOWN_SEC = 6 * 3600.0
 HL_OI_SURGE_RATIO = 1.25
 HL_OI_SURGE_MIN_DELTA_USD = 10_000_000.0
 HL_OI_COOLDOWN_SEC = 6 * 3600.0
 HL_PREMIUM_DISLOC_PCT = 0.60
 HL_PREMIUM_COOLDOWN_SEC = 6 * 3600.0
+
+
+def hl_api_coin(coin: str) -> str:
+    """Preserves lowercase HIP-3 dex prefix (e.g. 'xyz:ANT'); uppercases native symbols."""
+    s = str(coin or "").strip()
+    if ":" in s:
+        dex, sym = s.split(":", 1)
+        return f"{dex.strip().lower()}:{sym.strip().upper()}"
+    return s.upper()
+
+
+def hl_coin_dex(coin: str) -> str:
+    s = hl_api_coin(coin)
+    return s.split(":", 1)[0] if ":" in s else ""
+
+
+def hl_coin_display(coin: str) -> tuple[str, str]:
+    api = hl_api_coin(coin)
+    if ":" in api:
+        _dex, sym = api.split(":", 1)
+        return sym, "HL · STOCK"
+    return api, "HL"
+
+
+def hl_trade_url(coin: str) -> str:
+    return f"https://app.hyperliquid.xyz/trade/{quote(hl_api_coin(coin), safe=':')}"
 
 HL_FRESH_MIN_DEPOSIT_USD = 15_000.0
 HL_FRESH_ALT_MIN_NOTIONAL_USD = 35_000.0
@@ -140,12 +171,13 @@ HL_KNOWN_BRIDGE_SOLVERS: set[str] = {
 PM_MIN_LIQ_USD = 50_000.0
 PM_MIN_VOL24_USD = 100_000.0
 PM_MIN_PROB_DELTA = 0.14
-PM_COOLDOWN_SEC = 6 * 3600.0
+PM_COOLDOWN_SEC = 4 * 3600.0
 PM_REFIRE_DELTA = 0.25
 PM_MAX_SHOCKS_24H = 1
 PM_WHALE_MIN_USD = 25_000.0
 PM_SMART_OR_FRESH_MIN_USD = 15_000.0
 PM_FRESH_INSIDER_MIN_USD = 10_000.0
+PM_NICHE_FRESH_INSIDER_MIN_USD = 6_000.0
 PM_NICHE_INSIDER_MIN_USD = 15_000.0
 PM_NICHE_MAX_VOL24_USD = 500_000.0
 PM_NICHE_SNIPER_MIN_USD = 5_000.0
@@ -158,10 +190,10 @@ PM_SNIPER_SELL_MIN_USD = 5_000.0
 PM_RESONANCE_WINDOW_SEC = 24 * 3600.0
 PM_RESONANCE_MIN_TOTAL_USD = 15_000.0
 PM_RESONANCE_COOLDOWN_SEC = 12 * 3600.0
-PM_SHARK_MIN_USD = 15_000.0
+PM_SHARK_MIN_USD = 10_000.0
 PM_SHARK_SELL_MIN_USD = 20_000.0
 PM_ALLIN_CONVICTION_MIN_USD = 10_000.0
-PM_BIG_BET_MIN_USD = 20_000.0
+PM_BIG_BET_MIN_USD = 15_000.0
 PM_BIG_POS_TOTAL_MIN_USD = 50_000.0
 PM_CLUSTER_TRACK_MIN_USD = 8_000.0
 PM_CLUSTER_TOTAL_MIN_USD = 25_000.0
@@ -815,7 +847,7 @@ async def _fetch_clob_summary(
 
 
 def _build_hl_live_pnl_cb(addr: str, coin: str) -> str:
-    raw = f"hlpnl:{str(addr or '').strip().lower()}:{str(coin or '').strip().upper()}"
+    raw = f"hlpnl:{str(addr or '').strip().lower()}:{hl_api_coin(coin)}"
     return raw.encode("utf-8")[:64].decode("utf-8", "ignore")
 
 
@@ -903,10 +935,15 @@ async def _fetch_hl_whale_orders(
     entry_px: float,
 ) -> dict[str, Any]:
     """Fetches resting TP/SL triggers and limit walls for a single whale+coin ($0, on alert only)."""
+    api_coin = hl_api_coin(coin)
+    dex = hl_coin_dex(api_coin)
+    req_body: dict[str, Any] = {"type": "frontendOpenOrders", "user": addr}
+    if dex:
+        req_body["dex"] = dex
     try:
         resp = await client.post(
             HL_INFO_URL,
-            json={"type": "frontendOpenOrders", "user": addr},
+            json=req_body,
             timeout=5.0,
         )
         if resp.status_code != 200:
@@ -916,7 +953,6 @@ async def _fetch_hl_whale_orders(
             return {}
     except Exception:
         return {}
-    coin_u = str(coin or "").upper()
     is_long = str(side or "LONG").upper() == "LONG"
     close_side = "A" if is_long else "B"
     open_side = "B" if is_long else "A"
@@ -925,7 +961,7 @@ async def _fetch_hl_whale_orders(
     wall_usd = 0.0
     wall_px = 0.0
     for o in orders:
-        if not isinstance(o, dict) or str(o.get("coin") or "").upper() != coin_u:
+        if not isinstance(o, dict) or hl_api_coin(str(o.get("coin") or "")) != api_coin:
             continue
         o_side = str(o.get("side") or "").upper()
         try:
@@ -1011,12 +1047,12 @@ async def _fetch_hl_close_pnl(
         fills = resp.json()
         if not isinstance(fills, list):
             return 0.0, 0.0, False
-        target = coin.upper()
+        target = str(coin or "").strip().lower()
         close_fills: list[tuple[int, float, float, float, bool]] = []
         for f in fills:
             if not isinstance(f, dict):
                 continue
-            if str(f.get("coin") or "").strip().upper() != target:
+            if str(f.get("coin") or "").strip().lower() != target:
                 continue
             dir_s = str(f.get("dir") or "")
             try:
@@ -1151,7 +1187,7 @@ def format_hl_fresh_insider_card(
     bq_lines = [
         " · ".join(size_bits),
         f"<b>Entry</b> <code>{_fmt_price(ent_px)}</code> · <b>Liq</b> {liq_str}",
-        f'↳ <a href="{scan_url}"><b>{_short_addr(addr)}</b></a> · <code>{html.escape(id_tag)}</code> · <code>{int(res.total_fills or 0)} fills</code>',
+        f'↳ <a href="{scan_url}"><b>{_short_addr(addr)}</b></a> (<a href="https://hyperdash.info/trader/{addr}">HD</a>) · <code>{html.escape(id_tag)}</code> · <code>{int(res.total_fills or 0)} fills</code>',
         f"↳ <b>Funded</b> <code>{_fmt_usd(float(res.deposit_usd or 0.0))}</code> via <code>{route_lbl}</code>{delay_s}",
     ]
     if bias_line:
@@ -1262,6 +1298,7 @@ class MacroRadarsEngine:
         self.hl_recent_flips: dict[str, list[dict[str, Any]]] = {}
         self.hl_oi_snapshots: dict[str, dict[str, Any]] = {}
         self.hl_known_perps: list[str] = []
+        self.hl_known_hip3_perps: list[str] = []
         self.hl_coin_bias: dict[str, dict[str, Any]] = {}
         self.hl_tracked_alerts: dict[str, dict[str, Any]] = {}
         self.hl_closed_keys: dict[str, float] = {}
@@ -1350,6 +1387,8 @@ class MacroRadarsEngine:
                 self.hl_oi_snapshots = raw["hl_oi_snapshots"]
             if isinstance(raw.get("hl_known_perps"), list):
                 self.hl_known_perps = [str(c).upper() for c in raw["hl_known_perps"] if c]
+            if isinstance(raw.get("hl_known_hip3_perps"), list):
+                self.hl_known_hip3_perps = [hl_api_coin(c) for c in raw["hl_known_hip3_perps"] if c]
             if isinstance(raw.get("hl_coin_bias"), dict):
                 self.hl_coin_bias = raw["hl_coin_bias"]
             if isinstance(raw.get("hl_closed_keys"), dict):
@@ -1619,6 +1658,7 @@ class MacroRadarsEngine:
             "hl_recent_flips": self.hl_recent_flips,
             "hl_oi_snapshots": self.hl_oi_snapshots,
             "hl_known_perps": self.hl_known_perps,
+            "hl_known_hip3_perps": self.hl_known_hip3_perps,
             "hl_coin_bias": self.hl_coin_bias,
             "hl_tracked_alerts": self.hl_tracked_alerts,
             "hl_closed_keys": self.hl_closed_keys,
@@ -2118,10 +2158,10 @@ class MacroRadarsEngine:
         interval: str = "15m",
         hours: int = 12,
     ) -> list[list[float]]:
-        c_u = str(coin or "").strip().upper()
-        if not c_u or client is None or not hasattr(client, "post"):
+        c_api = hl_api_coin(coin)
+        if not c_api or client is None or not hasattr(client, "post"):
             return []
-        ck = f"{c_u}:{interval}:{hours}"
+        ck = f"{c_api}:{interval}:{hours}"
         now_m = time.monotonic()
         cached = self._hl_candle_cache.get(ck)
         if cached and (now_m - cached[0]) < 90.0:
@@ -2131,7 +2171,7 @@ class MacroRadarsEngine:
         try:
             r = await client.post(
                 HL_INFO_URL,
-                json={"type": "candleSnapshot", "req": {"coin": c_u, "interval": interval, "startTime": start_ms, "endTime": now_ms}},
+                json={"type": "candleSnapshot", "req": {"coin": c_api, "interval": interval, "startTime": start_ms, "endTime": now_ms}},
                 timeout=6.0,
             )
             if r.status_code != 200:
@@ -2230,7 +2270,7 @@ class MacroRadarsEngine:
         exclude_side: str = "",
         exclude_ntl: float = 0.0,
     ) -> str:
-        rec = self.hl_coin_bias.get(coin.upper())
+        rec = self.hl_coin_bias.get(hl_api_coin(coin))
         if not isinstance(rec, dict):
             return ""
         ln = int(rec.get("long_n") or 0)
@@ -2343,14 +2383,15 @@ class MacroRadarsEngine:
         if chosen is None:
             return
         chat_id, msg_id = chosen
-        key = f"{str(addr).lower()}:{str(coin).upper()}"
+        api_coin = hl_api_coin(coin)
+        key = f"{str(addr).lower()}:{api_coin}"
         self.hl_closed_keys.pop(key, None)
         self.hl_tracked_alerts[key] = {
             "chat_id": chat_id,
             "msg_id": msg_id,
             "addr": str(addr).lower(),
             "whale_name": str(whale_name or "")[:32],
-            "coin": str(coin).upper(),
+            "coin": api_coin,
             "side": str(side).upper(),
             "entry_px": float(entry_px or 0.0),
             "notional": round(float(notional or 0.0), 2),
@@ -2370,7 +2411,7 @@ class MacroRadarsEngine:
         self._emit_paper_event(
             {
                 "type": "hl_open",
-                "coin": str(coin).upper(),
+                "coin": api_coin,
                 "side": str(side).upper(),
                 "entry_px": float(entry_px or 0.0),
                 "setup": str(setup or "whale_open"),
@@ -2503,6 +2544,7 @@ class MacroRadarsEngine:
         async def _fetch_whale(whale: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any] | None]:
             addr = whale["addr"]
             async with sem:
+                native_data: dict[str, Any] | None = None
                 try:
                     r = await client.post(
                         HL_INFO_URL,
@@ -2511,10 +2553,53 @@ class MacroRadarsEngine:
                     )
                     if r.status_code == 200:
                         data = r.json()
-                        return whale, data if isinstance(data, dict) else None
+                        if isinstance(data, dict):
+                            native_data = data
                 except Exception:
                     pass
-                return whale, None
+                if native_data is None:
+                    return whale, None
+                # Also merge HIP-3 equity positions (xyz:ANT, xyz:NVDA, etc.) fail-open
+                merged_aps = list(native_data.get("assetPositions") or [])
+                try:
+                    base_av = float((native_data.get("marginSummary") or {}).get("accountValue") or 0.0)
+                except (TypeError, ValueError):
+                    base_av = 0.0
+                extra_av = 0.0
+                for h_dex in HL_HIP3_WHALE_DEXS:
+                    try:
+                        rh = await client.post(
+                            HL_INFO_URL,
+                            json={"type": "clearinghouseState", "user": addr, "dex": h_dex},
+                            timeout=8.0,
+                        )
+                        if rh.status_code != 200:
+                            continue
+                        h_data = rh.json()
+                        if not isinstance(h_data, dict):
+                            continue
+                        h_aps = h_data.get("assetPositions") or []
+                        if isinstance(h_aps, list) and h_aps:
+                            for hap in h_aps:
+                                hpos = (hap or {}).get("position") if isinstance(hap, dict) else None
+                                hcoin = str((hpos or {}).get("coin") or "")
+                                if ":" in hcoin:
+                                    merged_aps.append(hap)
+                        try:
+                            hav = float((h_data.get("marginSummary") or {}).get("accountValue") or 0.0)
+                            if hav > 0.0 and hav != base_av:
+                                extra_av += hav
+                        except (TypeError, ValueError):
+                            pass
+                    except Exception:
+                        continue
+                out_st = dict(native_data)
+                out_st["assetPositions"] = merged_aps
+                if extra_av > 0.0:
+                    ms_copy = dict(native_data.get("marginSummary") or {})
+                    ms_copy["accountValue"] = str(base_av + extra_av)
+                    out_st["marginSummary"] = ms_copy
+                return whale, out_st
 
         results = await asyncio.gather(*(_fetch_whale(w) for w in self.hl_whales))
         active_addrs = {w["addr"] for w in self.hl_whales}
@@ -2545,7 +2630,7 @@ class MacroRadarsEngine:
                 pos = ap.get("position")
                 if not isinstance(pos, dict):
                     continue
-                coin = str(pos.get("coin") or "").strip().upper()
+                coin = hl_api_coin(str(pos.get("coin") or ""))
                 try:
                     szi = float(pos.get("szi") or 0.0)
                 except (TypeError, ValueError):
@@ -2597,7 +2682,7 @@ class MacroRadarsEngine:
             self.hl_coin_bias = new_bias
             self._dirty = True
 
-        # Refresh mark prices every ~40s for accurate LIQ MAGNET proximity checks
+        # Refresh mark prices every ~40s for accurate LIQ MAGNET proximity checks (native + HIP-3 stocks)
         now_m_mids = time.monotonic()
         if not self._hl_mark_prices or (now_m_mids - self._hl_mids_ts) >= 40.0:
             try:
@@ -2607,12 +2692,27 @@ class MacroRadarsEngine:
                         try:
                             fv = float(cv)
                             if fv > 0.0:
-                                self._hl_mark_prices[str(ck).upper()] = fv
+                                self._hl_mark_prices[hl_api_coin(ck)] = fv
                         except (TypeError, ValueError):
                             continue
                     self._hl_mids_ts = now_m_mids
             except Exception:
                 pass
+            for h_dex in HL_HIP3_DEXS:
+                try:
+                    mrh = await client.post(HL_INFO_URL, json={"type": "allMids", "dex": h_dex}, timeout=6.0)
+                    if mrh.status_code == 200 and isinstance(mrh.json(), dict):
+                        for ck, cv in mrh.json().items():
+                            if ":" not in str(ck):
+                                continue
+                            try:
+                                fv = float(cv)
+                                if fv > 0.0:
+                                    self._hl_mark_prices[hl_api_coin(ck)] = fv
+                            except (TypeError, ValueError):
+                                continue
+                except Exception:
+                    continue
         if self._hl_mark_prices:
             self._emit_paper_event({"type": "hl_ticks", "mark_prices": dict(self._hl_mark_prices)})
 
@@ -2687,26 +2787,28 @@ class MacroRadarsEngine:
                 ent_s = f" · Entry {_fmt_price(ent_lm)}" if ent_lm > 0.0 else ""
                 m_pnl_lm = float(whale.get("month_pnl") or 0.0)
                 pnl_lm_s = f" · 30d +{_fmt_usd(m_pnl_lm)}" if m_pnl_lm >= 1_000.0 else ""
-                safe_coin_lm = html.escape(coin)
-                trade_url_lm = f"https://app.hyperliquid.xyz/trade/{quote(coin, safe='')}"
+                disp_coin_lm, hl_badge_lm = hl_coin_display(coin)
+                safe_coin_lm = html.escape(disp_coin_lm)
+                trade_url_lm = hl_trade_url(coin)
                 bias_lm = self._format_hl_bias_line(coin)
                 orders_lm = await _fetch_hl_whale_orders(client, addr, coin, side_lm, ent_lm or mk_lm)
                 orders_lm_line = _format_hl_orders_line(orders_lm, ent_lm or mk_lm, side_lm)
+                hd_addr_q = quote(addr, safe="")
                 bq_lm = [
                     f"<b>Liq</b> <code>{liq_s}</code> (<code>{dist_sgn}{abs_dist_pct:.1f}%</code> from <code>{mk_s}</code>)",
                     f"<b>Pos</b> <code>{_fmt_usd(ntl_lm)}</code> {side_lm}{ent_s}",
-                    f'↳ <a href="{scan_url}"><b>{safe_whale}</b></a>{pnl_lm_s}{eq_tag}',
+                    f'↳ <a href="{scan_url}"><b>{safe_whale}</b></a> (<a href="https://hyperdash.info/trader/{hd_addr_q}">HD</a>){pnl_lm_s}{eq_tag}',
                 ]
                 if orders_lm_line:
                     bq_lm.append(orders_lm_line)
                 lm_txt = (
-                    f"⚠️ <b>${safe_coin_lm} {side_lm}</b> · <code>HL</code> · <b>WHALE NEAR LIQ</b>\n"
+                    f"⚠️ <b>${safe_coin_lm} {side_lm}</b> · <code>{hl_badge_lm}</code> · <b>WHALE NEAR LIQ</b>\n"
                     "<blockquote>" + "\n".join(bq_lm) + "</blockquote>"
                 )
                 kb_lm = {
                     "inline_keyboard": [
                         [
-                            {"text": f"HL · {coin}", "url": trade_url_lm},
+                            {"text": f"HL · {disp_coin_lm}", "url": trade_url_lm},
                             {"text": "🔄 Live PnL", "callback_data": _build_hl_live_pnl_cb(addr, coin)},
                         ]
                     ]
@@ -2767,13 +2869,14 @@ class MacroRadarsEngine:
                 if not topic_ok:
                     continue
 
-                safe_coin = html.escape(coin)
-                trade_url = f"https://app.hyperliquid.xyz/trade/{quote(coin, safe='')}"
+                disp_coin, hl_badge = hl_coin_display(coin)
+                safe_coin = html.escape(disp_coin)
+                trade_url = hl_trade_url(coin)
                 bias_line = self._format_hl_bias_line(coin, exclude_side=side, exclude_ntl=notional)
                 kb = {
                     "inline_keyboard": [
                         [
-                            {"text": f"HL · {coin}", "url": trade_url},
+                            {"text": f"HL · {disp_coin}", "url": trade_url},
                             {"text": "🔄 Live PnL", "callback_data": _build_hl_live_pnl_cb(addr, coin)},
                         ]
                     ]
@@ -2814,7 +2917,7 @@ class MacroRadarsEngine:
                             for e in fl_rows[-4:]
                         )
                         sf_txt = (
-                            f"🔥 <b>${safe_coin} {side_icon} {side}</b> · <code>HL</code> · <b>SYNC WHALE FLIP</b>\n"
+                            f"🔥 <b>${safe_coin} {side_icon} {side}</b> · <code>{hl_badge}</code> · <b>SYNC WHALE FLIP</b>\n"
                             "<blockquote>"
                             f"<b>4h</b> <code>{len(fl_rows)} whales</code> · <b>Total</b> <code>{_fmt_usd(tot_fl)}</code>\n"
                             f"{fl_lines}"
@@ -2840,6 +2943,7 @@ class MacroRadarsEngine:
                             addr=addr, whale_name=whale_label, coin=coin, side=side,
                             entry_px=float(cur.get("entry_px") or 0.0), notional=notional,
                             lev=int(cur.get("lev") or 1), targets=sf_targets, now=now,
+                            setup="whale_flip",
                         )
                         alerts_sent += 1
                         continue
@@ -2849,11 +2953,12 @@ class MacroRadarsEngine:
                         liq_fl = float(cur.get("liq_px") or 0.0)
                         liq_s_fl = f"<code>{_fmt_price(liq_fl)}</code>" if liq_fl > 0.0 else "far"
                         roi_fl = float(whale.get("month_roi") or 0.0) * 100.0
+                        hd_addr_q_fl = quote(addr, safe="")
                         fl_txt = (
-                            f"🔄 <b>${safe_coin} {prev_side}→{side}</b> · <code>HL</code> · <b>WHALE FLIP</b>\n"
+                            f"🔄 <b>${safe_coin} {prev_side}→{side}</b> · <code>{hl_badge}</code> · <b>WHALE FLIP</b>\n"
                             "<blockquote>"
                             f"<b>Size</b> <code>{_fmt_usd(notional)}</code> · <b>Entry</b> <code>{_fmt_price(ent_fl)}</code> · <b>Liq</b> {liq_s_fl}\n"
-                            f'↳ <a href="{scan_url}"><b>{safe_whale}</b></a> · 30d <code>+{_fmt_usd(float(whale.get("month_pnl") or 0.0))}</code> ({roi_fl:+.0f}%){eq_tag}'
+                            f'↳ <a href="{scan_url}"><b>{safe_whale}</b></a> (<a href="https://hyperdash.info/trader/{hd_addr_q_fl}">HD</a>) · 30d <code>+{_fmt_usd(float(whale.get("month_pnl") or 0.0))}</code> ({roi_fl:+.0f}%){eq_tag}'
                             "</blockquote>"
                         )
                         fl_png = None
@@ -2878,6 +2983,7 @@ class MacroRadarsEngine:
                             addr=addr, whale_name=whale_label, coin=coin, side=side,
                             entry_px=ent_fl, notional=notional,
                             lev=int(cur.get("lev") or 1), targets=fl_targets, now=now,
+                            setup="whale_flip",
                         )
                         alerts_sent += 1
                         continue
@@ -2896,7 +3002,7 @@ class MacroRadarsEngine:
                         whale_lines,
                     ]
                     text = (
-                        f"🔥 <b>${safe_coin} {side_icon} {side}</b> · <code>HL</code> · <b>WHALE CLUSTER</b>\n"
+                        f"🔥 <b>${safe_coin} {side_icon} {side}</b> · <code>{hl_badge}</code> · <b>WHALE CLUSTER</b>\n"
                         "<blockquote>" + "\n".join(body_lines) + "</blockquote>"
                     )
                     cl_png = None
@@ -2989,10 +3095,11 @@ class MacroRadarsEngine:
                 orders_line = _format_hl_orders_line(orders_info, ent_px_v, side)
                 tier_tag = " · 🔥 Hot 7d" if whale.get("tier") == "hot_7d" else ""
 
+                hd_addr_q_op = quote(addr, safe="")
                 bq_lines = [
                     f"<b>Size</b> <code>{_fmt_usd(notional)}</code>{lev_str}",
                     f"<b>Entry</b> <code>{_fmt_price(ent_px_v)}</code> · <b>Liq</b> {liq_str}",
-                    f'↳ <a href="{scan_url}"><b>{safe_whale}</b></a> · 30d <code>+{_fmt_usd(float(whale.get("month_pnl") or 0.0))}</code> ({roi_pct:+.0f}%){eq_tag}{tier_tag}',
+                    f'↳ <a href="{scan_url}"><b>{safe_whale}</b></a> (<a href="https://hyperdash.info/trader/{hd_addr_q_op}">HD</a>) · 30d <code>+{_fmt_usd(float(whale.get("month_pnl") or 0.0))}</code> ({roi_pct:+.0f}%){eq_tag}{tier_tag}',
                 ]
                 extra_bits_hl: list[str] = []
                 if orders_line:
@@ -3019,7 +3126,7 @@ class MacroRadarsEngine:
                     )
 
                 text = (
-                    f"{side_icon} <b>${safe_coin} {side}</b> · <code>HL</code> · <b>{short_act}</b>\n"
+                    f"{side_icon} <b>${safe_coin} {side}</b> · <code>{hl_badge}</code> · <b>{short_act}</b>\n"
                     "<blockquote>" + "\n".join(bq_lines) + "</blockquote>"
                 )
                 hl_png = None
@@ -3106,8 +3213,9 @@ class MacroRadarsEngine:
                         ms_icon = "🚀" if hit_lvl >= 75 else "📈"
                         ep_ms, mk_ms = _fmt_price_pair(ent_m, mk_m) if mk_m > 0.0 else (_fmt_price(ent_m), "—")
                         upnl_sgn = "+" if upnl_m >= 0 else ""
+                        disp_ms, _b_ms = hl_coin_display(coin)
                         ms_txt = (
-                            f"{ms_icon} <b>HL MILESTONE · {roe_m:+.0f}% ROE</b> · {cur['side']} <b>${html.escape(coin)}</b> · "
+                            f"{ms_icon} <b>HL MILESTONE · {roe_m:+.0f}% ROE</b> · {cur['side']} <b>${html.escape(disp_ms)}</b> · "
                             f"<code>{ep_ms} → {mk_ms}</code> ({px_pct_m:+.1f}%) · uPnL <code>{upnl_sgn}{_fmt_usd(upnl_m)}</code>"
                         )
                         await send_fn(
@@ -3168,19 +3276,20 @@ class MacroRadarsEngine:
                     self.cooldowns[whale_global_cd] = now
                 self._dirty = True
 
-                safe_coin = html.escape(coin)
-                trade_url = f"https://app.hyperliquid.xyz/trade/{quote(coin, safe='')}"
+                disp_coin_ex, hl_badge_ex = hl_coin_display(coin)
+                safe_coin = html.escape(disp_coin_ex)
+                trade_url = hl_trade_url(coin)
                 if is_liq:
-                    hdr = f"💀 <b>${safe_coin} {prev_side}</b> · <code>HL</code> · <b>WHALE LIQUIDATED</b>"
+                    hdr = f"💀 <b>${safe_coin} {prev_side}</b> · <code>{hl_badge_ex}</code> · <b>WHALE LIQUIDATED</b>"
                     essence = "Forced liquidation — sharp liquidity sweep."
                 elif realized_pnl > 0.0:
-                    hdr = f"💰 <b>${safe_coin} {prev_side}</b> · <code>HL</code> · <b>WHALE TOOK PROFIT</b>"
+                    hdr = f"💰 <b>${safe_coin} {prev_side}</b> · <code>{hl_badge_ex}</code> · <b>WHALE TOOK PROFIT</b>"
                     essence = "Trader locked in gains — potential pause or pullback."
                 elif realized_pnl < 0.0:
-                    hdr = f"✂️ <b>${safe_coin} {prev_side}</b> · <code>HL</code> · <b>WHALE CUT LOSS</b>"
+                    hdr = f"✂️ <b>${safe_coin} {prev_side}</b> · <code>{hl_badge_ex}</code> · <b>WHALE CUT LOSS</b>"
                     essence = "Trader cut the losing trade and exited."
                 else:
-                    hdr = f"🏁 <b>${safe_coin} {prev_side}</b> · <code>HL</code> · <b>WHALE CLOSED</b>"
+                    hdr = f"🏁 <b>${safe_coin} {prev_side}</b> · <code>{hl_badge_ex}</code> · <b>WHALE CLOSED</b>"
                     essence = "Large position closed fully or nearly fully."
 
                 rem_label = "closed all" if rem_ntl < 1_000.0 else f"rem. {_fmt_usd(rem_ntl)}"
@@ -3229,12 +3338,12 @@ class MacroRadarsEngine:
                     self._dirty = True
 
                 text = f"{hdr}\n<blockquote>" + "\n".join(bq_lines) + "</blockquote>"
-                kb = {"inline_keyboard": [[{"text": f"HL · {coin}", "url": trade_url}]]}
+                kb = {"inline_keyboard": [[{"text": f"HL · {disp_coin_ex}", "url": trade_url}]]}
                 self._emit_paper_event(
                     {
                         "type": "hl_close",
                         "addr": str(addr or "").lower(),
-                        "coin": str(coin).upper(),
+                        "coin": hl_api_coin(coin),
                         "exit_px": float(exit_px or mark_px_ex or 0.0),
                         "reason": "WHALE_LIQ" if is_liq else "WHALE_CLOSED",
                     }
@@ -3277,20 +3386,27 @@ class MacroRadarsEngine:
             return 0
         now_ts = float(now if now is not None else time.time())
         pos_map: dict[str, dict[str, dict[str, Any]]] = dict(fetched_positions or {})
-        missing_addrs = sorted({
-            str(tr.get("addr") or "").strip().lower()
-            for tr in self.hl_tracked_alerts.values()
-            if isinstance(tr, dict) and tr.get("addr") and str(tr.get("addr") or "").strip().lower() not in pos_map
-        })
-        if missing_addrs:
+        missing_addrs_dex: set[tuple[str, str]] = set()
+        for tr in self.hl_tracked_alerts.values():
+            if not isinstance(tr, dict) or not tr.get("addr"):
+                continue
+            w_a = str(tr.get("addr") or "").strip().lower()
+            tr_c = hl_api_coin(str(tr.get("coin") or ""))
+            tr_dex = hl_coin_dex(tr_c)
+            if w_a not in pos_map or (tr_dex and tr_c not in (pos_map.get(w_a) or {})):
+                missing_addrs_dex.add((w_a, tr_dex))
+        if missing_addrs_dex:
             sem = asyncio.Semaphore(8)
 
-            async def _fetch_extra_state(w_addr: str) -> tuple[str, dict[str, dict[str, Any]] | None]:
+            async def _fetch_extra_state(w_addr: str, dex: str) -> tuple[str, dict[str, dict[str, Any]] | None]:
                 async with sem:
                     try:
+                        body_ex: dict[str, Any] = {"type": "clearinghouseState", "user": w_addr}
+                        if dex:
+                            body_ex["dex"] = dex
                         r = await client.post(
                             HL_INFO_URL,
-                            json={"type": "clearinghouseState", "user": w_addr},
+                            json=body_ex,
                             timeout=8.0,
                         )
                         if r.status_code != 200:
@@ -3303,7 +3419,7 @@ class MacroRadarsEngine:
                             pos = (ap or {}).get("position") if isinstance(ap, dict) else None
                             if not isinstance(pos, dict):
                                 continue
-                            coin_s = str(pos.get("coin") or "").strip().upper()
+                            coin_s = hl_api_coin(str(pos.get("coin") or ""))
                             try:
                                 szi_v = float(pos.get("szi") or 0.0)
                             except (TypeError, ValueError):
@@ -3325,10 +3441,12 @@ class MacroRadarsEngine:
                     except Exception:
                         return w_addr, None
 
-            extra_res = await asyncio.gather(*(_fetch_extra_state(a) for a in missing_addrs))
+            extra_res = await asyncio.gather(*(_fetch_extra_state(a, d) for a, d in sorted(missing_addrs_dex)))
             for wa, wp in extra_res:
                 if wp is not None:
-                    pos_map[wa] = wp
+                    merged_wp = dict(pos_map.get(wa) or {})
+                    merged_wp.update(wp)
+                    pos_map[wa] = merged_wp
 
         closed_cnt = 0
         for tk in list(self.hl_tracked_alerts.keys()):
@@ -3336,7 +3454,7 @@ class MacroRadarsEngine:
             if not isinstance(tr, dict):
                 continue
             addr = str(tr.get("addr") or "").strip().lower()
-            coin = str(tr.get("coin") or "").strip().upper()
+            coin = hl_api_coin(str(tr.get("coin") or ""))
             if not addr or not coin or addr not in pos_map:
                 continue
             curr_p = pos_map[addr].get(coin)
@@ -3377,8 +3495,9 @@ class MacroRadarsEngine:
                         ms_icon = "🚀" if hit_lvl >= 75 else "📈"
                         ep_ms, mk_ms = _fmt_price_pair(tr_entry_px, mk_m) if mk_m > 0.0 else (_fmt_price(tr_entry_px), "—")
                         upnl_sgn = "+" if upnl_m >= 0 else ""
+                        disp_ms_rc, _b_ms_rc = hl_coin_display(coin)
                         ms_txt = (
-                            f"{ms_icon} <b>HL MILESTONE · {roe_m:+.0f}% ROE</b> · {tr_side} <b>${html.escape(coin)}</b> · "
+                            f"{ms_icon} <b>HL MILESTONE · {roe_m:+.0f}% ROE</b> · {tr_side} <b>${html.escape(disp_ms_rc)}</b> · "
                             f"<code>{ep_ms} → {mk_ms}</code> ({px_pct_m:+.1f}%) · uPnL <code>{upnl_sgn}{_fmt_usd(upnl_m)}</code>"
                         )
                         await send_fn(client, cfg, HL_TOPIC_SLOT, ms_txt, reply_to_message_id=tr_msg_id, disable_notification=True)
@@ -3393,21 +3512,22 @@ class MacroRadarsEngine:
             self.hl_tracked_alerts.pop(tk, None)
             self.hl_closed_keys[tk] = round(now_ts, 1)
             self._dirty = True
-            safe_coin = html.escape(coin)
+            disp_coin_rc, hl_badge_rc = hl_coin_display(coin)
+            safe_coin = html.escape(disp_coin_rc)
             safe_whale = html.escape(whale_label)
             scan_url = f"https://hypurrscan.io/address/{addr}#perps"
-            trade_url = f"https://app.hyperliquid.xyz/trade/{quote(coin, safe='')}"
+            trade_url = hl_trade_url(coin)
             if is_liq:
-                hdr = f"💀 <b>${safe_coin} {tr_side}</b> · <code>HL</code> · <b>WHALE LIQUIDATED</b>"
+                hdr = f"💀 <b>${safe_coin} {tr_side}</b> · <code>{hl_badge_rc}</code> · <b>WHALE LIQUIDATED</b>"
             elif is_flipped:
                 new_s = str((curr_p or {}).get("side") or "").upper()
-                hdr = f"🔄 <b>${safe_coin} {tr_side} → {new_s}</b> · <code>HL</code> · <b>WHALE FLIPPED OUT</b>"
+                hdr = f"🔄 <b>${safe_coin} {tr_side} → {new_s}</b> · <code>{hl_badge_rc}</code> · <b>WHALE FLIPPED OUT</b>"
             elif realized_pnl > 0.0:
-                hdr = f"💰 <b>${safe_coin} {tr_side}</b> · <code>HL</code> · <b>WHALE TOOK PROFIT</b>"
+                hdr = f"💰 <b>${safe_coin} {tr_side}</b> · <code>{hl_badge_rc}</code> · <b>WHALE TOOK PROFIT</b>"
             elif realized_pnl < 0.0:
-                hdr = f"✂️ <b>${safe_coin} {tr_side}</b> · <code>HL</code> · <b>WHALE CUT LOSS</b>"
+                hdr = f"✂️ <b>${safe_coin} {tr_side}</b> · <code>{hl_badge_rc}</code> · <b>WHALE CUT LOSS</b>"
             else:
-                hdr = f"🏁 <b>${safe_coin} {tr_side}</b> · <code>HL</code> · <b>WHALE CLOSED</b>"
+                hdr = f"🏁 <b>${safe_coin} {tr_side}</b> · <code>{hl_badge_rc}</code> · <b>WHALE CLOSED</b>"
             rem_label = "flipped" if is_flipped else ("closed all" if rem_ntl < 1_000.0 else f"rem. {_fmt_usd(rem_ntl)}")
             mark_px_ex = float(self._hl_mark_prices.get(coin) or 0.0)
             if exit_px > 0.0:
@@ -3425,9 +3545,9 @@ class MacroRadarsEngine:
             if realized_pnl != 0.0:
                 pnl_sign = "+" if realized_pnl > 0 else ""
                 bq_lines.append(f"<b>Result</b> <code>{pnl_sign}{_fmt_usd(realized_pnl)}</code> ({roe_ex:+.0f}% ROE)")
-            bq_lines.append(f'↳ <a href="{scan_url}"><b>{safe_whale}</b></a>')
+            bq_lines.append(f'↳ <a href="{scan_url}"><b>{safe_whale}</b></a> (<a href="https://hyperdash.info/trader/{addr}">HD</a>)')
             text = hdr + "\n<blockquote>" + "\n".join(bq_lines) + "</blockquote>"
-            kb = {"inline_keyboard": [[{"text": f"HL · {coin}", "url": trade_url}, {"text": "🔄 Live PnL", "callback_data": _build_hl_live_pnl_cb(addr, coin)}]]}
+            kb = {"inline_keyboard": [[{"text": f"HL · {disp_coin_rc}", "url": trade_url}, {"text": "🔄 Live PnL", "callback_data": _build_hl_live_pnl_cb(addr, coin)}]]}
             if realized_pnl != 0.0 or is_liq:
                 self.hl_outcomes.append({
                     "ts": round(now_ts, 1), "coin": coin, "side": tr_side,
@@ -3465,302 +3585,406 @@ class MacroRadarsEngine:
         if resp.status_code != 200:
             logger.warning("HL metaAndAssetCtxs HTTP %s", resp.status_code)
             return
-        data = resp.json()
-        if not isinstance(data, list) or len(data) < 2 or not isinstance(data[0], dict) or not isinstance(data[1], list):
+        native_data = resp.json()
+        if not isinstance(native_data, list) or len(native_data) < 2 or not isinstance(native_data[0], dict) or not isinstance(native_data[1], list):
             return
 
-        universe = data[0].get("universe") or []
-        ctxs = data[1]
+        dex_payloads: list[tuple[str, list[Any]]] = [("", native_data)]
+        for h_dex in HL_HIP3_DEXS:
+            try:
+                rh = await client.post(
+                    HL_INFO_URL,
+                    json={"type": "metaAndAssetCtxs", "dex": h_dex},
+                    timeout=10.0,
+                )
+                if rh.status_code == 200:
+                    hd = rh.json()
+                    if isinstance(hd, list) and len(hd) >= 2 and isinstance(hd[0], dict) and isinstance(hd[1], list):
+                        dex_payloads.append((h_dex, hd))
+            except Exception:
+                continue
+
         now = time.time()
-        alerts_sent = 0
-        parsed_cm = parse_meta_and_asset_ctxs(data)
+        parsed_cm = parse_meta_and_asset_ctxs(native_data)
         if parsed_cm:
             self._hl_coin_markets = parsed_cm
             self._hl_coin_markets_ts = now
 
-        # Active non-delisted coins + listing check
-        active_coins: list[str] = []
-        coin_ctx_map: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {}
-        for u, ctx in zip(universe, ctxs):
-            if not isinstance(u, dict) or not isinstance(ctx, dict):
-                continue
-            if u.get("isDelisted"):
-                continue
-            coin = str(u.get("name") or "").strip().upper()
-            if coin:
+        hip3_all_active: list[str] = []
+        hip3_ctx_map: dict[str, tuple[str, dict[str, Any], dict[str, Any]]] = {}
+        hip3_first_seed = not bool(self.hl_known_hip3_perps)
+        hip3_alerts_sent = 0
+
+        for dex, data in dex_payloads:
+            is_hip3 = bool(dex)
+            universe = data[0].get("universe") or []
+            ctxs = data[1]
+            alerts_sent = 0
+            max_alerts = 2 if is_hip3 else 3
+            min_vol = HL_HIP3_MIN_VOL24_USD if is_hip3 else HL_MARKET_MIN_VOL24_USD
+            min_oi = HL_HIP3_MIN_OI_USD if is_hip3 else HL_MARKET_MIN_OI_USD
+            min_oi_delta = HL_HIP3_OI_SURGE_MIN_DELTA_USD if is_hip3 else HL_OI_SURGE_MIN_DELTA_USD
+
+            # Active non-delisted coins + listing check
+            active_coins: list[str] = []
+            coin_ctx_map: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {}
+            for u, ctx in zip(universe, ctxs):
+                if not isinstance(u, dict) or not isinstance(ctx, dict):
+                    continue
+                if u.get("isDelisted"):
+                    continue
+                raw_nm = str(u.get("name") or "").strip()
+                if not raw_nm:
+                    continue
+                coin = hl_api_coin(raw_nm if (":" in raw_nm or not is_hip3) else f"{dex}:{raw_nm}")
                 active_coins.append(coin)
                 coin_ctx_map[coin] = (u, ctx)
+                if is_hip3:
+                    hip3_all_active.append(coin)
+                    hip3_ctx_map[coin] = (dex, u, ctx)
 
-        if not self.hl_known_perps:
-            self.hl_known_perps = sorted(set(active_coins))
-            self._dirty = True
-        else:
-            known_set = set(self.hl_known_perps)
-            new_coins = [c for c in active_coins if c not in known_set]
-            for coin in new_coins:
-                self.hl_known_perps.append(coin)
-                self._dirty = True
-                if alerts_sent >= 3:
+            if not is_hip3:
+                if not self.hl_known_perps:
+                    self.hl_known_perps = sorted(set(active_coins))
+                    self._dirty = True
+                else:
+                    known_set = set(self.hl_known_perps)
+                    new_coins = [c for c in active_coins if c not in known_set]
+                    for coin in new_coins:
+                        self.hl_known_perps.append(coin)
+                        self._dirty = True
+                        if alerts_sent >= max_alerts:
+                            continue
+                        u_rec, c_rec = coin_ctx_map[coin]
+                        try:
+                            m_px = float(c_rec.get("markPx") or 0.0)
+                            v24 = float(c_rec.get("dayNtlVlm") or 0.0)
+                            oi_u = float(c_rec.get("openInterest") or 0.0) * m_px
+                            f_apr = float(c_rec.get("funding") or 0.0) * 24.0 * 365.0 * 100.0
+                            max_lev = int(u_rec.get("maxLeverage") or 0)
+                        except (TypeError, ValueError):
+                            continue
+                        topic_ok = await self._ensure_slot_topic(client, cfg, group_ui, HL_TOPIC_SLOT, HL_TOPIC_TITLE)
+                        if not topic_ok:
+                            continue
+                        safe_coin = html.escape(coin)
+                        trade_url = hl_trade_url(coin)
+                        lev_lbl = f"{max_lev}x" if max_lev > 0 else "—"
+                        text = (
+                            f"🆕 <b>NEW HYPERLIQUID LISTING · ${safe_coin}</b>\n"
+                            "<blockquote>"
+                            f"<b>Price</b> <code>{_fmt_price(m_px)}</code> · <b>Max Lev</b> <code>{lev_lbl}</code>\n"
+                            f"<b>OI</b> <code>{_fmt_usd(oi_u)}</code> · <b>Vol</b> <code>{_fmt_usd(v24)}</code>\n"
+                            f"<b>Funding</b> <code>{_fmt_apr(f_apr)} APR</code>"
+                            "</blockquote>"
+                        )
+                        kb = {"inline_keyboard": [[{"text": f"HL · {coin}", "url": trade_url}]]}
+                        await send_fn(client, cfg, HL_TOPIC_SLOT, text, reply_markup=kb)
+                        alerts_sent += 1
+
+            for u, ctx in zip(universe, ctxs):
+                if not isinstance(u, dict) or not isinstance(ctx, dict) or u.get("isDelisted"):
                     continue
-                u_rec, c_rec = coin_ctx_map[coin]
+                raw_nm = str(u.get("name") or "").strip()
+                if not raw_nm:
+                    continue
+                coin = hl_api_coin(raw_nm if (":" in raw_nm or not is_hip3) else f"{dex}:{raw_nm}")
+                disp_coin, hl_badge = hl_coin_display(coin)
                 try:
-                    m_px = float(c_rec.get("markPx") or 0.0)
-                    v24 = float(c_rec.get("dayNtlVlm") or 0.0)
-                    oi_u = float(c_rec.get("openInterest") or 0.0) * m_px
-                    f_apr = float(c_rec.get("funding") or 0.0) * 24.0 * 365.0 * 100.0
-                    max_lev = int(u_rec.get("maxLeverage") or 0)
+                    mark_px = float(ctx.get("markPx") or 0.0)
+                    oracle_px = float(ctx.get("oraclePx") or 0.0)
+                    prev_px = float(ctx.get("prevDayPx") or 0.0)
+                    vol24 = float(ctx.get("dayNtlVlm") or 0.0)
+                    oi_coins = float(ctx.get("openInterest") or 0.0)
+                    funding_hr = float(ctx.get("funding") or 0.0)
+                    prem_pct = float(ctx.get("premium") or 0.0) * 100.0
                 except (TypeError, ValueError):
                     continue
-                topic_ok = await self._ensure_slot_topic(client, cfg, group_ui, HL_TOPIC_SLOT, HL_TOPIC_TITLE)
-                if not topic_ok:
+
+                if mark_px > 0.0:
+                    self._hl_mark_prices[coin] = mark_px
+                oi_usd = oi_coins * mark_px
+                if mark_px <= 0.0 or vol24 < min_vol or oi_usd < min_oi:
                     continue
-                safe_coin = html.escape(coin)
-                trade_url = f"https://app.hyperliquid.xyz/trade/{quote(coin, safe='')}"
-                lev_lbl = f"{max_lev}x" if max_lev > 0 else "—"
-                text = (
-                    f"🆕 <b>NEW HYPERLIQUID LISTING · ${safe_coin}</b>\n"
-                    "<blockquote>"
-                    f"<b>Price</b> <code>{_fmt_price(m_px)}</code> · <b>Max Lev</b> <code>{lev_lbl}</code>\n"
-                    f"<b>OI</b> <code>{_fmt_usd(oi_u)}</code> · <b>Vol</b> <code>{_fmt_usd(v24)}</code>\n"
-                    f"<b>Funding</b> <code>{_fmt_apr(f_apr)} APR</code>"
-                    "</blockquote>"
-                )
-                kb = {"inline_keyboard": [[{"text": f"HL · {coin}", "url": trade_url}]]}
-                await send_fn(client, cfg, HL_TOPIC_SLOT, text, reply_markup=kb)
-                alerts_sent += 1
+                if is_hip3 and hip3_alerts_sent >= 2:
+                    continue
 
-        for u, ctx in zip(universe, ctxs):
-            if not isinstance(u, dict) or not isinstance(ctx, dict) or u.get("isDelisted"):
-                continue
-            coin = str(u.get("name") or "").strip().upper()
-            if not coin:
-                continue
-            try:
-                mark_px = float(ctx.get("markPx") or 0.0)
-                oracle_px = float(ctx.get("oraclePx") or 0.0)
-                prev_px = float(ctx.get("prevDayPx") or 0.0)
-                vol24 = float(ctx.get("dayNtlVlm") or 0.0)
-                oi_coins = float(ctx.get("openInterest") or 0.0)
-                funding_hr = float(ctx.get("funding") or 0.0)
-                prem_pct = float(ctx.get("premium") or 0.0) * 100.0
-            except (TypeError, ValueError):
-                continue
+                funding_apr = funding_hr * 24.0 * 365.0 * 100.0
+                daily_fund_pct = abs(funding_hr) * 24.0 * 100.0
+                chg24 = ((mark_px - prev_px) / prev_px * 100.0) if prev_px > 0.0 else 0.0
+                safe_coin = html.escape(disp_coin)
+                trade_url = hl_trade_url(coin)
+                kb = {"inline_keyboard": [[{"text": f"HL · {disp_coin}", "url": trade_url}]]}
+                bias_line = self._format_hl_bias_line(coin)
+                coin_bias_rec = self.hl_coin_bias.get(coin) or {}
+                whales_lu = float(coin_bias_rec.get("long_usd") or 0.0)
+                whales_su = float(coin_bias_rec.get("short_usd") or 0.0)
+                whales_tot = whales_lu + whales_su
+                w_long_pct = (whales_lu / whales_tot * 100.0) if whales_tot >= 500_000.0 else 50.0
 
-            if mark_px > 0.0:
-                self._hl_mark_prices[coin] = mark_px
-            oi_usd = oi_coins * mark_px
-            if mark_px <= 0.0 or vol24 < HL_MARKET_MIN_VOL24_USD or oi_usd < HL_MARKET_MIN_OI_USD:
-                continue
-
-            funding_apr = funding_hr * 24.0 * 365.0 * 100.0
-            daily_fund_pct = abs(funding_hr) * 24.0 * 100.0
-            chg24 = ((mark_px - prev_px) / prev_px * 100.0) if prev_px > 0.0 else 0.0
-            safe_coin = html.escape(coin)
-            trade_url = f"https://app.hyperliquid.xyz/trade/{quote(coin, safe='')}"
-            kb = {"inline_keyboard": [[{"text": f"HL · {coin}", "url": trade_url}]]}
-            bias_line = self._format_hl_bias_line(coin)
-            coin_bias_rec = self.hl_coin_bias.get(coin.upper()) or {}
-            whales_lu = float(coin_bias_rec.get("long_usd") or 0.0)
-            whales_su = float(coin_bias_rec.get("short_usd") or 0.0)
-            whales_tot = whales_lu + whales_su
-            w_long_pct = (whales_lu / whales_tot * 100.0) if whales_tot >= 500_000.0 else 50.0
-
-            # 1. Extreme Funding / Squeeze Radar (with Cross-Venue APR + Perfect Setup detector)
-            if abs(funding_apr) >= HL_EXTREME_FUNDING_APR and alerts_sent < 3:
-                f_dir = "pos" if funding_apr > 0 else "neg"
-                cd_key = f"hl_fund:{coin}:{f_dir}"
-                if not self._on_cooldown(cd_key, HL_FUNDING_COOLDOWN_SEC, now):
-                    topic_ok = await self._ensure_slot_topic(client, cfg, group_ui, HL_TOPIC_SLOT, HL_TOPIC_TITLE)
-                    if topic_ok:
-                        self.cooldowns[cd_key] = now
-                        self._dirty = True
-                        cross_line = await self._fetch_hl_cross_funding(client, coin, exclude_hl=True)
-                        arb_line = ""
-                        try:
-                            apr_map = await self._fetch_hl_cross_funding_data(client, coin)
-                            hl_apr = apr_map.get("HL")
-                            if hl_apr is not None:
-                                best_alt_v, best_alt_apr, best_spread = "", 0.0, 0.0
-                                for v_lbl in ("Bin", "Bybit"):
-                                    if v_lbl in apr_map:
-                                        sp = abs(hl_apr - apr_map[v_lbl])
-                                        if sp >= HL_FUNDING_ARB_SPREAD_APR and sp > best_spread:
-                                            best_alt_v, best_alt_apr, best_spread = v_lbl, apr_map[v_lbl], sp
-                                if best_alt_v:
-                                    short_v = "HL" if hl_apr > best_alt_apr else best_alt_v
-                                    long_v = best_alt_v if hl_apr > best_alt_apr else "HL"
-                                    arb_line = f"<b>Arb Spread:</b> <b>{best_spread:.0f}% APR</b> (SHORT <code>{short_v}</code> · LONG <code>{long_v}</code>)"
-                                    self.cooldowns[f"hl_farb:{coin}"] = now
-                        except Exception:
-                            pass
-                        warn_note = ""
-                        if funding_apr > 0:
-                            if whales_tot >= 500_000.0 and (100.0 - w_long_pct) >= 65.0:
-                                hdr = f"🔥 <b>${safe_coin}</b> · <code>HL</code> · <b>PRIME DUMP SETUP</b>"
-                            else:
-                                hdr = f"⚡ <b>${safe_coin}</b> · <code>HL</code> · <b>CROWDED LONGS</b>"
-                                if whales_lu > whales_su * 1.5 and whales_lu > 0:
-                                    warn_note = "⚠️ Whales are still LONG"
-                        else:
-                            if whales_tot >= 500_000.0 and w_long_pct >= 65.0:
-                                hdr = f"🔥 <b>${safe_coin}</b> · <code>HL</code> · <b>PRIME SQUEEZE SETUP</b>"
-                            else:
-                                hdr = f"🧲 <b>${safe_coin}</b> · <code>HL</code> · <b>SHORT SQUEEZE RISK</b>"
-                                if whales_su > whales_lu * 1.5 and whales_su > 0:
-                                    warn_note = "⚠️ Whales are still SHORT"
-                        bq = [
-                            f"<b>Funding</b> <code>{_fmt_apr(funding_apr)}</code> (<code>{funding_hr * 100:+.4f}%/h</code> · <code>{daily_fund_pct:.2f}%/day</code>)",
-                            f"<b>Price</b> <code>{_fmt_price(mark_px)}</code> ({chg24:+.1f}% 24h) · <b>OI</b> <code>{_fmt_usd(oi_usd)}</code> · <b>Vol</b> <code>{_fmt_usd(vol24)}</code>",
-                        ]
-                        if cross_line:
-                            bq.append(cross_line)
-                        if arb_line:
-                            bq.append(arb_line)
-                        if warn_note:
-                            bq.append(warn_note)
-                        text = f"{hdr}\n<blockquote>" + "\n".join(bq) + "</blockquote>"
-                        await send_fn(client, cfg, HL_TOPIC_SLOT, text, reply_markup=kb)
-                        alerts_sent += 1
-
-            # 2. Mark-Oracle Basis / Premium Dislocation
-            if abs(prem_pct) >= HL_PREMIUM_DISLOC_PCT and alerts_sent < 3:
-                p_dir = "pos" if prem_pct > 0 else "neg"
-                cd_key = f"hl_prem:{coin}:{p_dir}"
-                if not self._on_cooldown(cd_key, HL_PREMIUM_COOLDOWN_SEC, now):
-                    topic_ok = await self._ensure_slot_topic(client, cfg, group_ui, HL_TOPIC_SLOT, HL_TOPIC_TITLE)
-                    if topic_ok:
-                        self.cooldowns[cd_key] = now
-                        self._dirty = True
-                        cross_line = await self._fetch_hl_cross_funding(client, coin, exclude_hl=True)
-                        mark_s, oracle_s = _fmt_price_pair(mark_px, oracle_px)
-                        if prem_pct > 0:
-                            side_txt = "Perp ABOVE spot"
-                            essence = "Aggressive perp buying — crowded longs or pump."
-                        else:
-                            side_txt = "Perp BELOW spot"
-                            essence = "Aggressive perp selling — crowded shorts or panic."
-                        bq = [
-                            f"<b>Basis</b> {side_txt} (<code>{prem_pct:+.2f}%</code>)",
-                            f"<b>Perp</b> <code>{mark_s}</code> · <b>Spot</b> <code>{oracle_s}</code>",
-                            f"<b>Funding</b> <code>{_fmt_apr(funding_apr)}</code> · <b>OI</b> <code>{_fmt_usd(oi_usd)}</code> · <b>Vol</b> <code>{_fmt_usd(vol24)}</code>",
-                        ]
-                        if cross_line:
-                            bq.append(cross_line)
-                        text = (
-                            f"⚖️ <b>${safe_coin}</b> · <code>HL</code> · <b>BASIS DISLOCATION ({prem_pct:+.2f}%)</b>\n"
-                            "<blockquote>" + "\n".join(bq) + "</blockquote>"
-                        )
-                        await send_fn(client, cfg, HL_TOPIC_SLOT, text, reply_markup=kb)
-                        alerts_sent += 1
-
-            # 2b. ULTRA-RISKY FUNDING ARB (Cross-Venue Carry Dislocation >= 60% APR)
-            if oi_usd >= HL_MARKET_MIN_OI_USD and alerts_sent < 3:
-                farb_cd = f"hl_farb:{coin}"
-                if (
-                    not self._on_cooldown(farb_cd, HL_FUNDING_ARB_COOLDOWN_SEC, now)
-                    and not self._on_cooldown(f"hl_fund:{coin}:neg", HL_FUNDING_ARB_COOLDOWN_SEC, now)
-                    and not self._on_cooldown(f"hl_fund:{coin}:pos", HL_FUNDING_ARB_COOLDOWN_SEC, now)
-                ):
-                    apr_map = await self._fetch_hl_cross_funding_data(client, coin)
-                    hl_apr = apr_map.get("HL")
-                    if hl_apr is not None:
-                        best_alt_v, best_alt_apr, best_spread = "", 0.0, 0.0
-                        for v_lbl in ("Bin", "Bybit"):
-                            if v_lbl in apr_map:
-                                sp = abs(hl_apr - apr_map[v_lbl])
-                                if sp >= HL_FUNDING_ARB_SPREAD_APR and sp > best_spread:
-                                    best_alt_v, best_alt_apr, best_spread = v_lbl, apr_map[v_lbl], sp
-                        if best_alt_v:
-                            topic_ok = await self._ensure_slot_topic(client, cfg, group_ui, HL_TOPIC_SLOT, HL_TOPIC_TITLE)
-                            if topic_ok:
-                                self.cooldowns[farb_cd] = now
-                                self._dirty = True
-                                short_v = "HL" if hl_apr > best_alt_apr else best_alt_v
-                                long_v = best_alt_v if hl_apr > best_alt_apr else "HL"
-                                daily_yield = best_spread / 365.0
-                                bq_fa = [
-                                    f"<b>Spread</b> <code>{best_spread:.0f}% APR</code> (<code>~{daily_yield:.2f}%/day</code>)",
-                                    f"<b>Trade</b> SHORT <code>{short_v}</code> ({_fmt_apr(max(hl_apr, best_alt_apr))}) · LONG <code>{long_v}</code> ({_fmt_apr(min(hl_apr, best_alt_apr))})",
-                                    f"<b>OI</b> <code>{_fmt_usd(oi_usd)}</code> · <b>Vol</b> <code>{_fmt_usd(vol24)}</code>",
-                                ]
-                                fa_txt = (
-                                    f"⚡ <b>${safe_coin}</b> · <code>HL</code> · <b>FUNDING ARB ({best_spread:.0f}% APR)</b>\n"
-                                    "<blockquote>" + "\n".join(bq_fa) + "</blockquote>"
-                                )
-                                await send_fn(client, cfg, HL_TOPIC_SLOT, fa_txt, reply_markup=kb)
-                                alerts_sent += 1
-
-            # 3. OI Surge Radar (15m..90m window against snapshot anchor)
-            snap = self.hl_oi_snapshots.get(coin)
-            if not snap:
-                self.hl_oi_snapshots[coin] = {"oi_usd": round(oi_usd, 2), "mark_px": mark_px, "ts": now}
-                self._dirty = True
-                continue
-
-            snap_ts = float(snap.get("ts") or 0.0)
-            snap_oi = float(snap.get("oi_usd") or 0.0)
-            age = now - snap_ts
-            if 900.0 <= age <= 5400.0 and snap_oi > 0.0:
-                oi_delta = oi_usd - snap_oi
-                oi_pct = (oi_delta / snap_oi) * 100.0
-                mins = max(1, int(round(age / 60.0)))
-                snap_px = float(snap.get("mark_px") or 0.0)
-                px_move = ((mark_px - snap_px) / snap_px * 100.0) if snap_px > 0 else chg24
-                if oi_usd >= snap_oi * HL_OI_SURGE_RATIO and oi_delta >= HL_OI_SURGE_MIN_DELTA_USD and alerts_sent < 3:
-                    cd_key = f"hl_oi:{coin}"
-                    if not self._on_cooldown(cd_key, HL_OI_COOLDOWN_SEC, now):
+                # 1. Extreme Funding / Squeeze Radar (with Cross-Venue APR for native + Perfect Setup detector)
+                if abs(funding_apr) >= HL_EXTREME_FUNDING_APR and alerts_sent < max_alerts:
+                    f_dir = "pos" if funding_apr > 0 else "neg"
+                    cd_key = f"hl_fund:{coin}:{f_dir}"
+                    if not self._on_cooldown(cd_key, HL_FUNDING_COOLDOWN_SEC, now):
                         topic_ok = await self._ensure_slot_topic(client, cfg, group_ui, HL_TOPIC_SLOT, HL_TOPIC_TITLE)
                         if topic_ok:
                             self.cooldowns[cd_key] = now
-                            bq = [
-                                f"<b>OI</b> <code>{_fmt_usd(snap_oi)} → {_fmt_usd(oi_usd)}</code> (+{_fmt_usd(oi_delta)})",
-                                f"<b>Price</b> <code>{_fmt_price(mark_px)}</code> ({px_move:+.1f}%)",
-                                f"<b>Funding</b> <code>{_fmt_apr(funding_apr)}</code> · <b>Vol</b> <code>{_fmt_usd(vol24)}</code>",
-                            ]
-                            if px_move >= 1.0 and funding_apr >= 5.0:
-                                oi_hdr = f"🟢 <b>${safe_coin}</b> · <code>HL</code> · <b>OI SURGE · FRESH LONGS (+{oi_pct:.0f}% in {mins}m)</b>"
-                            elif px_move <= -1.0 and funding_apr <= 5.0:
-                                oi_hdr = f"🔴 <b>${safe_coin}</b> · <code>HL</code> · <b>OI SURGE · FRESH SHORTS (+{oi_pct:.0f}% in {mins}m)</b>"
-                            else:
-                                oi_hdr = f"📈 <b>${safe_coin}</b> · <code>HL</code> · <b>OI SURGE (+{oi_pct:.0f}% in {mins}m)</b>"
-                            text = f"{oi_hdr}\n<blockquote>" + "\n".join(bq) + "</blockquote>"
-                            await send_fn(client, cfg, HL_TOPIC_SLOT, text, reply_markup=kb)
-                            alerts_sent += 1
-                            self.hl_oi_snapshots[coin] = {"oi_usd": round(oi_usd, 2), "mark_px": mark_px, "ts": now}
                             self._dirty = True
-                            continue
-                # Coiled OI + Funding Divergence (OI rising >=15% on flat price +-1.5% with funding >=30% APR)
-                if (
-                    oi_usd >= snap_oi * 1.15
-                    and oi_delta >= 5_000_000.0
-                    and abs(px_move) <= 1.5
-                    and abs(funding_apr) >= 30.0
-                    and alerts_sent < 3
-                ):
-                    div_cd = f"hl_oidiv:{coin}"
-                    if not self._on_cooldown(div_cd, HL_OI_COOLDOWN_SEC, now) and not self._on_cooldown(f"hl_oi:{coin}", HL_OI_COOLDOWN_SEC, now):
+                            cross_line = ""
+                            arb_line = ""
+                            if not is_hip3:
+                                cross_line = await self._fetch_hl_cross_funding(client, coin, exclude_hl=True)
+                                try:
+                                    apr_map = await self._fetch_hl_cross_funding_data(client, coin)
+                                    hl_apr = apr_map.get("HL")
+                                    if hl_apr is not None:
+                                        best_alt_v, best_alt_apr, best_spread = "", 0.0, 0.0
+                                        for v_lbl in ("Bin", "Bybit"):
+                                            if v_lbl in apr_map:
+                                                sp = abs(hl_apr - apr_map[v_lbl])
+                                                if sp >= HL_FUNDING_ARB_SPREAD_APR and sp > best_spread:
+                                                    best_alt_v, best_alt_apr, best_spread = v_lbl, apr_map[v_lbl], sp
+                                        if best_alt_v:
+                                            short_v = "HL" if hl_apr > best_alt_apr else best_alt_v
+                                            long_v = best_alt_v if hl_apr > best_alt_apr else "HL"
+                                            arb_line = f"<b>Arb Spread:</b> <b>{best_spread:.0f}% APR</b> (SHORT <code>{short_v}</code> · LONG <code>{long_v}</code>)"
+                                            self.cooldowns[f"hl_farb:{coin}"] = now
+                                except Exception:
+                                    pass
+                            warn_note = ""
+                            prime_setup = ""
+                            prime_side = ""
+                            if funding_apr > 0:
+                                if whales_tot >= 500_000.0 and (100.0 - w_long_pct) >= 65.0:
+                                    hdr = f"🔥 <b>${safe_coin}</b> · <code>{hl_badge}</code> · <b>PRIME DUMP SETUP</b>"
+                                    prime_setup = "prime_dump"
+                                    prime_side = "SHORT"
+                                else:
+                                    hdr = f"⚡ <b>${safe_coin}</b> · <code>{hl_badge}</code> · <b>CROWDED LONGS</b>"
+                                    if whales_lu > whales_su * 1.5 and whales_lu > 0:
+                                        warn_note = "⚠️ Whales are still LONG"
+                            else:
+                                if whales_tot >= 500_000.0 and w_long_pct >= 65.0:
+                                    hdr = f"🔥 <b>${safe_coin}</b> · <code>{hl_badge}</code> · <b>PRIME SQUEEZE SETUP</b>"
+                                    prime_setup = "prime_squeeze"
+                                    prime_side = "LONG"
+                                else:
+                                    hdr = f"🧲 <b>${safe_coin}</b> · <code>{hl_badge}</code> · <b>SHORT SQUEEZE RISK</b>"
+                                    if whales_su > whales_lu * 1.5 and whales_su > 0:
+                                        warn_note = "⚠️ Whales are still SHORT"
+                            bq = [
+                                f"<b>Funding</b> <code>{_fmt_apr(funding_apr)}</code> (<code>{funding_hr * 100:+.4f}%/h</code> · <code>{daily_fund_pct:.2f}%/day</code>)",
+                                f"<b>Price</b> <code>{_fmt_price(mark_px)}</code> ({chg24:+.1f}% 24h) · <b>OI</b> <code>{_fmt_usd(oi_usd)}</code> · <b>Vol</b> <code>{_fmt_usd(vol24)}</code>",
+                            ]
+                            if cross_line:
+                                bq.append(cross_line)
+                            if arb_line:
+                                bq.append(arb_line)
+                            if warn_note:
+                                bq.append(warn_note)
+                            text = f"{hdr}\n<blockquote>" + "\n".join(bq) + "</blockquote>"
+                            await send_fn(client, cfg, HL_TOPIC_SLOT, text, reply_markup=kb)
+                            if prime_setup and mark_px > 0.0:
+                                self._emit_paper_event(
+                                    {
+                                        "type": "hl_open",
+                                        "coin": coin,
+                                        "side": prime_side,
+                                        "entry_px": float(mark_px),
+                                        "setup": prime_setup,
+                                        "notional": float(whales_tot),
+                                        "addr": "",
+                                        "whale_name": "HL Prime",
+                                    }
+                                )
+                            alerts_sent += 1
+                            if is_hip3:
+                                hip3_alerts_sent += 1
+
+                # 2. Mark-Oracle Basis / Premium Dislocation
+                if abs(prem_pct) >= HL_PREMIUM_DISLOC_PCT and alerts_sent < max_alerts and (not is_hip3 or hip3_alerts_sent < 2):
+                    p_dir = "pos" if prem_pct > 0 else "neg"
+                    cd_key = f"hl_prem:{coin}:{p_dir}"
+                    if not self._on_cooldown(cd_key, HL_PREMIUM_COOLDOWN_SEC, now):
                         topic_ok = await self._ensure_slot_topic(client, cfg, group_ui, HL_TOPIC_SLOT, HL_TOPIC_TITLE)
                         if topic_ok:
-                            self.cooldowns[div_cd] = now
+                            self.cooldowns[cd_key] = now
                             self._dirty = True
-                            bq_div = [
-                                f"<b>OI</b> <code>{_fmt_usd(snap_oi)} → {_fmt_usd(oi_usd)}</code> (+{_fmt_usd(oi_delta)} · {mins}m)",
-                                f"<b>Price</b> <code>{_fmt_price(mark_px)}</code> ({px_move:+.1f}%)",
-                                f"<b>Funding</b> <code>{_fmt_apr(funding_apr)}</code> (<code>{funding_hr * 100:+.4f}%/h</code>)",
+                            cross_line = "" if is_hip3 else await self._fetch_hl_cross_funding(client, coin, exclude_hl=True)
+                            mark_s, oracle_s = _fmt_price_pair(mark_px, oracle_px)
+                            side_txt = "Perp ABOVE spot" if prem_pct > 0 else "Perp BELOW spot"
+                            bq = [
+                                f"<b>Basis</b> {side_txt} (<code>{prem_pct:+.2f}%</code>)",
+                                f"<b>Perp</b> <code>{mark_s}</code> · <b>Spot</b> <code>{oracle_s}</code>",
+                                f"<b>Funding</b> <code>{_fmt_apr(funding_apr)}</code> · <b>OI</b> <code>{_fmt_usd(oi_usd)}</code> · <b>Vol</b> <code>{_fmt_usd(vol24)}</code>",
                             ]
-                            div_txt = (
-                                f"🧲 <b>${safe_coin}</b> · <code>HL</code> · <b>OI DIVERGENCE (+{oi_pct:.0f}% OI, flat px)</b>\n"
-                                "<blockquote>" + "\n".join(bq_div) + "</blockquote>"
+                            if cross_line:
+                                bq.append(cross_line)
+                            text = (
+                                f"⚖️ <b>${safe_coin}</b> · <code>{hl_badge}</code> · <b>BASIS DISLOCATION ({prem_pct:+.2f}%)</b>\n"
+                                "<blockquote>" + "\n".join(bq) + "</blockquote>"
                             )
-                            await send_fn(client, cfg, HL_TOPIC_SLOT, div_txt, reply_markup=kb)
+                            await send_fn(client, cfg, HL_TOPIC_SLOT, text, reply_markup=kb)
                             alerts_sent += 1
-                            self.hl_oi_snapshots[coin] = {"oi_usd": round(oi_usd, 2), "mark_px": mark_px, "ts": now}
-                            self._dirty = True
-                            continue
+                            if is_hip3:
+                                hip3_alerts_sent += 1
 
-            if age >= 3600.0 or age < 0.0:
-                self.hl_oi_snapshots[coin] = {"oi_usd": round(oi_usd, 2), "mark_px": mark_px, "ts": now}
+                # 2b. ULTRA-RISKY FUNDING ARB (native crypto only — CEXs don't list HIP-3 stocks)
+                if not is_hip3 and oi_usd >= min_oi and alerts_sent < max_alerts:
+                    farb_cd = f"hl_farb:{coin}"
+                    if (
+                        not self._on_cooldown(farb_cd, HL_FUNDING_ARB_COOLDOWN_SEC, now)
+                        and not self._on_cooldown(f"hl_fund:{coin}:neg", HL_FUNDING_ARB_COOLDOWN_SEC, now)
+                        and not self._on_cooldown(f"hl_fund:{coin}:pos", HL_FUNDING_ARB_COOLDOWN_SEC, now)
+                    ):
+                        apr_map = await self._fetch_hl_cross_funding_data(client, coin)
+                        hl_apr = apr_map.get("HL")
+                        if hl_apr is not None:
+                            best_alt_v, best_alt_apr, best_spread = "", 0.0, 0.0
+                            for v_lbl in ("Bin", "Bybit"):
+                                if v_lbl in apr_map:
+                                    sp = abs(hl_apr - apr_map[v_lbl])
+                                    if sp >= HL_FUNDING_ARB_SPREAD_APR and sp > best_spread:
+                                        best_alt_v, best_alt_apr, best_spread = v_lbl, apr_map[v_lbl], sp
+                            if best_alt_v:
+                                topic_ok = await self._ensure_slot_topic(client, cfg, group_ui, HL_TOPIC_SLOT, HL_TOPIC_TITLE)
+                                if topic_ok:
+                                    self.cooldowns[farb_cd] = now
+                                    self._dirty = True
+                                    short_v = "HL" if hl_apr > best_alt_apr else best_alt_v
+                                    long_v = best_alt_v if hl_apr > best_alt_apr else "HL"
+                                    daily_yield = best_spread / 365.0
+                                    bq_fa = [
+                                        f"<b>Spread</b> <code>{best_spread:.0f}% APR</code> (<code>~{daily_yield:.2f}%/day</code>)",
+                                        f"<b>Trade</b> SHORT <code>{short_v}</code> ({_fmt_apr(max(hl_apr, best_alt_apr))}) · LONG <code>{long_v}</code> ({_fmt_apr(min(hl_apr, best_alt_apr))})",
+                                        f"<b>OI</b> <code>{_fmt_usd(oi_usd)}</code> · <b>Vol</b> <code>{_fmt_usd(vol24)}</code>",
+                                    ]
+                                    fa_txt = (
+                                        f"⚡ <b>${safe_coin}</b> · <code>HL</code> · <b>FUNDING ARB ({best_spread:.0f}% APR)</b>\n"
+                                        "<blockquote>" + "\n".join(bq_fa) + "</blockquote>"
+                                    )
+                                    await send_fn(client, cfg, HL_TOPIC_SLOT, fa_txt, reply_markup=kb)
+                                    alerts_sent += 1
+
+                # 3. OI Surge Radar (15m..90m window against snapshot anchor)
+                snap = self.hl_oi_snapshots.get(coin)
+                if not snap:
+                    self.hl_oi_snapshots[coin] = {"oi_usd": round(oi_usd, 2), "mark_px": mark_px, "ts": now}
+                    self._dirty = True
+                    continue
+
+                snap_ts = float(snap.get("ts") or 0.0)
+                snap_oi = float(snap.get("oi_usd") or 0.0)
+                age = now - snap_ts
+                if 900.0 <= age <= 5400.0 and snap_oi > 0.0:
+                    oi_delta = oi_usd - snap_oi
+                    oi_pct = (oi_delta / snap_oi) * 100.0
+                    mins = max(1, int(round(age / 60.0)))
+                    snap_px = float(snap.get("mark_px") or 0.0)
+                    px_move = ((mark_px - snap_px) / snap_px * 100.0) if snap_px > 0 else chg24
+                    if oi_usd >= snap_oi * HL_OI_SURGE_RATIO and oi_delta >= min_oi_delta and alerts_sent < max_alerts and (not is_hip3 or hip3_alerts_sent < 2):
+                        cd_key = f"hl_oi:{coin}"
+                        if not self._on_cooldown(cd_key, HL_OI_COOLDOWN_SEC, now):
+                            topic_ok = await self._ensure_slot_topic(client, cfg, group_ui, HL_TOPIC_SLOT, HL_TOPIC_TITLE)
+                            if topic_ok:
+                                self.cooldowns[cd_key] = now
+                                bq = [
+                                    f"<b>OI</b> <code>{_fmt_usd(snap_oi)} → {_fmt_usd(oi_usd)}</code> (+{_fmt_usd(oi_delta)})",
+                                    f"<b>Price</b> <code>{_fmt_price(mark_px)}</code> ({px_move:+.1f}%)",
+                                    f"<b>Funding</b> <code>{_fmt_apr(funding_apr)}</code> · <b>Vol</b> <code>{_fmt_usd(vol24)}</code>",
+                                ]
+                                if px_move >= 1.0 and funding_apr >= 5.0:
+                                    oi_hdr = f"🟢 <b>${safe_coin}</b> · <code>{hl_badge}</code> · <b>OI SURGE · FRESH LONGS (+{oi_pct:.0f}% in {mins}m)</b>"
+                                elif px_move <= -1.0 and funding_apr <= 5.0:
+                                    oi_hdr = f"🔴 <b>${safe_coin}</b> · <code>{hl_badge}</code> · <b>OI SURGE · FRESH SHORTS (+{oi_pct:.0f}% in {mins}m)</b>"
+                                else:
+                                    oi_hdr = f"📈 <b>${safe_coin}</b> · <code>{hl_badge}</code> · <b>OI SURGE (+{oi_pct:.0f}% in {mins}m)</b>"
+                                text = f"{oi_hdr}\n<blockquote>" + "\n".join(bq) + "</blockquote>"
+                                await send_fn(client, cfg, HL_TOPIC_SLOT, text, reply_markup=kb)
+                                alerts_sent += 1
+                                if is_hip3:
+                                    hip3_alerts_sent += 1
+                                self.hl_oi_snapshots[coin] = {"oi_usd": round(oi_usd, 2), "mark_px": mark_px, "ts": now}
+                                self._dirty = True
+                                continue
+                    # Coiled OI + Funding Divergence (OI rising >=15% on flat price +-1.5% with funding >=30% APR)
+                    if (
+                        oi_usd >= snap_oi * 1.15
+                        and oi_delta >= 5_000_000.0
+                        and abs(px_move) <= 1.5
+                        and abs(funding_apr) >= 30.0
+                        and alerts_sent < max_alerts
+                        and (not is_hip3 or hip3_alerts_sent < 2)
+                    ):
+                        div_cd = f"hl_oidiv:{coin}"
+                        if not self._on_cooldown(div_cd, HL_OI_COOLDOWN_SEC, now) and not self._on_cooldown(f"hl_oi:{coin}", HL_OI_COOLDOWN_SEC, now):
+                            topic_ok = await self._ensure_slot_topic(client, cfg, group_ui, HL_TOPIC_SLOT, HL_TOPIC_TITLE)
+                            if topic_ok:
+                                self.cooldowns[div_cd] = now
+                                self._dirty = True
+                                bq_div = [
+                                    f"<b>OI</b> <code>{_fmt_usd(snap_oi)} → {_fmt_usd(oi_usd)}</code> (+{_fmt_usd(oi_delta)} · {mins}m)",
+                                    f"<b>Price</b> <code>{_fmt_price(mark_px)}</code> ({px_move:+.1f}%)",
+                                    f"<b>Funding</b> <code>{_fmt_apr(funding_apr)}</code> (<code>{funding_hr * 100:+.4f}%/h</code>)",
+                                ]
+                                div_txt = (
+                                    f"🧲 <b>${safe_coin}</b> · <code>{hl_badge}</code> · <b>OI DIVERGENCE (+{oi_pct:.0f}% OI, flat px)</b>\n"
+                                    "<blockquote>" + "\n".join(bq_div) + "</blockquote>"
+                                )
+                                await send_fn(client, cfg, HL_TOPIC_SLOT, div_txt, reply_markup=kb)
+                                alerts_sent += 1
+                                if is_hip3:
+                                    hip3_alerts_sent += 1
+                                self.hl_oi_snapshots[coin] = {"oi_usd": round(oi_usd, 2), "mark_px": mark_px, "ts": now}
+                                self._dirty = True
+                                continue
+
+                if age >= 3600.0 or age < 0.0:
+                    self.hl_oi_snapshots[coin] = {"oi_usd": round(oi_usd, 2), "mark_px": mark_px, "ts": now}
+                    self._dirty = True
+
+        # Silent first-time seed of HIP-3 stocks/pre-IPO; alert only on genuinely new listings thereafter
+        if hip3_all_active:
+            if hip3_first_seed:
+                self.hl_known_hip3_perps = sorted(set(hip3_all_active))
                 self._dirty = True
+            else:
+                known_h3 = set(self.hl_known_hip3_perps)
+                for coin in sorted(set(hip3_all_active)):
+                    if coin in known_h3:
+                        continue
+                    self.hl_known_hip3_perps.append(coin)
+                    self._dirty = True
+                    if hip3_alerts_sent >= 2:
+                        continue
+                    d_name, u_rec, c_rec = hip3_ctx_map[coin]
+                    try:
+                        m_px = float(c_rec.get("markPx") or 0.0)
+                        v24 = float(c_rec.get("dayNtlVlm") or 0.0)
+                        oi_u = float(c_rec.get("openInterest") or 0.0) * m_px
+                        f_apr = float(c_rec.get("funding") or 0.0) * 24.0 * 365.0 * 100.0
+                        max_lev = int(u_rec.get("maxLeverage") or 0)
+                    except (TypeError, ValueError):
+                        continue
+                    topic_ok = await self._ensure_slot_topic(client, cfg, group_ui, HL_TOPIC_SLOT, HL_TOPIC_TITLE)
+                    if not topic_ok:
+                        continue
+                    disp_c, _hb = hl_coin_display(coin)
+                    safe_disp = html.escape(disp_c)
+                    trade_url = hl_trade_url(coin)
+                    lev_lbl = f"{max_lev}x" if max_lev > 0 else "—"
+                    text = (
+                        f"🆕 <b>NEW HL STOCK LISTING · ${safe_disp}</b> · <code>{html.escape(d_name.upper())}</code>\n"
+                        "<blockquote>"
+                        f"<b>Price</b> <code>{_fmt_price(m_px)}</code> · <b>Max Lev</b> <code>{lev_lbl}</code>\n"
+                        f"<b>OI</b> <code>{_fmt_usd(oi_u)}</code> · <b>Vol</b> <code>{_fmt_usd(v24)}</code>\n"
+                        f"<b>Funding</b> <code>{_fmt_apr(f_apr)} APR</code>"
+                        "</blockquote>"
+                    )
+                    kb = {"inline_keyboard": [[{"text": f"HL · {disp_c}", "url": trade_url}]]}
+                    await send_fn(client, cfg, HL_TOPIC_SLOT, text, reply_markup=kb)
+                    hip3_alerts_sent += 1
 
         self.flush_if_dirty()
 
@@ -4420,6 +4644,17 @@ class MacroRadarsEngine:
                 and total_usd >= PM_FRESH_INSIDER_MIN_USD
                 and (conviction_pct >= 60 or total_usd >= PM_NICHE_INSIDER_MIN_USD)
             )
+            is_niche_insider_cand = bool(
+                side == "BUY"
+                and not is_insider
+                and intel.get("is_fresh")
+                and 0 < n_acts <= 5
+                and 0 < n_mkts <= 2
+                and (wallet_age_sec is None or float(wallet_age_sec) <= 7 * 86400.0)
+                and 0.10 <= avg_px <= 0.75
+                and conviction_pct >= 60
+                and total_usd >= PM_NICHE_FRESH_INSIDER_MIN_USD
+            )
             is_shark = bool(
                 shark is not None
                 and (
@@ -4495,11 +4730,25 @@ class MacroRadarsEngine:
                     resonance_fired = True
 
             # Sniper gate: skip noisy anonymous low-conviction whales (MMs already dropped above)
-            if not (resonance_fired or cluster_fired or is_niche_sniper or is_insider or is_shark or is_all_in or is_big_pos):
+            if not (resonance_fired or cluster_fired or is_niche_sniper or is_insider or is_niche_insider_cand or is_shark or is_all_in or is_big_pos):
                 continue
 
             mkt_solo_cd = f"pm_mkt_solo:{cond_id}"
             if not cluster_fired and not resonance_fired and cond_id and self._on_cooldown(mkt_solo_cd, 6 * 3600.0, now):
+                continue
+
+            # Fetch market meta BEFORE committing cooldown when evaluating $6K–$10K niche fresh insider candidates
+            clob_det, meta, pm_series_res = await asyncio.gather(
+                _fetch_clob_details(client, item["token_id"], outcome_label=outcome[:24]),
+                self._fetch_pm_market_meta_fallback(client, cond_id),
+                self._fetch_pm_odds_series(client, item["token_id"], invert_for_no=False),
+            )
+            mkt_vol24 = float((meta or {}).get("vol24") or (meta or {}).get("volume24hr") or (meta or {}).get("volumeNum") or 0.0)
+            mkt_liq = float((meta or {}).get("liq") or (meta or {}).get("liquidityNum") or (meta or {}).get("liquidity") or 0.0)
+            is_niche_mkt = bool((0.0 < mkt_vol24 <= PM_NICHE_MAX_VOL24_USD) or (0.0 < mkt_liq <= 250_000.0))
+            if is_niche_insider_cand and is_niche_mkt:
+                is_insider = True
+            if not (resonance_fired or cluster_fired or is_niche_sniper or is_insider or is_shark or is_all_in or is_big_pos):
                 continue
 
             topic_ok = await self._ensure_slot_topic(client, cfg, group_ui, PM_TOPIC_SLOT, PM_TOPIC_TITLE)
@@ -4523,12 +4772,6 @@ class MacroRadarsEngine:
             safe_trader = html.escape(trader_name[:32])
             safe_out = html.escape(out_label)
 
-            # Item #11 + #18: fetch CLOB book + Gamma meta + 24h/7d odds history in parallel ($0)
-            clob_det, meta, pm_series_res = await asyncio.gather(
-                _fetch_clob_details(client, item["token_id"], outcome_label=out_label),
-                self._fetch_pm_market_meta_fallback(client, cond_id),
-                self._fetch_pm_odds_series(client, item["token_id"], invert_for_no=False),
-            )
             pm_series_pts, pm_series_iv = pm_series_res if isinstance(pm_series_res, tuple) else ([], "24H")
             fill_tag = str((clob_det or {}).get("fill_tag") or "")
             raw_end_w = (meta or {}).get("endDate")
@@ -4546,12 +4789,10 @@ class MacroRadarsEngine:
             tot_book = float((clob_det or {}).get("total_usd") or 0.0)
             spread_c = float((clob_det or {}).get("spread_c") or 0.0)
             thin_warn = (0.0 < tot_book < 1_000.0) or (spread_c >= 6.0)
-            mkt_vol24 = float((meta or {}).get("vol24") or (meta or {}).get("volume24hr") or (meta or {}).get("volumeNum") or 0.0)
-            mkt_liq = float((meta or {}).get("liq") or (meta or {}).get("liquidityNum") or (meta or {}).get("liquidity") or 0.0)
             is_niche_insider = bool(
                 is_insider
-                and total_usd >= PM_NICHE_INSIDER_MIN_USD
-                and ((0.0 < mkt_vol24 <= PM_NICHE_MAX_VOL24_USD) or (0.0 < mkt_liq <= 250_000.0))
+                and is_niche_mkt
+                and (total_usd >= PM_NICHE_INSIDER_MIN_USD or is_niche_insider_cand)
             )
 
             # RESONANCE (Sniper/Shark + Fresh Burner on the same outcome within 24h)
@@ -4726,19 +4967,26 @@ class MacroRadarsEngine:
             pnl_tag = _fmt_pm_pnl_tag(all_time_pnl, rank_pnl)
             conv_short = f"{conviction_pct}% of wallet" if conviction_pct >= 20 else ""
 
+            pm_wallet_q = quote(wallet, safe="")
+            pm_arkm_suffix = (
+                f' (<a href="https://intel.arkm.com/explorer/address/{pm_wallet_q}">ArkM</a>)'
+                if (wallet and wallet.lower().startswith("0x") and len(wallet) == 42)
+                else ""
+            )
+            pm_trader_lnk = f'<a href="{prof_url}">{safe_trader}</a>{pm_arkm_suffix}'
             # Compact, crystal-clear Header & Trader track-record line (shows real All-Time PnL!)
             if side == "SELL" and shark is not None:
                 rank_v = int(shark.get("rank") or 0)
                 pnl_v = float(shark.get("pnl") or 0.0)
                 hdr = f"💰 <b>TOP SHARK EXIT</b> · <code>PM</code> · <i>{badge}</i>"
-                player_line = f'<a href="{prof_url}">{safe_trader}</a> · Top-#{rank_v} (<b>+{_fmt_usd(pnl_v)}</b>)'
+                player_line = f"{pm_trader_lnk} · Top-#{rank_v} (<b>+{_fmt_usd(pnl_v)}</b>)"
             elif is_insider:
                 hdr = (
                     f"🕵️ <b>FRESH INSIDER · NICHE</b> · <code>PM</code> · <i>{badge}</i>"
                     if is_niche_insider
                     else f"🚨 <b>INSIDER ALERT</b> · <code>PM</code> · <i>{badge}</i>"
                 )
-                bits_p = [f'<a href="{prof_url}">{safe_trader}</a>']
+                bits_p = [pm_trader_lnk]
                 age_part = f", {age_txt}" if age_txt else ""
                 bits_p.append(f"New wallet ({n_acts} {tr_lbl}{age_part})")
                 if conviction_pct >= 75:
@@ -4751,7 +4999,7 @@ class MacroRadarsEngine:
             elif is_niche_sniper:
                 hdr = f"🎯 <b>NICHE SNIPER</b> · <code>PM</code> · <i>{badge}</i>"
                 bits_p = [
-                    f'<a href="{prof_url}">{safe_trader}</a>',
+                    pm_trader_lnk,
                     f"PnL <b>+{_fmt_usd(float(all_time_pnl or 0.0))}</b> (<b>{sniper_roi_pct:.0f}% ROI</b> · {n_mkts} mkts)",
                 ]
                 if conv_short:
@@ -4761,20 +5009,20 @@ class MacroRadarsEngine:
                 rank_v = int(shark.get("rank") or 0)
                 pnl_v = float(shark.get("pnl") or 0.0)
                 hdr = f"🏆 <b>TOP SHARK</b> · <code>PM</code> · <i>{badge}</i>"
-                bits_p = [f'<a href="{prof_url}">{safe_trader}</a>', f"Top-#{rank_v} (<b>+{_fmt_usd(pnl_v)}</b>)"]
+                bits_p = [pm_trader_lnk, f"Top-#{rank_v} (<b>+{_fmt_usd(pnl_v)}</b>)"]
                 if conv_short:
                     bits_p.append(conv_short)
                 player_line = " · ".join(bits_p)
             elif is_all_in:
                 hdr = f"💎 <b>HIGH-CONVICTION BET</b> · <code>PM</code> · <i>{badge}</i>"
-                bits_p = [f'<a href="{prof_url}">{safe_trader}</a>']
+                bits_p = [pm_trader_lnk]
                 if pnl_tag:
                     bits_p.append(pnl_tag)
                 bits_p.append(f"<b>ALL-IN ({conviction_pct}% of wallet)</b>" if conviction_pct >= 75 else f"<b>{conviction_pct}% of wallet</b>")
                 player_line = " · ".join(bits_p)
             else:
                 hdr = f"🐋 <b>BIG POSITION</b> · <code>PM</code> · <i>{badge}</i>"
-                bits_p = [f'<a href="{prof_url}">{safe_trader}</a>']
+                bits_p = [pm_trader_lnk]
                 if pnl_tag:
                     bits_p.append(pnl_tag)
                 elif portfolio_usd >= 1_000.0:

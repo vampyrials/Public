@@ -1604,12 +1604,12 @@ class AlphaHunter:
         client: httpx.AsyncClient,
         chains: tuple[str, ...] = ("base", "bsc", "ethereum", "xlayer", "ink"),
         fomo_dir: Any = None,
-        min_interval_sec: float = 1800.0,
+        min_interval_sec: float = 900.0,
         on_winner_analyzed: Any = None,
     ) -> int:
         """
-        Every 30m ($0) pulls fresh (<7d) EVM runners from GeckoTerminal trending_pools
-        to feed SHADOW EVM insiders.
+        Every 15m ($0) pulls fresh (<7d) EVM runners from GeckoTerminal trending_pools
+        to feed SHADOW EVM insiders & active early candidates.
         """
         from web_intel import GECKO_NETWORK_SLUGS, gt_rate_limit_wait
 
@@ -1658,7 +1658,7 @@ class AlphaHunter:
             ch_scanned = 0
             ch_attempts = 0
             for p in pools:
-                if ch_scanned >= 2 or ch_attempts >= 3:
+                if ch_scanned >= 3 or ch_attempts >= 4:
                     break
                 if not isinstance(p, dict):
                     continue
@@ -1680,7 +1680,7 @@ class AlphaHunter:
                     liq = float(attrs.get("reserve_in_usd") or 0.0)
                 except Exception:
                     continue
-                if fdv < (80_000.0 if is_l2 else 200_000.0) or (liq > 0.0 and liq < (12_000.0 if is_l2 else 25_000.0)):
+                if fdv < (80_000.0 if is_l2 else 120_000.0) or (liq > 0.0 and liq < (12_000.0 if is_l2 else 18_000.0)):
                     continue
                 pc_obj = attrs.get("price_change_percentage") or {}
                 try:
@@ -1689,18 +1689,18 @@ class AlphaHunter:
                 except (TypeError, ValueError):
                     chg_h24, chg_h6 = 0.0, 0.0
                 best_chg = max(chg_h24, chg_h6)
-                if best_chg < (120.0 if is_l2 else 150.0):
+                if best_chg < 80.0:
                     continue
                 est_mult = round(1.0 + best_chg / 100.0, 1)
-                if est_mult < (2.2 if is_l2 else 2.5):
+                if est_mult < 1.8:
                     continue
                 created_str = str(attrs.get("pool_created_at") or "").strip()
                 if created_str:
                     try:
                         dt = datetime.fromisoformat(created_str.replace("Z", "+00:00"))
                         pool_age_s = now_ts - dt.timestamp()
-                        # Survivor Age Gate: learn repeat buyers ONLY from survived runners (1h/2h..7d old)
-                        min_age_s = 3600.0 if is_l2 else 2 * 3600.0
+                        # Survivor Age Gate: learn repeat buyers ONLY from survived runners (1h..7d old)
+                        min_age_s = 3600.0
                         if pool_age_s < min_age_s or pool_age_s > 7 * 86400.0:
                             continue
                     except Exception:

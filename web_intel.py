@@ -1078,6 +1078,7 @@ def parse_kolscan_leaderboard_html(
             continue
         tw_url = rec["twitter"]
         clean_handle = ""
+        verified_x_url = ""
         if tw_url:
             m_tw = re.search(
                 r"https?://(?:x\.com|twitter\.com)/([A-Za-z0-9_]{2,24})(?:[/?#]|$)",
@@ -1086,6 +1087,7 @@ def parse_kolscan_leaderboard_html(
             )
             if m_tw and m_tw.group(1).lower() not in _KOLSCAN_RESERVED_TW:
                 clean_handle = m_tw.group(1)
+                verified_x_url = f"https://x.com/{clean_handle}"
         if not clean_handle:
             clean_handle = re.sub(r"[^A-Za-z0-9_]", "", rec["name"])[:24]
         if not clean_handle:
@@ -1100,6 +1102,7 @@ def parse_kolscan_leaderboard_html(
                 score,
                 {
                     "handle": clean_handle,
+                    "x_url": verified_x_url,
                     "solana": wallet,
                     "pnl_24h": round(p1 * sol_px, 2),
                     "pnl_7d": round(p7 * sol_px, 2),

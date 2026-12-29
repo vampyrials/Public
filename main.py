@@ -368,13 +368,22 @@ def _buyer_links(
     wallet: str = "",
     bold: bool = False,
     include_wallet_links: bool = True,
+    token_ca: str = "",
+    role: str = "",
 ) -> str:
     w = str(wallet or "").strip()
-    if not w and _FOMO_DIR is not None:
+    prof: dict[str, Any] = {}
+    if _FOMO_DIR is not None:
         h_l = str(handle or "").strip().lower().lstrip("@")
-        item = _FOMO_DIR.by_handle.get(h_l)
+        item = (_FOMO_DIR.by_handle or {}).get(h_l) if h_l else None
         if isinstance(item, dict):
-            w = str(item.get("solana" if str(chain or "").lower() == "solana" else "evm") or "").strip()
+            prof = item
+            if not w:
+                w = str(item.get("solana" if str(chain or "").lower() == "solana" else "evm") or "").strip()
+        elif w and hasattr(_FOMO_DIR, "lookup_wallet"):
+            item_w = _FOMO_DIR.lookup_wallet(w)
+            if isinstance(item_w, dict):
+                prof = item_w
     return format_buyer_links_html(
         handle,
         profile_url="",
@@ -382,6 +391,10 @@ def _buyer_links(
         wallet=w,
         bold_handle=bold,
         include_wallet_links=include_wallet_links,
+        verified_x_url=str(prof.get("x_url") or ""),
+        source=str(prof.get("external_source") or ""),
+        role=role,
+        token_ca=token_ca,
     )
 
 
@@ -6531,7 +6544,7 @@ async def _send_solana_alert_card(
             h_k = h.strip().lower().lstrip("@")
             w_hint = (lead_wallet if is_lead_b and lead_wallet else "") or rev_bw_sol.get(h_k, "")
             b_items.append(
-                f"{_buyer_links(h, chain='solana', wallet=w_hint, bold=is_lead_b, include_wallet_links=is_lead_b)}{b_lbl} {format_usd(u)}"
+                f"{_buyer_links(h, chain='solana', wallet=w_hint, bold=is_lead_b, include_wallet_links=is_lead_b, token_ca=mint)}{b_lbl} {format_usd(u)}"
             )
         if len(ranked_b) >= 4:
             p_lines = [" · ".join(b_items[j : j + 2]) for j in range(0, len(b_items), 2)]
@@ -7520,7 +7533,7 @@ async def _handle_solana_ws_event(
             title_line = f"{_ui_emoji('combo')} <b>{max(2, combo_count)} WHALES · ${symbol}</b> · <code>SOL</code>{extra_sol_spd}"
 
         sol_lead_w = str(ev.get("wallet") or (prof or {}).get("solana") or "")
-        sol_lead_html = _buyer_links(handle, chain="solana", wallet=sol_lead_w, bold=True)
+        sol_lead_html = _buyer_links(handle, chain="solana", wallet=sol_lead_w, bold=True, token_ca=mint)
         subtitle_line = f"↳ {sol_lead_html} · <b>{format_usd(usd_val)}</b>"
         if sol_w_dev is not None:
             wd_sym = html.escape(str(sol_w_dev.get("symbol") or "TOKEN"))
@@ -8518,7 +8531,7 @@ async def _handle_multichain_evm_ws_event(
         if balance_usd >= 100_000.0:
             lead_meta.append(f"bal {format_usd(balance_usd)}")
         mc_lead_w = str(ev.get("wallet") or (prof or {}).get("evm") or "")
-        mc_lead_html = _buyer_links(handle, chain=chain, wallet=mc_lead_w, bold=True)
+        mc_lead_html = _buyer_links(handle, chain=chain, wallet=mc_lead_w, bold=True, token_ca=ca)
         lead_meta_s = " · ".join(lead_meta)
         lead_pfx = "🕵️" if is_insider_mc else "↳"
         subtitle_line = f"{lead_pfx} {mc_lead_html} · {lead_meta_s}"
@@ -8552,7 +8565,7 @@ async def _handle_multichain_evm_ws_event(
                 h_k_mc = h.strip().lower().lstrip("@")
                 w_hint_mc = (mc_lead_w if is_lead_mc and mc_lead_w else "") or rev_bw_mc.get(h_k_mc, "")
                 b_items.append(
-                    f"{_buyer_links(h, chain=chain, wallet=w_hint_mc, bold=is_lead_mc, include_wallet_links=is_lead_mc)}{b_lbl} {format_usd(u)}"
+                    f"{_buyer_links(h, chain=chain, wallet=w_hint_mc, bold=is_lead_mc, include_wallet_links=is_lead_mc, token_ca=ca)}{b_lbl} {format_usd(u)}"
                 )
             if len(ranked_b) >= 4:
                 p_lines = [" · ".join(b_items[j : j + 2]) for j in range(0, len(b_items), 2)]
@@ -9937,7 +9950,18 @@ async def _dispatch_callout_ws_event(
                 return
         is_vip_co = handle.lower() in _CALLOUTS.pinned_vips
         is_clean_swing_co = _is_clean_swing_trader(handle, ch)
-        is_eligible_co = is_vip_co or is_clean_swing_co
+        is_repeat_co = (
+            alert_type == "buy"
+            and not is_muted
+            and hasattr(_CALLOUTS, "is_repeat_accum_buy")
+            and _CALLOUTS.is_repeat_accum_buy(ch, ca, handle, usd_val=usd_val, mcap_usd=mcap_v)
+        )
+        rot_co = (
+            _CALLOUTS.get_recent_rotation(handle, exclude_ca=ca)
+            if (alert_type == "buy" and not is_muted and hasattr(_CALLOUTS, "get_recent_rotation"))
+            else None
+        )
+        is_eligible_co = is_vip_co or is_clean_swing_co or bool(is_repeat_co or rot_co)
         has_prior_co_buyer = bool(_CALLOUTS.recent_buys.get(pair_key_co))
         age_m_co: float | None = None
         if alert_type == "thesis" or is_eligible_co or usd_val >= 800.0 or has_prior_co_buyer or not is_new_co_card:
@@ -9951,6 +9975,12 @@ async def _dispatch_callout_ws_event(
                     mcap_v = float(bp.get("marketCap") or bp.get("fdv") or mcap_v or 0.0)
                     liq_v = float((bp.get("liquidity") or {}).get("usd") or 0.0)
                     age_m_co = _extract_pair_age_min(bp, pairs_co)
+            if alert_type == "buy" and not is_muted and not is_vip_co and not is_clean_swing_co:
+                is_repeat_co = bool(
+                    hasattr(_CALLOUTS, "is_repeat_accum_buy")
+                    and _CALLOUTS.is_repeat_accum_buy(ch, ca, handle, usd_val=usd_val, mcap_usd=mcap_v)
+                )
+                is_eligible_co = bool(is_repeat_co or rot_co)
 
         # v9 Anti-Scam Firewall for ALL NEW CALLOUTS cards (zero bypass for pinned_vips, clean_swing, or thesis!)
         fw_creator_co = ""
@@ -10030,7 +10060,15 @@ async def _dispatch_callout_ws_event(
             expected_setup_co = (
                 ("vip_thesis" if is_vip_co else "thesis")
                 if alert_type == "thesis"
-                else ("pinned_vip_solo" if is_vip_co else "clean_swing_solo")
+                else (
+                    "pinned_vip_solo"
+                    if is_vip_co
+                    else (
+                        "clean_swing_solo"
+                        if is_clean_swing_co
+                        else ("whale_rotation" if rot_co else "smart_accum")
+                    )
+                )
             )
             cb_co = _CIRCUIT_BREAKER.evaluate_setup("callouts", expected_setup_co, ch, _LEARNING_LEDGER)
             if cb_co.get("shadow_only"):
@@ -11161,6 +11199,29 @@ async def main() -> None:
                             continue
                         vref = str((meta or {}).get("matched_vip") or "").strip()
                         out[wl] = f"Alt_{vref}" if (meta or {}).get("is_confirmed_alt") and vref else f"Insider_{wl[2:6]}"
+
+            # 4.5) Fresh non-pruned EVM early_candidates (<=60 slots, 2+ confluence / pre_chart ONLY — never solo insider!)
+            if _ALPHA_HUNTER is not None and len(out) < cap:
+                def _cand_sort_key(kv: tuple[str, Any]) -> tuple[float, int]:
+                    wins_c = [w for w in ((kv[1] or {}).get("wins") or []) if isinstance(w, dict)]
+                    max_ts = max((float(w.get("ts") or 0.0) for w in wins_c), default=0.0)
+                    return (max_ts, len(wins_c))
+
+                cand_items = sorted(
+                    (_ALPHA_HUNTER.early_candidates or {}).items(),
+                    key=_cand_sort_key,
+                    reverse=True,
+                )
+                added_cands = 0
+                for w_addr, _cw_meta in cand_items:
+                    if len(out) >= cap or added_cands >= 60:
+                        break
+                    wl = str(w_addr or "").strip().lower()
+                    if wl.startswith("0x") and len(wl) == 42 and wl not in out:
+                        if _ALPHA_HUNTER.is_shadow_pruned(wl) or _is_d1_insider_pruned(wl):
+                            continue
+                        out[wl] = f"Cand_{wl[2:6]}"
+                        added_cands += 1
 
             # 5) Remaining fomo_verified positive-PnL wallets (allows balance_usd=None!)
             if _FOMO_DIR is not None and len(out) < cap:

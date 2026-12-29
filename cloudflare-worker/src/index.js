@@ -733,9 +733,13 @@ function patchActionRow(markup, ca, { newMcBtn = null, tab = null, dossierHandle
 }
 
 function patchHlLivePnlMarkup(curMk, coin, data, nextBtn) {
+  const rawC = String(coin || "");
+  const cSep = rawC.indexOf(":");
+  const symPart = (cSep > 0 ? rawC.slice(cSep + 1) : rawC).toUpperCase();
+  const tradePath = encodeURIComponent(rawC).replace(/%3A/gi, ":");
   const row0 = Array.isArray(curMk?.inline_keyboard?.[0]) && curMk.inline_keyboard[0].length > 0
     ? curMk.inline_keyboard[0]
-    : [{ text: `HL · ${coin}`, url: `https://app.hyperliquid.xyz/trade/${encodeURIComponent(coin)}` }];
+    : [{ text: `HL · ${symPart}`, url: `https://app.hyperliquid.xyz/trade/${tradePath}` }];
   const pnlInRow0 = row0.some((b) => String(b?.callback_data || "").startsWith("hlpnl:"));
   const isLong = String(nextBtn?.text || "").length > 14;
   if (pnlInRow0) {
@@ -1987,23 +1991,29 @@ async function handleTelegramWebhook(request, env, ctx) {
       const rest = data.slice(6);
       const sep = rest.indexOf(":");
       const addr = (sep >= 0 ? rest.slice(0, sep) : "").trim().toLowerCase();
-      const coin = (sep >= 0 ? rest.slice(sep + 1) : "").trim().toUpperCase();
-      if (!/^0x[a-f0-9]{40}$/.test(addr) || !coin) {
+      const rawCoin = (sep >= 0 ? rest.slice(sep + 1) : "").trim();
+      const cSep = rawCoin.indexOf(":");
+      const dex = cSep > 0 ? rawCoin.slice(0, cSep).toLowerCase() : "";
+      const symPart = (cSep > 0 ? rawCoin.slice(cSep + 1) : rawCoin).toUpperCase();
+      const apiCoin = dex ? `${dex}:${symPart}` : symPart;
+      if (!/^0x[a-f0-9]{40}$/.test(addr) || !symPart) {
         await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: "Invalid HL target" });
         return jsonResp({ ok: true });
       }
       try {
+        const chBody = dex ? { type: "clearinghouseState", user: addr, dex } : { type: "clearinghouseState", user: addr };
+        const midsBody = dex ? { type: "allMids", dex } : { type: "allMids" };
         const [stRes, midsRes] = await Promise.all([
           fetch("https://api.hyperliquid.xyz/info", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ type: "clearinghouseState", user: addr }),
+            body: JSON.stringify(chBody),
             signal: AbortSignal.timeout(5000),
           }),
           fetch("https://api.hyperliquid.xyz/info", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ type: "allMids" }),
+            body: JSON.stringify(midsBody),
             signal: AbortSignal.timeout(5000),
           }),
         ]);
@@ -2013,15 +2023,15 @@ async function handleTelegramWebhook(request, env, ctx) {
         }
         const stData = await stRes.json();
         const mids = midsRes.ok ? await midsRes.json() : {};
-        const markPx = Number(mids?.[coin] || 0);
+        const markPx = Number(mids?.[apiCoin] || mids?.[apiCoin.toUpperCase()] || 0);
         const posWrap = (stData?.assetPositions || []).find(
-          (ap) => String(ap?.position?.coin || "").toUpperCase() === coin && Number(ap?.position?.szi || 0) !== 0
+          (ap) => String(ap?.position?.coin || "").toLowerCase() === apiCoin.toLowerCase() && Number(ap?.position?.szi || 0) !== 0
         );
         const curMk = msg?.reply_markup;
         const fmtPxS = (p) => (p >= 1000 ? `$${Math.round(p).toLocaleString("en-US")}` : p >= 1 ? `$${p.toFixed(2)}` : `$${p.toFixed(4)}`);
         if (!posWrap) {
           let btnClosed = { text: "🏁 Closed · 🔄", callback_data: data };
-          let toastClosed = markPx > 0 ? `Whale closed $${coin} (Mark ${fmtPxS(markPx)})` : `Whale closed $${coin} position`;
+          let toastClosed = markPx > 0 ? `Whale closed $${symPart} (Mark ${fmtPxS(markPx)})` : `Whale closed $${symPart} position`;
           try {
             const msgDateMs = Number(msg?.date || 0) > 1e9 ? Number(msg.date) * 1000 - 60_000 : (Date.now() - 7 * 86400_000);
             const fRes = await fetch("https://api.hyperliquid.xyz/info", {
@@ -2033,7 +2043,7 @@ async function handleTelegramWebhook(request, env, ctx) {
             if (fRes.ok) {
               const fills = await fRes.json();
               const cFills = (Array.isArray(fills) ? fills : []).filter((f) => {
-                if (!f || String(f.coin || "").toUpperCase() !== coin) return false;
+                if (!f || String(f.coin || "").toLowerCase() !== apiCoin.toLowerCase()) return false;
                 const d = String(f.dir || "");
                 const cp = Number(f.closedPnl || 0);
                 return d.includes("Close") || cp !== 0 || Boolean(f.liquidation);
@@ -2070,7 +2080,7 @@ async function handleTelegramWebhook(request, env, ctx) {
             await tgCall(env, "editMessageReplyMarkup", {
               chat_id: chatId,
               message_id: msgId,
-              reply_markup: patchHlLivePnlMarkup(curMk, coin, data, btnClosed),
+              reply_markup: patchHlLivePnlMarkup(curMk, apiCoin, data, btnClosed),
             });
           }
           await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: toastClosed });
@@ -2094,7 +2104,7 @@ async function handleTelegramWebhook(request, env, ctx) {
           await tgCall(env, "editMessageReplyMarkup", {
             chat_id: chatId,
             message_id: msgId,
-            reply_markup: patchHlLivePnlMarkup(curMk, coin, data, btnLive),
+            reply_markup: patchHlLivePnlMarkup(curMk, apiCoin, data, btnLive),
           });
         }
         const toastParts = [];

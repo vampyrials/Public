@@ -31,6 +31,8 @@ MEME_ALLOWED_SETUPS: set[str] = {
     "god",
     "vip2",
     "combo",
+    "smart_accum",
+    "whale_rotation",
 }
 MEME_HIGH_LIQ_SETUPS: set[str] = {"combo", "god", "pinned_vip_solo"}
 MEME_ALLOWED_CHAINS: set[str] = {"solana", "base", "bsc", "xlayer", "ink"}
@@ -42,6 +44,8 @@ HL_ALLOWED_SETUPS: set[str] = {
     "dormant_insider",
     "whale_cluster",
     "whale_open",
+    "whale_flip",
+    "whale_add",
     "prime_squeeze",
     "prime_dump",
 }
@@ -55,6 +59,7 @@ PM_ALLOWED_KINDS: set[str] = {
     "cluster",
     "shark",
     "conviction",
+    "big_pos",
 }
 
 CHAMPION_PROFILE: dict[str, Any] = {
@@ -113,32 +118,33 @@ DEFAULT_ARENA_CHALLENGERS: list[dict[str, Any]] = [
         "pm_max_odds": 0.75,
         "pm_tp_cents": 0.12,
         "pm_sl_cents": 0.10,
+        "pm_allowed_kinds": sorted(PM_ALLOWED_KINDS),
     },
     {
-        "profile_id": "chal_b",
-        "label": "Fast Scalp",
-        "meme_min_liq": 25_000.0,
-        "meme_high_liq": 35_000.0,
-        "meme_tp1_mult": 1.60,
-        "meme_tp1_frac": 0.65,
-        "meme_sl_ratio": 0.85,
-        "meme_weak5m_ratio": 0.92,
-        "meme_trail_trigger": 1.35,
-        "meme_trail_ratio": 0.84,
-        "meme_moonbag_trail": 0.82,
-        "hl_lev": 3.0,
-        "hl_sl_pct": -5.0,
-        "hl_tp1_pct": 8.0,
-        "hl_tp1_frac": 0.60,
-        "hl_be_pct": 0.4,
-        "hl_trail_trigger_pct": 12.0,
-        "hl_trail_drop_pct": 3.5,
-        "hl_allow_whale_open": False,
-        "pm_min_odds": 0.12,
+        "profile_id": "liq40_wide",
+        "label": "Liq40 Runner",
+        "meme_min_liq": 40_000.0,
+        "meme_high_liq": 45_000.0,
+        "meme_tp1_mult": 2.0,
+        "meme_tp1_frac": 0.50,
+        "meme_sl_ratio": 0.78,
+        "meme_weak5m_ratio": 0.88,
+        "meme_trail_trigger": 1.50,
+        "meme_trail_ratio": 0.78,
+        "meme_moonbag_trail": 0.75,
+        "hl_lev": 2.0,
+        "hl_sl_pct": -7.0,
+        "hl_tp1_pct": 12.0,
+        "hl_tp1_frac": 0.50,
+        "hl_be_pct": 0.5,
+        "hl_trail_trigger_pct": 16.0,
+        "hl_trail_drop_pct": 4.5,
+        "hl_allow_whale_open": True,
+        "pm_min_odds": 0.10,
         "pm_max_odds": 0.80,
-        "pm_tp_cents": 0.10,
-        "pm_sl_cents": 0.09,
-        "pm_allowed_kinds": ["resonance", "niche_sniper", "insider"],
+        "pm_tp_cents": 0.14,
+        "pm_sl_cents": 0.11,
+        "pm_allowed_kinds": sorted(PM_ALLOWED_KINDS),
     },
 ]
 
@@ -237,6 +243,23 @@ def _new_portfolio(initial_usd: float = PAPER_INITIAL_USD, day: str = "") -> dic
     }
 
 
+def _hl_api_coin(coin: str) -> str:
+    """Preserves lowercase HIP-3 dex prefix (e.g. 'xyz:ANT'); uppercases native symbols."""
+    s = str(coin or "").strip()
+    if ":" in s:
+        dex, sym = s.split(":", 1)
+        return f"{dex.strip().lower()}:{sym.strip().upper()}"
+    return s.upper()
+
+
+def _hl_display_coin(coin: str) -> tuple[str, str]:
+    api = _hl_api_coin(coin)
+    if ":" in api:
+        _dex, sym = api.split(":", 1)
+        return sym, "HL · STOCK"
+    return api, "HL"
+
+
 def _close_markup(pos: dict[str, Any]) -> dict[str, Any]:
     pos_id = str(pos.get("id") or "")
     mkt = str(pos.get("market") or "")
@@ -244,8 +267,9 @@ def _close_markup(pos: dict[str, Any]) -> dict[str, Any]:
     if mkt == "memes":
         row.append({"text": "⚡ GMGN", "url": _gmgn_token_url(str(pos.get("chain") or "solana"), str(pos.get("ca") or ""))})
     elif mkt == "hyperliquid":
-        coin = str(pos.get("coin") or "").upper()
-        row.append({"text": "HL", "url": f"https://app.hyperliquid.xyz/trade/{quote(coin, safe='')}"})
+        api_cn = _hl_api_coin(str(pos.get("coin") or ""))
+        disp_cn, _badge = _hl_display_coin(api_cn)
+        row.append({"text": f"HL · {disp_cn}" if ":" in api_cn else "HL", "url": f"https://app.hyperliquid.xyz/trade/{quote(api_cn, safe=':')}"})
     elif mkt == "polymarket":
         slug = str(pos.get("slug") or "").strip()
         if slug:
@@ -478,6 +502,8 @@ class PaperTraderEngine:
             ch_or_side = str(pos.get("side") or "LONG").upper()
         else:
             ch_or_side = str(pos.get("outcome") or "Yes").upper()
+        fees_total = round(float(pos.get("total_fees_usd") or 0.0), 3)
+        slip_total = round(float(pos.get("slippage_usd") or 0.0), 3)
         rec_tr: dict[str, Any] = {
             "id": str(pos.get("id") or ""),
             "market": mkt,
@@ -487,7 +513,9 @@ class PaperTraderEngine:
             "stake_usd": round(init_stake, 2),
             "pnl_usd": round(pnl_usd, 3),
             "roi_pct": round(roi_pct, 1),
-            "fees_usd": round(float(pos.get("total_fees_usd") or 0.0), 3),
+            "fees_usd": fees_total,
+            "slippage_usd": slip_total,
+            "drag_usd": round(fees_total + slip_total, 4),
             "reason": str(reason or "CLOSE")[:24],
             "opened_at": round(float(pos.get("opened_at") or now), 1),
             "closed_at": round(float(now), 1),
@@ -502,18 +530,31 @@ class PaperTraderEngine:
     # ── Meme entries ──────────────────────────────────────────────────────────
 
     def attach_jup_quote(self, pos_id: str, jup_quote: dict[str, Any]) -> bool:
-        """Stores real on-chain Jupiter round-trip quote impact diagnostically (does not alter simulated PnL)."""
-        pos = self.open_positions.get(str(pos_id or ""))
-        if not isinstance(pos, dict) or not isinstance(jup_quote, dict):
+        """Stores real on-chain Jupiter round-trip quote impact diagnostically on Champion & matching shadow challengers."""
+        if not isinstance(jup_quote, dict):
             return False
-        pos["jup_quote"] = {
+        jq_clean = {
             "buy_impact_pct": round(float(jup_quote.get("buy_impact_pct") or 0.0), 3),
             "sell_impact_pct": round(float(jup_quote.get("sell_impact_pct") or 0.0), 3),
             "roundtrip_drag_pct": round(float(jup_quote.get("roundtrip_drag_pct") or 0.0), 2),
             "hops": int(jup_quote.get("hops") or 1),
         }
-        self._bump(time.time())
-        return True
+        pos = self.open_positions.get(str(pos_id or ""))
+        attached = False
+        ca_low = ""
+        if isinstance(pos, dict):
+            pos["jup_quote"] = dict(jq_clean)
+            ca_low = str(pos.get("ca_low") or "")
+            attached = True
+        if not self.is_shadow and ca_low and self.challengers:
+            for ch_eng in self.challengers.values():
+                for c_pos in ch_eng.open_positions.values():
+                    if isinstance(c_pos, dict) and c_pos.get("market") == "memes" and str(c_pos.get("ca_low") or "") == ca_low:
+                        c_pos["jup_quote"] = dict(jq_clean)
+                        attached = True
+        if attached:
+            self._bump(time.time())
+        return attached
 
     def open_manual_meme_position(
         self,
@@ -775,6 +816,7 @@ class PaperTraderEngine:
             "remaining_frac": 1.0,
             "realized_pnl_usd": round(-entry_fee, 4),
             "total_fees_usd": round(entry_fee, 4),
+            "slippage_usd": round(stake * slip / (1.0 + slip), 4),
             "tp1_taken": False,
             "tp1_hits": 0,
             "sl_hits": 0,
@@ -829,7 +871,9 @@ class PaperTraderEngine:
 
         rem_basis = float(pos.get("remaining_stake_usd") or 0.0)
         leg_basis = rem_basis * max(0.0, min(1.0, frac_of_remaining))
+        unslipped_mult = max(0.0, float(exit_mcap or 0.0) / ent_fill)
         gross_proceeds = leg_basis * mult
+        exit_slip_usd = max(0.0, leg_basis * unslipped_mult - gross_proceeds)
         exit_fee = _meme_leg_fee(ch, gross_proceeds)
         net_proceeds = max(0.0, gross_proceeds - exit_fee)
         leg_pnl = net_proceeds - leg_basis
@@ -838,6 +882,7 @@ class PaperTraderEngine:
         pf["cash_usd"] = round(float(pf.get("cash_usd") or 0.0) + net_proceeds, 4)
         pos["remaining_stake_usd"] = round(max(0.0, rem_basis - leg_basis), 4)
         pos["total_fees_usd"] = round(float(pos.get("total_fees_usd") or 0.0) + exit_fee, 4)
+        pos["slippage_usd"] = round(float(pos.get("slippage_usd") or 0.0) + exit_slip_usd, 4)
         pos["realized_pnl_usd"] = round(float(pos.get("realized_pnl_usd") or 0.0) + leg_pnl, 4)
 
         is_full = frac_of_remaining >= 0.999
@@ -1100,7 +1145,8 @@ class PaperTraderEngine:
         if self.paused:
             return None, "", None
         cfg = self.strategy_cfg
-        cn = str(coin or "").strip().upper()
+        cn = _hl_api_coin(coin)
+        disp_cn, hl_badge = _hl_display_coin(cn)
         sd = str(side or "").strip().upper()
         st = str(setup or "").strip().lower()
         ep = float(entry_px or 0.0)
@@ -1110,7 +1156,11 @@ class PaperTraderEngine:
             return None, "", None
         if st not in HL_ALLOWED_SETUPS:
             return None, "", None
-        if st == "whale_open" and (not bool(cfg.get("hl_allow_whale_open", True)) or ntl_sig < 500_000.0):
+        if st == "whale_open" and (not bool(cfg.get("hl_allow_whale_open", True)) or ntl_sig < 300_000.0):
+            return None, "", None
+        if st == "whale_add" and (not bool(cfg.get("hl_allow_whale_open", True)) or ntl_sig < 250_000.0):
+            return None, "", None
+        if st == "whale_flip" and ntl_sig < 250_000.0:
             return None, "", None
         if st in HL_SOLO_FRESH_SETUPS and cn in HL_MAJOR_COINS:
             return None, "", None
@@ -1121,7 +1171,7 @@ class PaperTraderEngine:
         if self._open_count("hyperliquid") >= MAX_OPEN_BY_MARKET["hyperliquid"]:
             return None, "", None
         if any(
-            isinstance(p, dict) and p.get("market") == "hyperliquid" and str(p.get("coin") or "").upper() == cn
+            isinstance(p, dict) and p.get("market") == "hyperliquid" and _hl_api_coin(str(p.get("coin") or "")) == cn
             for p in self.open_positions.values()
         ):
             return None, "", None
@@ -1145,12 +1195,12 @@ class PaperTraderEngine:
         slip = 0.001
         fill_px = ep * (1.0 + slip) if sd == "LONG" else ep * (1.0 - slip)
 
-        pos_id = f"hl_{cn.lower()}_{sd.lower()}"
+        pos_id = f"hl_{cn.replace(':', '_').lower()}_{sd.lower()}"
         pos: dict[str, Any] = {
             "id": pos_id,
             "market": "hyperliquid",
             "coin": cn,
-            "symbol": cn,
+            "symbol": disp_cn,
             "side": sd,
             "setup": st,
             "lev": lev,
@@ -1165,6 +1215,7 @@ class PaperTraderEngine:
             "remaining_frac": 1.0,
             "realized_pnl_usd": round(-entry_fee, 4),
             "total_fees_usd": round(entry_fee, 4),
+            "slippage_usd": round(notional * slip, 4),
             "tp1_taken": False,
             "opened_at": round(now, 1),
         }
@@ -1187,7 +1238,7 @@ class PaperTraderEngine:
         tp2_lbl = f"+{float(cfg.get('hl_tp2_pct') or 35.0):g}%"
         td_lbl = f"-{float(cfg.get('hl_trail_drop_pct') or 5.0):g}%"
         txt = (
-            f"🤖 <b>PAPER {sd} · ${html.escape(cn)}</b> · <code>HL {lev_lbl}</code> · <code>{html.escape(st)}</code>\n"
+            f"🤖 <b>PAPER {sd} · ${html.escape(disp_cn)}</b> · <code>{hl_badge} {lev_lbl}</code> · <code>{html.escape(st)}</code>\n"
             f"<blockquote>"
             f"{ico} <b>Margin</b> <code>${margin:.2f}</code> (ntl <code>${notional:.2f}</code>) @ <code>{_fmt_price(fill_px)}</code>\n"
             f"<b>Fee</b> <code>${entry_fee:.3f}</code> · <b>Cash</b> <code>${float(pf['cash_usd']):.2f}</code>\n"
@@ -1218,6 +1269,7 @@ class PaperTraderEngine:
         leg_margin = rem_margin * max(0.0, min(1.0, frac_of_remaining))
         leg_notional = leg_margin * lev
         gross_pnl = leg_notional * move_frac
+        exit_slip_usd = leg_notional * slip
         exit_fee = _hl_leg_fee(leg_notional)
         net_pnl = gross_pnl - exit_fee
         returned = max(0.0, leg_margin + net_pnl)
@@ -1226,6 +1278,7 @@ class PaperTraderEngine:
         pf["cash_usd"] = round(float(pf.get("cash_usd") or 0.0) + returned, 4)
         pos["remaining_stake_usd"] = round(max(0.0, rem_margin - leg_margin), 4)
         pos["total_fees_usd"] = round(float(pos.get("total_fees_usd") or 0.0) + exit_fee, 4)
+        pos["slippage_usd"] = round(float(pos.get("slippage_usd") or 0.0) + exit_slip_usd, 4)
         pos["realized_pnl_usd"] = round(float(pos.get("realized_pnl_usd") or 0.0) + net_pnl, 4)
 
         is_full = frac_of_remaining >= 0.999
@@ -1249,7 +1302,8 @@ class PaperTraderEngine:
         )
         self._bump(now)
 
-        cn = html.escape(str(pos.get("coin") or ""))
+        disp_cn, hl_badge = _hl_display_coin(str(pos.get("coin") or ""))
+        cn = html.escape(disp_cn)
         eq_now = self.compute_equity("hyperliquid")
         init_m = max(0.01, float(pos.get("initial_stake_usd") or 1.0))
         if is_full:
@@ -1257,7 +1311,7 @@ class PaperTraderEngine:
             tot_roe = (tot_pnl / init_m) * 100.0
             ico = "✅" if tot_pnl >= 0.0 else "🛑"
             txt = (
-                f"{ico} <b>PAPER CLOSE · ${cn} {sd}</b> · <code>HL</code> · <code>{html.escape(reason)}</code>\n"
+                f"{ico} <b>PAPER CLOSE · ${cn} {sd}</b> · <code>{hl_badge}</code> · <code>{html.escape(reason)}</code>\n"
                 f"<blockquote>"
                 f"<b>PnL</b> <code>{_fmt_signed_usd(tot_pnl)}</code> (<code>{tot_roe:+.1f}%</code> ROE) · <b>Move</b> <code>{move_frac * 100.0:+.1f}%</code>\n"
                 f"<b>Px</b> <code>{_fmt_price(ent_fill)} → {_fmt_price(fill_px)}</code> · <b>HL Eq</b> <code>${eq_now:.2f}</code>"
@@ -1268,7 +1322,7 @@ class PaperTraderEngine:
             return {"text": txt, "reply_markup": _portfolio_only_markup(), "loud": loud, "urgent": True}
 
         txt = (
-            f"✅ <b>PAPER TP1 · ${cn} {sd}</b> · <code>HL</code> · <b>50% out ({move_frac * 100.0:+.1f}%)</b>\n"
+            f"✅ <b>PAPER TP1 · ${cn} {sd}</b> · <code>{hl_badge}</code> · <b>50% out ({move_frac * 100.0:+.1f}%)</b>\n"
             f"<blockquote>"
             f"<b>Locked</b> <code>{_fmt_signed_usd(net_pnl)}</code> · <b>SL → BE (+0.5%)</b>\n"
             f"<b>Px</b> <code>{_fmt_price(ent_fill)} → {_fmt_price(fill_px)}</code> · <b>HL Eq</b> <code>${eq_now:.2f}</code>"
@@ -1294,12 +1348,13 @@ class PaperTraderEngine:
         hl_tp2 = float(cfg.get("hl_tp2_pct") or 35.0)
         hl_tr_trig = float(cfg.get("hl_trail_trigger_pct") or 18.0)
         hl_tr_drop = float(cfg.get("hl_trail_drop_pct") or 5.0)
+        norm_marks = {_hl_api_coin(k): float(v or 0.0) for k, v in mark_prices.items()}
         out: list[dict[str, Any]] = []
         for pos in list(self.open_positions.values()):
             if not isinstance(pos, dict) or pos.get("market") != "hyperliquid":
                 continue
-            cn = str(pos.get("coin") or "").upper()
-            mk = float(mark_prices.get(cn) or 0.0)
+            cn = _hl_api_coin(str(pos.get("coin") or ""))
+            mk = float(norm_marks.get(cn) or 0.0)
             if mk <= 0.0:
                 continue
             pos["cur_px"] = mk
@@ -1352,12 +1407,12 @@ class PaperTraderEngine:
                 reason=reason,
             )
         addr_l = str(addr or "").strip().lower()
-        cn = str(coin or "").strip().upper()
+        cn = _hl_api_coin(coin)
         out: list[dict[str, Any]] = []
         for pos in list(self.open_positions.values()):
             if not isinstance(pos, dict) or pos.get("market") != "hyperliquid":
                 continue
-            if str(pos.get("coin") or "").upper() != cn:
+            if _hl_api_coin(str(pos.get("coin") or "")) != cn:
                 continue
             w_addr = str(pos.get("whale_addr") or "").lower()
             is_solo = "cluster" not in str(pos.get("setup") or "").lower()
@@ -1417,7 +1472,9 @@ class PaperTraderEngine:
             return None, "", None
         if ep < min_odds or ep > max_odds:
             return None, "", None
-        if knd in ("shark", "conviction") and b_usd < 15_000.0:
+        if knd in ("shark", "conviction") and b_usd < 10_000.0:
+            return None, "", None
+        if knd == "big_pos" and (b_usd < 15_000.0 or ep > 0.75):
             return None, "", None
 
         pf = self._ensure_daily_window("polymarket", now)
@@ -1472,6 +1529,7 @@ class PaperTraderEngine:
             "remaining_frac": 1.0,
             "realized_pnl_usd": 0.0,
             "total_fees_usd": 0.0,
+            "slippage_usd": round(stake * max(0.0, fill_px - ep) / max(fill_px, 0.01), 4),
             "opened_at": round(now, 1),
         }
         pf["cash_usd"] = round(max(0.0, cash - stake), 4)
@@ -1505,8 +1563,10 @@ class PaperTraderEngine:
     ) -> dict[str, Any]:
         if resolved:
             fill_px = 1.0 if exit_px >= 0.5 else 0.0
+            exit_slip_usd = 0.0
         else:
             fill_px = max(0.01, min(0.99, float(exit_px or 0.0) - 0.015))
+            exit_slip_usd = max(0.0, float(pos.get("remaining_shares") or 0.0) * max(0.0, float(exit_px or 0.0) - fill_px))
         shares = float(pos.get("remaining_shares") or 0.0)
         basis = float(pos.get("remaining_stake_usd") or 0.0)
         proceeds = max(0.0, shares * fill_px)
@@ -1517,6 +1577,7 @@ class PaperTraderEngine:
         pos["remaining_shares"] = 0.0
         pos["remaining_stake_usd"] = 0.0
         pos["remaining_frac"] = 0.0
+        pos["slippage_usd"] = round(float(pos.get("slippage_usd") or 0.0) + exit_slip_usd, 4)
         pos["realized_pnl_usd"] = round(pnl, 4)
 
         self.open_positions.pop(str(pos["id"]), None)

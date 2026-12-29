@@ -2032,6 +2032,8 @@ _SYNTHETIC_LABEL_PREFIXES = (
     "shadow ",
     "insider_",
     "alt_",
+    "cand_",
+    "cand ",
     "dev ",
     "devhop",
     "dev_ins:",
@@ -2041,6 +2043,10 @@ _SYNTHETIC_LABEL_PREFIXES = (
 )
 
 
+_VERIFIED_X_PROFILE_RE = re.compile(r"^https://x\.com/([A-Za-z0-9_]{2,24})$", re.IGNORECASE)
+_RESERVED_X_PROFILE_HANDLES = {"home", "i", "search", "explore", "intent", "share", "status"}
+
+
 def is_synthetic_wallet_label(label: str) -> bool:
     """True for synthetic on-chain labels that must NEVER get @ or fabricated social/FOMO links."""
     s = str(label or "").strip().lower().lstrip("@")
@@ -2048,33 +2054,37 @@ def is_synthetic_wallet_label(label: str) -> bool:
         return True
     if s.startswith(_SYNTHETIC_LABEL_PREFIXES):
         return True
-    if ".." in s and (" " in s or s.startswith(("0x", "insider", "alt", "shadow", "hop"))):
+    if ".." in s and (" " in s or s.startswith(("0x", "insider", "alt", "cand", "shadow", "hop"))):
         return True
     return False
 
 
-def format_buyer_links_html(
-    handle: str,
+def _sanitize_verified_x_url(raw_url: str) -> str:
+    u = str(raw_url or "").strip()
+    if not u:
+        return ""
+    m = _VERIFIED_X_PROFILE_RE.match(u)
+    if not m:
+        return ""
+    if m.group(1).lower() in _RESERVED_X_PROFILE_HANDLES:
+        return ""
+    return f"https://x.com/{m.group(1)}"
+
+
+def resolve_trader_links(
+    chain: str,
+    wallet: str,
     *,
-    profile_url: str = "",
-    chain: str = "",
-    wallet: str = "",
-    bold_handle: bool = True,
-    include_wallet_links: bool = True,
-) -> str:
+    handle: str = "",
+    verified_x_url: str = "",
+    source: str = "",
+    role: str = "",
+    token_ca: str = "",
+) -> tuple[str, list[tuple[str, str]]]:
     """
-    Zero-fabrication buyer link formatter (Items #1 & #6):
-    - NEVER links to fomo.family or guessed x.com/{handle} URLs.
-    - Synthetic on-chain labels never get '@'.
-    - Valid on-chain wallet -> direct GMGN address link (plus compact PF on Solana lead).
-    - No verified wallet -> plain text (no broken/fabricated link!).
+    Smart chain/role-aware trader link router (ZERO fabricated fomo.family or guessed x.com URLs).
+    Returns (primary_url, [(label, url), ...]) with up to 2 compact secondary badges.
     """
-    _ = profile_url
-    h_raw = str(handle or "").strip()
-    is_synth = is_synthetic_wallet_label(h_raw)
-    h_clean = h_raw.lstrip("@").replace("🕵️", "").replace("🏆", "").strip() if is_synth else h_raw.lstrip("@").strip()
-    if not h_clean:
-        h_clean = "Wallet"
     w = str(wallet or "").strip()
     ch = str(chain or "").strip().lower()
     slug = _GMGN_CHAIN_SLUG.get(ch, "")
@@ -2086,19 +2096,94 @@ def format_buyer_links_html(
         )
     )
     if not w_valid:
+        return "", []
+
+    x_clean = _sanitize_verified_x_url(verified_x_url)
+    src_l = str(source or "").strip().lower()
+    role_l = str(role or "").strip().lower()
+    is_ins = (role_l == "insider") or is_synthetic_wallet_label(handle)
+    ca_l = str(token_ca or "").strip().lower()
+
+    gmgn_u = f"https://gmgn.ai/{slug}/address/{w}"
+    cielo_u = f"https://app.cielo.finance/profile/{w}"
+    arkm_u = f"https://intel.arkm.com/explorer/address/{w}"
+    debank_u = f"https://debank.com/profile/{w}"
+    solscan_u = f"https://solscan.io/account/{w}"
+    pf_u = f"https://pump.fun/profile/{w}"
+
+    if slug == "sol":
+        if src_l == "kolscan":
+            primary = f"https://kolscan.io/account/{w}"
+            secondary = [("𝕏", x_clean), ("Cielo", cielo_u)] if x_clean else [("Cielo", cielo_u), ("GMGN", gmgn_u)]
+            return primary, secondary
+        if is_ins:
+            return solscan_u, [("ArkM", arkm_u), ("Cielo", cielo_u)]
+        if x_clean:
+            return gmgn_u, [("𝕏", x_clean), ("Cielo", cielo_u)]
+        if ca_l.endswith("pump"):
+            return gmgn_u, [("Cielo", cielo_u), ("PF", pf_u)]
+        return gmgn_u, [("Cielo", cielo_u), ("Solscan", solscan_u)]
+
+    if slug in ("base", "bsc", "eth"):
+        if is_ins:
+            return arkm_u, [("DeBank", debank_u), ("GMGN", gmgn_u)]
+        if x_clean:
+            return debank_u, [("𝕏", x_clean), ("GMGN", gmgn_u)]
+        return debank_u, [("Cielo", cielo_u), ("GMGN", gmgn_u)]
+
+    if slug == "ink":
+        return debank_u, [("InkScan", f"https://explorer.inkonchain.com/address/{w}"), ("GMGN", gmgn_u)]
+    return debank_u, [("OKLink", f"https://www.oklink.com/xlayer/address/{w}"), ("GMGN", gmgn_u)]
+
+
+def format_buyer_links_html(
+    handle: str,
+    *,
+    profile_url: str = "",
+    chain: str = "",
+    wallet: str = "",
+    bold_handle: bool = True,
+    include_wallet_links: bool = True,
+    verified_x_url: str = "",
+    source: str = "",
+    role: str = "",
+    token_ca: str = "",
+) -> str:
+    """
+    Zero-fabrication buyer link formatter:
+    - NEVER links to fomo.family or unverified legacy profile_url / guessed x.com/{handle} URLs.
+    - Synthetic on-chain labels never get '@'.
+    - Valid on-chain wallet -> smart chain/role router (Kolscan/Solscan/DeBank/ArkM/Cielo/GMGN/𝕏).
+    - No verified wallet -> plain text (no broken/fabricated link!).
+    """
+    _ = profile_url
+    h_raw = str(handle or "").strip()
+    is_synth = is_synthetic_wallet_label(h_raw)
+    h_clean = h_raw.lstrip("@").replace("🕵️", "").replace("🏆", "").strip() if is_synth else h_raw.lstrip("@").strip()
+    if not h_clean:
+        h_clean = "Wallet"
+    primary_url, secondary_links = resolve_trader_links(
+        chain,
+        wallet,
+        handle=h_raw,
+        verified_x_url=verified_x_url,
+        source=source,
+        role=role,
+        token_ca=token_ca,
+    )
+    if not primary_url:
         # Never emit bare '@handle' outside <a> — Telegram auto-links it to non-existent t.me/handle!
         return f"<b>{html.escape(h_clean)}</b>" if bold_handle else html.escape(h_clean)
     disp_raw = h_clean if is_synth else f"@{h_clean}"
     disp = f"<b>{html.escape(disp_raw)}</b>" if bold_handle else html.escape(disp_raw)
-    w_esc = html.escape(w, quote=True)
-    gmgn_url = f"https://gmgn.ai/{slug}/address/{w_esc}"
-    if not include_wallet_links:
-        return f'<a href="{gmgn_url}">{disp}</a>'
-    base = f'<a href="{gmgn_url}">{disp}</a>'
-    if slug == "sol":
-        pf_a = f'<a href="https://pump.fun/profile/{w_esc}">PF</a>'
-        return f"{base} ({pf_a})"
-    return base
+    base = f'<a href="{html.escape(primary_url, quote=True)}">{disp}</a>'
+    if not include_wallet_links or not secondary_links:
+        return base
+    badges = " · ".join(
+        f'<a href="{html.escape(u, quote=True)}">{html.escape(lbl)}</a>'
+        for lbl, u in secondary_links[:2]
+    )
+    return f"{base} ({badges})"
 
 
 def detect_onchain_catalyst(

@@ -50,6 +50,7 @@ from formatting_ui import (
     format_weak_5m_reply,
     is_one_sided_dex_pair,
     is_sane_mcap_for_liq,
+    resolve_trader_links,
     patch_metrics_blockquote_live,
     select_best_pair,
 )
@@ -266,32 +267,59 @@ def _is_synthetic_handle(h_low: str) -> bool:
     h = str(h_low or "").strip().lower().lstrip("@")
     if not h:
         return True
-    if h.startswith(("_", "0x", "sol:")):
+    if h.startswith(("_", "0x", "sol:", "cand_", "insider_", "alt_", "shadow ")):
         return True
     return h in {"unknown", "none", "null", "trader"}
 
 
+def _lookup_fomo_profile(handle: str, fomo_dir: Any = None, wallet: str = "") -> dict[str, Any]:
+    if fomo_dir is None:
+        return {}
+    h_low = str(handle or "").strip().lower().lstrip("@")
+    if h_low:
+        prof = (getattr(fomo_dir, "by_handle", None) or {}).get(h_low)
+        if isinstance(prof, dict):
+            return prof
+    w = str(wallet or "").strip()
+    if w and hasattr(fomo_dir, "lookup_wallet"):
+        try:
+            prof_w = fomo_dir.lookup_wallet(w)
+            if isinstance(prof_w, dict):
+                return prof_w
+        except Exception:
+            pass
+    return {}
+
+
 def _profile_url(handle: str, fomo_dir: Any = None, wallet: str = "", chain: str = "") -> str:
-    """Item #1: Zero fabricated FOMO or guessed X links. Returns real GMGN wallet URL only when verified."""
+    """Zero fabricated FOMO or guessed X links. Uses smart chain/role router when verified wallet exists."""
     ch_l = str(chain or "").strip().lower()
     w = _resolve_buyer_wallet(handle, fomo_dir=fomo_dir, wallet=wallet, chain=chain)
+    prof = _lookup_fomo_profile(handle, fomo_dir=fomo_dir, wallet=w)
+    x_url = str(prof.get("x_url") or "")
+    ext_src = str(prof.get("external_source") or "")
     if w:
-        if ch_l in ("sol", "solana") and not w.startswith("0x") and len(w) >= 32:
-            return f"https://gmgn.ai/sol/address/{w}"
-        slug = {"base": "base", "bsc": "bsc", "bnb": "bsc", "eth": "eth", "ethereum": "eth", "xlayer": "xlayer", "x-layer": "xlayer", "ink": "ink"}.get(ch_l, "")
-        if slug and w.lower().startswith("0x") and len(w) == 42:
-            return f"https://gmgn.ai/{slug}/address/{w}"
-    # Cross-chain fallback from fomo_dir so EVM-only traders in LIVE TRADERS never lose their GMGN link
-    h_low = str(handle or "").strip().lower().lstrip("@")
-    if h_low and fomo_dir is not None:
-        prof = getattr(fomo_dir, "by_handle", {}).get(h_low)
-        if isinstance(prof, dict):
-            w_sol = str(prof.get("solana") or "").strip()
-            w_evm = str(prof.get("evm") or "").strip()
-            if w_sol and not w_sol.startswith("0x") and len(w_sol) >= 32:
-                return f"https://gmgn.ai/sol/address/{w_sol}"
-            if w_evm and w_evm.lower().startswith("0x") and len(w_evm) == 42:
-                return f"https://gmgn.ai/base/address/{w_evm}"
+        primary_u, _sec = resolve_trader_links(
+            ch_l, w, handle=handle, verified_x_url=x_url, source=ext_src
+        )
+        if primary_u:
+            return primary_u
+    # Cross-chain fallback from fomo_dir so EVM-only traders in LIVE TRADERS never lose their profile link
+    if prof:
+        w_sol = str(prof.get("solana") or "").strip()
+        w_evm = str(prof.get("evm") or "").strip()
+        if w_sol and not w_sol.startswith("0x") and len(w_sol) >= 32:
+            p_u, _s = resolve_trader_links(
+                "solana", w_sol, handle=handle, verified_x_url=x_url, source=ext_src
+            )
+            if p_u:
+                return p_u
+        if w_evm and w_evm.lower().startswith("0x") and len(w_evm) == 42:
+            p_u, _s = resolve_trader_links(
+                "base", w_evm, handle=handle, verified_x_url=x_url, source=ext_src
+            )
+            if p_u:
+                return p_u
     return ""
 
 
@@ -316,16 +344,22 @@ def _buyer_links_html(
     chain: str = "",
     bold_handle: bool = True,
     include_wallet_links: bool = True,
+    role: str = "",
+    token_ca: str = "",
 ) -> str:
     w = _resolve_buyer_wallet(handle, fomo_dir=fomo_dir, wallet=wallet, chain=chain)
-    url = _profile_url(handle, fomo_dir=fomo_dir, wallet=w, chain=chain)
+    prof = _lookup_fomo_profile(handle, fomo_dir=fomo_dir, wallet=w)
     return format_buyer_links_html(
         handle,
-        profile_url=url,
+        profile_url="",
         chain=chain,
         wallet=w,
         bold_handle=bold_handle,
         include_wallet_links=include_wallet_links,
+        verified_x_url=str(prof.get("x_url") or ""),
+        source=str(prof.get("external_source") or ""),
+        role=role,
+        token_ca=token_ca,
     )
 
 
@@ -1810,6 +1844,8 @@ class CalloutsEngine:
         self.active_callouts: dict[tuple[str, str], dict[str, Any]] = {}
         # (chain, ca_low) -> { handle_low: { handle, buy_usd, ts, mcap, had_thesis, wallet } }
         self.recent_buys: dict[tuple[str, str], dict[str, dict[str, Any]]] = {}
+        # handle_low -> [{ chain, ca, symbol, usd, mcap, ts }] (rolling 30m rotation tracker)
+        self.recent_sells: dict[str, list[dict[str, Any]]] = {}
         # Deduplication of exposed flippers: (chain, ca_low, handle_low)
         self._exposed_flippers: set[tuple[str, str, str]] = set()
         # Dedup of reconciled outcome keys
@@ -2142,6 +2178,69 @@ class CalloutsEngine:
             zone_badge = "LATE"
         return conv_tag, zone_badge
 
+    def get_recent_rotation(
+        self,
+        handle: str,
+        *,
+        exclude_ca: str,
+        now_ts: float | None = None,
+        window_sec: float = 1800.0,
+    ) -> dict[str, Any] | None:
+        h_low = _norm_handle(handle)
+        if not h_low:
+            return None
+        ex_low = _norm_ca(exclude_ca).lower()
+        now = float(now_ts if now_ts is not None else time.time())
+        rows = self.recent_sells.get(h_low) or []
+        fresh = [
+            r
+            for r in rows
+            if isinstance(r, dict)
+            and (now - float(r.get("ts") or 0.0)) <= window_sec
+            and float(r.get("usd") or 0.0) >= 500.0
+        ]
+        if fresh:
+            self.recent_sells[h_low] = fresh[-3:]
+        else:
+            self.recent_sells.pop(h_low, None)
+            return None
+        for r in reversed(fresh):
+            if str(r.get("ca") or "").lower() != ex_low:
+                return dict(r)
+        return None
+
+    def is_repeat_accum_buy(
+        self,
+        chain: str,
+        ca: str,
+        handle: str,
+        *,
+        usd_val: float,
+        mcap_usd: float,
+        now_ts: float | None = None,
+    ) -> bool:
+        h_low = _norm_handle(handle)
+        if not h_low or usd_val < 400.0:
+            return False
+        ch_l = str(chain or "").strip().lower()
+        ca_l = _norm_ca(ca).lower()
+        b_map = self.recent_buys.get((ch_l, ca_l)) or {}
+        prev = b_map.get(h_low)
+        if not isinstance(prev, dict):
+            return False
+        now = float(now_ts if now_ts is not None else time.time())
+        age_s = now - float(prev.get("ts") or 0.0)
+        if age_s < 180.0 or age_s > 10800.0:
+            return False
+        prev_u = float(prev.get("buy_usd") or 0.0)
+        min_tot = 800.0 if ch_l == "solana" else 1000.0
+        if (prev_u + float(usd_val)) < min_tot:
+            return False
+        prev_mc = float(prev.get("mcap") or 0.0)
+        if prev_mc > 0.0 and mcap_usd > 0.0 and mcap_usd < prev_mc * 0.70:
+            return False
+        return True
+
     def evaluate_trigger(
         self,
         *,
@@ -2159,6 +2258,8 @@ class CalloutsEngine:
         is_confirmed_insider: bool = False,
         has_active_callout: bool = False,
         is_clean_swing: bool = False,
+        is_repeat_accum: bool = False,
+        rotated_from: dict[str, Any] | None = None,
     ) -> tuple[bool, bool, str, int]:
         """
         Insider scoring & anti-spam filter: returns (should_fire, sound_on, trigger_reason, co_buyers_count).
@@ -2199,11 +2300,17 @@ class CalloutsEngine:
                     return (False, False, "", co_cnt)
                 if mcap_usd > 0.0 and mcap_usd < 55_000.0:
                     return (False, False, "", co_cnt)
-            # v12.3: NEW CALLOUTS cards allow Thesis + Pinned VIP solo + Proven/Clean Swing solo.
+            # v12.3 + v13.12: NEW CALLOUTS cards allow Thesis, Pinned VIP solo, Proven/Clean Swing solo,
+            # whale rotation (sold >=$500 elsewhere within 30m -> bought here), and repeat accumulation.
             is_eligible_solo = is_vip or bool(is_clean_swing)
             if not is_eligible_solo:
                 if has_active_callout and co_cnt >= 2:
                     return (True, False, "consensus", co_cnt)
+                if not already_alerted_in_main_feed:
+                    if rotated_from and liq_usd >= 35_000.0 and usd_val >= 600.0 and mcap_usd >= 55_000.0:
+                        return (True, bool(usd_val >= 1000.0), "whale_rotation", max(1, co_cnt))
+                    if is_repeat_accum and liq_usd >= 40_000.0 and usd_val >= 400.0 and mcap_usd >= 60_000.0:
+                        return (True, bool(usd_val >= 1000.0), "smart_accum", max(1, co_cnt))
                 return (False, False, "", co_cnt)
             if already_alerted_in_main_feed and not has_active_callout:
                 return (False, False, "", co_cnt)
@@ -2466,8 +2573,27 @@ class CalloutsEngine:
                 ts=now,
             )
 
-        # Flipper check on sell
+        # Flipper check on sell + rolling rotation tracker
         if alert_type == "sell":
+            if not is_muted and not self.is_auto_kicked(h_low) and trader_class != "late_kol" and usd_val >= 500.0:
+                s_rows = [
+                    r for r in (self.recent_sells.get(h_low) or [])
+                    if isinstance(r, dict) and (now - float(r.get("ts") or 0.0)) <= 1800.0
+                ]
+                s_rows.append(
+                    {
+                        "chain": ch,
+                        "ca": ca_key,
+                        "symbol": eff_symbol or "TOKEN",
+                        "usd": round(float(usd_val), 2),
+                        "mcap": round(float(mcap_val or 0.0), 2),
+                        "ts": round(now, 1),
+                    }
+                )
+                self.recent_sells[h_low] = s_rows[-3:]
+                if len(self.recent_sells) > 200:
+                    old_sh = next(iter(self.recent_sells))
+                    self.recent_sells.pop(old_sh, None)
             expose = self.check_flipper_on_sell(
                 chain=ch,
                 ca=ca_norm,
@@ -2505,6 +2631,20 @@ class CalloutsEngine:
                         disable_notification=not is_loud_ex,
                     )
             return expose
+
+        # Check repeat accumulation & rotation BEFORE overwriting recent_buys[pair_k][h_low]
+        is_repeat_accum_ev = (
+            alert_type == "buy"
+            and not is_muted
+            and not self.is_auto_kicked(h_low)
+            and trader_class != "late_kol"
+            and self.is_repeat_accum_buy(ch, ca_norm, h_clean, usd_val=usd_val, mcap_usd=mcap_val, now_ts=now)
+        )
+        rotated_from_ev = (
+            self.get_recent_rotation(h_clean, exclude_ca=ca_norm, now_ts=now)
+            if (alert_type == "buy" and not is_muted and not self.is_auto_kicked(h_low) and trader_class != "late_kol")
+            else None
+        )
 
         # Record buy/thesis activity
         b_map = self.recent_buys.setdefault(pair_k, {})
@@ -2654,6 +2794,8 @@ class CalloutsEngine:
             is_confirmed_insider=is_confirmed_insider,
             has_active_callout=has_active_callout_card,
             is_clean_swing=is_clean_swing,
+            is_repeat_accum=is_repeat_accum_ev,
+            rotated_from=rotated_from_ev,
         )
         if not should_fire or not group_ui or not getattr(group_ui, "group_chat_id", ""):
             return None
@@ -2805,6 +2947,8 @@ class CalloutsEngine:
             "thesis": "💬 <b>THESIS</b>",
             "pinned_vip_solo": "★ <b>VIP</b>",
             "clean_swing_solo": "🎯 <b>PROVEN</b>",
+            "smart_accum": "🔁 <b>SMART ACCUM</b>",
+            "whale_rotation": "🔄 <b>WHALE ROTATION</b>",
         }
         r_badge = reason_meta.get(reason, "<b>SIGNAL</b>")
         extra_co_tags: list[str] = []
@@ -2829,7 +2973,7 @@ class CalloutsEngine:
             sitg_part = " · <i>no buy tracked</i>"
         else:
             sitg_part = ""
-        lead_links = _buyer_links_html(h_clean, fomo_dir=fomo_dir, wallet=wallet, chain=ch, bold_handle=True)
+        lead_links = _buyer_links_html(h_clean, fomo_dir=fomo_dir, wallet=wallet, chain=ch, bold_handle=True, token_ca=ca_norm)
         edge_b = (
             trader_stats.format_trader_edge_badge(h_clean, chain_id=ch, buy_usd=float(usd_val or 0.0))
             if (trader_stats is not None and hasattr(trader_stats, "format_trader_edge_badge"))
@@ -2842,6 +2986,10 @@ class CalloutsEngine:
         cap_lines: list[str] = [header_line]
         if not is_combo_co:
             cap_lines.append(trader_line)
+        if reason == "whale_rotation" and isinstance(rotated_from_ev, dict):
+            r_sym = html.escape(str(rotated_from_ev.get("symbol") or "TOKEN"))
+            r_usd = float(rotated_from_ev.get("usd") or 0.0)
+            cap_lines.append(f"↳ Rotated from <b>${r_sym}</b> (<code>{_fmt_usd(r_usd)}</code>)")
         if is_real_quote:
             q_blk = format_thesis_quote_block(real_quote)
             if q_blk:
@@ -2867,6 +3015,7 @@ class CalloutsEngine:
                     chain=ch,
                     bold_handle=is_lead_co,
                     include_wallet_links=is_lead_co,
+                    token_ca=ca_norm,
                 )
                 fb_parts.append(f"{b_lnk} {_fmt_usd(bu)}" if bu >= 100.0 else b_lnk)
             tot_lbl = f" · {_fmt_usd(tot_fb_u)}" if tot_fb_u >= 100.0 else ""

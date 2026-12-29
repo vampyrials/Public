@@ -72,10 +72,14 @@ def _fmt_usd_short(val: float) -> str:
 
 
 def current_pulse_slot(now_utc: datetime | None = None) -> tuple[str, str] | None:
-    """Returns (slot_id, label) at 10:00 UTC (13:00 MSK) or 18:00 UTC (21:00 MSK)."""
+    """Returns monotonic (slot_id, label) 4x/day: 07:00, 13:00, 17:00, 21:00 MSK."""
     dt = now_utc or datetime.now(timezone.utc)
+    if dt.hour in (4, 5):
+        return (f"{dt.strftime('%Y-%m-%d')}:AM", "07:00 MSK")
     if dt.hour in (10, 11):
         return (f"{dt.strftime('%Y-%m-%d')}:DAY", "13:00 MSK")
+    if dt.hour in (14, 15):
+        return (f"{dt.strftime('%Y-%m-%d')}:EVE", "17:00 MSK")
     if dt.hour in (18, 19):
         return (f"{dt.strftime('%Y-%m-%d')}:PM", "21:00 MSK")
     return None
@@ -765,6 +769,7 @@ def build_market_pulse_html(
     pm_snapshots_count: int = 0,
     slot_label: str = "13:00 MSK",
     scanner_stats: dict[str, int] | None = None,
+    branch_activity: dict[str, int] | None = None,
     now_ts: float | None = None,
 ) -> str:
     """X-style Market Pulse caption showing ALL 24h Top Calls, Top 3 Real Carries & Live Macro (<=1000 UTF-16)."""
@@ -826,6 +831,12 @@ def build_market_pulse_html(
         sf_bits = [f"<code>{html.escape(str(ch))} {float(pct):.0f}%</code>" for ch, pct, _usd in smart_flow_rotation[:4]]
         if sf_bits:
             lines.append("<b>Smart Flow 2h:</b> " + " · ".join(sf_bits))
+
+    # 24h Activity across all 6 topics
+    if isinstance(branch_activity, dict) and sum(int(v or 0) for v in branch_activity.values()) > 0:
+        act_order = ("SOL", "EVM", "L2", "CALL", "HL", "PM")
+        act_bits = [f"{k} {int(branch_activity.get(k) or 0)}" for k in act_order]
+        lines.append("<b>Activity 24h:</b> <code>" + " · ".join(act_bits) + "</code>")
 
     # Compact Top PM Smart Bet line
     pm_sigs = [x for x in (bot_pm_signals or []) if isinstance(x, dict)]
@@ -938,6 +949,30 @@ async def maybe_send_market_pulse(
         pm_cnt = len(getattr(macro_radars, "pm_snapshots", None) or {})
         top_carry = top_carries[0] if top_carries else None
 
+        branch_activity: dict[str, int] = {"SOL": 0, "EVM": 0, "L2": 0, "CALL": 0, "HL": 0, "PM": 0}
+        cutoff_24h = now_ts - 86400.0
+        for rec_ll in (learning_ledger or {}).values():
+            if not isinstance(rec_ll, dict) or rec_ll.get("shadow_only"):
+                continue
+            if float(rec_ll.get("ts") or 0.0) < cutoff_24h:
+                continue
+            src_ll = str(rec_ll.get("source") or "").strip().lower()
+            ch_ll = str(rec_ll.get("chain") or "").strip().lower()
+            if src_ll == "callouts":
+                branch_activity["CALL"] += 1
+            elif ch_ll in ("xlayer", "x-layer", "ink"):
+                branch_activity["L2"] += 1
+            elif ch_ll == "solana":
+                branch_activity["SOL"] += 1
+            elif ch_ll in ("base", "bsc", "ethereum", "eth"):
+                branch_activity["EVM"] += 1
+        for hl_rec in (getattr(macro_radars, "hl_tracked_alerts", None) or {}).values():
+            if isinstance(hl_rec, dict) and float(hl_rec.get("entry_ts") or 0.0) >= cutoff_24h:
+                branch_activity["HL"] += 1
+        for pm_rec in (getattr(macro_radars, "pm_tracked_bets", None) or {}).values():
+            if isinstance(pm_rec, dict) and float(pm_rec.get("entry_ts") or pm_rec.get("ts") or 0.0) >= cutoff_24h:
+                branch_activity["PM"] += 1
+
         msg_html = build_market_pulse_html(
             pools_by_chain,
             hl_coin_bias=hl_bias,
@@ -952,6 +987,7 @@ async def maybe_send_market_pulse(
             pm_snapshots_count=pm_cnt,
             slot_label=slot_label,
             scanner_stats=scanner_stats,
+            branch_activity=branch_activity,
             now_ts=now_ts,
         )
 

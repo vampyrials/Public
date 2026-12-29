@@ -55,10 +55,11 @@ def _trader_label_html(handle: str, wallet: str = "", chain: str = "", *, bold: 
         except Exception:
             pass
     if w:
-        slug = {"sol": "sol", "solana": "sol", "base": "base", "bsc": "bsc", "bnb": "bsc", "eth": "eth", "ethereum": "eth", "xlayer": "xlayer", "x-layer": "xlayer", "ink": "ink"}.get(ch, "")
-        if slug and ((slug == "sol" and not w.startswith("0x") and len(w) >= 32) or (slug != "sol" and w.lower().startswith("0x") and len(w) == 42)):
+        from formatting_ui import resolve_trader_links
+        primary_u, _sec = resolve_trader_links(ch, w, handle=h_lbl)
+        if primary_u:
             inner = f"<b>@{html.escape(h_lbl)}</b>" if bold else f"@{html.escape(h_lbl)}"
-            return f'<a href="{html.escape(f"https://gmgn.ai/{slug}/address/{w}", quote=True)}">{inner}</a>'
+            return f'<a href="{html.escape(primary_u, quote=True)}">{inner}</a>'
     # Never emit bare '@handle' without <a> — Telegram auto-links it to non-existent t.me/handle!
     return f"<b>{html.escape(h_lbl)}</b>" if bold else html.escape(h_lbl)
 

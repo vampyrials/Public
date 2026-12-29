@@ -42,12 +42,12 @@ from tools.pull_learning_snapshot import (
 DEFAULT_MEME_GRID: list[dict[str, Any]] = [
     {"id": "champion", "label": "Champion (v13.3)", "min_liq": 25_000.0, "tp1_m": 2.0, "tp1_f": 0.50, "sl_r": 0.78, "w5_r": 0.85, "trail_r": 0.75},
     {"id": "chal_a", "label": "Midcap Sniper", "min_liq": 45_000.0, "tp1_m": 1.75, "tp1_f": 0.60, "sl_r": 0.82, "w5_r": 0.90, "trail_r": 0.80},
+    {"id": "liq40_wide", "label": "Liq40 Runner", "min_liq": 40_000.0, "tp1_m": 2.00, "tp1_f": 0.50, "sl_r": 0.78, "w5_r": 0.88, "trail_r": 0.75},
     {"id": "chal_b", "label": "Fast Scalp", "min_liq": 25_000.0, "tp1_m": 1.60, "tp1_f": 0.65, "sl_r": 0.85, "w5_r": 0.92, "trail_r": 0.82},
     {"id": "liq40_tp17", "label": "Liq40 TP1.7", "min_liq": 40_000.0, "tp1_m": 1.70, "tp1_f": 0.60, "sl_r": 0.82, "w5_r": 0.90, "trail_r": 0.80},
     {"id": "liq50_tp18", "label": "Liq50 TP1.8", "min_liq": 50_000.0, "tp1_m": 1.80, "tp1_f": 0.50, "sl_r": 0.80, "w5_r": 0.88, "trail_r": 0.78},
     {"id": "liq50_tp20", "label": "Liq50 TP2.0", "min_liq": 50_000.0, "tp1_m": 2.00, "tp1_f": 0.50, "sl_r": 0.78, "w5_r": 0.85, "trail_r": 0.75},
     {"id": "liq25_tight", "label": "Liq25 Tight SL", "min_liq": 25_000.0, "tp1_m": 1.75, "tp1_f": 0.60, "sl_r": 0.85, "w5_r": 0.90, "trail_r": 0.82},
-    {"id": "liq40_wide", "label": "Liq40 Runner", "min_liq": 40_000.0, "tp1_m": 2.00, "tp1_f": 0.50, "sl_r": 0.78, "w5_r": 0.88, "trail_r": 0.75},
 ]
 
 
@@ -385,14 +385,17 @@ def compute_loss_autopsy(
             if not isinstance(tr, dict):
                 continue
             fees = float(tr.get("fees_usd") or 0.0)
-            total_drag_usd += max(0.0, fees)
+            slip = float(tr.get("slippage_usd") or 0.0)
+            drag_raw = tr.get("drag_usd")
+            drag = float(drag_raw) if drag_raw is not None else (fees + slip)
+            total_drag_usd += max(0.0, drag)
             pnl = float(tr.get("pnl_usd") or 0.0)
             if pnl >= 0.0:
                 continue
             reason = str(tr.get("reason") or "").upper()
             if any(k in reason for k in ("RUG", "LP_DRAIN", "DEV_DUMP")):
                 b = "RUG_LP_TRAP"
-            elif (pnl + fees) > 0.0:
+            elif (pnl + drag) > 0.0:
                 b = "FEE_SLIPPAGE_DRAG"
             elif any(k in reason for k in ("FADING", "TRAIL", "LEAD_OUT")):
                 b = "GREED_GIVEBACK"

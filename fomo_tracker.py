@@ -945,11 +945,14 @@ class FomoDirectory:
                         "kolscan_wins",
                         "kolscan_losses",
                         "kolscan_tf",
+                        "x_url",
                     ):
                         if fk in raw:
                             cur_sol[fk] = raw[fk]
                     ordered.append(cur_sol)
                 else:
+                    if not cur_sol.get("x_url") and raw.get("x_url"):
+                        cur_sol["x_url"] = str(raw["x_url"]).strip()
                     ordered.append(cur_sol)
                 continue
             cand_handle = h_raw
@@ -964,6 +967,7 @@ class FomoDirectory:
                     h_key = cand_handle.lower()
             item: dict[str, Any] = {
                 "handle": cand_handle,
+                "x_url": str(raw.get("x_url") or "").strip(),
                 "solana": sol,
                 "pnl_24h": float(raw.get("pnl_24h") or 0.0),
                 "pnl_7d": float(raw.get("pnl_7d") or 0.0),
