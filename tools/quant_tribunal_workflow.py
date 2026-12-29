@@ -93,7 +93,7 @@ async def run_tribunal(scope):
     briefs = await parallel(
         roles,
         lambda item: agent(
-            f"{item[1]}\n\nDETERMINISTIC QUANT DOSSIER:\n```json\n{compact_dossier}\n```\n\nReturn structured JSON via finish.",
+            f"{item[1]}\n\nCRITICAL: Do NOT call read_file, run_command, or any other tool — everything you need is in the JSON below. Immediately call finish with your JSON result in 1 turn.\n\nDETERMINISTIC QUANT DOSSIER:\n```json\n{compact_dossier}\n```\n\nReturn structured JSON via finish.",
             schema=SPECIALIST_SCHEMA,
             role=item[0],
             model="flash",
@@ -112,6 +112,7 @@ async def run_tribunal(scope):
     )
     verdict = await agent(
         "You are the Blind Judge of HEX // QUANT ULTRA. You do NOT know which specialist wrote Brief A, B, or C — judge STRICTLY by statistical rigor and mathematical evidence. "
+        "CRITICAL: Do NOT call any tools other than finish — complete your verdict in 1 single turn. "
         "Do NOT edit any files. Synthesize surviving vs rejected hypotheses, recommend 0-2 Shadow Arena Challengers (never touch live prod blindly), list what MUST NOT be changed yet, "
         "and define a concrete sample-size review trigger. Cite exact dossier numbers; reply in concise Russian.\n\n"
         f"DETERMINISTIC QUANT DOSSIER:\n```json\n{compact_dossier}\n```\n\n"
@@ -123,5 +124,5 @@ async def run_tribunal(scope):
     log("TRIBUNAL_TOKENS:", tokens_used(scope)["total_tokens"])
     return verdict
 
-verdict_out = await with_budget(run_tribunal, max_tokens=260_000, max_agents=5, max_seconds=240)
+verdict_out = await with_budget(run_tribunal, max_tokens=800_000, max_agents=5, max_seconds=240)
 print(json.dumps(verdict_out, ensure_ascii=False, indent=2))
