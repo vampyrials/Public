@@ -1951,9 +1951,8 @@ class CalloutsEngine:
                 logger.debug("sync_to_github after callouts topic error: %s", _redact_err(exc))
             logger.info("📣 Created topic %s (thread_id=%d)", CALLOUTS_TOPIC_TITLE, tid)
             return int(tid)
-        fallback = int(topics.get("combo") or 0)
-        logger.warning("Failed to create CALLOUTS topic — fallback to combo (%d)", fallback)
-        return fallback or None
+        logger.warning("Failed to create CALLOUTS topic — skipping fallback (combo retired)")
+        return None
 
     async def bootstrap_from_cloud(self, client: httpx.AsyncClient, cloud_bridge: Any, fomo_dir: Any) -> None:
         cloud_pinned: list[str] | None = None
@@ -1980,7 +1979,7 @@ class CalloutsEngine:
         if not group_ui:
             return None
         topics = getattr(group_ui, "topics", None) or {}
-        tid = int(topics.get(CALLOUTS_TOPIC_SLOT) or topics.get("combo") or 0)
+        tid = int(topics.get(CALLOUTS_TOPIC_SLOT) or 0)
         return tid or None
 
     def _board_thread_id(self, group_ui: Any) -> int | None:

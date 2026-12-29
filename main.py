@@ -10715,9 +10715,16 @@ async def main() -> None:
                         pass
             combo_tid_boot = _GROUP_UI.topics.get("combo")
             if combo_tid_boot:
-                await _GROUP_UI.rename_forum_topic(
-                    client, cfg.telegram_bot_token, int(combo_tid_boot), "APEX · BEST ONLY"
+                del_ok = await _GROUP_UI.delete_forum_topic(
+                    client, cfg.telegram_bot_token, int(combo_tid_boot)
                 )
+                if del_ok:
+                    _GROUP_UI.topics.pop("combo", None)
+                    _GROUP_UI.save()
+                    try:
+                        await _GROUP_UI.sync_to_github(client)
+                    except Exception:
+                        pass
         if cfg.enable_macro_radars and _MACRO_RADARS is not None and _GROUP_UI is not None and _GROUP_UI.group_chat_id:
             await _MACRO_RADARS.ensure_topics(client, cfg, _GROUP_UI)
         if _CALLOUTS is not None:

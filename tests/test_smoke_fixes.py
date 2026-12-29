@@ -11655,5 +11655,21 @@ vm.runInNewContext(src, ctx);
                             self.assertNotIn("\\", seg, msg=f"Backslash in {fname} f-string: {seg}")
 
 
+        # 8. Retired APEX (combo) topic guards
+        import json as _json
+        gc_data = _json.loads(Path("group_config.json").read_text(encoding="utf-8"))
+        self.assertNotIn("combo", gc_data.get("topics") or {})
+        self.assertIn("xlayer_ink", gc_data.get("topics") or {})
+        main_src_chk = Path("main.py").read_text(encoding="utf-8")
+        self.assertNotIn('rename_forum_topic(\n                    client, cfg.telegram_bot_token, int(combo_tid_boot), "APEX · BEST ONLY"', main_src_chk)
+        async def _check_no_apex() -> None:
+            with patch.object(bot_main, "_GROUP_UI", SimpleNamespace(group_chat_id="-1001", topics={"solana": 1})):
+                ok_no_ap = await bot_main._mirror_apex_signal(
+                    None, config.Config.from_env(), source="SOLANA", dedup_key="test", title="T", body_lines=["b"]
+                )
+                self.assertFalse(ok_no_ap)
+        asyncio.run(_check_no_apex())
+
+
 if __name__ == "__main__":
     unittest.main()
