@@ -652,7 +652,7 @@ class AlphaHunter:
             self.save()
             logger.info("🏆 Новый SOL WINNER DEV: %s ($%s $%.0fK ×%.1f)", cw_raw[:10], symbol, pk / 1000.0, pm)
             return True
-        if ch in ("base", "bsc", "ethereum"):
+        if ch in ("base", "bsc", "ethereum", "xlayer", "ink"):
             if (
                 not cw.startswith("0x")
                 or len(cw) != 42
@@ -662,7 +662,8 @@ class AlphaHunter:
                 or cw in self.known_factories
             ):
                 return False
-            if pk < 500_000.0 or pm < 3.0:
+            min_pk = 150_000.0 if ch in ("xlayer", "ink") else 500_000.0
+            if pk < min_pk or pm < 3.0:
                 return False
             prev = self.evm_winner_devs.get(cw)
             if prev and pk <= float(prev.get("peak_mcap") or 0.0) and pm <= float(prev.get("peak_mult") or 0.0):
@@ -717,7 +718,7 @@ class AlphaHunter:
         if ch == "solana":
             r = self.sol_winner_devs.get(cw)
             rec = r if isinstance(r, dict) else None
-        elif ch in ("base", "bsc", "ethereum"):
+        elif ch in ("base", "bsc", "ethereum", "xlayer", "ink"):
             r = self.evm_winner_devs.get(cw)
             rec = r if isinstance(r, dict) else None
         elif ch == "elysium":
@@ -1395,26 +1396,35 @@ class AlphaHunter:
         cur_liq: float = 0.0,
     ) -> int:
         """
-        Analyzes a confirmed surviving EVM runner on base/bsc/ethereum (>= $250K peak, >= 4x, not rugged/dumped)
-        via free GeckoTerminal trades + PublicNode eth_getCode/nonce selective-EOA filter; promotes repeat non-FOMO
+        Analyzes a confirmed surviving EVM runner on base/bsc/ethereum/xlayer/ink
+        via free GeckoTerminal trades + RPC eth_getCode/nonce selective-EOA filter; promotes repeat non-FOMO
         early buyers (2+ wins, never pruned) into self.shadow_wallets.
         """
+        from web_intel import GECKO_NETWORK_SLUGS, fetch_geckoterminal_token_pairs
+
         ch = str(chain or "").strip().lower()
-        if ch not in ("base", "bsc", "ethereum"):
+        if ch == "x-layer":
+            ch = "xlayer"
+        if ch not in ("base", "bsc", "ethereum", "xlayer", "ink"):
             return 0
-        gt_slug = "eth" if ch == "ethereum" else ch
+        is_l2 = ch in ("xlayer", "ink")
+        gt_slug = GECKO_NETWORK_SLUGS.get(ch, ch)
         ca_low = str(token_address or "").strip().lower()
         ca_key = f"{ch}:{ca_low}"
         pk_f = float(peak_mcap or 0.0)
         pm_f = float(peak_mult or 0.0)
         cm_f = float(cur_mcap or 0.0)
         cl_f = float(cur_liq or 0.0)
+        min_pk = 150_000.0 if is_l2 else 250_000.0
+        min_pm = 3.0 if is_l2 else 4.0
+        min_liq_w = 15_000.0 if is_l2 else 20_000.0
+        min_cur_mc = 60_000.0 if is_l2 else 100_000.0
         if (
             is_rug
-            or pk_f < 250_000.0
-            or pm_f < 4.0
-            or (cl_f > 0.0 and cl_f < 20_000.0)
-            or (cm_f > 0.0 and cm_f < max(100_000.0, pk_f * 0.35))
+            or pk_f < min_pk
+            or pm_f < min_pm
+            or (cl_f > 0.0 and cl_f < min_liq_w)
+            or (cm_f > 0.0 and cm_f < max(min_cur_mc, pk_f * 0.35))
         ):
             return 0
         if (
@@ -1438,14 +1448,17 @@ class AlphaHunter:
             pool_addr = str(pool_address or "").strip().lower()
             if not (pool_addr.startswith("0x") and len(pool_addr) == 42):
                 try:
-                    ds_r = await client.get(
-                        f"https://api.dexscreener.com/latest/dex/tokens/{ca_low}",
-                        headers={"Accept": "application/json", "User-Agent": "hex-oracle/12.0"},
-                        timeout=8.0,
-                    )
-                    if ds_r.status_code != 200:
-                        return 0
-                    pairs = (ds_r.json() or {}).get("pairs") or []
+                    if ch == "xlayer":
+                        pairs = await fetch_geckoterminal_token_pairs(client, "xlayer", [ca_low], ttl_sec=15.0, timeout=8.0)
+                    else:
+                        ds_r = await client.get(
+                            f"https://api.dexscreener.com/latest/dex/tokens/{ca_low}",
+                            headers={"Accept": "application/json", "User-Agent": "hex-oracle/12.0"},
+                            timeout=8.0,
+                        )
+                        if ds_r.status_code != 200:
+                            return 0
+                        pairs = (ds_r.json() or {}).get("pairs") or []
                     best_liq = -1.0
                     for pair in pairs:
                         if not isinstance(pair, dict):
@@ -1460,7 +1473,7 @@ class AlphaHunter:
                             best_liq = p_liq
                             pool_addr = pa
                 except Exception as exc:
-                    logger.debug("DexScreener pool lookup error (%s %s): %s", ch, ca_low[:10], exc)
+                    logger.debug("Pool lookup error (%s %s): %s", ch, ca_low[:10], exc)
                     return 0
             if not (pool_addr.startswith("0x") and len(pool_addr) == 42):
                 return 0
@@ -1589,15 +1602,17 @@ class AlphaHunter:
     async def discover_evm_from_geckoterminal_trending(
         self,
         client: httpx.AsyncClient,
-        chains: tuple[str, ...] = ("base", "bsc", "ethereum"),
+        chains: tuple[str, ...] = ("base", "bsc", "ethereum", "xlayer", "ink"),
         fomo_dir: Any = None,
         min_interval_sec: float = 1800.0,
         on_winner_analyzed: Any = None,
     ) -> int:
         """
-        Every 30m ($0) pulls fresh (<7d) base/bsc/ethereum runners from GeckoTerminal trending_pools
-        (FDV >= $350K, Liq >= $35K, REAL >=4x pump, 3h..7d old) to feed SHADOW EVM insiders.
+        Every 30m ($0) pulls fresh (<7d) EVM runners from GeckoTerminal trending_pools
+        to feed SHADOW EVM insiders.
         """
+        from web_intel import GECKO_NETWORK_SLUGS
+
         now_m = time.monotonic()
         if (now_m - self._last_evm_gt_trending_mono) < min_interval_sec:
             return 0
@@ -1607,9 +1622,12 @@ class AlphaHunter:
         total_scanned = 0
         for raw_ch in chains:
             ch = str(raw_ch or "").strip().lower()
-            if ch not in ("base", "bsc", "ethereum"):
+            if ch == "x-layer":
+                ch = "xlayer"
+            if ch not in ("base", "bsc", "ethereum", "xlayer", "ink"):
                 continue
-            gt_slug = "eth" if ch == "ethereum" else ch
+            is_l2 = ch in ("xlayer", "ink")
+            gt_slug = GECKO_NETWORK_SLUGS.get(ch, ch)
             try:
                 r = await client.get(
                     f"https://api.geckoterminal.com/api/v2/networks/{gt_slug}/trending_pools",
@@ -1653,7 +1671,7 @@ class AlphaHunter:
                     liq = float(attrs.get("reserve_in_usd") or 0.0)
                 except Exception:
                     continue
-                if fdv < 350_000.0 or (liq > 0.0 and liq < 35_000.0):
+                if fdv < (150_000.0 if is_l2 else 350_000.0) or (liq > 0.0 and liq < (15_000.0 if is_l2 else 35_000.0)):
                     continue
                 pc_obj = attrs.get("price_change_percentage") or {}
                 try:
@@ -1662,10 +1680,10 @@ class AlphaHunter:
                 except (TypeError, ValueError):
                     chg_h24, chg_h6 = 0.0, 0.0
                 best_chg = max(chg_h24, chg_h6)
-                if best_chg < 300.0:
+                if best_chg < (200.0 if is_l2 else 300.0):
                     continue
                 est_mult = round(1.0 + best_chg / 100.0, 1)
-                if est_mult < 4.0:
+                if est_mult < (3.0 if is_l2 else 4.0):
                     continue
                 created_str = str(attrs.get("pool_created_at") or "").strip()
                 if created_str:

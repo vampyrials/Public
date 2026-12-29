@@ -57,6 +57,14 @@ EVM_WSS_CHAINS: dict[str, dict[str, str]] = {
         "wss_url": "wss://ethereum-rpc.publicnode.com",
         "http_url": "https://ethereum-rpc.publicnode.com",
     },
+    "xlayer": {
+        "wss_url": "wss://xlayer.drpc.org",
+        "http_url": "https://rpc.xlayer.tech",
+    },
+    "ink": {
+        "wss_url": "wss://ink-rpc.publicnode.com",
+        "http_url": "https://ink-rpc.publicnode.com",
+    },
 }
 
 EVM_IGNORED_ADDRESSES: dict[str, set[str]] = {
@@ -91,6 +99,20 @@ EVM_IGNORED_ADDRESSES: dict[str, set[str]] = {
         "0xcbb7c0000ab88b473b1f5afd9ef808440eed33bf",  # cbBTC
         "0x8d0d000ee44948fc98c9b98a4fa4921476f08b0d",  # USD1
     },
+    "xlayer": {
+        "0xe538905cf8410324e03a5a23c1c177a474d59b2b",  # WOKB
+        "0xb6ceceab302e2e4948951ee7843fc24e92933061",  # USDC
+        "0x74b7f16337b8972027f6196a17a631ac6de26d22",  # USDC bridged
+        "0x779ded0c9e1022225f8e0630b35a9b54be713736",  # USD₮0
+        "0x1e4a5963abfd975d8c9021ce480b42188849d41d",  # USDT legacy
+        "0x4ae46a509f6b1d9056937ba4500cb143933d2dc8",  # USDG
+    },
+    "ink": {
+        "0x4200000000000000000000000000000000000006",  # WETH
+        "0x2d270e6886d130d724215a266106e6832161eaed",  # USDC
+        "0xf1815bd50389c46847f0bda824ec8da914045d14",  # USDC.e
+        "0x0200c29006150606b650577bbe7b6248f58470c1",  # USD₮0
+    },
 }
 
 # Quote tokens used for receipt-based USD fallback on fresh pre-bond tokens (before DexScreener indexes them)
@@ -117,6 +139,20 @@ EVM_QUOTE_TOKENS: dict[str, dict[str, tuple[int, bool, str]]] = {
         "0x6b175474e89094c44da98b954eedeac495271d0f": (18, True, "USD"),   # DAI
         "0x8d0d000ee44948fc98c9b98a4fa4921476f08b0d": (18, True, "USD"),   # USD1
     },
+    "xlayer": {
+        "0xe538905cf8410324e03a5a23c1c177a474d59b2b": (18, False, "OKB"),  # WOKB
+        "0xb6ceceab302e2e4948951ee7843fc24e92933061": (6, True, "USD"),    # USDC
+        "0x74b7f16337b8972027f6196a17a631ac6de26d22": (6, True, "USD"),    # USDC bridged
+        "0x779ded0c9e1022225f8e0630b35a9b54be713736": (6, True, "USD"),    # USD₮0
+        "0x1e4a5963abfd975d8c9021ce480b42188849d41d": (6, True, "USD"),    # USDT legacy
+        "0x4ae46a509f6b1d9056937ba4500cb143933d2dc8": (6, True, "USD"),    # USDG
+    },
+    "ink": {
+        "0x4200000000000000000000000000000000000006": (18, False, "ETH"),  # WETH
+        "0x2d270e6886d130d724215a266106e6832161eaed": (6, True, "USD"),    # USDC
+        "0xf1815bd50389c46847f0bda824ec8da914045d14": (6, True, "USD"),    # USDC.e
+        "0x0200c29006150606b650577bbe7b6248f58470c1": (6, True, "USD"),    # USD₮0
+    },
 }
 
 FOURMEME_BUY_TOPIC = "0x7db52723a3b2cdd6164364b3b766e65e540d7be48ffa89582956d8eaebe62942"
@@ -125,15 +161,33 @@ FLAP_BUY_TOPIC = "0xa800a2038683844fac66747f771bfdfae862eb28b16bcfa387afa9fbacce
 FLAP_SELL_TOPIC = "0x03a4693e592f5e75dc7c136acb39b146d2b4966c0e509c34f362dee02b3b861a"
 
 _NATIVE_USD_CACHE: dict[str, tuple[float, float]] = {}  # coin -> (price_usd, ts)
-_NATIVE_USD_FALLBACK: dict[str, float] = {"ETH": 2200.0, "BNB": 600.0}
+_NATIVE_USD_FALLBACK: dict[str, float] = {"ETH": 2200.0, "BNB": 600.0, "OKB": 80.0}
 
 
 async def _get_evm_native_usd(client: httpx.AsyncClient, chain: str) -> float:
-    coin = "BNB" if chain == "bsc" else "ETH"
+    ch_l = str(chain or "").strip().lower()
+    coin = "BNB" if ch_l == "bsc" else ("OKB" if ch_l in ("xlayer", "x-layer") else "ETH")
     cached = _NATIVE_USD_CACHE.get(coin)
     now = time.time()
     if cached and (now - cached[1]) < 180.0 and cached[0] > 0.0:
         return cached[0]
+    if coin == "OKB":
+        try:
+            r = await client.get(
+                "https://www.okx.com/api/v5/market/ticker",
+                params={"instId": "OKB-USDT"},
+                timeout=5.0,
+            )
+            if r.status_code == 200:
+                rows = (r.json() or {}).get("data") or []
+                if isinstance(rows, list) and rows and isinstance(rows[0], dict):
+                    v = float(rows[0].get("last") or 0.0)
+                    if v > 1.0:
+                        _NATIVE_USD_CACHE["OKB"] = (v, now)
+                        return v
+        except Exception:
+            pass
+        return cached[0] if (cached and cached[0] > 0.0) else _NATIVE_USD_FALLBACK["OKB"]
     try:
         r = await client.post(
             "https://api.hyperliquid.xyz/info",
@@ -952,7 +1006,7 @@ def run_evm_multichain_wss_loops(
     stop_event: asyncio.Event,
     on_event: Callable[[dict[str, Any]], Awaitable[None]],
     on_health: Callable[[str, bool, str], None] | None = None,
-    chains: tuple[str, ...] = ("base", "bsc", "ethereum"),
+    chains: tuple[str, ...] = ("base", "bsc", "ethereum", "xlayer", "ink"),
     on_raw_log: Callable[[str, str], None] | None = None,
     on_drop: Callable[[str, str], None] | None = None,
 ) -> list[asyncio.Task[Any]]:

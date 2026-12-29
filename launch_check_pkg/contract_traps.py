@@ -18,6 +18,8 @@ WRAPPED_BY_CHAIN = {
     "ethereum": "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2",
     "base": "0x4200000000000000000000000000000000000006",
     "bsc": "0xbb4cdb9cbd36b01bd1cbaebf2de08d9173bc095c",
+    "xlayer": "0xe538905cf8410324e03a5a23c1c177a474d59b2b",
+    "ink": "0x4200000000000000000000000000000000000006",
 }
 FACTORY_TO_ROUTER = {
     "0x5c69bee701ef814a2b6a3edd4b1652cb9cc5aa6f": ROUTER_BY_CHAIN["ethereum"],

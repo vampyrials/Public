@@ -27,18 +27,23 @@ HL_INFO_URL = "https://api.hyperliquid.xyz/info"
 _PULSE_IGNORED_SYMS = {
     "USDC", "USDT", "SOL", "WSOL", "WETH", "ETH", "WBNB", "BNB",
     "WBTC", "CBETH", "CBBTC", "DAI", "USDS", "USD1", "USDE", "SUSDE", "STETH", "WSTETH",
+    "OKB", "WOKB", "USDG", "USDT0", "USD₮0", "XETH", "XBTC",
 }
 PULSE_CHAINS: tuple[tuple[str, str], ...] = (
     ("solana", "SOL"),
     ("base", "BASE"),
     ("bsc", "BSC"),
     ("eth", "ETH"),
+    ("x-layer", "XLAYER"),
+    ("ink", "INK"),
 )
 _LLAMA_CHAIN_MAP: tuple[tuple[str, str], ...] = (
     ("solana", "SOL"),
     ("base", "BASE"),
     ("bsc", "BSC"),
     ("ethereum", "ETH"),
+    ("X Layer", "XLAYER"),
+    ("Ink", "INK"),
 )
 
 _NARRATIVE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
@@ -569,6 +574,10 @@ def _norm_chain_short(ch: str) -> str:
         return "BSC"
     if c in ("eth", "ethereum"):
         return "ETH"
+    if c in ("xlayer", "x-layer"):
+        return "XLAYER"
+    if c == "ink":
+        return "INK"
     if c in ("ely", "elysium"):
         return "ELY"
     return c[:4].upper() if c else ""
@@ -693,7 +702,7 @@ def compute_smart_flow_rotation(
         return []
     now = float(now_ts if now_ts is not None else datetime.now(timezone.utc).timestamp())
     cutoff = now - max(60.0, float(window_sec))
-    allowed = {"solana", "base", "bsc", "ethereum"}
+    allowed = {"solana", "base", "bsc", "ethereum", "xlayer", "ink"}
     totals: dict[str, float] = {}
     has_tier_fn = callable(getattr(trader_stats, "get_edge_tier", None))
 

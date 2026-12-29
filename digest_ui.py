@@ -55,7 +55,7 @@ def _trader_label_html(handle: str, wallet: str = "", chain: str = "", *, bold: 
         except Exception:
             pass
     if w:
-        slug = {"sol": "sol", "solana": "sol", "base": "base", "bsc": "bsc", "bnb": "bsc", "eth": "eth", "ethereum": "eth"}.get(ch, "")
+        slug = {"sol": "sol", "solana": "sol", "base": "base", "bsc": "bsc", "bnb": "bsc", "eth": "eth", "ethereum": "eth", "xlayer": "xlayer", "x-layer": "xlayer", "ink": "ink"}.get(ch, "")
         if slug and ((slug == "sol" and not w.startswith("0x") and len(w) >= 32) or (slug != "sol" and w.lower().startswith("0x") and len(w) == 42)):
             inner = f"<b>@{html.escape(h_lbl)}</b>" if bold else f"@{html.escape(h_lbl)}"
             return f'<a href="{html.escape(f"https://gmgn.ai/{slug}/address/{w}", quote=True)}">{inner}</a>'
@@ -68,7 +68,7 @@ def format_digest_tab_caption(
     digest: dict[str, Any],
     alpha_hunter: AlphaHunter | None = None,
 ) -> str:
-    """Clean X-style HTML caption across active chains (SOL · BASE · BSC · ETH — zero Elysium, zero FOMO links)."""
+    """Clean X-style HTML caption across active chains (SOL · BASE · BSC · ETH · XLAYER · INK — zero Elysium, zero FOMO links)."""
     _ = alpha_hunter
     date_str = html.escape(str(digest.get("date_str") or datetime.now(timezone.utc).strftime("%d.%m.%Y")))
     total = int(digest.get("total_tokens") or 0)
@@ -78,7 +78,7 @@ def format_digest_tab_caption(
 
     def _short_ch(ch_raw: str) -> str:
         c = str(ch_raw or "solana").lower()
-        return {"ethereum": "ETH", "eth": "ETH", "bsc": "BSC", "bnb": "BSC", "base": "BASE", "solana": "SOL", "sol": "SOL"}.get(c, c.upper()[:4])
+        return {"ethereum": "ETH", "eth": "ETH", "bsc": "BSC", "bnb": "BSC", "base": "BASE", "xlayer": "XLAYER", "x-layer": "XLAYER", "ink": "INK", "solana": "SOL", "sol": "SOL"}.get(c, c.upper()[:4])
 
     if tab == "traders":
         lines = [
@@ -88,7 +88,7 @@ def format_digest_tab_caption(
         multi_d = digest.get("multichain") if isinstance(digest.get("multichain"), dict) else None
         evm_snipers = (multi_d.get("top_snipers") or [])[:5] if multi_d else (digest.get("top_snipers") or [])[:5]
         if evm_snipers:
-            bq: list[str] = ["<b>EVM (Base · BSC · ETH)</b>"]
+            bq: list[str] = ["<b>EVM (Base · BSC · ETH · XL · Ink)</b>"]
             for i, t in enumerate(evm_snipers, 1):
                 h = str(t.get("handle") or "")
                 rugs_t = int(t.get("rugs") or 0)

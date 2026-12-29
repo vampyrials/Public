@@ -472,6 +472,9 @@ def format_gmgn_token_url(chain_id: str, address: str) -> str:
         "ethereum": "eth",
         "bnb": "bsc",
         "bsc": "bsc",
+        "xlayer": "xlayer",
+        "x-layer": "xlayer",
+        "ink": "ink",
         "elysium": "elysium",
     }
     raw_ch = str(chain_id or "solana").strip().lower()
@@ -2002,6 +2005,9 @@ _GMGN_CHAIN_SLUG: dict[str, str] = {
     "bsc": "bsc",
     "ethereum": "eth",
     "eth": "eth",
+    "xlayer": "xlayer",
+    "x-layer": "xlayer",
+    "ink": "ink",
 }
 
 
@@ -2059,7 +2065,7 @@ def format_buyer_links_html(
         w
         and (
             (slug == "sol" and len(w) >= 32 and not w.startswith("0x"))
-            or (slug in ("base", "bsc", "eth") and w.lower().startswith("0x") and len(w) == 42)
+            or (slug in ("base", "bsc", "eth", "xlayer", "ink") and w.lower().startswith("0x") and len(w) == 42)
         )
     )
     if not w_valid:

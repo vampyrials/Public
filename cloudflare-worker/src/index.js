@@ -146,17 +146,24 @@ function extractCardChain(card, msg, isSol) {
     for (const row of (mk?.inline_keyboard || [])) {
       for (const btn of (Array.isArray(row) ? row : [])) {
         const u = String(btn?.url || "");
-        const m = u.match(/gmgn\.ai\/(bsc|base|eth|sol)\/token\//i);
+        const m = u.match(/gmgn\.ai\/(bsc|base|eth|sol|xlayer|ink)\/token\//i);
         if (m) {
           const slug = m[1].toLowerCase();
           if (slug === "eth") return "ethereum";
           if (slug === "sol") return "solana";
           return slug;
         }
+        const gm = u.match(/geckoterminal\.com\/(x-layer|ink)\//i);
+        if (gm) {
+          const gs = gm[1].toLowerCase();
+          return gs === "x-layer" ? "xlayer" : gs;
+        }
       }
     }
   }
   const textHint = `${card?.overview_html || ""} ${msg?.caption || ""} ${msg?.text || ""}`;
+  if (/<code>\s*XLAYER\b/i.test(textHint) || /<i>\s*XLAYER\b/i.test(textHint)) return "xlayer";
+  if (/<code>\s*INK\b/i.test(textHint) || /<i>\s*INK\b/i.test(textHint)) return "ink";
   if (/<code>\s*BSC\b/i.test(textHint) || /<i>\s*BSC\b/i.test(textHint)) return "bsc";
   if (/<code>\s*BASE\b/i.test(textHint) || /<i>\s*BASE\b/i.test(textHint)) return "base";
   if (/<code>\s*ETH(?:EREUM)?\b/i.test(textHint) || /<i>\s*ETH(?:EREUM)?\b/i.test(textHint)) return "ethereum";
@@ -164,6 +171,8 @@ function extractCardChain(card, msg, isSol) {
   if (/\bBSC\b|\bBNB\b/i.test(textHint)) return "bsc";
   if (/\bBASE\b/i.test(textHint)) return "base";
   if (/\bETH(?:EREUM)?\b/i.test(textHint)) return "ethereum";
+  if (/\bXLAYER\b|\bX[\s-]?LAYER\b/i.test(textHint)) return "xlayer";
+  if (/\bINK\b/i.test(textHint)) return "ink";
   return "";
 }
 
@@ -368,7 +377,10 @@ function gmgnTokenUrl(chain, caRaw) {
   const c = String(chain || "").trim().toLowerCase();
   const slug = c === "solana" || c === "sol"
     ? "sol"
-    : (c === "ethereum" || c === "eth" ? "eth" : (c === "bsc" || c === "bnb" ? "bsc" : "base"));
+    : (c === "ethereum" || c === "eth" ? "eth"
+      : (c === "bsc" || c === "bnb" ? "bsc"
+        : (c === "xlayer" || c === "x-layer" ? "xlayer"
+          : (c === "ink" ? "ink" : "base"))));
   return `https://gmgn.ai/${slug}/token/${encodeURIComponent(normCa(caRaw))}`;
 }
 
@@ -399,6 +411,8 @@ function _chainTagOf(chain) {
   if (c === "solana" || c === "sol") return "SOL";
   if (c === "ethereum" || c === "eth") return "ETH";
   if (c === "bsc" || c === "bnb") return "BSC";
+  if (c === "xlayer" || c === "x-layer") return "XLAYER";
+  if (c === "ink") return "INK";
   return "BASE";
 }
 
@@ -459,6 +473,68 @@ async function saveUserPositions(env, store, nowSec = Math.floor(Date.now() / 10
   }
 }
 
+function parseGeckoTokenWithPools(gtJson, exactNet) {
+  const attrs = gtJson?.data?.attributes || {};
+  const included = Array.isArray(gtJson?.included) ? gtJson.included : [];
+  let bestPool = null;
+  let bestLiq = -1;
+  for (const inc of included) {
+    if (!inc || inc.type !== "pool") continue;
+    const pa = inc.attributes || {};
+    const pLiq = Number(pa.reserve_in_usd || 0);
+    const pMc = Number(pa.market_cap_usd || pa.fdv_usd || 0);
+    if (pMc > 0 && pLiq > bestLiq && isSaneMcapForLiq(pMc, pLiq)) {
+      bestLiq = pLiq;
+      bestPool = pa;
+    }
+  }
+  const mc = Number(bestPool?.market_cap_usd || bestPool?.fdv_usd || attrs.market_cap_usd || attrs.fdv_usd || 0);
+  const liq = Number(bestPool?.reserve_in_usd || attrs.total_reserve_in_usd || 0);
+  if (!(mc > 0) || !isSaneMcapForLiq(mc, liq)) return null;
+  let volH1 = 0;
+  let buysPct = null;
+  let pairCreatedAtMs = 0;
+  if (bestPool) {
+    volH1 = Number(bestPool.volume_usd?.h1 || 0);
+    const tb = bestPool.transactions?.h1 || bestPool.transactions?.m5;
+    if (tb && typeof tb === "object") {
+      const bCnt = Math.max(0, Number(tb.buys || 0));
+      const sCnt = Math.max(0, Number(tb.sells || 0));
+      if (bCnt + sCnt > 0) buysPct = Math.round((bCnt / (bCnt + sCnt)) * 100);
+    }
+    if (bestPool.pool_created_at) {
+      const parsedMs = Date.parse(String(bestPool.pool_created_at));
+      if (Number.isFinite(parsedMs) && parsedMs > 0) pairCreatedAtMs = parsedMs;
+    }
+  }
+  const resolvedChain = exactNet === "x-layer" ? "xlayer" : (exactNet === "eth" ? "ethereum" : exactNet);
+  return {
+    curMc: mc,
+    liqUsd: Number.isFinite(liq) && liq > 0 ? liq : 0,
+    volH1: Number.isFinite(volH1) && volH1 > 0 ? volH1 : 0,
+    buysPct,
+    pairCreatedAtMs,
+    resolvedChain,
+    symbol: String(attrs.symbol || "").trim().replace(/^\$/, "").slice(0, 18),
+  };
+}
+
+async function fetchGeckoTokenMetrics(exactNet, caRaw) {
+  try {
+    const gtRes = await fetch(`https://api.geckoterminal.com/api/v2/networks/${exactNet}/tokens/${caRaw}?include=top_pools`, {
+      headers: { "Accept": "application/json", "User-Agent": "hex-oracle-edge/3.0" },
+      signal: AbortSignal.timeout(2000),
+    });
+    if (gtRes.ok) {
+      return parseGeckoTokenWithPools(await gtRes.json(), exactNet);
+    }
+    console.error(JSON.stringify({ event: "ref_fetch_status", provider: `geckoterminal:${exactNet}`, status: gtRes.status }));
+  } catch (err) {
+    console.error(JSON.stringify({ event: "ref_fetch_status", provider: `geckoterminal:${exactNet}`, err: String(err) }));
+  }
+  return null;
+}
+
 async function fetchLiveTokenQuote(env, caRaw, { card = null, msg = null, isOwner = false } = {}) {
   const caDb = normCa(caRaw).toLowerCase();
   const isSol = !caDb.startsWith("0x");
@@ -468,7 +544,7 @@ async function fetchLiveTokenQuote(env, caRaw, { card = null, msg = null, isOwne
   const cacheHit = Boolean(cachedPrice && (nowMs - Number(cachedPrice.ts || 0)) < cacheTtlMs && Number(cachedPrice.curMc || 0) > 0);
 
   const lockedChain = extractCardChain(card, msg, isSol);
-  const allowedChains = lockedChain ? [lockedChain] : (isSol ? ["solana"] : ["base", "ethereum", "bsc"]);
+  const allowedChains = lockedChain ? [lockedChain] : (isSol ? ["solana"] : ["base", "ethereum", "bsc", "xlayer", "ink"]);
   let curMc = 0, liqUsd = 0, volH1 = 0, buysPct = null, pairCreatedAtMs = 0;
   let resolvedChain = lockedChain || (isSol ? "solana" : "");
   let symbol = "";
@@ -485,7 +561,15 @@ async function fetchLiveTokenQuote(env, caRaw, { card = null, msg = null, isOwne
     pairFound = curMc > 0;
   }
 
-  if (!pairFound) {
+  if (!pairFound && lockedChain === "xlayer") {
+    const xlData = await fetchGeckoTokenMetrics("x-layer", caRaw);
+    if (xlData) {
+      ({ curMc, liqUsd, volH1, buysPct, pairCreatedAtMs, resolvedChain, symbol } = xlData);
+      pairFound = true;
+    }
+  }
+
+  if (!pairFound && lockedChain !== "xlayer") {
     const dsProm = fetch(`https://api.dexscreener.com/latest/dex/tokens/${caRaw}`, {
       headers: { "Accept": "application/json", "User-Agent": "hex-oracle-edge/3.0" },
       signal: AbortSignal.timeout(1800),
@@ -539,27 +623,17 @@ async function fetchLiveTokenQuote(env, caRaw, { card = null, msg = null, isOwne
   if (!pairFound) {
     const hint = `${card?.overview_html || ""} ${msg?.caption || msg?.text || ""}`;
     const exactNet = isSol ? "solana" : guessGeckoNetwork(false, hint);
-    try {
-      const gtRes = await fetch(`https://api.geckoterminal.com/api/v2/networks/${exactNet}/tokens/${caRaw}`, {
-        headers: { "Accept": "application/json", "User-Agent": "hex-oracle-edge/3.0" },
-        signal: AbortSignal.timeout(1800),
-      });
-      if (gtRes.ok) {
-        const attrs = (await gtRes.json())?.data?.attributes || {};
-        const mc = Number(attrs.market_cap_usd || attrs.fdv_usd || 0);
-        const liq = Number(attrs.total_reserve_in_usd || 0);
-        if (isSaneMcapForLiq(mc, liq)) {
-          curMc = mc;
-          liqUsd = Number.isFinite(liq) && liq > 0 ? liq : 0;
-          resolvedChain = exactNet === "eth" ? "ethereum" : exactNet;
-          symbol = String(attrs.symbol || "").trim().replace(/^\$/, "").slice(0, 18);
-          pairFound = true;
-        }
-      } else {
-        console.error(JSON.stringify({ event: "ref_fetch_status", provider: `geckoterminal:${exactNet}`, status: gtRes.status }));
+    const gtData = await fetchGeckoTokenMetrics(exactNet, caRaw);
+    if (gtData) {
+      ({ curMc, liqUsd, volH1, buysPct, pairCreatedAtMs, resolvedChain, symbol } = gtData);
+      pairFound = true;
+    }
+    if (!pairFound && !isSol && !lockedChain && exactNet !== "x-layer") {
+      const xlFb = await fetchGeckoTokenMetrics("x-layer", caRaw);
+      if (xlFb) {
+        ({ curMc, liqUsd, volH1, buysPct, pairCreatedAtMs, resolvedChain, symbol } = xlFb);
+        pairFound = true;
       }
-    } catch (err) {
-      console.error(JSON.stringify({ event: "ref_fetch_status", provider: `geckoterminal:${exactNet}`, err: String(err) }));
     }
   }
 
@@ -663,7 +737,17 @@ function patchHlLivePnlMarkup(curMk, coin, data, nextBtn) {
     ? curMk.inline_keyboard[0]
     : [{ text: `HL · ${coin}`, url: `https://app.hyperliquid.xyz/trade/${encodeURIComponent(coin)}` }];
   const pnlInRow0 = row0.some((b) => String(b?.callback_data || "").startsWith("hlpnl:"));
+  const isLong = String(nextBtn?.text || "").length > 14;
   if (pnlInRow0) {
+    const others = row0.filter((b) => !String(b?.callback_data || "").startsWith("hlpnl:"));
+    if (isLong && others.length > 0) {
+      return {
+        inline_keyboard: [
+          others.map((b) => ({ ...b })),
+          [{ ...nextBtn }],
+        ],
+      };
+    }
     return {
       inline_keyboard: [
         row0.map((b) => (String(b?.callback_data || "").startsWith("hlpnl:") ? { ...nextBtn } : { ...b })),
@@ -693,6 +777,15 @@ function decodePmTokenIdB64u(b64u) {
 function patchPmLiveOddsMarkup(curMk, data, nextBtn) {
   const rows = Array.isArray(curMk?.inline_keyboard) ? curMk.inline_keyboard : [];
   const row0 = Array.isArray(rows[0]) ? rows[0] : [];
+  const isLong = String(nextBtn?.text || "").length > 14;
+  const cleanRest = rows
+    .slice(1)
+    .map((r) => (Array.isArray(r) ? r.filter((b) => !String(b?.callback_data || "").startsWith("pmo:")).map((b) => ({ ...b })) : []))
+    .filter((r) => r.length > 0);
+  const others0 = row0.filter((b) => !String(b?.callback_data || "").startsWith("pmo:"));
+  if (isLong && others0.length > 0) {
+    return { inline_keyboard: [others0.map((b) => ({ ...b })), [{ ...nextBtn }], ...cleanRest] };
+  }
   let replaced = false;
   const nextRow0 = row0.map((b) => {
     if (String(b?.callback_data || "").startsWith("pmo:")) {
@@ -702,8 +795,7 @@ function patchPmLiveOddsMarkup(curMk, data, nextBtn) {
     return { ...b };
   });
   if (!replaced) nextRow0.push({ ...nextBtn });
-  const restRows = rows.slice(1).map((r) => (Array.isArray(r) ? r.map((b) => ({ ...b })) : [])).filter((r) => r.length > 0);
-  return { inline_keyboard: [nextRow0, ...restRows] };
+  return { inline_keyboard: [nextRow0, ...cleanRest] };
 }
 
 function safeJsonParse(raw, fallback = null) {
@@ -1261,6 +1353,8 @@ function guessGeckoNetwork(isSol, textHint) {
   if (/\bBSC\b|\bBNB\b/.test(t)) return "bsc";
   if (/\bETH(?:EREUM)?\b/.test(t)) return "eth";
   if (/\bBASE\b/.test(t)) return "base";
+  if (/\bXLAYER\b|\bX[\s-]?LAYER\b/.test(t)) return "x-layer";
+  if (/\bINK\b/.test(t)) return "ink";
   return "base";
 }
 
@@ -1774,7 +1868,7 @@ async function handleTelegramWebhook(request, env, ctx) {
         const uSign = upnl >= 0 ? "+" : "-";
         const rSign = roe >= 0 ? "+" : "";
         const btnLive = {
-          text: `${upnl >= 0 ? "🟢" : "🔴"} ${uSign}${fmtUsd(Math.abs(upnl))} (${rSign}${Math.round(roe)}%) · 🔄`,
+          text: `${upnl >= 0 ? "🟢" : "🔴"} ${uSign}${fmtUsd(Math.abs(upnl))} (${rSign}${Math.round(roe)}% ROE) · 🔄`,
           callback_data: data,
           style: upnl >= 0 ? "success" : "danger",
         };

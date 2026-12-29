@@ -197,7 +197,7 @@ def _gmgn_ticker_link(rec: dict[str, Any]) -> str:
     sym = str(rec.get("symbol") or "TOKEN").strip().lstrip("$")
     ca = str(rec.get("ca") or "").strip()
     ch = str(rec.get("chain") or "").strip().lower()
-    slug = {"solana": "sol", "sol": "sol", "base": "base", "bsc": "bsc", "bnb": "bsc", "ethereum": "eth", "eth": "eth"}.get(ch, "")
+    slug = {"solana": "sol", "sol": "sol", "base": "base", "bsc": "bsc", "bnb": "bsc", "ethereum": "eth", "eth": "eth", "xlayer": "xlayer", "x-layer": "xlayer", "ink": "ink"}.get(ch, "")
     if ca and slug:
         return f"[${sym}](https://gmgn.ai/{slug}/token/{ca})"
     return f"`${sym}`"
@@ -483,7 +483,7 @@ def _load_trader_stats_fades(repo_root: Path = REPO_ROOT) -> set[str]:
             if eng.is_cross_chain_fade(h, now_ts=now_ts):
                 fades.add(h)
                 continue
-            for ch in ("solana", "bsc", "base", "ethereum"):
+            for ch in ("solana", "bsc", "base", "ethereum", "xlayer", "ink"):
                 if eng.get_edge_tier(h, ch) == "fade":
                     fades.add(h)
                     break
@@ -1071,7 +1071,7 @@ def _whale_profile_line(disp: str, wallet: str = "", chain: str = "solana") -> s
     w = str(wallet or "").strip()
     if w:
         ch_l = str(chain or "solana").strip().lower()
-        slug = {"solana": "sol", "sol": "sol", "base": "base", "bsc": "bsc", "bnb": "bsc", "ethereum": "eth", "eth": "eth"}.get(ch_l, "sol")
+        slug = {"solana": "sol", "sol": "sol", "base": "base", "bsc": "bsc", "bnb": "bsc", "ethereum": "eth", "eth": "eth", "xlayer": "xlayer", "x-layer": "xlayer", "ink": "ink"}.get(ch_l, "sol")
         return f"- **Профиль:** [GMGN](https://gmgn.ai/{slug}/address/{w})"
     if _looks_like_wallet_label(disp):
         return "- **Профиль:** ончейн-метка (без публичной ссылки)"
@@ -1292,6 +1292,10 @@ def _explorer_wallet_url(chain: str, addr: str) -> str:
         return f"https://basescan.org/address/{addr}"
     if ch == "bsc":
         return f"https://bscscan.com/address/{addr}"
+    if ch in ("xlayer", "x-layer"):
+        return f"https://www.oklink.com/xlayer/address/{addr}"
+    if ch == "ink":
+        return f"https://explorer.inkonchain.com/address/{addr}"
     return f"https://etherscan.io/address/{addr}"
 
 

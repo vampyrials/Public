@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 import html
 import ipaddress
 import logging
+import math
 import os
 import re
 import socket
@@ -31,6 +32,19 @@ _VALID_DOMAIN_RE = re.compile(
     r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$"
 )
 DEX_TOKENS_URL = "https://api.dexscreener.com/latest/dex/tokens/{address}"
+GECKO_NETWORK_SLUGS: dict[str, str] = {
+    "ethereum": "eth",
+    "eth": "eth",
+    "base": "base",
+    "bsc": "bsc",
+    "bnb": "bsc",
+    "solana": "solana",
+    "sol": "solana",
+    "xlayer": "x-layer",
+    "x-layer": "x-layer",
+    "ink": "ink",
+}
+_GT_TOKEN_PAIRS_CACHE: dict[tuple[str, str], tuple[float, list[dict[str, Any]]]] = {}
 _MAX_SITE_BYTES = 262_144
 _DEX_TOKEN_CACHE: dict[str, tuple[float, dict[str, Any] | None]] = {}
 _DEX_TOKEN_INFLIGHT: dict[str, asyncio.Task[Any]] = {}
@@ -179,6 +193,211 @@ async def request_json_safe(
     return None
 
 
+def geckoterminal_pool_to_dex_pair(
+    pool_item: dict[str, Any],
+    chain: str,
+    token_meta_by_id: dict[str, dict[str, Any]] | None = None,
+) -> dict[str, Any] | None:
+    """Converts a GeckoTerminal pool JSON:API object into a DexScreener-compatible pair dict."""
+    if not isinstance(pool_item, dict):
+        return None
+    attrs = pool_item.get("attributes")
+    if not isinstance(attrs, dict):
+        return None
+    ch_l = str(chain or "").strip().lower()
+    if ch_l == "x-layer":
+        ch_l = "xlayer"
+    gt_slug = GECKO_NETWORK_SLUGS.get(ch_l, ch_l)
+    pool_addr = str(attrs.get("address") or "").strip().lower()
+    if not pool_addr:
+        raw_pid = str(pool_item.get("id") or "").strip().lower()
+        pool_addr = raw_pid.split("_", 1)[1] if "_" in raw_pid else raw_pid
+    if not pool_addr:
+        return None
+
+    rels = pool_item.get("relationships") if isinstance(pool_item.get("relationships"), dict) else {}
+    bt_id = str((((rels.get("base_token") or {}).get("data")) or {}).get("id") or "").strip()
+    qt_id = str((((rels.get("quote_token") or {}).get("data")) or {}).get("id") or "").strip()
+    dex_id = str((((rels.get("dex") or {}).get("data")) or {}).get("id") or "").strip()
+    base_addr = bt_id.split("_", 1)[1].strip().lower() if "_" in bt_id else bt_id.lower()
+    quote_addr = qt_id.split("_", 1)[1].strip().lower() if "_" in qt_id else qt_id.lower()
+    if not base_addr:
+        return None
+
+    raw_name = str(attrs.get("name") or "").strip()
+    sym_from_name = raw_name.split("/")[0].strip().lstrip("$") if "/" in raw_name else raw_name.lstrip("$")
+    quote_sym_from_name = ""
+    if "/" in raw_name:
+        q_part = raw_name.split("/", 1)[1].strip()
+        quote_sym_from_name = q_part.split(" ")[0].strip()
+    meta_b = (token_meta_by_id or {}).get(bt_id.lower()) or (token_meta_by_id or {}).get(base_addr) or {}
+    base_sym = str(meta_b.get("symbol") or sym_from_name or "TOKEN").strip().lstrip("$")[:24]
+    base_name = str(meta_b.get("name") or base_sym).strip()[:48]
+
+    def _fval(v: Any) -> float:
+        try:
+            f = float(v)
+            return f if math.isfinite(f) else 0.0
+        except (TypeError, ValueError):
+            return 0.0
+
+    def _ival(v: Any) -> int:
+        try:
+            return int(float(v))
+        except (TypeError, ValueError):
+            return 0
+
+    fdv = _fval(attrs.get("fdv_usd"))
+    mc_raw = _fval(attrs.get("market_cap_usd"))
+    mcap = mc_raw if mc_raw > 0.0 else fdv
+    liq_usd = _fval(attrs.get("reserve_in_usd"))
+    px_usd = _fval(attrs.get("base_token_price_usd"))
+    px_nat = _fval(attrs.get("base_token_price_native_currency"))
+
+    vol_raw = attrs.get("volume_usd") if isinstance(attrs.get("volume_usd"), dict) else {}
+    vol_map = {tf: _fval(vol_raw.get(tf)) for tf in ("m5", "m15", "m30", "h1", "h6", "h24")}
+
+    pc_raw = attrs.get("price_change_percentage") if isinstance(attrs.get("price_change_percentage"), dict) else {}
+    pc_map = {tf: _fval(pc_raw.get(tf)) for tf in ("m5", "m15", "m30", "h1", "h6", "h24")}
+
+    tx_raw = attrs.get("transactions") if isinstance(attrs.get("transactions"), dict) else {}
+    tx_map: dict[str, dict[str, int]] = {}
+    for tf in ("m5", "m15", "m30", "h1", "h6", "h24"):
+        tb = tx_raw.get(tf) if isinstance(tx_raw.get(tf), dict) else {}
+        entry_t: dict[str, int] = {
+            "buys": max(0, _ival(tb.get("buys"))),
+            "sells": max(0, _ival(tb.get("sells"))),
+        }
+        if tb.get("buyers") is not None:
+            entry_t["buyers"] = max(0, _ival(tb.get("buyers")))
+        if tb.get("sellers") is not None:
+            entry_t["sellers"] = max(0, _ival(tb.get("sellers")))
+        if tb.get("unique_traders") is not None:
+            entry_t["unique_traders"] = max(0, _ival(tb.get("unique_traders")))
+        tx_map[tf] = entry_t
+
+    created_ms = 0
+    created_str = str(attrs.get("pool_created_at") or "").strip()
+    if created_str:
+        try:
+            dt = datetime.fromisoformat(created_str.replace("Z", "+00:00"))
+            created_ms = int(dt.timestamp() * 1000.0)
+        except Exception:
+            created_ms = 0
+
+    pair_url = (
+        f"https://www.geckoterminal.com/{gt_slug}/pools/{pool_addr}"
+        if ch_l == "xlayer"
+        else f"https://dexscreener.com/{ch_l}/{pool_addr}"
+    )
+    return {
+        "chainId": ch_l,
+        "dexId": dex_id,
+        "url": pair_url,
+        "pairAddress": pool_addr,
+        "baseToken": {"address": base_addr, "name": base_name, "symbol": base_sym},
+        "quoteToken": {"address": quote_addr, "symbol": quote_sym_from_name},
+        "priceNative": str(px_nat) if px_nat > 0.0 else "",
+        "priceUsd": str(px_usd) if px_usd > 0.0 else "",
+        "liquidity": {"usd": liq_usd},
+        "fdv": fdv,
+        "marketCap": mcap,
+        "pairCreatedAt": created_ms,
+        "volume": vol_map,
+        "priceChange": pc_map,
+        "txns": tx_map,
+        "source": "geckoterminal",
+    }
+
+
+async def fetch_geckoterminal_token_pairs(
+    client: httpx.AsyncClient,
+    chain: str,
+    addresses: list[str],
+    *,
+    ttl_sec: float = 15.0,
+    timeout: float = 8.0,
+) -> list[dict[str, Any]]:
+    """
+    Batched GeckoTerminal token->pools fetcher (<=20 lowercase EVM addresses per GET)
+    returning DexScreener-compatible pair dicts. Used natively for X Layer (not indexed
+    on DexScreener) and as fallback for Ink.
+    """
+    ch_l = str(chain or "").strip().lower()
+    if ch_l == "x-layer":
+        ch_l = "xlayer"
+    gt_slug = GECKO_NETWORK_SLUGS.get(ch_l)
+    if not gt_slug or not addresses:
+        return []
+    uniq: list[str] = []
+    seen: set[str] = set()
+    for a in addresses:
+        al = str(a or "").strip().lower()
+        if al and al not in seen:
+            seen.add(al)
+            uniq.append(al)
+    if not uniq:
+        return []
+
+    now_m = time.monotonic()
+    out_pairs: list[dict[str, Any]] = []
+    to_fetch: list[str] = []
+    for al in uniq:
+        hit = _GT_TOKEN_PAIRS_CACHE.get((ch_l, al))
+        if hit:
+            eff_ttl = ttl_sec if hit[1] else min(5.0, ttl_sec)
+            if (now_m - hit[0]) <= eff_ttl:
+                out_pairs.extend(hit[1])
+                continue
+        to_fetch.append(al)
+
+    if not to_fetch:
+        return out_pairs
+
+    for i in range(0, len(to_fetch), 20):
+        chunk = to_fetch[i : i + 20]
+        csv = ",".join(chunk)
+        url = f"https://api.geckoterminal.com/api/v2/networks/{gt_slug}/tokens/multi/{csv}?include=top_pools"
+        data = await request_json_safe(
+            client,
+            "GET",
+            url,
+            headers={"Accept": "application/json", "User-Agent": "hex-oracle/13.7"},
+            timeout=timeout,
+            max_retries=0,
+        )
+        by_addr: dict[str, list[dict[str, Any]]] = {a: [] for a in chunk}
+        if isinstance(data, dict):
+            token_meta_by_id: dict[str, dict[str, Any]] = {}
+            for tok in data.get("data") or []:
+                if not isinstance(tok, dict):
+                    continue
+                tid = str(tok.get("id") or "").strip().lower()
+                tattrs = tok.get("attributes") if isinstance(tok.get("attributes"), dict) else {}
+                if tid:
+                    token_meta_by_id[tid] = tattrs
+                taddr = str(tattrs.get("address") or "").strip().lower()
+                if taddr:
+                    token_meta_by_id[taddr] = tattrs
+            for inc in data.get("included") or []:
+                if not isinstance(inc, dict) or str(inc.get("type") or "") != "pool":
+                    continue
+                pair = geckoterminal_pool_to_dex_pair(inc, ch_l, token_meta_by_id=token_meta_by_id)
+                if not pair:
+                    continue
+                b_addr = str((pair.get("baseToken") or {}).get("address") or "").strip().lower()
+                if b_addr in by_addr:
+                    by_addr[b_addr].append(pair)
+        done_m = time.monotonic()
+        if len(_GT_TOKEN_PAIRS_CACHE) > 400:
+            for old_k in list(_GT_TOKEN_PAIRS_CACHE.keys())[:150]:
+                _GT_TOKEN_PAIRS_CACHE.pop(old_k, None)
+        for a, plist in by_addr.items():
+            _GT_TOKEN_PAIRS_CACHE[(ch_l, a)] = (done_m, plist)
+            out_pairs.extend(plist)
+    return out_pairs
+
+
 async def fetch_dex_token_cached(
     client: httpx.AsyncClient,
     address: str,
@@ -186,26 +405,48 @@ async def fetch_dex_token_cached(
     ttl_sec: float = 12.0,
     timeout: float = 8.0,
     max_retries: int = 1,
+    chain: str = "",
 ) -> dict[str, Any] | None:
     """
     Быстрый микро-кэш DexScreener /tokens/{address} (TTL 12с) с дедупликацией параллельных
-    in-flight запросов, чтобы пачка WS-покупок одного токена делала ровно 1 HTTP-запрос.
+    in-flight запросов. Для X Layer (не индексируется DexScreener) напрямую использует
+    GeckoTerminal tokens/multi?include=top_pools; для Ink — fallback на GeckoTerminal.
     """
     clean_addr = str(address or "").strip()
     if not clean_addr:
         return None
+    ch_l = str(chain or "").strip().lower()
+    if ch_l == "x-layer":
+        ch_l = "xlayer"
+    if ch_l == "xlayer":
+        gt_pairs = await fetch_geckoterminal_token_pairs(
+            client, "xlayer", [clean_addr], ttl_sec=ttl_sec, timeout=timeout
+        )
+        return {"pairs": gt_pairs}
+
     cache_k = clean_addr.lower()
     now_m = time.monotonic()
     hit = _DEX_TOKEN_CACHE.get(cache_k)
     if hit:
         eff_ttl = ttl_sec if hit[1] is not None else min(4.0, ttl_sec)
         if (now_m - hit[0]) <= eff_ttl:
+            if ch_l == "ink" and not ((hit[1] or {}).get("pairs")):
+                gt_fb = await fetch_geckoterminal_token_pairs(
+                    client, "ink", [clean_addr], ttl_sec=ttl_sec, timeout=timeout
+                )
+                return {"pairs": gt_fb} if gt_fb else hit[1]
             return hit[1]
 
     inflight = _DEX_TOKEN_INFLIGHT.get(cache_k)
     if inflight is not None and not inflight.done():
         try:
-            return await asyncio.shield(inflight)
+            res_inf = await asyncio.shield(inflight)
+            if ch_l == "ink" and not ((res_inf or {}).get("pairs")):
+                gt_fb = await fetch_geckoterminal_token_pairs(
+                    client, "ink", [clean_addr], ttl_sec=ttl_sec, timeout=timeout
+                )
+                return {"pairs": gt_fb} if gt_fb else res_inf
+            return res_inf
         except Exception:
             return None
 
@@ -238,7 +479,14 @@ async def fetch_dex_token_cached(
         if _DEX_TOKEN_INFLIGHT.get(cache_k) is t
         else None
     )
-    return await asyncio.shield(task)
+    res_out = await asyncio.shield(task)
+    if ch_l == "ink" and not ((res_out or {}).get("pairs")):
+        gt_fb = await fetch_geckoterminal_token_pairs(
+            client, "ink", [clean_addr], ttl_sec=ttl_sec, timeout=timeout
+        )
+        if gt_fb:
+            return {"pairs": gt_fb}
+    return res_out
 
 
 _LIVE_PAIR_CACHE: dict[tuple[str, str], tuple[float, dict[str, Any]]] = {}

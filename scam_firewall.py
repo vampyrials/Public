@@ -25,8 +25,16 @@ _EVM_HTTP_RPCS: dict[str, str] = {
     "ethereum": "https://ethereum-rpc.publicnode.com",
     "bsc": "https://bsc-rpc.publicnode.com",
     "base": "https://base-rpc.publicnode.com",
+    "xlayer": "https://rpc.xlayer.tech",
+    "ink": "https://ink-rpc.publicnode.com",
 }
 _HONEYPOT_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+_RPC_SAFETY_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+_GT_INFO_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+_ZERO_ADDR_HEX = "0x" + ("0" * 40)
+_EIP1967_IMPL_SLOT = "0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc"
+_EIP1967_BEACON_SLOT = "0xa3f0ad74e5423aebfd80d3ef4346578335a9a72aeaee59ff6cb3582b35133d50"
+_EIP1822_IMPL_SLOT = "0xc5f16f0fcc639fa48a6947836d9850f504798523bf8c9a3a87d5876e6f6f8d54"
 _EVM_ADDR_RE = re.compile(r"^0x[0-9a-fA-F]{40}$")
 _LATIN_STEM_RE = re.compile(r"[a-z]{4,}")
 _CJK_STEM_RE = re.compile(r"[\u4e00-\u9fff]{2,}")
@@ -334,6 +342,244 @@ def check_pair_pool_health(
     return (True, "")
 
 
+def _scan_evm_bytecode_traps(code_hex: str) -> dict[str, bool]:
+    """Scans EVM runtime bytecode opcodes & PUSH4 selectors (skipping PUSH1..PUSH32 immediate data)."""
+    out = {"has_selfdestruct": False, "has_mint": False, "has_blacklist": False, "has_pause": False}
+    raw = str(code_hex or "").strip().lower()
+    if raw.startswith("0x"):
+        raw = raw[2:]
+    if not raw:
+        return out
+    try:
+        from launch_check_pkg.contract_traps import BLACKLIST_SELECTORS, MINT_SELECTORS, PAUSE_SELECTORS
+    except Exception:
+        return out
+    try:
+        b = bytes.fromhex(raw)
+    except ValueError:
+        return out
+    i = 0
+    n = len(b)
+    while i < n:
+        op = b[i]
+        if op == 0xFF:
+            out["has_selfdestruct"] = True
+        elif op == 0x63 and i + 4 < n:
+            sel = "0x" + b[i + 1 : i + 5].hex()
+            if sel in MINT_SELECTORS:
+                out["has_mint"] = True
+            if sel in BLACKLIST_SELECTORS:
+                out["has_blacklist"] = True
+            if sel in PAUSE_SELECTORS:
+                out["has_pause"] = True
+            i += 5
+            continue
+        if 0x60 <= op <= 0x7F:
+            i += 1 + (op - 0x5F)
+            continue
+        i += 1
+    return out
+
+
+def _extract_eip1167_impl(code_hex: str) -> str:
+    """Returns immutable implementation address for EIP-1167 45-byte minimal proxy clones, else ''."""
+    s = str(code_hex or "").strip().lower()
+    if s.startswith("0x"):
+        s = s[2:]
+    if len(s) == 90 and s.startswith("363d3d373d3d3d363d73") and s[60:64] == "5af4":
+        cand = "0x" + s[20:60]
+        if cand != _ZERO_ADDR_HEX and _EVM_ADDR_RE.match(cand):
+            return cand
+    return ""
+
+
+async def check_evm_rpc_contract_safety(
+    client: httpx.AsyncClient,
+    chain: str,
+    token_address: str,
+    timeout: float = 3.5,
+) -> dict[str, Any]:
+    """
+    Single batched JSON-RPC contract safety probe (eth_getCode, owner(), EIP-1967/1822 slots)
+    with EIP-1167 minimal proxy clone resolution (never flags EIP-1167 clones as upgradable proxies).
+    """
+    res: dict[str, Any] = {
+        "ok": False,
+        "owner": "",
+        "owner_active": False,
+        "is_proxy": False,
+        "is_eip1167": False,
+        "has_selfdestruct": False,
+        "has_mint": False,
+        "has_blacklist": False,
+        "has_pause": False,
+        "code_bytes": 0,
+    }
+    ch_l = str(chain or "").strip().lower()
+    rpc_url = _EVM_HTTP_RPCS.get(ch_l)
+    ca = str(token_address or "").strip().lower()
+    if not rpc_url or not _EVM_ADDR_RE.match(ca):
+        return res
+    cache_k = f"{ch_l}:{ca}"
+    hit = _RPC_SAFETY_CACHE.get(cache_k)
+    if hit and (time.monotonic() - hit[0]) <= 90.0:
+        return dict(hit[1])
+
+    batch = [
+        {"jsonrpc": "2.0", "id": 1, "method": "eth_getCode", "params": [ca, "latest"]},
+        {"jsonrpc": "2.0", "id": 2, "method": "eth_call", "params": [{"to": ca, "data": "0x8da5cb5b"}, "latest"]},
+        {"jsonrpc": "2.0", "id": 3, "method": "eth_getStorageAt", "params": [ca, _EIP1967_IMPL_SLOT, "latest"]},
+        {"jsonrpc": "2.0", "id": 4, "method": "eth_getStorageAt", "params": [ca, _EIP1967_BEACON_SLOT, "latest"]},
+        {"jsonrpc": "2.0", "id": 5, "method": "eth_getStorageAt", "params": [ca, _EIP1822_IMPL_SLOT, "latest"]},
+    ]
+    try:
+        r = await client.post(rpc_url, json=batch, timeout=timeout)
+        if r.status_code != 200:
+            return res
+        rows = r.json()
+        if not isinstance(rows, list):
+            return res
+        by_id: dict[int, Any] = {}
+        for row in rows:
+            if isinstance(row, dict) and not row.get("error"):
+                by_id[_safe_int(row.get("id"), 0)] = row.get("result")
+        code_hex = str(by_id.get(1) or "").strip().lower()
+        if not code_hex.startswith("0x"):
+            return res
+        code_bytes = max(0, (len(code_hex) - 2) // 2)
+        if code_bytes == 0:
+            return res
+
+        res["ok"] = True
+        res["code_bytes"] = code_bytes
+
+        own_raw = str(by_id.get(2) or "").strip().lower()
+        if own_raw.startswith("0x") and len(own_raw) >= 42:
+            own_addr = "0x" + own_raw[-40:]
+            if _EVM_ADDR_RE.match(own_addr):
+                res["owner"] = own_addr
+                res["owner_active"] = own_addr not in (
+                    _ZERO_ADDR_HEX,
+                    "0x000000000000000000000000000000000000dead",
+                )
+
+        # Upgradable proxy slots (EIP-1967 impl/beacon & EIP-1822)
+        for sid in (3, 4, 5):
+            slot_val = str(by_id.get(sid) or "").strip().lower()
+            if slot_val.startswith("0x") and len(slot_val) >= 42:
+                addr_s = "0x" + slot_val[-40:]
+                if addr_s != _ZERO_ADDR_HEX:
+                    res["is_proxy"] = True
+                    break
+
+        # EIP-1167 minimal proxy clone: immutable impl -> scan impl bytecode, do NOT mark upgradable proxy
+        scan_code = code_hex
+        eip1167_impl = _extract_eip1167_impl(code_hex)
+        if eip1167_impl:
+            res["is_eip1167"] = True
+            ri = await client.post(
+                rpc_url,
+                json={"jsonrpc": "2.0", "id": 1, "method": "eth_getCode", "params": [eip1167_impl, "latest"]},
+                timeout=timeout,
+            )
+            if ri.status_code == 200:
+                impl_code = str((ri.json() or {}).get("result") or "").strip().lower()
+                if impl_code.startswith("0x") and len(impl_code) > 2:
+                    scan_code = impl_code
+
+        traps = _scan_evm_bytecode_traps(scan_code)
+        res.update(traps)
+
+        if len(_RPC_SAFETY_CACHE) > 300:
+            for old_k in list(_RPC_SAFETY_CACHE.keys())[:100]:
+                _RPC_SAFETY_CACHE.pop(old_k, None)
+        _RPC_SAFETY_CACHE[cache_k] = (time.monotonic(), dict(res))
+    except Exception as exc:
+        logger.debug("RPC contract safety error (%s %s): %s", ch_l, ca[:10], type(exc).__name__)
+    return res
+
+
+async def fetch_geckoterminal_token_info(
+    client: httpx.AsyncClient,
+    chain: str,
+    token_address: str,
+    timeout: float = 3.5,
+) -> dict[str, Any]:
+    """Fetches GeckoTerminal /tokens/{ca}/info (gt_score, holders count, top_10%, socials) with 120s cache."""
+    from web_intel import GECKO_NETWORK_SLUGS
+
+    res: dict[str, Any] = {
+        "ok": False,
+        "gt_score": 0.0,
+        "holder_count": 0,
+        "top10_pct": 0.0,
+        "twitter_handle": "",
+        "websites": [],
+    }
+    ch_l = str(chain or "").strip().lower()
+    gt_slug = GECKO_NETWORK_SLUGS.get(ch_l)
+    ca = str(token_address or "").strip().lower()
+    if not gt_slug or not _EVM_ADDR_RE.match(ca):
+        return res
+    cache_k = f"{gt_slug}:{ca}"
+    hit = _GT_INFO_CACHE.get(cache_k)
+    if hit and (time.monotonic() - hit[0]) <= 120.0:
+        return dict(hit[1])
+    try:
+        r = await client.get(
+            f"https://api.geckoterminal.com/api/v2/networks/{gt_slug}/tokens/{ca}/info",
+            headers={"Accept": "application/json", "User-Agent": "hex-oracle/13.7"},
+            timeout=timeout,
+        )
+        if r.status_code != 200:
+            return res
+        attrs = ((r.json() or {}).get("data") or {}).get("attributes") or {}
+        if not isinstance(attrs, dict):
+            return res
+        h_obj = attrs.get("holders") if isinstance(attrs.get("holders"), dict) else {}
+        dist = h_obj.get("distribution_percentage") if isinstance(h_obj.get("distribution_percentage"), dict) else {}
+        res["ok"] = True
+        res["gt_score"] = round(_safe_float(attrs.get("gt_score"), 0.0), 1)
+        res["holder_count"] = _safe_int(h_obj.get("count"), 0)
+        res["top10_pct"] = round(_safe_float(dist.get("top_10"), 0.0), 1)
+        res["twitter_handle"] = str(attrs.get("twitter_handle") or "").strip().lstrip("@")
+        raw_webs = attrs.get("websites")
+        if isinstance(raw_webs, list):
+            res["websites"] = [str(w).strip() for w in raw_webs if isinstance(w, str) and w.strip()]
+        if len(_GT_INFO_CACHE) > 300:
+            for old_k in list(_GT_INFO_CACHE.keys())[:100]:
+                _GT_INFO_CACHE.pop(old_k, None)
+        _GT_INFO_CACHE[cache_k] = (time.monotonic(), dict(res))
+    except Exception as exc:
+        logger.debug("GT token info error (%s %s): %s", gt_slug, ca[:10], type(exc).__name__)
+    return res
+
+
+def check_pair_live_sellability(
+    best_pair: dict[str, Any] | None,
+    mcap_val: float,
+) -> tuple[bool, str]:
+    """
+    Live sellability guard for chains unsupported by Honeypot.is (X Layer, Ink).
+    Checks real observed buys/sells on-chain to catch zero-sell / blocked-sell honeypots.
+    """
+    if not isinstance(best_pair, dict):
+        return (False, "Unproven sellability (no pair)")
+    tx_d = best_pair.get("txns") if isinstance(best_pair.get("txns"), dict) else {}
+    t1 = tx_d.get("h1") if isinstance(tx_d.get("h1"), dict) else {}
+    t6 = tx_d.get("h6") if isinstance(tx_d.get("h6"), dict) else {}
+    b1 = _safe_int(t1.get("buys"), 0)
+    s1 = _safe_int(t1.get("sells"), 0)
+    s6 = _safe_int(t6.get("sells"), 0)
+    if b1 >= 8 and s1 == 0:
+        return (False, "Zero sells (honeypot suspect)")
+    if b1 >= 20 and (s1 / max(1, b1 + s1)) < 0.05:
+        return (False, "Blocked sells (<5% ratio)")
+    if s1 < 2 and s6 < 3 and _safe_float(mcap_val, 0.0) < 2_000_000.0:
+        return (False, "Unproven sellability (<3 sells)")
+    return (True, "")
+
+
 async def evaluate_evm_firewall(
     client: httpx.AsyncClient,
     chain: str,
@@ -347,18 +593,149 @@ async def evaluate_evm_firewall(
 ) -> tuple[bool, str, dict[str, Any]]:
     """
     Strict fail-closed EVM security firewall:
-    GoPlus (strict traps for <$5M & <7d) + Honeypot.is sell sim + Rugger Dev + Top-20 +
-    Equal-Slice Farm + Pool Health / Wash Volume + Fresh Cabal RPC batch.
+    - base/bsc/ethereum: GoPlus (strict traps <$5M & <7d) + Honeypot.is sell sim + Rugger Dev
+      + Top-20 + Equal-Slice Farm + Pool Health / Wash Volume + Fresh Cabal RPC batch.
+    - xlayer: GoPlus (196) + GeckoTerminal /info (holders, top10, gt_score) + RPC bytecode safety
+      + live sellability + Pool Health.
+    - ink: RPC bytecode safety (EIP-1167 clone aware) + GeckoTerminal /info + live sellability
+      + Pool Health.
     """
     from fomo_tracker import check_evm_multichain_security
 
+    ch_l = str(chain or "").strip().lower()
+    if ch_l == "x-layer":
+        ch_l = "xlayer"
     mc = _safe_float(mcap_val, 0.0)
     liq = _safe_float(liq_usd, 0.0)
     strict_traps = bool(mc < 5_000_000.0 and (age_min is None or float(age_min) < 10080.0))
 
+    if ch_l == "xlayer":
+        gp_sec, gt_info, rpc_sec = await asyncio.gather(
+            check_evm_multichain_security(client, "xlayer", ca, strict_traps=strict_traps),
+            fetch_geckoterminal_token_info(client, "xlayer", ca),
+            check_evm_rpc_contract_safety(client, "xlayer", ca),
+        )
+        merged = dict(gp_sec or {})
+        merged["gt_info"] = dict(gt_info or {})
+        merged["rpc_safety"] = dict(rpc_sec or {})
+        if not merged.get("ok"):
+            return (False, "GoPlus unavailable", merged)
+        if merged.get("blocked"):
+            return (False, str(merged.get("reason") or "GoPlus blocked"), merged)
+        if (rpc_sec or {}).get("has_selfdestruct"):
+            return (False, "Selfdestruct bytecode", merged)
+        creator_addr = str(merged.get("creator_address") or "").strip().lower()
+        if alpha_hunter is not None and creator_addr and hasattr(alpha_hunter, "get_rugger_dev"):
+            if alpha_hunter.get_rugger_dev(creator_addr, min_rugs=1) is not None:
+                return (False, "Serial rugger dev", merged)
+
+        gt_hld = _safe_int((gt_info or {}).get("holder_count"), 0)
+        gt_t10 = _safe_float((gt_info or {}).get("top10_pct"), 0.0)
+        gt_score = _safe_float((gt_info or {}).get("gt_score"), 0.0)
+        if _safe_int(merged.get("holder_count"), 0) <= 0 and gt_hld > 0:
+            merged["holder_count"] = gt_hld
+        if _safe_float(merged.get("top10_pct"), 0.0) <= 0.0 and gt_t10 > 0.0:
+            merged["top10_pct"] = gt_t10
+        eff_hld = _safe_int(merged.get("holder_count"), 0)
+        eff_t10 = _safe_float(merged.get("top10_pct"), 0.0)
+        merged["effective_holders"] = eff_hld
+
+        if mc < 5_000_000.0 and eff_t10 >= 40.0:
+            return (False, f"Top-10 {eff_t10:.0f}%", merged)
+        if mc < 500_000.0 and 0 < eff_hld < 80:
+            return (False, f"Low holders ({eff_hld})", merged)
+        if mc < 1_000_000.0 and 0.0 < gt_score < 35.0:
+            return (False, f"Low GT score ({gt_score:.0f})", merged)
+
+        sell_ok, sell_reason = check_pair_live_sellability(best_pair, mc)
+        if not sell_ok:
+            return (False, sell_reason, merged)
+        pool_ok, pool_reason = check_pair_pool_health(best_pair, mc, liq, chain="xlayer")
+        if not pool_ok:
+            return (False, pool_reason, merged)
+
+        sec_bits: list[str] = []
+        if eff_t10 > 0.0:
+            sec_bits.append(f"Top10 {eff_t10:.0f}%")
+        if eff_hld > 0:
+            h_lbl = f"{eff_hld / 1000.0:.1f}K" if eff_hld >= 1000 else str(eff_hld)
+            sec_bits.append(f"{h_lbl} hld")
+        if not sec_bits and gt_score > 0.0:
+            sec_bits.append(f"GT {gt_score:.0f}")
+        base_sec = str(merged.get("sec_text") or "").strip()
+        if sec_bits:
+            merged["sec_text"] = f"{base_sec} · {' · '.join(sec_bits)}" if base_sec else " · ".join(sec_bits)
+        return (True, "", merged)
+
+    if ch_l == "ink":
+        rpc_sec, gt_info = await asyncio.gather(
+            check_evm_rpc_contract_safety(client, "ink", ca),
+            fetch_geckoterminal_token_info(client, "ink", ca),
+        )
+        merged = {
+            "ok": bool((rpc_sec or {}).get("ok")),
+            "blocked": False,
+            "reason": "",
+            "creator_address": "",
+            "top10_pct": _safe_float((gt_info or {}).get("top10_pct"), 0.0),
+            "dev_pct": 0.0,
+            "holder_count": _safe_int((gt_info or {}).get("holder_count"), 0),
+            "effective_holders": _safe_int((gt_info or {}).get("holder_count"), 0),
+            "rpc_safety": dict(rpc_sec or {}),
+            "gt_info": dict(gt_info or {}),
+            "sec_text": "",
+        }
+        if not merged["ok"]:
+            return (False, "RPC contract check unavailable", merged)
+        if rpc_sec.get("has_selfdestruct"):
+            merged["blocked"] = True
+            return (False, "Selfdestruct bytecode", merged)
+        if strict_traps and rpc_sec.get("owner_active"):
+            bad_traps: list[str] = []
+            if rpc_sec.get("is_proxy"):
+                bad_traps.append("Upgradable proxy")
+            if rpc_sec.get("has_mint"):
+                bad_traps.append("Active mint")
+            if rpc_sec.get("has_blacklist"):
+                bad_traps.append("Active blacklist")
+            if rpc_sec.get("has_pause"):
+                bad_traps.append("Active pause")
+            if bad_traps:
+                merged["blocked"] = True
+                return (False, bad_traps[0], merged)
+
+        gt_t10 = _safe_float((gt_info or {}).get("top10_pct"), 0.0)
+        gt_hld = _safe_int((gt_info or {}).get("holder_count"), 0)
+        gt_score = _safe_float((gt_info or {}).get("gt_score"), 0.0)
+        if mc < 5_000_000.0 and gt_t10 >= 40.0:
+            return (False, f"Top-10 {gt_t10:.0f}%", merged)
+        if mc < 500_000.0 and 0 < gt_hld < 80:
+            return (False, f"Low holders ({gt_hld})", merged)
+        if mc < 1_000_000.0 and 0.0 < gt_score < 35.0:
+            return (False, f"Low GT score ({gt_score:.0f})", merged)
+
+        sell_ok, sell_reason = check_pair_live_sellability(best_pair, mc)
+        if not sell_ok:
+            return (False, sell_reason, merged)
+        pool_ok, pool_reason = check_pair_pool_health(best_pair, mc, liq, chain="ink")
+        if not pool_ok:
+            return (False, pool_reason, merged)
+
+        ink_bits = ["RPC Clean"]
+        if not rpc_sec.get("owner_active"):
+            ink_bits.append("Renounced")
+        elif gt_score > 0.0:
+            ink_bits.append(f"GT {gt_score:.0f}")
+        if gt_t10 > 0.0:
+            ink_bits.append(f"Top10 {gt_t10:.0f}%")
+        if rpc_sec.get("owner_active"):
+            ink_bits.append("⚠️ Active Owner")
+        merged["sec_text"] = " · ".join(ink_bits)
+        return (True, "", merged)
+
     gp_sec, hp_sec = await asyncio.gather(
-        check_evm_multichain_security(client, chain, ca, strict_traps=strict_traps),
-        check_evm_honeypot_is(client, chain, ca),
+        check_evm_multichain_security(client, ch_l, ca, strict_traps=strict_traps),
+        check_evm_honeypot_is(client, ch_l, ca),
     )
     merged = dict(gp_sec or {})
     merged["honeypot_is"] = dict(hp_sec or {})
@@ -710,17 +1087,24 @@ def evaluate_evm_volume_candidate(
     ca: str,
     best_pair: dict[str, Any] | None,
 ) -> dict[str, Any] | None:
-    """Filters a DexScreener EVM pair for explosive, buy-dominated organic breakout runners."""
+    """Filters a DexScreener/GeckoTerminal EVM pair for explosive, buy-dominated organic breakout runners."""
     from formatting_ui import is_sane_mcap_for_liq
 
     ch_l = str(chain or "").strip().lower()
+    if ch_l == "x-layer":
+        ch_l = "xlayer"
     ca_l = str(ca or "").strip().lower()
-    if ch_l not in ("base", "bsc", "ethereum") or not ca_l.startswith("0x") or not isinstance(best_pair, dict):
+    if ch_l not in ("base", "bsc", "ethereum", "xlayer", "ink") or not ca_l.startswith("0x") or not isinstance(best_pair, dict):
         return None
+    is_l2 = ch_l in ("xlayer", "ink")
     mc = _safe_float(best_pair.get("marketCap") or best_pair.get("fdv"), 0.0)
     liq = _safe_float((best_pair.get("liquidity") or {}).get("usd"), 0.0)
-    if not (50_000.0 <= mc <= 4_000_000.0) or liq < 25_000.0 or (liq / mc) < 0.08:
-        return None
+    if is_l2:
+        if not (35_000.0 <= mc <= 8_000_000.0) or liq < 15_000.0 or (liq / mc) < 0.08:
+            return None
+    else:
+        if not (50_000.0 <= mc <= 4_000_000.0) or liq < 25_000.0 or (liq / mc) < 0.08:
+            return None
     if not is_sane_mcap_for_liq(mc, liq):
         return None
     vol_d = best_pair.get("volume") if isinstance(best_pair.get("volume"), dict) else {}
@@ -728,8 +1112,12 @@ def evaluate_evm_volume_candidate(
     v1 = _safe_float(vol_d.get("h1"), 0.0)
     v6 = _safe_float(vol_d.get("h6"), 0.0)
     v24 = _safe_float(vol_d.get("h24"), 0.0)
-    v5_min = max(15_000.0, min(55_000.0, liq * 0.25))
-    v1_min = max(65_000.0, min(300_000.0, liq * 1.15))
+    if is_l2:
+        v5_min = max(2_500.0, min(20_000.0, liq * 0.10))
+        v1_min = max(12_000.0, min(80_000.0, liq * 0.45))
+    else:
+        v5_min = max(15_000.0, min(55_000.0, liq * 0.25))
+        v1_min = max(65_000.0, min(300_000.0, liq * 1.15))
     if v5 < v5_min or v1 < v1_min:
         return None
     accel = (v5 * 12.0) / max(v1, 1.0)
@@ -740,25 +1128,42 @@ def evaluate_evm_volume_candidate(
     s5 = _safe_int(tx5.get("sells"), 0)
     b1 = _safe_int(tx1.get("buys"), 0)
     s1 = _safe_int(tx1.get("sells"), 0)
-    if b5 < 10 or (b5 + s5) <= 0:
+    min_b5 = 6 if is_l2 else 10
+    if b5 < min_b5 or (b5 + s5) <= 0:
+        return None
+    if is_l2 and tx5.get("buyers") is not None and _safe_int(tx5.get("buyers"), 0) < 4:
         return None
     b5_pct = (b5 / (b5 + s5)) * 100.0
-    if b5_pct < 57.0:
+    if b5_pct < (58.0 if is_l2 else 57.0):
         return None
-    if (b1 + s1) >= 20 and (b1 / (b1 + s1) * 100.0) < 54.0:
-        return None
+    if is_l2:
+        if (b1 + s1) >= 15 and ((b1 / (b1 + s1) * 100.0) < 54.0 or s1 < 2):
+            return None
+    else:
+        if (b1 + s1) >= 20 and (b1 / (b1 + s1) * 100.0) < 54.0:
+            return None
     pc_d = best_pair.get("priceChange") if isinstance(best_pair.get("priceChange"), dict) else {}
     pc5 = _safe_float(pc_d.get("m5"), 0.0)
     pc1 = _safe_float(pc_d.get("h1"), 0.0)
     pc24 = _safe_float(pc_d.get("h24"), 0.0)
-    is_accel_brk = (accel >= 1.80 and 5.5 <= pc5 <= 65.0 and 12.0 <= pc1 <= 220.0)
-    is_sustained_brk = (
-        v1 >= max(150_000.0, liq * 2.20)
-        and v5 >= max(20_000.0, min(70_000.0, liq * 0.32))
-        and accel >= 1.30
-        and 5.0 <= pc5 <= 65.0
-        and 16.0 <= pc1 <= 220.0
-    )
+    if is_l2:
+        is_accel_brk = (accel >= 1.60 and 4.0 <= pc5 <= 65.0 and 8.0 <= pc1 <= 220.0)
+        is_sustained_brk = (
+            v1 >= max(35_000.0, liq * 1.25)
+            and v5 >= max(4_000.0, min(25_000.0, liq * 0.15))
+            and accel >= 1.25
+            and 3.5 <= pc5 <= 65.0
+            and 12.0 <= pc1 <= 220.0
+        )
+    else:
+        is_accel_brk = (accel >= 1.80 and 5.5 <= pc5 <= 65.0 and 12.0 <= pc1 <= 220.0)
+        is_sustained_brk = (
+            v1 >= max(150_000.0, liq * 2.20)
+            and v5 >= max(20_000.0, min(70_000.0, liq * 0.32))
+            and accel >= 1.30
+            and 5.0 <= pc5 <= 65.0
+            and 16.0 <= pc1 <= 220.0
+        )
     if not (is_accel_brk or is_sustained_brk):
         return None
     if v6 > 0.0 and v1 < (v6 / 6.0) * 0.90 and accel < 2.5:

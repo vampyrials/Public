@@ -108,10 +108,13 @@ from formatting_ui import (
 )
 from web_intel import (
     DEX_TOKENS_URL,
+    GECKO_NETWORK_SLUGS,
     set_emoji_provider,
     _redact_secrets,
     request_json_safe,
     fetch_dex_token_cached,
+    fetch_geckoterminal_token_pairs,
+    geckoterminal_pool_to_dex_pair,
     get_cached_live_pair,
     put_cached_live_pair,
     fetch_jupiter_v3_prices,
@@ -190,10 +193,31 @@ LAUNCH_CHECK_SUPPORTED_CHAINS = {
     "ethereum",
     "base",
     "bsc",
+    "xlayer",
+    "ink",
     "robinhood",
     "hyperevm",
     "solana",
 }
+_L2_ALPHA_CHAINS = frozenset({"xlayer", "ink"})
+_EVM_ALL_CHAINS: tuple[str, ...] = ("base", "bsc", "ethereum", "xlayer", "ink")
+
+
+def _topic_slot_for_chain(chain: str) -> str:
+    c = str(chain or "").strip().lower()
+    if c == "solana":
+        return "solana"
+    if c in ("xlayer", "x-layer", "ink"):
+        return "xlayer_ink"
+    return "multichain"
+
+
+def _topic_title_for_slot(slot: str) -> str:
+    if slot == "xlayer_ink":
+        return "X LAYER · INK"
+    if slot == "solana":
+        return "SOLANA"
+    return "EVM MULTICHAIN"
 _LAUNCH_CHECK_SEMAPHORES: dict[int, asyncio.Semaphore] = {}
 _LAUNCH_CHECK_CACHE: dict[str, tuple[float, str]] = {}
 _LAUNCH_CHECK_IN_FLIGHT: dict[str, asyncio.Task[Any]] = {}
@@ -214,10 +238,13 @@ _LAST_MILESTONE_CHECK_MONO: float = 0.0
 _LAST_SHADOW_REPRICE_MONO: float = 0.0
 _LAST_VOL_RADAR_MONO: float = 0.0
 _VOL_RADAR_EVM_IDX: int = 0
+_VOL_RADAR_L2_IDX: int = 0
 _VOL_RADAR_SEEN: dict[str, float] = {}
 _VOL_RADAR_SENT_TS: list[float] = []
+_L2_VOL_RADAR_SENT_TS: list[float] = []
 _INFLIGHT_VOL_BREAKOUTS: set[str] = set()
 _SMART_DIP_SENT_TS: list[float] = []
+_L2_SMART_DIP_SENT_TS: list[float] = []
 _INFLIGHT_SMART_DIPS: set[str] = set()
 _USER_POSITIONS_CACHE: dict[str, dict[str, Any]] = {}
 _USER_POSITIONS_LAST_PULL_MONO: float = 0.0
@@ -600,11 +627,22 @@ async def run_and_reply_launch_check(
     pair_addresses: set[str] = set()
     age_hours: float = 0.0
 
-    # За 0.3 сек берём DexScreener-метаданные: сеть, возраст, адреса всех пулов
-    tdata = await request_json_safe(
-        client, "GET", DEX_TOKENS_URL.format(address=token_address), timeout=8.0, max_retries=1
-    )
-    pairs = (tdata or {}).get("pairs") if isinstance(tdata, dict) else None
+    # За 0.3 сек берём DexScreener/GeckoTerminal-метаданные: сеть, возраст, адреса всех пулов
+    if norm_chain == "xlayer":
+        pairs = await fetch_geckoterminal_token_pairs(client, "xlayer", [token_address], ttl_sec=10.0, timeout=8.0)
+        tdata = {"pairs": pairs}
+    else:
+        tdata = await request_json_safe(
+            client, "GET", DEX_TOKENS_URL.format(address=token_address), timeout=8.0, max_retries=1
+        )
+        pairs = (tdata or {}).get("pairs") if isinstance(tdata, dict) else None
+        if (not isinstance(pairs, list) or not pairs) and token_address.lower().startswith("0x") and norm_chain in ("", "ink"):
+            fb_ch = "ink" if norm_chain == "ink" else "xlayer"
+            fb_pairs = await fetch_geckoterminal_token_pairs(client, fb_ch, [token_address], ttl_sec=10.0, timeout=8.0)
+            if fb_pairs:
+                pairs = fb_pairs
+                if not norm_chain:
+                    norm_chain = fb_ch
     if isinstance(pairs, list) and pairs:
         if not norm_chain:
             addr_low = token_address.lower()
@@ -655,7 +693,7 @@ async def run_and_reply_launch_check(
         ]
         if (
             not targets
-            and norm_chain in ("solana", "base", "bsc")
+            and norm_chain in ("solana", "base", "bsc", "xlayer", "ink")
             and str(chat_id or "") == str(cfg.telegram_chat_id)
             and not str(chat_id or "").startswith("-")
         ):
@@ -733,7 +771,12 @@ def _build_multichain_holders_blockquote(
     """Строит компактный 3–4-строчный блок [Холдеры] для Base / ETH / BSC (GoPlus + FOMO holders)."""
     exp_label, exp_tpl = _MULTICHAIN_EXPLORERS.get(chain, ("Expl", "https://dexscreener.com/" + chain + "/{ca}"))
     exp_url = html.escape(exp_tpl.format(ca=ca), quote=True)
-    dex_url = html.escape(f"https://dexscreener.com/{chain}/{ca}", quote=True)
+    dex_raw_url = (
+        f"https://www.geckoterminal.com/x-layer/tokens/{ca}"
+        if chain in ("xlayer", "x-layer")
+        else f"https://dexscreener.com/{chain}/{ca}"
+    )
+    dex_url = html.escape(dex_raw_url, quote=True)
     ch_short = "ETH" if chain == "ethereum" else chain.upper()
     h_lines = [f"<b>HOLDERS · {html.escape(ch_short)}</b>"]
     if isinstance(sec_data, dict) and sec_data.get("ok"):
@@ -1071,6 +1114,9 @@ def build_pro_keyboard(
         "eth": "eth",
         "bsc": "bsc",
         "bnb": "bsc",
+        "xlayer": "xlayer",
+        "x-layer": "xlayer",
+        "ink": "ink",
     }.get(c_low, "elysium")
     gmgn_url = cfg.gmgn_url_template.format(chain=gmgn_chain, address=token_address)
     return {
@@ -1402,7 +1448,7 @@ async def _incubate_early_token(
             logger.info("🛡 60s Hold aborted (wallet exit): %s $%s", chain, sym_raw)
             return (False, None, [])
 
-    fresh_td = await fetch_dex_token_cached(client, ca, ttl_sec=0.0, timeout=8.0, max_retries=1)
+    fresh_td = await fetch_dex_token_cached(client, ca, ttl_sec=0.0, timeout=8.0, max_retries=1, chain=chain)
     fresh_pairs = (fresh_td or {}).get("pairs") if isinstance(fresh_td, dict) else None
     if not isinstance(fresh_pairs, list) or not fresh_pairs:
         return (False, None, [])
@@ -1427,7 +1473,9 @@ async def _incubate_early_token(
     if isinstance(vol_obj_i, dict) and vol_obj_i and cur_mc < 250_000.0:
         v5_i = float(vol_obj_i.get("m5") or 0.0)
         v1_i = float(vol_obj_i.get("h1") or 0.0)
-        if v5_i < max(3_000.0, cur_liq * 0.08) and v1_i < max(25_000.0, cur_liq * 0.60):
+        dead_v5 = max(1_500.0, cur_liq * 0.05) if str(chain or "").lower() in _L2_ALPHA_CHAINS else max(3_000.0, cur_liq * 0.08)
+        dead_v1 = max(10_000.0, cur_liq * 0.35) if str(chain or "").lower() in _L2_ALPHA_CHAINS else max(25_000.0, cur_liq * 0.60)
+        if v5_i < dead_v5 and v1_i < dead_v1:
             logger.info("🛡 60s Hold aborted (dead vol 5m=$%.0f / 1h=$%.0f): %s $%s", v5_i, v1_i, chain, sym_raw)
             return (False, None, [])
     return (True, fresh_bp, fresh_pairs)
@@ -2035,7 +2083,7 @@ async def handle_callback_query(
                     pch = str(pos_obj.get("chain") or "solana")
                     cached_p = get_cached_live_pair(pch, pca, max_age_sec=30.0)
                     if not isinstance(cached_p, dict):
-                        td_c = await fetch_dex_token_cached(client, pca, ttl_sec=10.0, timeout=6.0, max_retries=0)
+                        td_c = await fetch_dex_token_cached(client, pca, ttl_sec=10.0, timeout=6.0, max_retries=0, chain=pch)
                         raw_ps_c = (td_c or {}).get("pairs") if isinstance(td_c, dict) else None
                         if isinstance(raw_ps_c, list) and raw_ps_c:
                             cached_p = select_best_pair(raw_ps_c, pch, pca)
@@ -2063,14 +2111,14 @@ async def handle_callback_query(
             if data.startswith("pp:mbuy:"):
                 rest_mb = data[8:].strip()
                 ch_short, _, ca_mb = rest_mb.partition(":")
-                ch_mb = {"sol": "solana", "base": "base", "bsc": "bsc"}.get(ch_short.strip().lower(), "")
+                ch_mb = {"sol": "solana", "base": "base", "bsc": "bsc", "xlayer": "xlayer", "ink": "ink"}.get(ch_short.strip().lower(), "")
                 ca_mb = ca_mb.strip()
                 if not ch_mb or not ca_mb:
                     await answer_callback_query(client, cfg, cb_id, "Unsupported chain")
                     return
                 bp_mb = get_cached_live_pair(ch_mb, ca_mb, max_age_sec=30.0)
                 if not isinstance(bp_mb, dict):
-                    td_mb = await fetch_dex_token_cached(client, ca_mb, ttl_sec=10.0, timeout=7.0, max_retries=0)
+                    td_mb = await fetch_dex_token_cached(client, ca_mb, ttl_sec=10.0, timeout=7.0, max_retries=0, chain=ch_mb)
                     rps_mb = (td_mb or {}).get("pairs") if isinstance(td_mb, dict) else None
                     if isinstance(rps_mb, list) and rps_mb:
                         bp_mb = select_best_pair(rps_mb, ch_mb, ca_mb)
@@ -2378,13 +2426,59 @@ async def handle_callback_query(
             if not cached_html or "<blockquote>" not in cached_html:
                 await answer_callback_query(client, cfg, cb_id, "Card expired (>60 alerts)")
                 return
-            if chain_id in ("base", "ethereum", "bsc"):
+            if chain_id in ("base", "ethereum", "bsc", "xlayer", "ink"):
                 await answer_callback_query(client, cfg, cb_id, "Loading holders…")
-                sec_data_mc = await check_evm_multichain_security(client, chain_id, ca_key)
-                if not isinstance(sec_data_mc, dict):
-                    sec_data_mc = None
-                fomo_h_data = None
-                hld_bq = _build_multichain_holders_blockquote(chain_id, ca_key, sec_data=sec_data_mc, fomo_h_data=fomo_h_data)
+                if chain_id == "ink":
+                    from scam_firewall import check_evm_rpc_contract_safety, fetch_geckoterminal_token_info
+
+                    rpc_h, gt_h = await asyncio.gather(
+                        check_evm_rpc_contract_safety(client, "ink", ca_key),
+                        fetch_geckoterminal_token_info(client, "ink", ca_key),
+                    )
+                    ink_flags: list[str] = []
+                    if rpc_h.get("has_selfdestruct"):
+                        ink_flags.append("Selfdestruct")
+                    if rpc_h.get("owner_active"):
+                        if rpc_h.get("is_proxy"):
+                            ink_flags.append("Proxy")
+                        if rpc_h.get("has_mint"):
+                            ink_flags.append("Mint")
+                        if rpc_h.get("has_blacklist"):
+                            ink_flags.append("Blacklist")
+                        if rpc_h.get("has_pause"):
+                            ink_flags.append("Pause")
+                    exp_u_i = html.escape(f"https://explorer.inkonchain.com/token/{ca_key}", quote=True)
+                    dex_u_i = html.escape(f"https://dexscreener.com/ink/{ca_key}", quote=True)
+                    i_lines = ["<b>HOLDERS · INK</b>"]
+                    if ink_flags:
+                        i_lines.append("⚠️ <b>Risks:</b> <code>" + html.escape(" · ".join(ink_flags[:4])) + "</code>")
+                    own_lbl = "Active" if rpc_h.get("owner_active") else ("Renounced" if rpc_h.get("ok") else "?")
+                    i_parts = [f"<b>Owner</b> <code>{own_lbl}</code>"]
+                    if float(gt_h.get("top10_pct") or 0.0) > 0.0:
+                        i_parts.append(f"<b>Top-10</b> <code>{float(gt_h['top10_pct']):.1f}%</code>")
+                    if int(gt_h.get("holder_count") or 0) > 0:
+                        i_parts.append(f"<b>Holders</b> <code>{format_compact_num(int(gt_h['holder_count']))}</code>")
+                    if float(gt_h.get("gt_score") or 0.0) > 0.0:
+                        i_parts.append(f"<b>GT</b> <code>{float(gt_h['gt_score']):.0f}</code>")
+                    i_lines.append(" · ".join(i_parts[:3]))
+                    if len(i_parts) > 3:
+                        i_lines.append(" · ".join(i_parts[3:]))
+                    i_lines.append(f'<a href="{exp_u_i}">Inkscan</a> · <a href="{dex_u_i}">DEX</a>')
+                    hld_bq = "<blockquote>" + "\n".join(i_lines) + "</blockquote>"
+                else:
+                    sec_data_mc = await check_evm_multichain_security(client, chain_id, ca_key)
+                    if not isinstance(sec_data_mc, dict):
+                        sec_data_mc = None
+                    if chain_id == "xlayer":
+                        from scam_firewall import fetch_geckoterminal_token_info
+
+                        gt_x = await fetch_geckoterminal_token_info(client, "xlayer", ca_key)
+                        if isinstance(sec_data_mc, dict) and gt_x.get("ok"):
+                            if int(sec_data_mc.get("holder_count") or 0) <= 0 and int(gt_x.get("holder_count") or 0) > 0:
+                                sec_data_mc["holder_count"] = int(gt_x["holder_count"])
+                            if float(sec_data_mc.get("top10_pct") or 0.0) <= 0.0 and float(gt_x.get("top10_pct") or 0.0) > 0.0:
+                                sec_data_mc["top10_pct"] = float(gt_x["top10_pct"])
+                    hld_bq = _build_multichain_holders_blockquote(chain_id, ca_key, sec_data=sec_data_mc, fomo_h_data=None)
                 if _CLOUD_BRIDGE is not None and _CLOUD_BRIDGE.is_enabled:
                     _spawn_bg(_CLOUD_BRIDGE.push_sync(client, snapshots=[{"ca": ca_key, "holders_html": hld_bq}]))
                 updated_html = _replace_metrics_blockquote(cached_html, hld_bq)
@@ -2491,20 +2585,24 @@ async def handle_callback_query(
             if not ca_key or not _is_valid_token_address(raw_ca):
                 await answer_callback_query(client, cfg, cb_id)
                 return
-            ds_coro = request_json_safe(
-                client, "GET", DEX_TOKENS_URL.format(address=raw_ca), timeout=6.0, max_retries=1
-            )
-            if chain_id == "solana":
+            if chain_id == "xlayer":
+                xl_ps_ref = await fetch_geckoterminal_token_pairs(client, "xlayer", [raw_ca], ttl_sec=4.0, timeout=6.0)
+                tdata = {"pairs": xl_ps_ref}
+                jup_map = {}
+            elif chain_id == "solana":
+                ds_coro = request_json_safe(
+                    client, "GET", DEX_TOKENS_URL.format(address=raw_ca), timeout=6.0, max_retries=1
+                )
                 tdata, jup_map = await asyncio.gather(
                     ds_coro,
                     fetch_jupiter_v3_prices(client, [raw_ca], timeout=1.8),
                 )
             else:
-                tdata = await ds_coro
+                tdata = await fetch_dex_token_cached(client, raw_ca, ttl_sec=4.0, timeout=6.0, max_retries=1, chain=chain_id)
                 jup_map = {}
             pairs = (tdata or {}).get("pairs") if isinstance(tdata, dict) else None
             if not isinstance(pairs, list) or not pairs:
-                await answer_callback_query(client, cfg, cb_id, "No fresh DexScreener data")
+                await answer_callback_query(client, cfg, cb_id, "No fresh market data")
                 return
             best_pair = select_best_pair(pairs, chain_id, raw_ca)
             if not best_pair:
@@ -3192,7 +3290,7 @@ async def process_dexscreener_paid_boosts(
                 continue
             ch_id = str(item.get("chainId") or "").lower()
             raw_addr = str(item.get("tokenAddress") or "").strip()
-            if ch_id in ("base", "ethereum", "bsc") and raw_addr.lower().startswith("0x") and len(raw_addr) == 42:
+            if ch_id in ("base", "ethereum", "bsc", "ink") and raw_addr.lower().startswith("0x") and len(raw_addr) == 42:
                 events.append((raw_addr.lower(), raw_addr.lower(), "paid", 0, ch_id))
             elif ch_id == "solana" and 32 <= len(raw_addr) <= 44 and not raw_addr.startswith("0x"):
                 events.append((raw_addr.lower(), raw_addr, "paid", 0, "solana"))
@@ -3203,7 +3301,7 @@ async def process_dexscreener_paid_boosts(
             ch_id = str(item.get("chainId") or "").lower()
             raw_addr = str(item.get("tokenAddress") or "").strip()
             amt = int(item.get("amount") or item.get("totalAmount") or 0)
-            if ch_id in ("base", "ethereum", "bsc") and raw_addr.lower().startswith("0x") and len(raw_addr) == 42:
+            if ch_id in ("base", "ethereum", "bsc", "ink") and raw_addr.lower().startswith("0x") and len(raw_addr) == 42:
                 events.append((raw_addr.lower(), raw_addr.lower(), "boost", amt, ch_id))
             elif ch_id == "solana" and 32 <= len(raw_addr) <= 44 and not raw_addr.startswith("0x"):
                 events.append((raw_addr.lower(), raw_addr, "boost", amt, "solana"))
@@ -3214,7 +3312,7 @@ async def process_dexscreener_paid_boosts(
     now_ts = time.time()
     dirty = False
     for ca_key, raw_ca, kind, amt, ev_chain in events:
-        if kind == "paid" and ev_chain in ("solana", "base", "ethereum", "bsc"):
+        if kind == "paid" and ev_chain in ("solana", "base", "ethereum", "bsc", "ink"):
             cache_k = f"{ev_chain}:{ca_key}"
             if cache_k not in fomo_radar.sol_dex_paid_cache:
                 dirty = True
@@ -3359,11 +3457,14 @@ async def _evaluate_and_send_volume_breakout(
     fail-closed firewall before posting a clean v8 card to SOLANA or EVM MULTICHAIN.
     """
     ch = str(cand.get("chain") or "").strip().lower()
+    if ch == "x-layer":
+        ch = "xlayer"
     ca = str(cand.get("ca") or "").strip()
     ca_l = ca.lower()
     sym_raw = str(cand.get("symbol") or "TOKEN").strip().lstrip("$")
-    if not ch or not ca or ch not in ("solana", "base", "bsc", "ethereum"):
+    if not ch or not ca or ch not in ("solana", *_EVM_ALL_CHAINS):
         return False
+    is_l2_vb = ch in _L2_ALPHA_CHAINS
     if stats.paused or not cfg.enable_fomo_radar or fomo_radar.is_token_muted(ca):
         return False
     if ca_l in _INFLIGHT_VOL_BREAKOUTS:
@@ -3377,7 +3478,11 @@ async def _evaluate_and_send_volume_breakout(
         is_cc, _ = _is_recent_copycat_ticker(fomo_radar, ch, ca, sym_raw)
         if is_cc:
             return False
-        branch = "solana" if ch == "solana" else "multichain"
+        branch = _topic_slot_for_chain(ch)
+        if branch == "xlayer_ink" and _GROUP_UI is not None and _GROUP_UI.group_chat_id and not _GROUP_UI.topics.get("xlayer_ink"):
+            l2_tid = await _GROUP_UI.ensure_topic(client, cfg.telegram_bot_token, "xlayer_ink", _topic_title_for_slot("xlayer_ink"))
+            if l2_tid:
+                _spawn_bg(_GROUP_UI.sync_to_github(client))
         now_ts = time.time()
         cb_res = _CIRCUIT_BREAKER.evaluate_setup(branch, "volume_breakout", ch, _LEARNING_LEDGER, now_ts=now_ts)
         if cb_res.get("shadow_only"):
@@ -3389,11 +3494,11 @@ async def _evaluate_and_send_volume_breakout(
             )
             return False
 
-        # Resolve fresh DexScreener pair if not supplied
+        # Resolve fresh DexScreener/GeckoTerminal pair if not supplied
         best_pair = initial_pair
         pairs: list[dict[str, Any]] = [initial_pair] if isinstance(initial_pair, dict) else []
         if not isinstance(best_pair, dict):
-            tdata = await fetch_dex_token_cached(client, ca, ttl_sec=10.0, timeout=7.0, max_retries=1)
+            tdata = await fetch_dex_token_cached(client, ca, ttl_sec=10.0, timeout=7.0, max_retries=1, chain=ch)
             raw_ps = (tdata or {}).get("pairs") if isinstance(tdata, dict) else None
             if isinstance(raw_ps, list) and raw_ps:
                 pairs = raw_ps
@@ -3407,7 +3512,9 @@ async def _evaluate_and_send_volume_breakout(
         mcap_val = float(best_pair.get("marketCap") or best_pair.get("fdv") or cand.get("mcap") or 0.0)
         liq_usd = float((best_pair.get("liquidity") or {}).get("usd") or cand.get("liq") or 0.0)
         age_min = _extract_pair_age_min(best_pair, pairs)
-        if mcap_val < 50_000.0 or liq_usd < 25_000.0:
+        vb_min_mc = 35_000.0 if is_l2_vb else 50_000.0
+        vb_min_liq = 15_000.0 if is_l2_vb else 25_000.0
+        if mcap_val < vb_min_mc or liq_usd < vb_min_liq:
             return False
         # Survivor age floor: skip sub-15m launch rugs
         if age_min is not None and age_min < 15.0:
@@ -3419,8 +3526,9 @@ async def _evaluate_and_send_volume_breakout(
             ok_h, fresh_bp, fresh_pairs = await _incubate_early_token(
                 client, cfg, fomo_radar, stats,
                 chain=ch, ca=ca, sym_raw=sym_raw,
-                entry_mcap=mcap_val, entry_liq=liq_usd, min_liq=25_000.0,
-                min_mc_ratio=1.00, min_buys_ratio=0.57,
+                entry_mcap=mcap_val, entry_liq=liq_usd, min_liq=vb_min_liq,
+                min_mc_ratio=(0.98 if is_l2_vb else 1.00),
+                min_buys_ratio=(0.56 if is_l2_vb else 0.57),
             )
             if not ok_h:
                 return False
@@ -3431,14 +3539,17 @@ async def _evaluate_and_send_volume_breakout(
                 mcap_val = float(best_pair.get("marketCap") or best_pair.get("fdv") or mcap_val)
                 liq_usd = float((best_pair.get("liquidity") or {}).get("usd") or liq_usd)
                 age_min = _extract_pair_age_min(best_pair, pairs)
-            if isinstance(best_pair.get("priceChange"), dict) and float((best_pair.get("priceChange") or {}).get("m5") or 0.0) < 3.0:
+            min_m5_vb = 2.5 if is_l2_vb else 3.0
+            if isinstance(best_pair.get("priceChange"), dict) and float((best_pair.get("priceChange") or {}).get("m5") or 0.0) < min_m5_vb:
                 logger.info("🛡 Volume Breakout aborted (post-hold m5 faded): %s $%s", ch, sym_raw)
                 return False
 
-        # Rolling 1h anti-spam cap: max 3 volume breakout cards/hour globally
+        # Rolling 1h anti-spam cap: separate bucket for xlayer_ink (max 2/hr) vs core (max 3/hr)
         now_w = time.time()
-        _VOL_RADAR_SENT_TS[:] = [t for t in _VOL_RADAR_SENT_TS if (now_w - t) < 3600.0]
-        if len(_VOL_RADAR_SENT_TS) >= 3:
+        sent_bucket = _L2_VOL_RADAR_SENT_TS if is_l2_vb else _VOL_RADAR_SENT_TS
+        sent_cap = 2 if is_l2_vb else 3
+        sent_bucket[:] = [t for t in sent_bucket if (now_w - t) < 3600.0]
+        if len(sent_bucket) >= sent_cap:
             return False
 
         # Full fail-closed security firewall + chart render
@@ -3561,7 +3672,10 @@ async def _evaluate_and_send_volume_breakout(
             lines.append(f"<code>{html.escape(ca)}</code>")
 
             exp_label, exp_tpl = ("Solscan", "https://solscan.io/token/{ca}") if ch == "solana" else _MULTICHAIN_EXPLORERS[ch]
-            dex_url = str(best_pair.get("url") or f"https://dexscreener.com/{ch}/{ca}")
+            dex_url = str(
+                best_pair.get("url")
+                or (f"https://www.geckoterminal.com/x-layer/tokens/{ca}" if ch == "xlayer" else f"https://dexscreener.com/{ch}/{ca}")
+            )
             markup = build_pro_keyboard(
                 cfg=cfg, token_address=ca, dex_url=dex_url, tx_url=exp_tpl.format(ca=ca),
                 cur_mcap=mcap_val, entry_mcap=mcap_val, topic_slot=branch,
@@ -3574,7 +3688,7 @@ async def _evaluate_and_send_volume_breakout(
             )
             if not targets:
                 return False
-            _VOL_RADAR_SENT_TS.append(now_w)
+            sent_bucket.append(now_w)
             stats.alerts_sent += 1
             fomo_radar.mark_token_activity(ca, is_mature=_is_mature_token(mcap_val, age_min))
             fomo_radar.register_alert_for_exit_tracking(
@@ -3621,11 +3735,14 @@ async def _evaluate_and_send_smart_dip_reclaim(
 ) -> bool:
     """Autonomous SMART DIP RECLAIM ($150K-$3M, Liq>=$35K, age>=30m, -25..-45% dip + >=65% 5m flow)."""
     ch = str(cand.get("chain") or "").strip().lower()
+    if ch == "x-layer":
+        ch = "xlayer"
     ca = str(cand.get("ca") or "").strip()
     ca_l = ca.lower()
     sym_raw = str(cand.get("symbol") or "TOKEN").strip().lstrip("$")
-    if not ch or not ca or ch not in ("solana", "base", "bsc", "ethereum"):
+    if not ch or not ca or ch not in ("solana", *_EVM_ALL_CHAINS):
         return False
+    is_l2_sd = ch in _L2_ALPHA_CHAINS
     if stats.paused or not cfg.enable_fomo_radar or fomo_radar.is_token_muted(ca):
         return False
     sd_key = f"{ch}:{ca_l}"
@@ -3638,11 +3755,15 @@ async def _evaluate_and_send_smart_dip_reclaim(
         is_cc, _ = _is_recent_copycat_ticker(fomo_radar, ch, ca, sym_raw)
         if is_cc:
             return False
-        branch = "solana" if ch == "solana" else "multichain"
+        branch = _topic_slot_for_chain(ch)
+        if branch == "xlayer_ink" and _GROUP_UI is not None and _GROUP_UI.group_chat_id and not _GROUP_UI.topics.get("xlayer_ink"):
+            l2_tid = await _GROUP_UI.ensure_topic(client, cfg.telegram_bot_token, "xlayer_ink", _topic_title_for_slot("xlayer_ink"))
+            if l2_tid:
+                _spawn_bg(_GROUP_UI.sync_to_github(client))
         best_pair = initial_pair
         pairs: list[dict[str, Any]] = [initial_pair] if isinstance(initial_pair, dict) else []
         if not isinstance(best_pair, dict):
-            tdata = await fetch_dex_token_cached(client, ca, ttl_sec=10.0, timeout=7.0, max_retries=1)
+            tdata = await fetch_dex_token_cached(client, ca, ttl_sec=10.0, timeout=7.0, max_retries=1, chain=ch)
             raw_ps = (tdata or {}).get("pairs") if isinstance(tdata, dict) else None
             if isinstance(raw_ps, list) and raw_ps:
                 pairs = raw_ps
@@ -3655,7 +3776,10 @@ async def _evaluate_and_send_smart_dip_reclaim(
         mcap_val = float(best_pair.get("marketCap") or best_pair.get("fdv") or cand.get("mcap") or 0.0)
         liq_usd = float((best_pair.get("liquidity") or {}).get("usd") or cand.get("liq") or 0.0)
         age_min = _extract_pair_age_min(best_pair, pairs)
-        if not (150_000.0 <= mcap_val <= 3_000_000.0) or liq_usd < 35_000.0 or (age_min is not None and age_min < 30.0):
+        sd_min_mc = 80_000.0 if is_l2_sd else 150_000.0
+        sd_max_mc = 5_000_000.0 if is_l2_sd else 3_000_000.0
+        sd_min_liq = 20_000.0 if is_l2_sd else 35_000.0
+        if not (sd_min_mc <= mcap_val <= sd_max_mc) or liq_usd < sd_min_liq or (age_min is not None and age_min < 30.0):
             return False
 
         hold_60s_sd = False
@@ -3663,8 +3787,8 @@ async def _evaluate_and_send_smart_dip_reclaim(
             ok_h, fresh_bp, fresh_pairs = await _incubate_early_token(
                 client, cfg, fomo_radar, stats,
                 chain=ch, ca=ca, sym_raw=sym_raw,
-                entry_mcap=mcap_val, entry_liq=liq_usd, min_liq=35_000.0,
-                min_mc_ratio=0.98, min_buys_ratio=0.58,
+                entry_mcap=mcap_val, entry_liq=liq_usd, min_liq=sd_min_liq,
+                min_mc_ratio=0.98, min_buys_ratio=(0.56 if is_l2_sd else 0.58),
             )
             if not ok_h:
                 return False
@@ -3677,8 +3801,9 @@ async def _evaluate_and_send_smart_dip_reclaim(
                 age_min = _extract_pair_age_min(best_pair, pairs)
 
         now_w = time.time()
-        _SMART_DIP_SENT_TS[:] = [t for t in _SMART_DIP_SENT_TS if (now_w - t) < 3600.0]
-        if len(_SMART_DIP_SENT_TS) >= 2:
+        sd_bucket = _L2_SMART_DIP_SENT_TS if is_l2_sd else _SMART_DIP_SENT_TS
+        sd_bucket[:] = [t for t in sd_bucket if (now_w - t) < 3600.0]
+        if len(sd_bucket) >= 2:
             return False
 
         pool_addr = str(best_pair.get("pairAddress") or "").strip()
@@ -3778,7 +3903,10 @@ async def _evaluate_and_send_smart_dip_reclaim(
                 lines.append(soc_sd)
             lines.append(f"<code>{html.escape(ca)}</code>")
             exp_label, exp_tpl = ("Solscan", "https://solscan.io/token/{ca}") if ch == "solana" else _MULTICHAIN_EXPLORERS[ch]
-            dex_url = str(best_pair.get("url") or f"https://dexscreener.com/{ch}/{ca}")
+            dex_url = str(
+                best_pair.get("url")
+                or (f"https://www.geckoterminal.com/x-layer/tokens/{ca}" if ch == "xlayer" else f"https://dexscreener.com/{ch}/{ca}")
+            )
             markup = build_pro_keyboard(
                 cfg=cfg, token_address=ca, dex_url=dex_url, tx_url=exp_tpl.format(ca=ca),
                 cur_mcap=mcap_val, entry_mcap=mcap_val, topic_slot=branch,
@@ -3791,7 +3919,7 @@ async def _evaluate_and_send_smart_dip_reclaim(
             )
             if not targets:
                 return False
-            _SMART_DIP_SENT_TS.append(now_w)
+            sd_bucket.append(now_w)
             if hasattr(fomo_radar, "smart_dip_alerted_set"):
                 fomo_radar.smart_dip_alerted_set.add(sd_key)
             stats.alerts_sent += 1
@@ -3840,7 +3968,7 @@ async def process_volume_breakout_radar(
     - Solana: Jupiter Tokens API v2 (toporganicscore/5m + toptrending/5m).
     - EVM: staggered 1 chain/tick (bsc -> base -> ethereum) GeckoTerminal trending_pools (5m).
     """
-    global _LAST_VOL_RADAR_MONO, _VOL_RADAR_EVM_IDX
+    global _LAST_VOL_RADAR_MONO, _VOL_RADAR_EVM_IDX, _VOL_RADAR_L2_IDX
     if stats.paused or not cfg.enable_fomo_radar:
         return
     now_m = time.monotonic()
@@ -3852,14 +3980,19 @@ async def process_volume_breakout_radar(
     for sk in [k for k, ts in _VOL_RADAR_SEEN.items() if (now_w - ts) > 6 * 3600.0]:
         _VOL_RADAR_SEEN.pop(sk, None)
     _VOL_RADAR_SENT_TS[:] = [t for t in _VOL_RADAR_SENT_TS if (now_w - t) < 3600.0]
-    if len(_VOL_RADAR_SENT_TS) >= 3:
+    _L2_VOL_RADAR_SENT_TS[:] = [t for t in _L2_VOL_RADAR_SENT_TS if (now_w - t) < 3600.0]
+    core_vol_open = len(_VOL_RADAR_SENT_TS) < 3
+    l2_vol_open = len(_L2_VOL_RADAR_SENT_TS) < 2
+    if not core_vol_open and not l2_vol_open:
         return
 
     cands_all: list[tuple[float, dict[str, Any], dict[str, Any] | None]] = []
     dip_cands_all: list[tuple[float, dict[str, Any], dict[str, Any] | None]] = []
+    l2_cands_all: list[tuple[float, dict[str, Any], dict[str, Any] | None]] = []
+    l2_dip_cands_all: list[tuple[float, dict[str, Any], dict[str, Any] | None]] = []
 
     # 1. Solana leg via Jupiter v2 organic/trending 5m
-    if "solana" in cfg.chains:
+    if core_vol_open and "solana" in cfg.chains:
         r_org, r_tr = await asyncio.gather(
             request_json_safe(client, "GET", "https://lite-api.jup.ag/tokens/v2/toporganicscore/5m?limit=50", timeout=5.0, max_retries=0),
             request_json_safe(client, "GET", "https://lite-api.jup.ag/tokens/v2/toptrending/5m?limit=50", timeout=5.0, max_retries=0),
@@ -3890,9 +4023,9 @@ async def process_volume_breakout_radar(
                 score = c_sol["organic_score"] * (c_sol["vol_5m"] / max(c_sol["liq"], 1.0)) * c_sol["accel"]
                 cands_all.append((score, c_sol, None))
 
-    # 2. EVM leg (1 chain per 60s tick to stay well under GeckoTerminal rate limit)
+    # 2. Core EVM leg (1 chain per 60s tick to stay well under GeckoTerminal rate limit)
     evm_active = [c for c in ("bsc", "base", "ethereum") if c in cfg.chains]
-    if evm_active:
+    if core_vol_open and evm_active:
         evm_ch = evm_active[_VOL_RADAR_EVM_IDX % len(evm_active)]
         _VOL_RADAR_EVM_IDX += 1
         gt_net = "eth" if evm_ch == "ethereum" else evm_ch
@@ -3924,7 +4057,7 @@ async def process_volume_breakout_radar(
                     break
         if evm_addrs:
             ds_res = await asyncio.gather(
-                *(fetch_dex_token_cached(client, a, ttl_sec=10.0, timeout=6.0, max_retries=0) for a in evm_addrs),
+                *(fetch_dex_token_cached(client, a, ttl_sec=10.0, timeout=6.0, max_retries=0, chain=evm_ch) for a in evm_addrs),
                 return_exceptions=True,
             )
             for addr, td in zip(evm_addrs, ds_res):
@@ -3948,6 +4081,91 @@ async def process_volume_breakout_radar(
                 score = 65.0 * (c_evm["vol_5m"] / max(c_evm["liq"], 1.0)) * c_evm["accel"]
                 cands_all.append((score, c_evm, bp))
 
+    # 3. Dedicated L2 leg (X Layer · Ink): 1 GT call/60s alternating 5m & 1h duration
+    l2_active = [c for c in ("xlayer", "ink") if c in cfg.chains]
+    if l2_active:
+        l2_slot = _VOL_RADAR_L2_IDX
+        _VOL_RADAR_L2_IDX += 1
+        l2_ch = l2_active[l2_slot % len(l2_active)]
+        l2_dur = "5m" if ((l2_slot // max(1, len(l2_active))) % 2 == 0) else "1h"
+        gt_l2 = GECKO_NETWORK_SLUGS.get(l2_ch, l2_ch)
+        gt_l2_data = await request_json_safe(
+            client,
+            "GET",
+            f"https://api.geckoterminal.com/api/v2/networks/{gt_l2}/trending_pools?page=1&duration={l2_dur}",
+            timeout=5.0,
+            max_retries=0,
+        )
+        raw_l2_pools = (gt_l2_data or {}).get("data") if isinstance(gt_l2_data, dict) else None
+        if isinstance(raw_l2_pools, list):
+            if l2_ch == "xlayer":
+                # Zero DexScreener calls: synthesize DexScreener-compatible pairs directly from GT
+                for item in raw_l2_pools:
+                    bp_xl = geckoterminal_pool_to_dex_pair(item, "xlayer")
+                    if not bp_xl:
+                        continue
+                    addr_xl = str((bp_xl.get("baseToken") or {}).get("address") or "").strip().lower()
+                    sym_xl = str((bp_xl.get("baseToken") or {}).get("symbol") or "").strip()
+                    if not (addr_xl.startswith("0x") and len(addr_xl) == 42) or is_ignored_token(addr_xl, sym_xl):
+                        continue
+                    sk_xl = f"xlayer:{addr_xl}"
+                    if sk_xl in _VOL_RADAR_SEEN or addr_xl in fomo_radar.tracked_alerts or fomo_radar.is_security_blocked("xlayer", addr_xl):
+                        continue
+                    c_xl = evaluate_evm_volume_candidate("xlayer", addr_xl, bp_xl)
+                    if c_xl and l2_vol_open:
+                        sc_xl = 65.0 * (c_xl["vol_5m"] / max(c_xl["liq"], 1.0)) * c_xl["accel"]
+                        l2_cands_all.append((sc_xl, c_xl, bp_xl))
+                    elif sk_xl not in getattr(fomo_radar, "smart_dip_alerted_set", set()):
+                        mc_xl = float(bp_xl.get("marketCap") or bp_xl.get("fdv") or 0.0)
+                        liq_xl = float((bp_xl.get("liquidity") or {}).get("usd") or 0.0)
+                        age_xl = _extract_pair_age_min(bp_xl, [bp_xl])
+                        if 80_000.0 <= mc_xl <= 5_000_000.0 and liq_xl >= 20_000.0:
+                            sd_xl = evaluate_smart_dip_reclaim(bp_xl, mc_xl, liq_xl, age_xl)
+                            if sd_xl is not None:
+                                l2_dip_cands_all.append((sd_xl["buys_pct"] * sd_xl["vol_m5"], {"chain": "xlayer", "ca": addr_xl, "symbol": sym_xl or "TOKEN", "mcap": mc_xl, "liq": liq_xl}, bp_xl))
+            else:
+                ink_addrs: list[str] = []
+                for item in raw_l2_pools:
+                    if not isinstance(item, dict):
+                        continue
+                    attrs = item.get("attributes") or {}
+                    fdv = float(attrs.get("market_cap_usd") or attrs.get("fdv_usd") or 0.0)
+                    liq_gt = float(attrs.get("reserve_in_usd") or 0.0)
+                    if not (35_000.0 <= fdv <= 8_000_000.0) or liq_gt < 15_000.0:
+                        continue
+                    rel_id = str((((item.get("relationships") or {}).get("base_token") or {}).get("data") or {}).get("id") or "")
+                    addr = rel_id.split("_", 1)[1].strip().lower() if "_" in rel_id else ""
+                    if addr.startswith("0x") and len(addr) == 42 and addr not in ink_addrs:
+                        sk = f"ink:{addr}"
+                        if sk not in _VOL_RADAR_SEEN and addr not in fomo_radar.tracked_alerts and not fomo_radar.is_security_blocked("ink", addr):
+                            ink_addrs.append(addr)
+                    if len(ink_addrs) >= 8:
+                        break
+                if ink_addrs:
+                    ds_ink_res = await asyncio.gather(
+                        *(fetch_dex_token_cached(client, a, ttl_sec=10.0, timeout=6.0, max_retries=0, chain="ink") for a in ink_addrs),
+                        return_exceptions=True,
+                    )
+                    for addr, td in zip(ink_addrs, ds_ink_res):
+                        ps = (td or {}).get("pairs") if isinstance(td, dict) else None
+                        if not isinstance(ps, list) or not ps:
+                            continue
+                        bp = select_best_pair(ps, "ink", addr)
+                        if not bp:
+                            continue
+                        c_ink = evaluate_evm_volume_candidate("ink", addr, bp)
+                        if c_ink and l2_vol_open:
+                            sc_ink = 65.0 * (c_ink["vol_5m"] / max(c_ink["liq"], 1.0)) * c_ink["accel"]
+                            l2_cands_all.append((sc_ink, c_ink, bp))
+                        elif f"ink:{addr}" not in getattr(fomo_radar, "smart_dip_alerted_set", set()):
+                            mc_i = float(bp.get("marketCap") or bp.get("fdv") or 0.0)
+                            liq_i = float((bp.get("liquidity") or {}).get("usd") or 0.0)
+                            age_i = _extract_pair_age_min(bp, ps)
+                            if 80_000.0 <= mc_i <= 5_000_000.0 and liq_i >= 20_000.0:
+                                sd_i = evaluate_smart_dip_reclaim(bp, mc_i, liq_i, age_i)
+                                if sd_i is not None:
+                                    l2_dip_cands_all.append((sd_i["buys_pct"] * sd_i["vol_m5"], {"chain": "ink", "ca": addr, "symbol": str((bp.get("baseToken") or {}).get("symbol") or "TOKEN"), "mcap": mc_i, "liq": liq_i}, bp))
+
     if cands_all:
         for _sc_v, cand_v, _bp_v in cands_all:
             _PRE_CHART.record_event(cand_v["chain"], cand_v["ca"].lower(), "vol_ignition", "Vol Ignition", ts=now_w)
@@ -3957,6 +4175,14 @@ async def process_volume_breakout_radar(
             _VOL_RADAR_SEEN[sk] = now_w
             _spawn_bg(_evaluate_and_send_volume_breakout(client, cfg, fomo_radar, stats, cand, initial_pair=bp_opt))
 
+    if l2_cands_all and l2_vol_open:
+        for _sc_v, cand_v, _bp_v in l2_cands_all:
+            _PRE_CHART.record_event(cand_v["chain"], cand_v["ca"].lower(), "vol_ignition", "Vol Ignition", ts=now_w)
+        l2_cands_all.sort(key=lambda x: x[0], reverse=True)
+        _sc_l2, cand_l2, bp_l2 = l2_cands_all[0]
+        _VOL_RADAR_SEEN[f"{cand_l2['chain']}:{cand_l2['ca'].lower()}"] = now_w
+        _spawn_bg(_evaluate_and_send_volume_breakout(client, cfg, fomo_radar, stats, cand_l2, initial_pair=bp_l2))
+
     if dip_cands_all:
         _SMART_DIP_SENT_TS[:] = [t for t in _SMART_DIP_SENT_TS if (now_w - t) < 3600.0]
         if len(_SMART_DIP_SENT_TS) < 2:
@@ -3964,6 +4190,14 @@ async def process_volume_breakout_radar(
             _sc_d, cand_d, bp_d = dip_cands_all[0]
             _VOL_RADAR_SEEN[f"{cand_d['chain']}:{cand_d['ca'].lower()}"] = now_w
             _spawn_bg(_evaluate_and_send_smart_dip_reclaim(client, cfg, fomo_radar, stats, cand_d, initial_pair=bp_d))
+
+    if l2_dip_cands_all:
+        _L2_SMART_DIP_SENT_TS[:] = [t for t in _L2_SMART_DIP_SENT_TS if (now_w - t) < 3600.0]
+        if len(_L2_SMART_DIP_SENT_TS) < 2:
+            l2_dip_cands_all.sort(key=lambda x: x[0], reverse=True)
+            _sc_ld, cand_ld, bp_ld = l2_dip_cands_all[0]
+            _VOL_RADAR_SEEN[f"{cand_ld['chain']}:{cand_ld['ca'].lower()}"] = now_w
+            _spawn_bg(_evaluate_and_send_smart_dip_reclaim(client, cfg, fomo_radar, stats, cand_ld, initial_pair=bp_ld))
 
 
 async def _handle_edge_refresh_card(
@@ -3974,21 +4208,27 @@ async def _handle_edge_refresh_card(
     """Фоново обновляет PNG-график и <blockquote> карточки после мгновенного Edge-клика ref:."""
     try:
         hint_chain = str(payload.get("chain") or "").strip().lower()
+        if hint_chain == "x-layer":
+            hint_chain = "xlayer"
         chain_id, raw_ca, ca_key = _resolve_token_chain_and_raw(str(payload.get("ca") or ""))
-        if hint_chain and hint_chain in ("solana", "base", "bsc", "ethereum"):
+        if hint_chain and hint_chain in ("solana", *_EVM_ALL_CHAINS):
             chain_id = hint_chain
         chat_id = str(payload.get("chat_id") or "")
         msg_id = int(payload.get("msg_id") or 0)
         if not ca_key or not chat_id or not msg_id or not _is_valid_token_address(raw_ca):
             return
-        ds_coro = request_json_safe(client, "GET", DEX_TOKENS_URL.format(address=raw_ca), timeout=6.0, max_retries=1)
-        if chain_id == "solana":
+        if chain_id == "xlayer":
+            xl_ps = await fetch_geckoterminal_token_pairs(client, "xlayer", [raw_ca], ttl_sec=5.0, timeout=6.0)
+            tdata = {"pairs": xl_ps}
+            jup_map = {}
+        elif chain_id == "solana":
+            ds_coro = request_json_safe(client, "GET", DEX_TOKENS_URL.format(address=raw_ca), timeout=6.0, max_retries=1)
             tdata, jup_map = await asyncio.gather(
                 ds_coro,
                 fetch_jupiter_v3_prices(client, [raw_ca], timeout=1.8),
             )
         else:
-            tdata = await ds_coro
+            tdata = await fetch_dex_token_cached(client, raw_ca, ttl_sec=5.0, timeout=6.0, max_retries=1, chain=chain_id)
             jup_map = {}
         pairs = (tdata or {}).get("pairs") if isinstance(tdata, dict) else None
         bp = select_best_pair(pairs, chain_id, raw_ca) if isinstance(pairs, list) and pairs else None
@@ -4124,7 +4364,9 @@ async def _reprice_shadow_learning_ledger(
 
     shadow_rows.sort(key=lambda item: item[0], reverse=True)
     candidates = [(ca_l, rec) for _ts, ca_l, rec in shadow_rows[:25]]
-    chunks = [candidates[i : i + 5] for i in range(0, len(candidates), 5)]
+    xl_cands = [(ca_l, rec) for ca_l, rec in candidates if str(rec.get("chain") or "").lower() in ("xlayer", "x-layer")]
+    ds_cands = [(ca_l, rec) for ca_l, rec in candidates if str(rec.get("chain") or "").lower() not in ("xlayer", "x-layer")]
+    chunks = [ds_cands[i : i + 5] for i in range(0, len(ds_cands), 5)]
     dex_sem = asyncio.Semaphore(4)
 
     async def _fetch_chunk_pairs(chunk: list[tuple[str, dict[str, Any]]]) -> list[dict[str, Any]]:
@@ -4136,7 +4378,15 @@ async def _reprice_shadow_learning_ledger(
         pairs = (tdata or {}).get("pairs") if isinstance(tdata, dict) else None
         return pairs if isinstance(pairs, list) else []
 
-    chunk_results = await asyncio.gather(*(_fetch_chunk_pairs(ch) for ch in chunks), return_exceptions=True)
+    xl_pairs_all: list[dict[str, Any]] = []
+    if xl_cands:
+        xl_pairs_all = await fetch_geckoterminal_token_pairs(
+            client, "xlayer", [str(rec.get("ca") or ca_l) for ca_l, rec in xl_cands], ttl_sec=15.0, timeout=10.0
+        )
+    chunk_results = await asyncio.gather(*(_fetch_chunk_pairs(ch) for ch in chunks), return_exceptions=True) if chunks else []
+    if xl_cands:
+        chunks.append(xl_cands)
+        chunk_results = list(chunk_results) + [xl_pairs_all]
 
     updated = 0
     single_fallback_budget = 5
@@ -4149,7 +4399,7 @@ async def _reprice_shadow_learning_ledger(
             if not best_pair and (len(chunk) > 1 or not pairs) and single_fallback_budget > 0:
                 single_fallback_budget -= 1
                 fb_data = await fetch_dex_token_cached(
-                    client, raw_ca, ttl_sec=15.0, timeout=7.0, max_retries=0
+                    client, raw_ca, ttl_sec=15.0, timeout=7.0, max_retries=0, chain=chain_id
                 )
                 fb_pairs = (fb_data or {}).get("pairs") if isinstance(fb_data, dict) else None
                 if isinstance(fb_pairs, list) and fb_pairs:
@@ -4235,11 +4485,19 @@ async def process_fomo_radar_milestones(
         await _reprice_shadow_learning_ledger(client, fomo_radar)
         return
 
-    chunks = [to_fetch[i : i + 5] for i in range(0, len(to_fetch), 5)]
+    xl_to_fetch = [
+        (ca, rec) for ca, rec in to_fetch
+        if str(rec.get("chain") or "").lower() in ("xlayer", "x-layer")
+    ]
+    ds_to_fetch = [
+        (ca, rec) for ca, rec in to_fetch
+        if str(rec.get("chain") or "").lower() not in ("xlayer", "x-layer")
+    ]
+    chunks = [ds_to_fetch[i : i + 5] for i in range(0, len(ds_to_fetch), 5)]
     dex_sem = asyncio.Semaphore(6)
     sol_fetch_mints = [
         str(rec.get("raw_address") or ca)
-        for ca, rec in to_fetch
+        for ca, rec in ds_to_fetch
         if str(rec.get("chain") or "").lower() == "solana"
     ]
 
@@ -4265,6 +4523,13 @@ async def process_fomo_radar_milestones(
         chunk_results = []
         jup_prices = {}
 
+    if xl_to_fetch:
+        xl_pairs_ms = await fetch_geckoterminal_token_pairs(
+            client, "xlayer", [str(rec.get("raw_address") or ca) for ca, rec in xl_to_fetch], ttl_sec=15.0, timeout=8.0
+        )
+        chunks.append(xl_to_fetch)
+        chunk_results = list(chunk_results) + [xl_pairs_ms]
+
     resolved_pairs: dict[str, dict[str, Any]] = dict(cached_pairs)
     single_fallback_budget = 12
     for chunk, raw_pairs in zip(chunks, chunk_results):
@@ -4276,7 +4541,7 @@ async def process_fomo_radar_milestones(
             if not best_pair and (len(chunk) > 1 or not pairs) and single_fallback_budget > 0:
                 single_fallback_budget -= 1
                 fb_data = await fetch_dex_token_cached(
-                    client, raw_ca, ttl_sec=15.0, timeout=7.0, max_retries=0
+                    client, raw_ca, ttl_sec=15.0, timeout=7.0, max_retries=0, chain=chain_id
                 )
                 fb_pairs = (fb_data or {}).get("pairs") if isinstance(fb_data, dict) else None
                 if isinstance(fb_pairs, list) and fb_pairs:
@@ -4593,7 +4858,7 @@ async def process_fomo_radar_milestones(
                         _ALPHA_HUNTER.record_winner_dev(
                             chain_id, cw_rec, raw_ca, sym_raw, cur_mcap, mult, cur_mcap=cur_mcap, liq_usd=liq_usd
                         )
-                if chain_id in ("base", "bsc") and _ALPHA_HUNTER is not None and mult >= 4.0 and cur_mcap >= 250_000.0 and liq_usd >= 20_000.0:
+                if chain_id in ("base", "bsc", "xlayer", "ink") and _ALPHA_HUNTER is not None and mult >= (3.0 if chain_id in _L2_ALPHA_CHAINS else 4.0) and cur_mcap >= (150_000.0 if chain_id in _L2_ALPHA_CHAINS else 250_000.0) and liq_usd >= (15_000.0 if chain_id in _L2_ALPHA_CHAINS else 20_000.0):
                     _spawn_bg(
                         _ALPHA_HUNTER.analyze_evm_winner_token(
                             client,
@@ -4855,8 +5120,10 @@ async def process_user_position_guards(
             need_fetch.append((ch_p, ca_raw_p, ca_l_p))
 
     if need_fetch:
-        sol_mints = [r for c, r, _ in need_fetch if c == "solana"]
-        chunks = [need_fetch[i : i + 5] for i in range(0, len(need_fetch), 5)]
+        xl_need = [it for it in need_fetch if it[0] in ("xlayer", "x-layer")]
+        ds_need = [it for it in need_fetch if it[0] not in ("xlayer", "x-layer")]
+        sol_mints = [r for c, r, _ in ds_need if c == "solana"]
+        chunks = [ds_need[i : i + 5] for i in range(0, len(ds_need), 5)]
 
         async def _fetch_pos_chunk(chunk: list[tuple[str, str, str]]) -> list[dict[str, Any]]:
             csv_a = ",".join(r for _, r, _ in chunk)
@@ -4864,14 +5131,26 @@ async def process_user_position_guards(
             ps = (td or {}).get("pairs") if isinstance(td, dict) else None
             return ps if isinstance(ps, list) else []
 
-        if sol_mints:
-            chunk_res, jup_pos = await asyncio.gather(
-                asyncio.gather(*(_fetch_pos_chunk(c) for c in chunks), return_exceptions=True),
-                fetch_jupiter_v3_prices(client, sol_mints, timeout=2.0),
+        xl_pos_pairs: list[dict[str, Any]] = []
+        if xl_need:
+            xl_pos_pairs = await fetch_geckoterminal_token_pairs(
+                client, "xlayer", [r for _, r, _ in xl_need], ttl_sec=15.0, timeout=8.0
             )
+        if chunks:
+            if sol_mints:
+                chunk_res, jup_pos = await asyncio.gather(
+                    asyncio.gather(*(_fetch_pos_chunk(c) for c in chunks), return_exceptions=True),
+                    fetch_jupiter_v3_prices(client, sol_mints, timeout=2.0),
+                )
+            else:
+                chunk_res = await asyncio.gather(*(_fetch_pos_chunk(c) for c in chunks), return_exceptions=True)
+                jup_pos = {}
         else:
-            chunk_res = await asyncio.gather(*(_fetch_pos_chunk(c) for c in chunks), return_exceptions=True)
+            chunk_res = []
             jup_pos = {}
+        if xl_need:
+            chunks.append(xl_need)
+            chunk_res = list(chunk_res) + [xl_pos_pairs]
         for chunk, raw_ps in zip(chunks, chunk_res):
             ps_list = raw_ps if isinstance(raw_ps, list) else []
             for ch, ca_raw, ca_l in chunk:
@@ -5637,7 +5916,7 @@ def _restore_missing_tracked_alerts_from_edge(
         if not isinstance(l_rec, dict):
             continue
         src = str(l_rec.get("source") or "").strip().lower()
-        if src not in ("solana", "multichain", "elysium"):
+        if src not in ("solana", "multichain", "xlayer_ink", "elysium"):
             continue
         al_ts = float(l_rec.get("ts") or 0.0)
         if al_ts <= 0.0 or (now_ts - al_ts) > 72 * 3600.0:
@@ -5655,7 +5934,7 @@ def _restore_missing_tracked_alerts_from_edge(
         if entry_mc <= 0.0:
             continue
         peak_mc = max(entry_mc, float(l_rec.get("peak_mcap") or entry_mc))
-        chain = str(l_rec.get("chain") or ("solana" if src == "solana" else "elysium")).strip().lower()
+        chain = str(l_rec.get("chain") or ("solana" if src == "solana" else ("xlayer" if src == "xlayer_ink" else "elysium"))).strip().lower()
         whales = int(l_rec.get("whales") or 1)
         fomo_radar.register_alert_for_exit_tracking(
             token_address=raw_ca,
@@ -5702,7 +5981,7 @@ def _backfill_learning_ledger_from_tracked(fomo_radar: Any) -> int:
             continue
         hint = _TRACKED_LEDGER_SETUP_HINTS.get(key)
         setup = str(rec.get("setup") or (hint[1] if hint else "") or "tracked_backfill").strip().lower()
-        source = str(rec.get("source") or (hint[0] if hint else "") or ("solana" if chain == "solana" else "multichain")).strip().lower()
+        source = str(rec.get("source") or (hint[0] if hint else "") or _topic_slot_for_chain(chain)).strip().lower()
         lead = str(rec.get("lead") or "").strip()
         if key not in _LEARNING_LEDGER:
             ts = float(rec.get("alerted_at_ts") or time.time())
@@ -7252,6 +7531,8 @@ _MULTICHAIN_EXPLORERS: dict[str, tuple[str, str]] = {
     "base": ("Basescan", "https://basescan.org/token/{ca}"),
     "ethereum": ("Etherscan", "https://etherscan.io/token/{ca}"),
     "bsc": ("BscScan", "https://bscscan.com/token/{ca}"),
+    "xlayer": ("OKLink", "https://www.oklink.com/xlayer/token/{ca}"),
+    "ink": ("Inkscan", "https://explorer.inkonchain.com/token/{ca}"),
 }
 
 
@@ -7310,10 +7591,12 @@ async def _handle_multichain_evm_ws_event(
     prof = _FOMO_DIR.by_handle.get(h_low) if _FOMO_DIR is not None else None
     balance_usd = float((prof or {}).get("balance_usd") or 0.0)
 
-    # Авто-создание топика 🌐 EVM MULTICHAIN перед отправкой карточек
-    had_topic = bool(_GROUP_UI and _GROUP_UI.topics.get("multichain"))
+    # Авто-создание топика (EVM MULTICHAIN или X LAYER · INK) перед отправкой карточек
+    topic_slot = _topic_slot_for_chain(chain)
+    topic_title = _topic_title_for_slot(topic_slot)
+    had_topic = bool(_GROUP_UI and _GROUP_UI.topics.get(topic_slot))
     if _GROUP_UI is not None and _GROUP_UI.group_chat_id and not had_topic:
-        tid = await _GROUP_UI.ensure_topic(client, cfg.telegram_bot_token, "multichain", "EVM MULTICHAIN")
+        tid = await _GROUP_UI.ensure_topic(client, cfg.telegram_bot_token, topic_slot, topic_title)
         if tid:
             _spawn_bg(_GROUP_UI.sync_to_github(client))
 
@@ -7374,7 +7657,7 @@ async def _handle_multichain_evm_ws_event(
                 if (now_ts - float(trim_map_mc.get(trim_key_mc) or 0.0)) >= 1200.0:
                     trim_map_mc[trim_key_mc] = now_ts
                     cur_mc_tr = 0.0
-                    tdata_tr = await request_json_safe(client, "GET", DEX_TOKENS_URL.format(address=ca), timeout=6.0, max_retries=0)
+                    tdata_tr = await fetch_dex_token_cached(client, ca, ttl_sec=5.0, timeout=6.0, max_retries=0, chain=chain)
                     pairs_tr = (tdata_tr or {}).get("pairs") if isinstance(tdata_tr, dict) else None
                     if isinstance(pairs_tr, list) and pairs_tr:
                         bp_tr = select_best_pair(pairs_tr, chain, ca)
@@ -7445,7 +7728,7 @@ async def _handle_multichain_evm_ws_event(
                         fomo_radar.save_state()
                         return
                     cur_mc_le = 0.0
-                    tdata_le = await request_json_safe(client, "GET", DEX_TOKENS_URL.format(address=ca), timeout=6.0, max_retries=0)
+                    tdata_le = await fetch_dex_token_cached(client, ca, ttl_sec=5.0, timeout=6.0, max_retries=0, chain=chain)
                     pairs_le = (tdata_le or {}).get("pairs") if isinstance(tdata_le, dict) else None
                     if isinstance(pairs_le, list) and pairs_le:
                         bp_le = select_best_pair(pairs_le, chain, ca)
@@ -7489,7 +7772,7 @@ async def _handle_multichain_evm_ws_event(
                 fomo_radar.save_state()
                 return
             cur_mc_val = 0.0
-            tdata_s = await request_json_safe(client, "GET", DEX_TOKENS_URL.format(address=ca), timeout=6.0, max_retries=0)
+            tdata_s = await fetch_dex_token_cached(client, ca, ttl_sec=5.0, timeout=6.0, max_retries=0, chain=chain)
             pairs_s = (tdata_s or {}).get("pairs") if isinstance(tdata_s, dict) else None
             if isinstance(pairs_s, list) and pairs_s:
                 bp_s = select_best_pair(pairs_s, chain, ca)
@@ -7548,7 +7831,7 @@ async def _handle_multichain_evm_ws_event(
     if alert_type != "buy" or usd_val < 200.0:
         return
 
-    tdata = await fetch_dex_token_cached(client, ca, ttl_sec=12.0, timeout=8.0, max_retries=1)
+    tdata = await fetch_dex_token_cached(client, ca, ttl_sec=12.0, timeout=8.0, max_retries=1, chain=chain)
     pairs = (tdata or {}).get("pairs") if isinstance(tdata, dict) else None
     if not isinstance(pairs, list) or not pairs:
         return
@@ -7565,7 +7848,9 @@ async def _handle_multichain_evm_ws_event(
     if liq_usd < 8_000.0 or mcap_val < 15_000.0:
         return
     _is_tracked_mc_pre = ca in fomo_radar.tracked_alerts and bool((fomo_radar.tracked_alerts.get(ca) or {}).get("targets"))
-    if not _is_tracked_mc_pre and (mcap_val < 45_000.0 or liq_usd < 20_000.0):
+    _mc_floor_pre = 35_000.0 if chain in _L2_ALPHA_CHAINS else 45_000.0
+    _liq_floor_pre = 15_000.0 if chain in _L2_ALPHA_CHAINS else 20_000.0
+    if not _is_tracked_mc_pre and (mcap_val < _mc_floor_pre or liq_usd < _liq_floor_pre):
         return
 
     age_min: float | None = _extract_pair_age_min(best_pair, pairs)
@@ -7714,10 +7999,10 @@ async def _handle_multichain_evm_ws_event(
         elif mc_sideways_pre and not sent_milestones and mcap_val <= 5_000_000.0 and usd_val >= 6_000.0:
             mc_ms = 2 if combo_count >= 2 else 1
             trigger_kind = "sideways_whale"
-        elif is_pinned_vip_mc and tier != "muted" and not sent_milestones and 45_000.0 <= mcap_val <= 1_500_000.0 and liq_usd >= 18_000.0 and usd_val >= 500.0:
+        elif is_pinned_vip_mc and tier != "muted" and not sent_milestones and (35_000.0 if chain in _L2_ALPHA_CHAINS else 45_000.0) <= mcap_val <= 1_500_000.0 and liq_usd >= (15_000.0 if chain in _L2_ALPHA_CHAINS else 18_000.0) and usd_val >= 500.0:
             mc_ms = 2 if combo_count >= 2 else 1
             trigger_kind = "ultra_solo"
-        elif mcap_val < 45_000.0 or liq_usd < 18_000.0:
+        elif mcap_val < (35_000.0 if chain in _L2_ALPHA_CHAINS else 45_000.0) or liq_usd < (15_000.0 if chain in _L2_ALPHA_CHAINS else 18_000.0):
             # v12.5 Ultra-lowcap high-WR lane ($22K-$45K, Liq>=$12K) strictly for high-WR FOMO traders / 2+ combos
             is_hw_mc = bool(
                 tier in ("ultra", "vip")
@@ -7871,11 +8156,11 @@ async def _handle_multichain_evm_ws_event(
             return
 
         # Auto-Pilot Circuit Breaker
-        cb_mc = _CIRCUIT_BREAKER.evaluate_setup("multichain", trigger_kind, chain, _LEARNING_LEDGER, now_ts=now_ts)
+        cb_mc = _CIRCUIT_BREAKER.evaluate_setup(topic_slot, trigger_kind, chain, _LEARNING_LEDGER, now_ts=now_ts)
         if cb_mc.get("shadow_only"):
-            logger.info("⚡ CircuitBreaker shadow-only multichain/%s (%s): $%s (%s)", trigger_kind, chain, sym_raw, cb_mc.get("reason"))
+            logger.info("⚡ CircuitBreaker shadow-only %s/%s (%s): $%s (%s)", topic_slot, trigger_kind, chain, sym_raw, cb_mc.get("reason"))
             _record_learning_alert(
-                chain=chain, ca=ca, symbol=sym_raw, source="multichain", setup=trigger_kind,
+                chain=chain, ca=ca, symbol=sym_raw, source=topic_slot, setup=trigger_kind,
                 entry_mcap=mcap_val, liq_usd=liq_usd, whales=max(combo_count, 1), lead=handle, shadow_only=True,
             )
             return
@@ -8193,7 +8478,10 @@ async def _handle_multichain_evm_ws_event(
         head_lines.append(f"<code>{html.escape(ca)}</code>")
 
         exp_label, exp_tpl = _MULTICHAIN_EXPLORERS[chain]
-        dex_url = str(best_pair.get("url") or f"https://dexscreener.com/{chain}/{ca}")
+        dex_url = str(
+            best_pair.get("url")
+            or (f"https://www.geckoterminal.com/x-layer/tokens/{ca}" if chain == "xlayer" else f"https://dexscreener.com/{chain}/{ca}")
+        )
         markup = build_pro_keyboard(
             cfg=cfg,
             token_address=ca,
@@ -8201,7 +8489,7 @@ async def _handle_multichain_evm_ws_event(
             tx_url=exp_tpl.format(ca=ca),
             cur_mcap=mcap,
             entry_mcap=mcap_val,
-            topic_slot="multichain",
+            topic_slot=topic_slot,
             handle=handle,
             tx_label=exp_label,
             chain=chain,
@@ -8210,7 +8498,7 @@ async def _handle_multichain_evm_ws_event(
         targets = await broadcast_alert(
             client,
             cfg,
-            "multichain",
+            topic_slot,
             "\n".join(head_lines),
             markup,
             photo_bytes=chart_png,
@@ -8235,7 +8523,7 @@ async def _handle_multichain_evm_ws_event(
                 creator_wallet=creator_addr,
                 alpha_score=alpha_mc,
                 setup=trigger_kind,
-                source="multichain",
+                source=topic_slot,
                 lead=handle,
                 buyers_wallets_map=_resolve_buyers_wallets_map(chain, non_muted_buyers, handle, mc_lead_w),
                 is_solo_entry=(trigger_kind in ("ultra_solo", "whale_solo", "insider_solo", "sideways_whale") or combo_count <= 1),
@@ -8263,7 +8551,7 @@ async def _handle_multichain_evm_ws_event(
                 chain=chain,
                 ca=ca,
                 symbol=sym_raw,
-                source="multichain",
+                source=topic_slot,
                 setup=trigger_kind,
                 entry_mcap=mcap_val,
                 liq_usd=liq_usd,
@@ -9472,7 +9760,7 @@ async def _dispatch_callout_ws_event(
         has_prior_co_buyer = bool(_CALLOUTS.recent_buys.get(pair_key_co))
         age_m_co: float | None = None
         if alert_type == "thesis" or is_eligible_co or usd_val >= 800.0 or has_prior_co_buyer or not is_new_co_card:
-            tdata = await fetch_dex_token_cached(client, ca, ttl_sec=20.0, timeout=7.0, max_retries=1)
+            tdata = await fetch_dex_token_cached(client, ca, ttl_sec=20.0, timeout=7.0, max_retries=1, chain=ch)
             pairs_raw_co = (tdata or {}).get("pairs") if isinstance(tdata, dict) else None
             if isinstance(pairs_raw_co, list) and pairs_raw_co:
                 pairs_co = pairs_raw_co
@@ -9543,7 +9831,7 @@ async def _dispatch_callout_ws_event(
                     return
                 fw_creator_co = str(snap_co.get("creator") or "")
                 fw_sec_text_co = str(snap_co.get("sec_text") or "")
-            elif ch in ("base", "bsc", "ethereum"):
+            elif ch in _EVM_ALL_CHAINS:
                 ok_fw_co, fw_r_co, mc_sec_co = await evaluate_evm_firewall(
                     client, ch, ca, bp, age_m_co,
                     alpha_hunter=_ALPHA_HUNTER, mcap_val=mcap_v, liq_usd=liq_v,
@@ -9797,7 +10085,7 @@ async def _maintenance_loop(
                     if _ALPHA_HUNTER is not None and _FOMO_DIR is not None:
                         _on_winner_cb = _make_on_winner_cb(client, cfg)
                         now_gt_m = time.monotonic()
-                        evm_chains_gt = tuple(c for c in ("base", "bsc", "ethereum") if c in cfg.chains)
+                        evm_chains_gt = tuple(c for c in _EVM_ALL_CHAINS if c in cfg.chains)
                         if evm_chains_gt and (now_gt_m - _ALPHA_HUNTER._last_evm_gt_trending_mono) >= 1800.0:
                             _ALPHA_HUNTER._last_evm_gt_trending_mono = now_gt_m
                             _spawn_bg(
@@ -10355,7 +10643,7 @@ async def main() -> None:
                 return w_evm, "base"
         else:
             if w_evm and w_evm.lower().startswith("0x") and len(w_evm) == 42:
-                return w_evm, (ch_l if ch_l in ("base", "bsc", "ethereum", "eth") else "base")
+                return w_evm, (ch_l if ch_l in ("base", "bsc", "ethereum", "eth", "xlayer", "ink") else "base")
             if w_sol and not w_sol.startswith("0x") and len(w_sol) >= 32:
                 return w_sol, "solana"
         return "", chain_hint
@@ -10382,12 +10670,13 @@ async def main() -> None:
         except NotImplementedError:
             pass
 
+    active_evm_wss_chains = tuple(c for c in _EVM_ALL_CHAINS if c in cfg.chains)
     sol_ultra_cnt = sum(1 for h in _FOMO_DIR.by_handle if _is_sol_ultra_handle(h))
     logger.info(
         "Старт HEX // ORACLE | Сеть: %s | Elysium RPC: %s | EVM WSS: %s | Интервал: %d сек | AI: %s (primary=%s, fallback=%s) | FOMO: %d EVM / %d SOL (%d ULTRA) | Shadow: %d EVM / %d SOL | Devs: %d",
         ", ".join(sorted(cfg.chains)),
         "ВКЛ" if cfg.enable_elysium_rpc else "ВЫКЛ",
-        "Base/BSC/ETH" if (cfg.enable_evm_wss_radar and cfg.enable_fomo_radar) else "ВЫКЛ",
+        ("/".join(c.upper() for c in active_evm_wss_chains) or "ВЫКЛ") if (cfg.enable_evm_wss_radar and cfg.enable_fomo_radar) else "ВЫКЛ",
         cfg.poll_interval_seconds,
         "ВКЛ" if cfg.enable_ai_audit else "ВЫКЛ",
         cfg.openai_model,
@@ -10411,6 +10700,15 @@ async def main() -> None:
             if not _GROUP_UI.topics.get("digest"):
                 dtid = await _GROUP_UI.ensure_topic(client, cfg.telegram_bot_token, "digest", "PULSE & DIGEST")
                 if dtid:
+                    try:
+                        await _GROUP_UI.sync_to_github(client)
+                    except Exception:
+                        pass
+            if (cfg.chains & _L2_ALPHA_CHAINS) and not _GROUP_UI.topics.get("xlayer_ink"):
+                l2_tid_boot = await _GROUP_UI.ensure_topic(
+                    client, cfg.telegram_bot_token, "xlayer_ink", _topic_title_for_slot("xlayer_ink")
+                )
+                if l2_tid_boot:
                     try:
                         await _GROUP_UI.sync_to_github(client)
                     except Exception:
@@ -10571,11 +10869,7 @@ async def main() -> None:
                     wl = str(w_addr or "").strip().lower()
                     if not (wl.startswith("0x") and len(wl) == 42) or wl in out or _is_blocked_evm_h(h):
                         continue
-                    if (
-                        _TRADER_STATS.get_edge_tier(h, chain_id="bsc") == "proven"
-                        or _TRADER_STATS.get_edge_tier(h, chain_id="base") == "proven"
-                        or _TRADER_STATS.get_edge_tier(h, chain_id="ethereum") == "proven"
-                    ):
+                    if any(_TRADER_STATS.get_edge_tier(h, chain_id=ch_e) == "proven" for ch_e in _EVM_ALL_CHAINS):
                         out[wl] = h
 
             # 3) Active non-fade EVM traders from evm_chain_traders (total_calls>=1, rug_rate<=0.30), sorted by (wins_2x, -rugs, total_calls)
@@ -10591,7 +10885,7 @@ async def main() -> None:
                     n_e = 0
                     w2_e = 0
                     rg_e = 0
-                    for ch_k in ("bsc", "base", "ethereum"):
+                    for ch_k in _EVM_ALL_CHAINS:
                         rec_c = ((getattr(_TRADER_STATS, "evm_chain_traders", None) or {}).get(ch_k) or {}).get(h_low_e)
                         if isinstance(rec_c, dict):
                             n_e += int(rec_c.get("total_calls") or 0)
@@ -10611,9 +10905,13 @@ async def main() -> None:
                     if wl_e not in out:
                         out[wl_e] = disp_e
 
-            # 4) Promoted / shadow EVM insiders
+            # 4) Promoted / shadow EVM insiders (prioritize mined X Layer / Ink wallets)
             if _ALPHA_HUNTER is not None and len(out) < cap:
-                for w_addr in (_ALPHA_HUNTER.shadow_wallets or {}).keys():
+                shadow_items = sorted(
+                    (_ALPHA_HUNTER.shadow_wallets or {}).items(),
+                    key=lambda kv: 0 if str((kv[1] or {}).get("chain") or "").lower() in _L2_ALPHA_CHAINS else 1,
+                )
+                for w_addr, _sw_meta in shadow_items:
                     if len(out) >= cap:
                         return out
                     wl = str(w_addr or "").strip().lower()
@@ -10666,13 +10964,13 @@ async def main() -> None:
             if ca_l in fomo_radar.tracked_alerts or ca_l in fomo_radar.token_buyers:
                 return True
             if _CALLOUTS is not None:
-                for ch_k in ("base", "bsc", "ethereum"):
+                for ch_k in _EVM_ALL_CHAINS:
                     if (ch_k, ca_l) in _CALLOUTS.active_callouts or (ch_k, ca_l) in _CALLOUTS.recent_buys:
                         return True
             return False
 
         async def _fetch_evm_price_and_symbol(chain_id: str, token_addr: str) -> tuple[float, str]:
-            tdata = await fetch_dex_token_cached(client, token_addr, ttl_sec=12.0, timeout=8.0, max_retries=1)
+            tdata = await fetch_dex_token_cached(client, token_addr, ttl_sec=12.0, timeout=8.0, max_retries=1, chain=chain_id)
             pairs = (tdata or {}).get("pairs") if isinstance(tdata, dict) else None
             if not isinstance(pairs, list) or not pairs:
                 return 0.0, ""
@@ -10706,7 +11004,7 @@ async def main() -> None:
                 stop_event=stop_event,
                 on_event=_handle_evm_wss_event,
                 on_health=_update_stream_health,
-                chains=("base", "bsc", "ethereum"),
+                chains=active_evm_wss_chains,
                 on_raw_log=lambda ch, side: _bump_telemetry("evm_wss_raw", f"{ch}:{side}"),
                 on_drop=lambda ch, reason: _bump_telemetry("evm_wss_drop", f"{ch}:{reason}"),
             )

@@ -113,6 +113,9 @@ CHAIN_BADGES: dict[str, str] = {
     "base": "BASE",
     "ethereum": "ETH",
     "bsc": "BSC",
+    "xlayer": "XLAYER",
+    "x-layer": "XLAYER",
+    "ink": "INK",
 }
 
 GMGN_CHAIN_SLUGS: dict[str, str] = {
@@ -121,6 +124,9 @@ GMGN_CHAIN_SLUGS: dict[str, str] = {
     "base": "base",
     "ethereum": "eth",
     "bsc": "bsc",
+    "xlayer": "xlayer",
+    "x-layer": "xlayer",
+    "ink": "ink",
 }
 
 DEX_EXPLORER_TX: dict[str, str] = {
@@ -129,6 +135,9 @@ DEX_EXPLORER_TX: dict[str, str] = {
     "base": "https://basescan.org/tx/{tx}",
     "ethereum": "https://etherscan.io/tx/{tx}",
     "bsc": "https://bscscan.com/tx/{tx}",
+    "xlayer": "https://www.oklink.com/xlayer/tx/{tx}",
+    "x-layer": "https://www.oklink.com/xlayer/tx/{tx}",
+    "ink": "https://explorer.inkonchain.com/tx/{tx}",
 }
 
 SEED_PINNED_VIPS_FALLBACK: tuple[str, ...] = (
@@ -223,6 +232,10 @@ def _chain_short_url_tx(chain: str, tx_hash: str, ca: str) -> str:
         return f"https://etherscan.io/token/{ca}"
     if ch == "bsc":
         return f"https://bscscan.com/token/{ca}"
+    if ch in ("xlayer", "x-layer"):
+        return f"https://www.oklink.com/xlayer/token/{ca}"
+    if ch == "ink":
+        return f"https://explorer.inkonchain.com/token/{ca}"
     return f"https://elysium.kinetiq.xyz/token/{ca}"
 
 
@@ -233,6 +246,8 @@ def _gmgn_url(chain: str, ca: str) -> str:
 
 def _dex_url(chain: str, ca: str) -> str:
     ch = str(chain or "").lower()
+    if ch in ("xlayer", "x-layer"):
+        return f"https://www.geckoterminal.com/x-layer/tokens/{ca}"
     return f"https://dexscreener.com/{ch}/{ca}"
 
 
@@ -263,7 +278,7 @@ def _profile_url(handle: str, fomo_dir: Any = None, wallet: str = "", chain: str
     if w:
         if ch_l in ("sol", "solana") and not w.startswith("0x") and len(w) >= 32:
             return f"https://gmgn.ai/sol/address/{w}"
-        slug = {"base": "base", "bsc": "bsc", "bnb": "bsc", "eth": "eth", "ethereum": "eth"}.get(ch_l, "")
+        slug = {"base": "base", "bsc": "bsc", "bnb": "bsc", "eth": "eth", "ethereum": "eth", "xlayer": "xlayer", "x-layer": "xlayer", "ink": "ink"}.get(ch_l, "")
         if slug and w.lower().startswith("0x") and len(w) == 42:
             return f"https://gmgn.ai/{slug}/address/{w}"
     # Cross-chain fallback from fomo_dir so EVM-only traders in LIVE TRADERS never lose their GMGN link
@@ -746,7 +761,7 @@ class PrivateInsiderHunter:
                 continue
             r_ch = str(rec.get("chain") or "").strip().lower()
             if ch_l == "evm":
-                if r_ch not in ("base", "bsc", "ethereum", "eth", "evm"):
+                if r_ch not in ("base", "bsc", "ethereum", "eth", "xlayer", "x-layer", "ink", "evm"):
                     continue
             elif r_ch != ch_l:
                 continue
@@ -768,7 +783,7 @@ class PrivateInsiderHunter:
         if not w_key:
             return (False, "Candidate (1 win)")
 
-        hop_chains = ("base", "bsc", "ethereum", "evm") if ch_l == "evm" else (ch_l,)
+        hop_chains = ("base", "bsc", "ethereum", "xlayer", "ink", "evm") if ch_l == "evm" else (ch_l,)
         if alpha_hunter is not None and hasattr(alpha_hunter, "is_shadow_pruned") and alpha_hunter.is_shadow_pruned(w_key):
             return (False, "Pruned")
 
@@ -1615,7 +1630,7 @@ class PrivateInsiderHunter:
         """Returns lowercased funder/cluster_funder addresses of non-pruned promoted insiders on chain."""
         raw_ch = str(chain or "solana").strip().lower()
         ch_l = "solana" if raw_ch in ("sol", "solana") else ("ethereum" if raw_ch == "eth" else raw_ch)
-        match_chains = {"base", "bsc", "ethereum", "eth", "evm"} if ch_l == "evm" else {ch_l}
+        match_chains = {"base", "bsc", "ethereum", "eth", "xlayer", "x-layer", "ink", "evm"} if ch_l == "evm" else {ch_l}
         out: set[str] = set()
         for rec in self.insiders.values():
             if not isinstance(rec, dict) or rec.get("status") != "promoted" or rec.get("is_cex_or_busy"):
@@ -2201,7 +2216,7 @@ class CalloutsEngine:
                     else:
                         min_solo = 400.0 if mcap_usd > 100_000.0 else 300.0
                 else:
-                    if ch_l in ("bsc", "base", "ethereum"):
+                    if ch_l in ("bsc", "base", "ethereum", "xlayer", "ink"):
                         min_solo = 600.0
                     else:
                         min_solo = 500.0 if mcap_usd > 100_000.0 else 400.0
@@ -3088,6 +3103,10 @@ class CalloutsEngine:
                 return "ETH"
             if c == "bsc":
                 return "BSC"
+            if c in ("xlayer", "x-layer"):
+                return "XLAYER"
+            if c == "ink":
+                return "INK"
             return c[:4].upper() if c else ""
 
         def _ingest_map(mp: Any, chain_lbl: str) -> None:
@@ -3387,12 +3406,21 @@ class CalloutsEngine:
         if not candidates:
             return 0
 
-        # Parallelize 5-CA DexScreener batch lookups (Sem 6) + batched Jupiter v3 overlay for Solana
-        chunks = [to_fetch[i : i + 5] for i in range(0, len(to_fetch), 5)]
+        # Parallelize 5-CA DexScreener batch lookups (Sem 6) + GeckoTerminal batch for X Layer + Jupiter v3 overlay for Solana
+        xl_cas_co = [
+            str(rec.get("ca") or "")
+            for _, rec in to_fetch
+            if str(rec.get("chain") or "").lower() in ("xlayer", "x-layer") and rec.get("ca")
+        ]
+        ds_to_fetch = [
+            it for it in to_fetch
+            if str(it[1].get("chain") or "").lower() not in ("xlayer", "x-layer")
+        ]
+        chunks = [ds_to_fetch[i : i + 5] for i in range(0, len(ds_to_fetch), 5)]
         ds_sem = asyncio.Semaphore(6)
         sol_mints = [
             str(rec.get("ca") or "")
-            for _, rec in to_fetch
+            for _, rec in ds_to_fetch
             if str(rec.get("chain") or "solana").lower() == "solana" and rec.get("ca")
         ]
 
@@ -3409,6 +3437,16 @@ class CalloutsEngine:
                 except Exception as exc:
                     logger.debug("CALLOUTS batch reprice fetch error: %s", _redact_err(exc, token))
                     return []
+
+        if xl_cas_co:
+            from web_intel import fetch_geckoterminal_token_pairs
+
+            xl_pairs_co = await fetch_geckoterminal_token_pairs(client, "xlayer", xl_cas_co, ttl_sec=15.0, timeout=6.0)
+            for p in xl_pairs_co:
+                pch = str(p.get("chainId") or "").lower()
+                pca = str((p.get("baseToken") or {}).get("address") or "").lower()
+                if pch and pca:
+                    all_pairs_by_ca.setdefault((pch, pca), []).append(p)
 
         if chunks:
             if sol_mints:
@@ -3432,7 +3470,7 @@ class CalloutsEngine:
 
         # Fallback single-token lookup only for CAs missing from batch response (parallelized)
         missing_cands = [
-            rec for _, rec in to_fetch
+            rec for _, rec in ds_to_fetch
             if rec.get("ca") and (str(rec.get("chain") or "solana").lower(), str(rec.get("ca") or "").lower()) not in all_pairs_by_ca
         ]
 

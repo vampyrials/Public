@@ -70,6 +70,8 @@ CHAINS = {
     "ethereum": {"gt": "eth", "rpc": "https://ethereum-rpc.publicnode.com", "chunk": 10000},
     "base": {"gt": "base", "rpc": "https://base-rpc.publicnode.com", "chunk": 50000},
     "bsc": {"gt": "bsc", "rpc": "https://bsc-rpc.publicnode.com", "chunk": 50000},
+    "xlayer": {"gt": "x-layer", "rpc": "https://rpc.xlayer.tech", "chunk": 10000},
+    "ink": {"gt": "ink", "rpc": "https://ink-rpc.publicnode.com", "chunk": 50000},
     "robinhood": {"gt": "robinhood", "rpc": "https://rpc.mainnet.chain.robinhood.com", "chunk": 5000000, "workers": 2, "batch": 5},
     "elysium": {"gt": None, "rpc": "https://rpc.elysium.kinetiq.xyz", "chunk": 50000, "workers": 4, "batch": 25, "rps": 12},  # Kinetiq official, archive; tuned for bot speed
     "solana": {"gt": "solana", "rpc": None, "chunk": 0},  # handled by solana_check.py

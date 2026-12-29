@@ -10623,7 +10623,7 @@ vm.runInNewContext(src, ctx);
   }};
   await ctx.__WORKER__.fetch(req, fakeEnv, {{ waitUntil() {{}} }});
   const ed = tgCalls.find(c => c.method === 'editMessageReplyMarkup');
-  if (!ed || !ed.body.reply_markup.inline_keyboard[0][1].text.includes('48¢ (+14¢ · +41%)')) throw new Error('Bad pmo edit: ' + JSON.stringify(ed));
+  if (!ed || ed.body.reply_markup.inline_keyboard.length !== 2 || !ed.body.reply_markup.inline_keyboard[1][0].text.includes('48¢ (+14¢ · +41%)')) throw new Error('Bad pmo edit: ' + JSON.stringify(ed));
   if (d1Writes !== 0 || kvWrites !== 0) throw new Error('Unexpected writes: d1=' + d1Writes + ' kv=' + kvWrites);
   console.log('V131_WORKER_PMO_OK');
 }})().catch(e => {{ console.error(e); process.exit(1); }});
@@ -11371,6 +11371,280 @@ vm.runInNewContext(src, ctx);
 
         # 7. Python 3.11 f-string backslash AST check
         for fname in ("web_intel.py", "paper_trader.py", "tools/quant_lab.py"):
+            src_f = Path(fname).read_text(encoding="utf-8")
+            tree_f = ast.parse(src_f, filename=fname)
+            for node in ast.walk(tree_f):
+                if isinstance(node, ast.JoinedStr):
+                    for part in node.values:
+                        if isinstance(part, ast.FormattedValue):
+                            seg = ast.get_source_segment(src_f, part.value) or ""
+                            self.assertNotIn("\\", seg, msg=f"Backslash in {fname} f-string: {seg}")
+
+    def test_v137_xlayer_and_ink_dedicated_topic_firewall_adapter_and_worker(self) -> None:
+        import ast
+        import os
+        import subprocess
+        from unittest.mock import AsyncMock, patch
+
+        import alpha_hunter
+        import chart_renderer
+        import config
+        import evm_wss_radar
+        import fomo_tracker
+        import formatting_ui
+        import main as bot_main
+        import market_pulse
+        import paper_trader
+        import scam_firewall
+        import trader_stats
+        import web_intel
+
+        # 1. Config & topic routing invariants
+        with patch.dict("os.environ", {}, clear=False):
+            os.environ.pop("CHAINS", None)
+            cfg_def = config.Config.from_env()
+            self.assertTrue({"base", "bsc", "ethereum", "xlayer", "ink", "solana"}.issubset(cfg_def.chains))
+        self.assertEqual(bot_main._topic_slot_for_chain("xlayer"), "xlayer_ink")
+        self.assertEqual(bot_main._topic_slot_for_chain("x-layer"), "xlayer_ink")
+        self.assertEqual(bot_main._topic_slot_for_chain("ink"), "xlayer_ink")
+        self.assertEqual(bot_main._topic_slot_for_chain("base"), "multichain")
+        self.assertEqual(bot_main._topic_slot_for_chain("bsc"), "multichain")
+        self.assertEqual(bot_main._topic_slot_for_chain("ethereum"), "multichain")
+        self.assertEqual(bot_main._topic_slot_for_chain("solana"), "solana")
+        self.assertEqual(bot_main._topic_title_for_slot("xlayer_ink"), "X LAYER · INK")
+        self.assertIn("xlayer", bot_main._MULTICHAIN_EXPLORERS)
+        self.assertIn("ink", bot_main._MULTICHAIN_EXPLORERS)
+
+        # Reply target priority honors xlayer_ink (prio 3) over combo (prio 1)
+        radar = fomo_tracker.ElysiumFomoRadar(Path("/tmp/nonexistent_v137_state.json"))
+        radar.tracked_alerts["0x1111111111111111111111111111111111111111"] = {
+            "targets": [("-1001", 10, 999), ("-1001", 9, 555)],
+        }
+        prio_t = radar.get_primary_reply_targets(
+            "0x1111111111111111111111111111111111111111",
+            topics_map={"combo": 999, "xlayer_ink": 555},
+        )
+        self.assertEqual(prio_t, [("-1001", 9, 555)])
+
+        # 2. GeckoTerminal pool -> DexScreener pair adapter + xlayer direct routing
+        gt_pool = {
+            "id": "x-layer_0x59a94ded8ad2943992a2df652d26762dbe269834",
+            "type": "pool",
+            "attributes": {
+                "address": "0x59a94ded8ad2943992a2df652d26762dbe269834",
+                "name": "CAT / WOKB",
+                "pool_created_at": "2026-12-28T12:00:00Z",
+                "base_token_price_usd": "0.0044",
+                "base_token_price_native_currency": "0.00005",
+                "fdv_usd": "440000",
+                "market_cap_usd": None,
+                "reserve_in_usd": "80000",
+                "volume_usd": {"m5": "14000", "h1": "65000", "h6": "200000", "h24": "500000"},
+                "price_change_percentage": {"m5": "12.5", "h1": "42.0", "h6": "180.0", "h24": "240.0"},
+                "transactions": {
+                    "m5": {"buys": 14, "sells": 5, "buyers": 9, "sellers": 4, "unique_traders": 12},
+                    "h1": {"buys": 80, "sells": 40, "buyers": 45, "sellers": 30, "unique_traders": 65},
+                },
+            },
+            "relationships": {
+                "base_token": {"data": {"id": "x-layer_0x1ec639bd0da5b45b63f2939fc9b9bf3c36aa98bb"}},
+                "quote_token": {"data": {"id": "x-layer_0xe538905cf8410324e03a5a23c1c177a474d59b2b"}},
+                "dex": {"data": {"id": "uniswap-v2-x-layer"}},
+            },
+        }
+        adapted = web_intel.geckoterminal_pool_to_dex_pair(gt_pool, "xlayer")
+        self.assertIsNotNone(adapted)
+        self.assertEqual(adapted["chainId"], "xlayer")
+        self.assertEqual(adapted["baseToken"]["address"], "0x1ec639bd0da5b45b63f2939fc9b9bf3c36aa98bb")
+        self.assertEqual(adapted["baseToken"]["symbol"], "CAT")
+        self.assertEqual(adapted["marketCap"], 440_000.0)
+        self.assertEqual(adapted["txns"]["m5"]["buyers"], 9)
+        self.assertIn("geckoterminal.com/x-layer/pools/", adapted["url"])
+
+        # 3. Calibrated L2 volume breakout candidate filter (base/bsc unchanged!)
+        self.assertIsNotNone(
+            scam_firewall.evaluate_evm_volume_candidate("xlayer", "0x1ec639bd0da5b45b63f2939fc9b9bf3c36aa98bb", adapted)
+        )
+        # Same modest L2 volume should NOT pass core base thresholds (unchanged!)
+        self.assertIsNone(
+            scam_firewall.evaluate_evm_volume_candidate("base", "0x1ec639bd0da5b45b63f2939fc9b9bf3c36aa98bb", adapted)
+        )
+        # Sell-heavy dump on X Layer MUST be rejected (e.g. b5/s5 = 18/23)
+        dump_pair = dict(adapted)
+        dump_pair["txns"] = {
+            "m5": {"buys": 18, "sells": 23, "buyers": 12, "sellers": 16},
+            "h1": {"buys": 58, "sells": 40},
+        }
+        self.assertIsNone(
+            scam_firewall.evaluate_evm_volume_candidate("xlayer", "0x1ec639bd0da5b45b63f2939fc9b9bf3c36aa98bb", dump_pair)
+        )
+
+        # 4. Live sellability + EIP-1167 clone helper + fail-closed firewalls for xlayer & ink
+        self.assertFalse(scam_firewall.check_pair_live_sellability({"txns": {"h1": {"buys": 10, "sells": 0}}}, 100_000)[0])
+        self.assertFalse(scam_firewall.check_pair_live_sellability({"txns": {"h1": {"buys": 30, "sells": 1}}}, 100_000)[0])
+        self.assertFalse(scam_firewall.check_pair_live_sellability({"txns": {"h1": {"buys": 2, "sells": 1}, "h6": {"sells": 2}}}, 100_000)[0])
+        self.assertTrue(scam_firewall.check_pair_live_sellability(adapted, 440_000)[0])
+
+        impl_addr = "1234567890abcdef1234567890abcdef12345678"
+        eip1167_code = "0x363d3d373d3d3d363d73" + impl_addr + "5af43d82803e903d91602b57fd5bf3"
+        self.assertEqual(scam_firewall._extract_eip1167_impl(eip1167_code), "0x" + impl_addr)
+        self.assertEqual(scam_firewall._extract_eip1167_impl("0x60806040"), "")
+
+        async def _run_fw_checks() -> None:
+            # X Layer fails closed if GoPlus unavailable
+            with patch("fomo_tracker.check_evm_multichain_security", new=AsyncMock(return_value={"ok": False})), \
+                 patch.object(scam_firewall, "fetch_geckoterminal_token_info", new=AsyncMock(return_value={"ok": True, "gt_score": 70.0, "holder_count": 500, "top10_pct": 20.0})), \
+                 patch.object(scam_firewall, "check_evm_rpc_contract_safety", new=AsyncMock(return_value={"ok": True, "has_selfdestruct": False})):
+                ok_xl, r_xl, _ = await scam_firewall.evaluate_evm_firewall(
+                    None, "xlayer", "0x1ec639bd0da5b45b63f2939fc9b9bf3c36aa98bb", adapted, 60.0, mcap_val=440_000.0, liq_usd=80_000.0
+                )
+                self.assertFalse(ok_xl)
+                self.assertIn("GoPlus", r_xl)
+
+            # X Layer passes when GoPlus clean + GT info holders/top10 healthy + sellable
+            with patch("fomo_tracker.check_evm_multichain_security", new=AsyncMock(return_value={"ok": True, "blocked": False, "holder_count": 0, "top10_pct": 0.0, "creator_address": "", "sec_text": ""})), \
+                 patch.object(scam_firewall, "fetch_geckoterminal_token_info", new=AsyncMock(return_value={"ok": True, "gt_score": 70.0, "holder_count": 1200, "top10_pct": 22.0})), \
+                 patch.object(scam_firewall, "check_evm_rpc_contract_safety", new=AsyncMock(return_value={"ok": True, "has_selfdestruct": False})):
+                ok_xl2, r_xl2, meta_xl2 = await scam_firewall.evaluate_evm_firewall(
+                    None, "xlayer", "0x1ec639bd0da5b45b63f2939fc9b9bf3c36aa98bb", adapted, 60.0, mcap_val=440_000.0, liq_usd=80_000.0
+                )
+                self.assertTrue(ok_xl2, msg=r_xl2)
+                self.assertIn("Top10 22%", meta_xl2["sec_text"])
+
+            # X Layer blocks high Top-10 from GT info
+            with patch("fomo_tracker.check_evm_multichain_security", new=AsyncMock(return_value={"ok": True, "blocked": False, "holder_count": 0, "top10_pct": 0.0, "creator_address": "", "sec_text": ""})), \
+                 patch.object(scam_firewall, "fetch_geckoterminal_token_info", new=AsyncMock(return_value={"ok": True, "gt_score": 70.0, "holder_count": 1200, "top10_pct": 48.0})), \
+                 patch.object(scam_firewall, "check_evm_rpc_contract_safety", new=AsyncMock(return_value={"ok": True, "has_selfdestruct": False})):
+                ok_xl3, r_xl3, _ = await scam_firewall.evaluate_evm_firewall(
+                    None, "xlayer", "0x1ec639bd0da5b45b63f2939fc9b9bf3c36aa98bb", adapted, 60.0, mcap_val=440_000.0, liq_usd=80_000.0
+                )
+                self.assertFalse(ok_xl3)
+                self.assertIn("Top-10", r_xl3)
+
+            # Ink fails closed if RPC unavailable
+            with patch.object(scam_firewall, "check_evm_rpc_contract_safety", new=AsyncMock(return_value={"ok": False})), \
+                 patch.object(scam_firewall, "fetch_geckoterminal_token_info", new=AsyncMock(return_value={"ok": True, "gt_score": 88.0, "holder_count": 500, "top10_pct": 18.0})):
+                ok_ink, r_ink, _ = await scam_firewall.evaluate_evm_firewall(
+                    None, "ink", "0xcf010ba185fd6ee6027b141e2c32614d673f8258", adapted, 60.0, mcap_val=440_000.0, liq_usd=80_000.0
+                )
+                self.assertFalse(ok_ink)
+                self.assertIn("RPC", r_ink)
+
+            # Ink blocks active owner + mint trap
+            with patch.object(scam_firewall, "check_evm_rpc_contract_safety", new=AsyncMock(return_value={"ok": True, "owner_active": True, "is_proxy": False, "has_selfdestruct": False, "has_mint": True, "has_blacklist": False, "has_pause": False})), \
+                 patch.object(scam_firewall, "fetch_geckoterminal_token_info", new=AsyncMock(return_value={"ok": True, "gt_score": 88.0, "holder_count": 500, "top10_pct": 18.0})):
+                ok_ink2, r_ink2, _ = await scam_firewall.evaluate_evm_firewall(
+                    None, "ink", "0xcf010ba185fd6ee6027b141e2c32614d673f8258", adapted, 60.0, mcap_val=440_000.0, liq_usd=80_000.0
+                )
+                self.assertFalse(ok_ink2)
+                self.assertIn("mint", r_ink2.lower())
+
+            # Ink passes EIP-1167 renounced clone with healthy GT score & live sellability
+            with patch.object(scam_firewall, "check_evm_rpc_contract_safety", new=AsyncMock(return_value={"ok": True, "owner_active": False, "is_proxy": False, "is_eip1167": True, "has_selfdestruct": False, "has_mint": False, "has_blacklist": False, "has_pause": False})), \
+                 patch.object(scam_firewall, "fetch_geckoterminal_token_info", new=AsyncMock(return_value={"ok": True, "gt_score": 88.0, "holder_count": 500, "top10_pct": 18.0})):
+                ok_ink3, r_ink3, meta_ink3 = await scam_firewall.evaluate_evm_firewall(
+                    None, "ink", "0xcf010ba185fd6ee6027b141e2c32614d673f8258", adapted, 60.0, mcap_val=440_000.0, liq_usd=80_000.0
+                )
+                self.assertTrue(ok_ink3, msg=r_ink3)
+                self.assertIn("Renounced", meta_ink3["sec_text"])
+
+            # evm_wss_radar live OKB lookup (mocked)
+            evm_wss_radar._NATIVE_USD_CACHE.pop("OKB", None)
+            mock_r = type("R", (), {"status_code": 200, "json": lambda self: {"data": [{"last": "87.35"}]}})()
+            mock_c = type("C", (), {"get": AsyncMock(return_value=mock_r)})()
+            okb_px = await evm_wss_radar._get_evm_native_usd(mock_c, "xlayer")
+            self.assertAlmostEqual(okb_px, 87.35, places=2)
+
+            # fetch_dex_token_cached routes xlayer straight to GeckoTerminal
+            with patch.object(web_intel, "fetch_geckoterminal_token_pairs", new=AsyncMock(return_value=[adapted])) as m_gt:
+                res_xl = await web_intel.fetch_dex_token_cached(None, "0x1ec639bd0da5b45b63f2939fc9b9bf3c36aa98bb", chain="xlayer")
+                self.assertEqual(m_gt.call_count, 1)
+                self.assertEqual(len((res_xl or {}).get("pairs") or []), 1)
+
+        asyncio.run(_run_fw_checks())
+
+        # 5. WSS, TraderStats isolation, UI, charts, market pulse, paper trader & explorer URLs
+        self.assertIn("xlayer", evm_wss_radar.EVM_WSS_CHAINS)
+        self.assertIn("ink", evm_wss_radar.EVM_WSS_CHAINS)
+        self.assertIn("0xe538905cf8410324e03a5a23c1c177a474d59b2b", evm_wss_radar.EVM_IGNORED_ADDRESSES["xlayer"])
+        self.assertIn("0x4200000000000000000000000000000000000006", evm_wss_radar.EVM_IGNORED_ADDRESSES["ink"])
+        self.assertEqual(evm_wss_radar.EVM_QUOTE_TOKENS["xlayer"]["0xe538905cf8410324e03a5a23c1c177a474d59b2b"][2], "OKB")
+
+        ts_eng = trader_stats.TraderStatsEngine(Path("/tmp/nonexistent_v137_ts.json"))
+        self.assertIsNot(ts_eng._traders_map_for("xlayer"), ts_eng.traders)
+        self.assertIsNot(ts_eng._traders_map_for("ink"), ts_eng.traders)
+        self.assertIs(ts_eng._traders_map_for("xlayer"), ts_eng.evm_chain_traders["xlayer"])
+        self.assertIs(ts_eng._traders_map_for("ink"), ts_eng.evm_chain_traders["ink"])
+
+        self.assertEqual(formatting_ui.format_gmgn_token_url("xlayer", "0xabc"), "https://gmgn.ai/xlayer/token/0xabc")
+        self.assertEqual(formatting_ui.format_gmgn_token_url("x-layer", "0xabc"), "https://gmgn.ai/xlayer/token/0xabc")
+        self.assertEqual(formatting_ui.format_gmgn_token_url("ink", "0xabc"), "https://gmgn.ai/ink/token/0xabc")
+        self.assertEqual(chart_renderer._GECKO_NETWORK_SLUGS["xlayer"], "x-layer")
+        self.assertEqual(chart_renderer._GECKO_NETWORK_SLUGS["ink"], "ink")
+        self.assertEqual(chart_renderer._CHART_NETWORK_LABELS["xlayer"], "XLAYER")
+        self.assertEqual(chart_renderer._CHART_NETWORK_LABELS["ink"], "INK")
+        self.assertIn(("x-layer", "XLAYER"), market_pulse.PULSE_CHAINS)
+        self.assertIn(("ink", "INK"), market_pulse.PULSE_CHAINS)
+        self.assertIn(("X Layer", "XLAYER"), market_pulse._LLAMA_CHAIN_MAP)
+        self.assertIn(("Ink", "INK"), market_pulse._LLAMA_CHAIN_MAP)
+        self.assertIn("xlayer", paper_trader.MEME_ALLOWED_CHAINS)
+        self.assertIn("ink", paper_trader.MEME_ALLOWED_CHAINS)
+        self.assertIn("oklink.com/xlayer", fomo_tracker.explorer_tx_url("xlayer", "0x1"))
+        self.assertIn("explorer.inkonchain.com", fomo_tracker.explorer_address_url("ink", "0x1"))
+
+        # 6. Cloudflare Worker JS Node VM parity tests
+        js_check = (
+            "const fs = require('fs'); const vm = require('vm');\n"
+            "let src = fs.readFileSync('cloudflare-worker/src/index.js', 'utf8').replace(/export default \\{[\\s\\S]*$/, '');\n"
+            "const hitUrls = [];\n"
+            "const ctx = {\n"
+            "  URL, Date, Math, Number, String, Boolean, Array, Object, Map, Set, JSON, RegExp, console, TextEncoder, AbortSignal, crypto: {},\n"
+            "  fetch: async (u) => {\n"
+            "    hitUrls.push(String(u));\n"
+            "    if (String(u).includes('/networks/x-layer/tokens/')) {\n"
+            "      return { ok: true, status: 200, json: async () => ({ data: { attributes: { symbol: 'XCAT', market_cap_usd: null, fdv_usd: '440000', total_reserve_in_usd: '80000' } }, included: [{ type: 'pool', attributes: { reserve_in_usd: '80000', fdv_usd: '440000', volume_usd: { h1: '25000' }, transactions: { h1: { buys: 60, sells: 40 } }, pool_created_at: '2026-12-28T12:00:00Z' } }] }) };\n"
+            "    }\n"
+            "    if (String(u).includes('dexscreener.com')) {\n"
+            "      return { ok: true, status: 200, json: async () => ({ pairs: [{ chainId: 'ink', baseToken: { address: '0xcf010ba185fd6ee6027b141e2c32614d673f8258', symbol: 'HKT' }, marketCap: 950000, liquidity: { usd: 120000 }, volume: { h1: 45000 }, txns: { h1: { buys: 70, sells: 30 } }, pairCreatedAt: 1798400000000 }] }) };\n"
+            "    }\n"
+            "    return { ok: false, status: 404, json: async () => ({}) };\n"
+            "  }\n"
+            "};\n"
+            "vm.runInNewContext(src, ctx);\n"
+            "(async () => {\n"
+            "  if (ctx.extractCardChain({ overview_html: '<b>$XCAT</b> <code>XLAYER</code>' }, {}, false) !== 'xlayer') throw new Error('extractCardChain xlayer');\n"
+            "  if (ctx.extractCardChain({ overview_html: '<b>$HKT</b> <code>INK</code>' }, {}, false) !== 'ink') throw new Error('extractCardChain ink');\n"
+            "  if (ctx.extractCardChain({ markup_json: JSON.stringify({ inline_keyboard: [[{ text: 'Chart', url: 'https://www.geckoterminal.com/x-layer/pools/0xabc' }]] }) }, {}, false) !== 'xlayer') throw new Error('extractCardChain gt url');\n"
+            "  if (!ctx.gmgnTokenUrl('xlayer', '0xAbC').includes('/xlayer/token/')) throw new Error('gmgnTokenUrl xlayer');\n"
+            "  if (!ctx.gmgnTokenUrl('ink', '0xAbC').includes('/ink/token/')) throw new Error('gmgnTokenUrl ink');\n"
+            "  if (ctx._chainTagOf('xlayer') !== 'XLAYER' || ctx._chainTagOf('ink') !== 'INK') throw new Error('_chainTagOf');\n"
+            "  if (ctx.guessGeckoNetwork(false, 'X LAYER') !== 'x-layer' || ctx.guessGeckoNetwork(false, 'INK') !== 'ink') throw new Error('guessGeckoNetwork');\n"
+            "  const qXl = await ctx.fetchLiveTokenQuote({}, '0x1ec639bd0da5b45b63f2939fc9b9bf3c36aa98bb', { card: { overview_html: '<code>XLAYER</code>' } });\n"
+            "  if (!qXl.pairFound || qXl.resolvedChain !== 'xlayer' || qXl.curMc !== 440000 || qXl.buysPct !== 60) throw new Error('qXl bad: ' + JSON.stringify(qXl));\n"
+            "  if (hitUrls.some(u => u.includes('dexscreener') && u.includes('0x1ec639bd'))) throw new Error('xlayer hit dexscreener!');\n"
+            "  const qInk = await ctx.fetchLiveTokenQuote({}, '0xcf010ba185fd6ee6027b141e2c32614d673f8258', { card: { overview_html: '<code>INK</code>' } });\n"
+            "  if (!qInk.pairFound || qInk.resolvedChain !== 'ink' || qInk.curMc !== 950000 || qInk.buysPct !== 70) throw new Error('qInk bad: ' + JSON.stringify(qInk));\n"
+            "  const hlLong0 = { inline_keyboard: [[{ text: 'HL · HYPE', url: 'https://app.hyperliquid.xyz/trade/HYPE' }, { text: '🔄 Live PnL', callback_data: 'hlpnl:0x1:HYPE' }]] };\n"
+            "  const hlLong1 = ctx.patchHlLivePnlMarkup(hlLong0, 'HYPE', 'hlpnl:0x1:HYPE', { text: '🟢 +$124.5K (+18% ROE) · 🔄', callback_data: 'hlpnl:0x1:HYPE', style: 'success' });\n"
+            "  if (hlLong1.inline_keyboard.length !== 2 || hlLong1.inline_keyboard[0].length !== 1 || !hlLong1.inline_keyboard[1][0].text.includes('+18% ROE')) throw new Error('hlLong1 bad: ' + JSON.stringify(hlLong1));\n"
+            "  const hlLong2 = ctx.patchHlLivePnlMarkup(hlLong1, 'HYPE', 'hlpnl:0x1:HYPE', { text: '🔴 -$42.0K (-6% ROE) · 🔄', callback_data: 'hlpnl:0x1:HYPE', style: 'danger' });\n"
+            "  if (hlLong2.inline_keyboard.length !== 2 || !hlLong2.inline_keyboard[1][0].text.includes('-6% ROE')) throw new Error('hlLong2 bad: ' + JSON.stringify(hlLong2));\n"
+            "  const hlShort = ctx.patchHlLivePnlMarkup(hlLong0, 'HYPE', 'hlpnl:0x1:HYPE', { text: '🟢 +$10K · 🔄', callback_data: 'hlpnl:0x1:HYPE', style: 'success' });\n"
+            "  if (hlShort.inline_keyboard.length !== 1 || hlShort.inline_keyboard[0].length !== 2) throw new Error('hlShort bad: ' + JSON.stringify(hlShort));\n"
+            "  console.log('V137_WORKER_XLAYER_INK_OK');\n"
+            "})().catch((e) => { console.error(e); process.exit(1); });\n"
+        )
+        res_js = subprocess.run(["node", "-e", js_check], capture_output=True, text=True, check=False)
+        self.assertEqual(res_js.returncode, 0, msg=res_js.stdout + "\n" + res_js.stderr)
+        self.assertIn("V137_WORKER_XLAYER_INK_OK", res_js.stdout)
+
+        # 7. Python 3.11 f-string backslash AST check on all modified .py files
+        for fname in (
+            "config.py", "web_intel.py", "evm_wss_radar.py", "scam_firewall.py",
+            "fomo_tracker.py", "alpha_hunter.py", "trader_stats.py", "callouts_engine.py",
+            "formatting_ui.py", "chart_renderer.py", "market_pulse.py", "digest_ui.py",
+            "paper_trader.py", "cloud_bridge.py", "main.py", "tools/pull_learning_snapshot.py",
+        ):
             src_f = Path(fname).read_text(encoding="utf-8")
             tree_f = ast.parse(src_f, filename=fname)
             for node in ast.walk(tree_f):

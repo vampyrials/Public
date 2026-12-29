@@ -18,6 +18,7 @@ logger = logging.getLogger("hex-oracle")
 MULTICHAIN_IGNORED_SYMBOLS = {
     "ETH", "WETH", "USDC", "USDT", "DAI", "USDBC", "WBTC", "CBBTC",
     "BNB", "WBNB", "SOL", "WSOL", "USD1", "USDE", "SUSDE", "STETH", "WSTETH", "CBETH",
+    "OKB", "WOKB", "USDG", "USDT0", "USD₮0", "XETH", "XBTC", "WETH.E", "USDC.E",
 }
 
 _SOL_MINT_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
@@ -396,6 +397,7 @@ _GOPLUS_CHAIN_IDS: dict[str, str] = {
     "ethereum": "1",
     "bsc": "56",
     "base": "8453",
+    "xlayer": "196",
 }
 _EVM_ADDR_RE = re.compile(r"^0x[0-9a-fA-F]{40}$")
 
@@ -720,6 +722,10 @@ def explorer_address_url(chain_id: str, address: str) -> str:
         return f"https://basescan.org/address/{address}"
     if c == "bsc":
         return f"https://bscscan.com/address/{address}"
+    if c in ("xlayer", "x-layer"):
+        return f"https://www.oklink.com/xlayer/address/{address}"
+    if c == "ink":
+        return f"https://explorer.inkonchain.com/address/{address}"
     return f"https://etherscan.io/address/{address}"
 
 
@@ -733,6 +739,10 @@ def explorer_tx_url(chain_id: str, tx_hash: str) -> str:
         return f"https://basescan.org/tx/{tx_hash}"
     if c == "bsc":
         return f"https://bscscan.com/tx/{tx_hash}"
+    if c in ("xlayer", "x-layer"):
+        return f"https://www.oklink.com/xlayer/tx/{tx_hash}"
+    if c == "ink":
+        return f"https://explorer.inkonchain.com/tx/{tx_hash}"
     return f"https://etherscan.io/tx/{tx_hash}"
 
 
@@ -2381,7 +2391,7 @@ class ElysiumFomoRadar:
         ca_l = str(token_address or "").strip().lower()
         h_raw = str(handle or "").strip().lstrip("@")
         h_low = h_raw.lower()
-        if ch not in ("solana", "base", "bsc", "ethereum") or not ca_l or not h_low:
+        if ch not in ("solana", "base", "bsc", "ethereum", "xlayer", "ink") or not ca_l or not h_low:
             return None
         if float(mcap_val or 0.0) < 150_000.0 or float(buy_usd or 0.0) < 300.0:
             return None
@@ -2585,7 +2595,7 @@ class ElysiumFomoRadar:
             return []
         prio_by_thread: dict[int, int] = {}
         if isinstance(topics_map, dict):
-            for slot, score in (("combo", 1), ("multichain", 3), ("solana", 3)):
+            for slot, score in (("combo", 1), ("multichain", 3), ("xlayer_ink", 3), ("solana", 3)):
                 tid = topics_map.get(slot)
                 if tid is not None:
                     try:

@@ -280,6 +280,7 @@ class GroupUIConfig:
         base_tg = f"https://api.telegram.org/bot{bot_token}"
         topic_specs = [
             ("multichain", "EVM MULTICHAIN"),
+            ("xlayer_ink", "X LAYER · INK"),
             ("solana", "SOLANA"),
             ("hyperliquid", "HYPERLIQUID"),
             ("polymarket", "POLYMARKET"),

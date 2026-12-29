@@ -907,6 +907,8 @@ _GECKO_NETWORK_SLUGS = {
     "ethereum": "eth", "eth": "eth",
     "base": "base",
     "bsc": "bsc", "bnb": "bsc",
+    "xlayer": "x-layer", "x-layer": "x-layer",
+    "ink": "ink",
     "solana": "solana", "sol": "solana",
 }
 _CHART_NETWORK_LABELS = {
@@ -914,6 +916,8 @@ _CHART_NETWORK_LABELS = {
     "base": "BASE",
     "ethereum": "ETH", "eth": "ETH",
     "bsc": "BSC", "bnb": "BSC",
+    "xlayer": "XLAYER", "x-layer": "XLAYER",
+    "ink": "INK",
 }
 _CHAIN_COLORS = {
     "bsc": (212, 216, 224),
@@ -921,6 +925,9 @@ _CHAIN_COLORS = {
     "base": (204, 210, 218),
     "ethereum": (196, 202, 212),
     "eth": (196, 202, 212),
+    "xlayer": (222, 226, 232),
+    "x-layer": (222, 226, 232),
+    "ink": (200, 188, 236),
     "solana": (220, 224, 232),
     "sol": (220, 224, 232),
 }
@@ -1820,7 +1827,7 @@ def render_digest_card_png(
 
     sol_cnt = int(((digest.get("solana") or {}).get("total_tokens")) or 0)
     evm_cnt = int(((digest.get("multichain") or digest.get("multichain_ext") or {}).get("total_tokens")) or 0)
-    foot_l = f"SOL {sol_cnt}  ·  EVM {evm_cnt}  ·  ACTIVE CHAINS: SOL · BASE · BSC · ETH"
+    foot_l = f"SOL {sol_cnt}  ·  EVM {evm_cnt}  ·  ACTIVE CHAINS: SOL · BASE · BSC · ETH · XLAYER · INK"
     draw.text((64, H - 52), foot_l, font=f_small, fill=TEXT_DIM)
     frw = int(draw.textlength("HEX // ORACLE", font=f_mono))
     draw.text((W - 64 - frw, H - 54), "HEX // ORACLE", font=f_mono, fill=TEXT_DIM)
@@ -2213,7 +2220,7 @@ def render_market_pulse_png(
     draw.text((px1 + 34, y1 + 28), f"CHAIN ROTATION · 24H DEX VOL ({rotation_source.upper()})", font=f_sec, fill=TEXT_DIM)
     raw_cv = chain_vols if isinstance(chain_vols, dict) else {}
     norm_cv: list[tuple[str, float, float | None, bool]] = []
-    for cl in ("SOL", "BASE", "BSC", "ETH"):
+    for cl in ("SOL", "BASE", "BSC", "ETH", "XLAYER", "INK"):
         item = raw_cv.get(cl)
         if isinstance(item, dict):
             v = max(0.0, float(item.get("vol_24h") or 0.0))
@@ -2225,19 +2232,26 @@ def render_market_pulse_png(
             norm_cv.append((cl, v, None, v > 0))
     norm_cv.sort(key=lambda x: x[1], reverse=True)
     tot_v = sum(x[1] for x in norm_cv)
-    cc_map = {"SOL": (224, 228, 236), "BASE": (188, 194, 204), "BSC": (204, 210, 220), "ETH": (164, 170, 180)}
-    f_ch_sm = _get_font("bold", 19)
+    cc_map = {
+        "SOL": (224, 228, 236),
+        "BASE": (188, 194, 204),
+        "BSC": (204, 210, 220),
+        "ETH": (164, 170, 180),
+        "XLAYER": (222, 226, 232),
+        "INK": (200, 188, 236),
+    }
+    f_ch_sm = _get_font("bold", 17)
     for i, (cl, cv, d1, ok) in enumerate(norm_cv):
-        yy = y1 + 84 + i * 70
+        yy = y1 + 80 + i * 48
         sh = (cv / tot_v) if tot_v > 0 else 0.0
         col = cc_map.get(cl, X_BLUE)
-        _draw_chain_pill(draw, px1 + 34, yy + 3, cl.lower(), f_ch_sm, height=36, canvas=img)
-        bx0, bmw = px1 + 148, pw - 565
-        _draw_liquid_bar(img, bx0, yy + 10, bx0 + bmw, yy + 31, sh if cv > 0 else 0.0, col, min_px=18)
+        _draw_chain_pill(draw, px1 + 34, yy, cl.lower(), f_ch_sm, height=30, canvas=img)
+        bx0, bmw = px1 + 168, pw - 585
+        _draw_liquid_bar(img, bx0, yy + 6, bx0 + bmw, yy + 24, sh if cv > 0 else 0.0, col, min_px=14)
         draw = ImageDraw.Draw(img)
         if ok and tot_v > 0:
             vol_s = f"{int(round(sh * 100)):>2d}%  {_fmt_compact_usd(cv)}"
-            draw.text((bx0 + bmw + 20, yy + 8), vol_s, font=f_mono, fill=TEXT_HI)
+            draw.text((bx0 + bmw + 20, yy + 3), vol_s, font=f_mono, fill=TEXT_HI)
             if d1 is not None and math.isfinite(d1):
                 ds = f"{d1:+.0f}%"
                 dw_tot = int(draw.textlength(ds, font=f_badge_sm)) + 26
@@ -2361,7 +2375,7 @@ def render_market_pulse_png(
         fb.append("Narratives: " + " · ".join(f"{n} ({cnt})" for n, cnt in hot_narratives[:3]))
     if pm_snapshots_count > 0:
         fb.append(f"PM {int(pm_snapshots_count)} mkts")
-    foot_l = "   |   ".join(fb) if fb else "ACTIVE CHAINS: SOL · BASE · BSC · ETH"
+    foot_l = "   |   ".join(fb) if fb else "ACTIVE CHAINS: SOL · BASE · BSC · ETH · XLAYER · INK"
     draw.text((64, H - 50), _fit_text_width(draw, foot_l, f_small, W - 360), font=f_small, fill=TEXT_DIM)
     frw = int(draw.textlength("HEX // ORACLE", font=f_mono))
     draw.text((W - 64 - frw, H - 52), "HEX // ORACLE", font=f_mono, fill=TEXT_DIM)

@@ -33,7 +33,7 @@ MEME_ALLOWED_SETUPS: set[str] = {
     "combo",
 }
 MEME_HIGH_LIQ_SETUPS: set[str] = {"combo", "god", "pinned_vip_solo"}
-MEME_ALLOWED_CHAINS: set[str] = {"solana", "base", "bsc"}
+MEME_ALLOWED_CHAINS: set[str] = {"solana", "base", "bsc", "xlayer", "ink"}
 
 HL_ALLOWED_SETUPS: set[str] = {
     "fresh_cluster",
@@ -152,6 +152,8 @@ _CHAIN_TAGS: dict[str, str] = {
     "base": "BASE",
     "bsc": "BSC",
     "ethereum": "ETH",
+    "xlayer": "XLAYER",
+    "ink": "INK",
 }
 
 
@@ -185,7 +187,7 @@ def _fmt_signed_usd(val: float) -> str:
 
 def _gmgn_token_url(chain: str, ca: str) -> str:
     ch = str(chain or "solana").lower()
-    slug = "sol" if ch == "solana" else ("eth" if ch == "ethereum" else ch)
+    slug = "sol" if ch == "solana" else ("eth" if ch == "ethereum" else ("xlayer" if ch == "x-layer" else ch))
     return f"https://gmgn.ai/{slug}/token/{ca}"
 
 
@@ -203,7 +205,7 @@ def _meme_slippage_rate(liq_usd: float, *, panic: bool = False) -> float:
 def _meme_leg_fee(chain: str, notional_usd: float) -> float:
     ch = str(chain or "solana").lower()
     n = max(0.0, float(notional_usd or 0.0))
-    if ch == "base":
+    if ch in ("base", "xlayer", "ink"):
         return n * 0.006 + 0.01
     if ch == "bsc":
         return n * 0.005 + 0.05

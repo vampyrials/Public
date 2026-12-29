@@ -540,11 +540,13 @@ def build_full_sync_payload(
             pm = float(item.get("peak_mcap") or em)
             lm = float(item.get("last_mcap") or pm)
             buyers = list(item.get("buyers") or item.get("handles") or [])
+            ch_it = str(item.get("chain_id") or "").strip().lower()
+            default_topic = "solana" if ch_it == "solana" else ("xlayer_ink" if ch_it in ("xlayer", "x-layer", "ink") else "multichain")
             sig_map[ca] = {
                 "ca": ca,
                 "symbol": str(item.get("symbol") or "TOKEN"),
                 "tier": "",
-                "topic": "combo" if len(buyers) >= 2 else "multichain",
+                "topic": "combo" if len(buyers) >= 2 else default_topic,
                 "entry_mcap": em,
                 "cur_mcap": lm,
                 "peak_mcap": pm,
@@ -583,11 +585,13 @@ def build_full_sync_payload(
                 if em > 0.0
                 else False
             )
+            ch_tr = str(tr.get("chain_id") or "").strip().lower()
+            default_tr_topic = "solana" if ch_tr == "solana" else ("xlayer_ink" if ch_tr in ("xlayer", "x-layer", "ink") else "multichain")
             sig_map[ca] = {
                 "ca": ca,
                 "symbol": str(tr.get("symbol") or "TOKEN"),
                 "tier": "",
-                "topic": "combo" if len(handles) >= 2 else "multichain",
+                "topic": "combo" if len(handles) >= 2 else default_tr_topic,
                 "entry_mcap": em,
                 "cur_mcap": lm,
                 "peak_mcap": pm,
@@ -614,7 +618,7 @@ def build_full_sync_payload(
             for t in rec.get("targets") or []:
                 if len(t) >= 3 and t[2] is not None and int(t[2]) in rev_topics:
                     cand = rev_topics[int(t[2])]
-                    if cand in ("multichain", "solana", "combo"):
+                    if cand in ("multichain", "solana", "combo", "xlayer_ink"):
                         topic = cand
             prev = sig_map.get(ca_l) or {}
             em = float(rec.get("entry_mcap") or prev.get("entry_mcap") or 0.0)

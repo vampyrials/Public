@@ -77,6 +77,7 @@ def _is_ignored_token(token_address: str, symbol: str = "") -> bool:
     return (addr_l in _FALLBACK_IGNORED_TOKENS) or (sym_u in _FALLBACK_IGNORED_SYMBOLS)
 
 
+_EVM_CHAINS: tuple[str, ...] = ("base", "ethereum", "bsc", "xlayer", "ink")
 DEX_TOKENS_BATCH_URL = "https://api.dexscreener.com/latest/dex/tokens/{addresses}"
 FINALIZE_AFTER_SECONDS = 24 * 3600.0          # 24ч окно для фоновых (неалертованных) покупок китов
 ALERTED_FINALIZE_AFTER_SECONDS = 72 * 3600.0  # 72ч окно для реальных алертов бота (alerted=True)
@@ -166,18 +167,14 @@ class TraderStatsEngine:
         self.traders: dict[str, dict[str, Any]] = {}
         self.sol_traders: dict[str, dict[str, Any]] = {}
         self.evm_chain_traders: dict[str, dict[str, dict[str, Any]]] = {
-            "base": {},
-            "ethereum": {},
-            "bsc": {},
+            ch: {} for ch in _EVM_CHAINS
         }
         self.active_trades: dict[str, dict[str, Any]] = {}
         self.recent_closed: list[dict[str, Any]] = []
         self.pair_stats: dict[str, dict[str, int]] = {}
         self.sol_pair_stats: dict[str, dict[str, int]] = {}
         self.evm_chain_pair_stats: dict[str, dict[str, dict[str, int]]] = {
-            "base": {},
-            "ethereum": {},
-            "bsc": {},
+            ch: {} for ch in _EVM_CHAINS
         }
         self.last_digest_day: str = ""
         self.rug_cooldown_until: dict[str, float] = {}
@@ -191,17 +188,21 @@ class TraderStatsEngine:
 
     def _traders_map_for(self, chain_id: str) -> dict[str, dict[str, Any]]:
         c = str(chain_id or "").lower()
+        if c == "x-layer":
+            c = "xlayer"
         if c == "solana":
             return self.sol_traders
-        if c in ("base", "ethereum", "bsc"):
+        if c in _EVM_CHAINS:
             return self.evm_chain_traders.setdefault(c, {})
         return self.traders
 
     def _pair_map_for(self, chain_id: str) -> dict[str, dict[str, int]]:
         c = str(chain_id or "").lower()
+        if c == "x-layer":
+            c = "xlayer"
         if c == "solana":
             return self.sol_pair_stats
-        if c in ("base", "ethereum", "bsc"):
+        if c in _EVM_CHAINS:
             return self.evm_chain_pair_stats.setdefault(c, {})
         return self.pair_stats
 
@@ -216,7 +217,7 @@ class TraderStatsEngine:
                 loaded_evm_t = raw.get("evm_chain_traders") or {}
                 self.evm_chain_traders = {
                     ch: dict(loaded_evm_t.get(ch) or {})
-                    for ch in ("base", "ethereum", "bsc")
+                    for ch in _EVM_CHAINS
                 }
                 self.active_trades = raw.get("active_trades") or {}
                 for _tr in self.active_trades.values():
@@ -233,7 +234,7 @@ class TraderStatsEngine:
                 loaded_evm_p = raw.get("evm_chain_pair_stats") or {}
                 self.evm_chain_pair_stats = {
                     ch: dict(loaded_evm_p.get(ch) or {})
-                    for ch in ("base", "ethereum", "bsc")
+                    for ch in _EVM_CHAINS
                 }
                 self.last_digest_day = str(raw.get("last_digest_day") or "")
                 now_load = time.time()
@@ -807,8 +808,24 @@ class TraderStatsEngine:
         else:
             addrs_to_fetch = list(unique_addrs)
 
-        for i in range(0, len(addrs_to_fetch), 5):
-            chunk_low = addrs_to_fetch[i : i + 5]
+        xl_addrs = [
+            a for a in addrs_to_fetch
+            if any(str(self.active_trades[tk].get("chain_id") or "").lower() in ("xlayer", "x-layer") for tk in addr_to_keys.get(a, []))
+        ]
+        ds_addrs = [a for a in addrs_to_fetch if a not in set(xl_addrs)]
+        if xl_addrs:
+            try:
+                from web_intel import fetch_geckoterminal_token_pairs
+
+                xl_pairs = await fetch_geckoterminal_token_pairs(client, "xlayer", xl_addrs, ttl_sec=15.0, timeout=10.0)
+                fetched_addrs.update(xl_addrs)
+                single_checked_addrs.update(xl_addrs)
+                _ingest_pairs(xl_pairs)
+            except Exception as exc_xl:
+                logger.debug("Ошибка обновления X Layer в TraderStatsEngine: %s", exc_xl)
+
+        for i in range(0, len(ds_addrs), 5):
+            chunk_low = ds_addrs[i : i + 5]
             chunk_raw = [addr_to_raw.get(a, a) for a in chunk_low]
             try:
                 resp = await client.get(
@@ -1173,11 +1190,11 @@ class TraderStatsEngine:
                 or (n >= AUTO_MUTE_MIN_CALLS and wr2 <= AUTO_MUTE_MAX_WR2)
             ):
                 return True
-        # Combined EVM check catches cross-chain ruggers split across bsc/base/ethereum
+        # Combined EVM check catches cross-chain ruggers split across EVM chains
         agg_n = 0
         agg_w2 = 0
         agg_rugs = 0
-        for ch_k in ("base", "ethereum", "bsc"):
+        for ch_k in _EVM_CHAINS:
             r_ch = (self.evm_chain_traders.get(ch_k) or {}).get(h)
             if isinstance(r_ch, dict):
                 agg_n += int(r_ch.get("total_calls") or 0)
@@ -1200,7 +1217,7 @@ class TraderStatsEngine:
                 return True
         evm_ec = 0
         evm_je = 0
-        for ch_k in ("base", "ethereum", "bsc"):
+        for ch_k in _EVM_CHAINS:
             er = (self.evm_chain_traders.get(ch_k) or {}).get(h)
             if isinstance(er, dict):
                 evm_ec += int(er.get("exit_calls") or 0)
@@ -1252,7 +1269,7 @@ class TraderStatsEngine:
         ):
             return "fade"
         sim_ok_proven = (sim_n < 5) or (avg_sim_roi is not None and avg_sim_roi >= 5.0)
-        is_strong_evm = c_low in ("base", "bsc", "ethereum") and n >= 4 and wr2 >= 0.45 and avg_mult >= 2.0 and rug_rate <= 0.15
+        is_strong_evm = c_low in _EVM_CHAINS and n >= 4 and wr2 >= 0.45 and avg_mult >= 2.0 and rug_rate <= 0.15
         is_proven = sim_ok_proven and (is_strong_evm or (n >= 5 and wr2 >= 0.35 and avg_mult >= 2.0 and rug_rate <= 0.18))
         if is_proven:
             recent = [x for x in (rec.get("recent") or []) if isinstance(x, list) and len(x) >= 2]
@@ -1269,7 +1286,7 @@ class TraderStatsEngine:
         traders_map = self._traders_map_for(c_low)
         rec = traders_map.get(h_low)
         n = int((rec or {}).get("total_calls") or 0)
-        if c_low in ("base", "ethereum", "bsc") and n < 5:
+        if c_low in _EVM_CHAINS and n < 5:
             agg_calls = 0
             agg_w2 = 0
             agg_w3 = 0
@@ -1283,7 +1300,7 @@ class TraderStatsEngine:
             agg_sum_em = 0.0
             agg_emc = 0
             agg_recent: list[Any] = []
-            for ch_k in ("base", "ethereum", "bsc"):
+            for ch_k in _EVM_CHAINS:
                 r_ch = (self.evm_chain_traders.get(ch_k) or {}).get(h_low)
                 if isinstance(r_ch, dict):
                     agg_calls += int(r_ch.get("total_calls") or 0)
@@ -1448,7 +1465,7 @@ class TraderStatsEngine:
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         """Агрегирует рейтинг снайперов и авто-мутов по Base, Ethereum, BSC и Elysium."""
         agg: dict[str, dict[str, Any]] = {}
-        maps_to_agg = [self.traders] + [self.evm_chain_traders.get(ch) or {} for ch in ("base", "ethereum", "bsc")]
+        maps_to_agg = [self.traders] + [self.evm_chain_traders.get(ch) or {} for ch in _EVM_CHAINS]
         for tmap in maps_to_agg:
             for h_key, rec in tmap.items():
                 if not isinstance(rec, dict):
@@ -1669,7 +1686,7 @@ class TraderStatsEngine:
         multi_ext_items = [
             x
             for x in raw_all_items
-            if str(x.get("chain_id") or "").lower() in ("base", "ethereum", "bsc")
+            if str(x.get("chain_id") or "").lower() in _EVM_CHAINS
         ]
         # Active chains only (Elysium permanently retired in v8)
         active_items = sol_items + multi_ext_items
@@ -1711,7 +1728,7 @@ class TraderStatsEngine:
         whales_24h: set[str] = set()
         for tr in self.active_trades.values():
             ch_t = str(tr.get("chain_id") or "").lower()
-            if ch_t not in ("solana", "base", "ethereum", "bsc"):
+            if ch_t not in ("solana", *_EVM_CHAINS):
                 continue
             tr_addr = str(tr.get("token_address") or "").lower()
             tr_sym = str(tr.get("symbol") or "")
@@ -1726,7 +1743,7 @@ class TraderStatsEngine:
                         whales_24h.add(h_n)
         for item in self.recent_closed:
             ch_i = str(item.get("chain_id") or "").lower()
-            if ch_i not in ("solana", "base", "ethereum", "bsc"):
+            if ch_i not in ("solana", *_EVM_CHAINS):
                 continue
             item_ts = float(item.get("alert_ts") or item.get("closed_at") or 0.0)
             if item_ts < cutoff:

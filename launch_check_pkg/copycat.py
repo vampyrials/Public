@@ -38,6 +38,8 @@ def _pretty_chain(chain):
         "ethereum": "Ethereum",
         "bsc": "BNB Chain",
         "base": "Base",
+        "xlayer": "X Layer",
+        "ink": "Ink",
         "solana": "Solana",
         "robinhood": "Robinhood Chain",
         "hyperevm": "HyperEVM",
