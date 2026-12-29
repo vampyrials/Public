@@ -237,6 +237,17 @@ def _get_launch_check_semaphore() -> asyncio.Semaphore:
 _LAST_MILESTONE_CHECK_MONO: float = 0.0
 _LAST_SHADOW_REPRICE_MONO: float = 0.0
 _LAST_VOL_RADAR_MONO: float = 0.0
+_DIGEST_SENT_DAYS_MEM: set[str] = set()
+
+
+def _merge_last_digest_day(day_str: str) -> None:
+    d = str(day_str or "").strip()
+    if not d:
+        return
+    _DIGEST_SENT_DAYS_MEM.add(d)
+    if _TRADER_STATS is not None and d > str(getattr(_TRADER_STATS, "last_digest_day", "") or ""):
+        _TRADER_STATS.last_digest_day = d
+        _TRADER_STATS._dirty = True
 _VOL_RADAR_EVM_IDX: int = 0
 _VOL_RADAR_L2_IDX: int = 0
 _VOL_RADAR_SEEN: dict[str, float] = {}
@@ -2923,36 +2934,55 @@ async def post_and_pin_digest(
         disable_notification=True,
         photo_bytes=png_bytes,
     )
+    if sent:
+        global _DEDUP_PUSH_URGENT
+        today_utc = now_utc.strftime("%Y-%m-%d")
+        _DIGEST_SENT_DAYS_MEM.add(today_utc)
+        if _TRADER_STATS is not None and hasattr(_TRADER_STATS, "mark_digest_sent"):
+            try:
+                _TRADER_STATS.mark_digest_sent()
+            except Exception as exc:
+                logger.warning("Ошибка mark_digest_sent: %s", _redact_secrets(exc))
+        _DEDUP_PUSH_URGENT = True
     if sent and _FOMO_RADAR is not None:
-        _FOMO_RADAR.last_digest_snapshot = snap
-        for _, t_msg_id, _ in sent:
-            if hasattr(_FOMO_RADAR, "set_digest_snapshot"):
-                _FOMO_RADAR.set_digest_snapshot(t_msg_id, snap)
-        _FOMO_RADAR.save_state()
+        try:
+            _FOMO_RADAR.last_digest_snapshot = snap
+            for _, t_msg_id, _ in sent:
+                if hasattr(_FOMO_RADAR, "set_digest_snapshot"):
+                    _FOMO_RADAR.set_digest_snapshot(t_msg_id, snap)
+            _FOMO_RADAR.save_state()
+        except Exception as exc:
+            logger.warning("Ошибка сохранения digest_snapshot: %s", _redact_secrets(exc))
     if sent and _CLOUD_BRIDGE is not None and _CLOUD_BRIDGE.is_enabled:
-        digest_tabs = {
-            "coins": format_digest_tab_caption("coins", snap, _ALPHA_HUNTER),
-            "traders": format_digest_tab_caption("traders", snap, _ALPHA_HUNTER),
-            "macro": format_digest_tab_caption("macro", snap, _ALPHA_HUNTER),
-        }
-        msg_ids = [int(m) for _, m, _ in sent if m]
-        kv_updates: dict[str, Any] = {
-            "digest_latest": {"date_str": date_str, "msg_ids": msg_ids, "tabs": digest_tabs}
-        }
-        for mid in msg_ids:
-            kv_updates[f"digest_msg:{mid}"] = {"date_str": date_str, "tabs": digest_tabs}
-        _spawn_bg(_CLOUD_BRIDGE.push_sync(client, kv=kv_updates))
+        try:
+            digest_tabs = {
+                "coins": format_digest_tab_caption("coins", snap, _ALPHA_HUNTER),
+                "traders": format_digest_tab_caption("traders", snap, _ALPHA_HUNTER),
+                "macro": format_digest_tab_caption("macro", snap, _ALPHA_HUNTER),
+            }
+            msg_ids = [int(m) for _, m, _ in sent if m]
+            kv_updates: dict[str, Any] = {
+                "digest_latest": {"date_str": date_str, "msg_ids": msg_ids, "tabs": digest_tabs}
+            }
+            for mid in msg_ids:
+                kv_updates[f"digest_msg:{mid}"] = {"date_str": date_str, "tabs": digest_tabs}
+            _spawn_bg(_CLOUD_BRIDGE.push_sync(client, kv=kv_updates))
+        except Exception as exc:
+            logger.warning("Ошибка синхронизации digest_latest в Edge: %s", _redact_secrets(exc))
     if sent and _GROUP_UI is not None and _GROUP_UI.group_chat_id:
-        for t_chat, t_msg_id, _ in sent:
-            if t_chat == _GROUP_UI.group_chat_id:
-                old_pin = int(_GROUP_UI.last_digest_pin_msg_id or 0)
-                if old_pin and old_pin != t_msg_id:
-                    await unpin_telegram_message(client, cfg, t_chat, old_pin)
-                if await pin_telegram_message(client, cfg, t_chat, t_msg_id):
-                    _GROUP_UI.last_digest_pin_msg_id = t_msg_id
-                    _GROUP_UI.save()
-                    await _GROUP_UI.sync_to_github(client)
-                break
+        try:
+            for t_chat, t_msg_id, _ in sent:
+                if t_chat == _GROUP_UI.group_chat_id:
+                    old_pin = int(_GROUP_UI.last_digest_pin_msg_id or 0)
+                    if old_pin and old_pin != t_msg_id:
+                        await unpin_telegram_message(client, cfg, t_chat, old_pin)
+                    if await pin_telegram_message(client, cfg, t_chat, t_msg_id):
+                        _GROUP_UI.last_digest_pin_msg_id = t_msg_id
+                        _GROUP_UI.save()
+                        await _GROUP_UI.sync_to_github(client)
+                    break
+        except Exception as exc:
+            logger.warning("Ошибка закрепления дайджеста: %s", _redact_secrets(exc))
     return sent
 
 
@@ -6041,6 +6071,8 @@ def _build_dedup_kv_payload(fomo_radar: Any) -> dict[str, Any]:
     dedup_kv["learning_ledger"] = _export_learning_ledger()
     dedup_kv["pre_chart"] = _PRE_CHART.export_state()
     dedup_kv["paper_trader"] = _PAPER_TRADER.export_state()
+    _dig_candidates = [str(getattr(_TRADER_STATS, "last_digest_day", "") or ""), *sorted(_DIGEST_SENT_DAYS_MEM)]
+    dedup_kv["last_digest_day"] = max((d for d in _dig_candidates if d), default="")
     return dedup_kv
 
 
@@ -10142,7 +10174,8 @@ async def _maintenance_loop(
                                 cw = str((tr_rec or {}).get("raw_creator_wallet") or (tr_rec or {}).get("creator_wallet") or "")
                                 if cw:
                                     _ALPHA_HUNTER.record_rugger_dev(cw, cl_ca, str(cl.get("symbol") or "TOKEN"), reason="closed_rug")
-                        if _TRADER_STATS.should_send_daily_digest(target_utc_hour=6):
+                        _today_dig_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+                        if _today_dig_utc not in _DIGEST_SENT_DAYS_MEM and _TRADER_STATS.should_send_daily_digest(target_utc_hour=6):
                             alerted_set = {k for k, v in fomo_radar.alerted_milestones.items() if v}
                             digest_data = _TRADER_STATS.get_daily_digest_data(24.0, alerted_addrs=alerted_set)
                             sent = await post_and_pin_digest(client, cfg, digest_data)
@@ -10169,14 +10202,14 @@ async def _maintenance_loop(
                                 disable_notification=False,
                             )
                     except Exception as exc:
-                        logger.debug("Ошибка авто-оценки статистики / дайджеста: %s", _redact_secrets(exc))
+                        logger.warning("Ошибка авто-оценки статистики / дайджеста: %s", _redact_secrets(exc), exc_info=True)
 
                 if _CLOUD_BRIDGE is not None and _CLOUD_BRIDGE.is_enabled:
                     now_m = time.monotonic()
                     if (now_m - _CLOUD_BRIDGE.last_state_pull_mono) >= 60.0:
                         _CLOUD_BRIDGE.last_state_pull_mono = now_m
                         _maybe_log_telemetry()
-                        _spawn_bg(_CLOUD_BRIDGE.sync_edge_mutes_into_local(client, fomo_radar, _GROUP_UI, callouts_engine=_CALLOUTS, macro_radars=_MACRO_RADARS, watchdog_state=_WATCHDOG_PERSIST, on_learning_ledger=_merge_learning_ledger, on_apex_seen=_merge_apex_seen, on_pre_chart=_PRE_CHART.merge_state, on_paper_trader=_PAPER_TRADER.merge_state))
+                        _spawn_bg(_CLOUD_BRIDGE.sync_edge_mutes_into_local(client, fomo_radar, _GROUP_UI, callouts_engine=_CALLOUTS, macro_radars=_MACRO_RADARS, watchdog_state=_WATCHDOG_PERSIST, on_learning_ledger=_merge_learning_ledger, on_apex_seen=_merge_apex_seen, on_pre_chart=_PRE_CHART.merge_state, on_paper_trader=_PAPER_TRADER.merge_state, on_digest_day=_merge_last_digest_day))
                     dedup_elapsed = now_m - _CLOUD_BRIDGE.last_dedup_push_mono
                     if dedup_elapsed >= 300.0 or (_DEDUP_PUSH_URGENT and dedup_elapsed >= 15.0):
                         _CLOUD_BRIDGE.last_dedup_push_mono = now_m
@@ -10339,6 +10372,9 @@ async def _macro_send_with_apex(
         disable_notification=disable_notification,
         reply_to_message_id=reply_to_message_id,
     )
+    if targets:
+        global _DEDUP_PUSH_URGENT
+        _DEDUP_PUSH_URGENT = True
     if targets and not reply_to_message_id:
         plain = html.unescape(re.sub(r"<[^>]+>", "", text))
         max_usd = _extract_macro_trade_usd(topic_slot, plain)
@@ -10733,7 +10769,7 @@ async def main() -> None:
                 await _CALLOUTS.ensure_topic(client, cfg, _GROUP_UI)
         if _CLOUD_BRIDGE is not None and _CLOUD_BRIDGE.is_enabled:
             logger.info("☁️ Cloudflare Edge + D1 Bridge активен (%s) — Webhook-очередь включена", _CLOUD_BRIDGE.base_url)
-            await _CLOUD_BRIDGE.sync_edge_mutes_into_local(client, fomo_radar, _GROUP_UI, callouts_engine=_CALLOUTS, macro_radars=_MACRO_RADARS, watchdog_state=_WATCHDOG_PERSIST, on_learning_ledger=_merge_learning_ledger, on_apex_seen=_merge_apex_seen, on_pre_chart=_PRE_CHART.merge_state, on_paper_trader=_PAPER_TRADER.merge_state)
+            await _CLOUD_BRIDGE.sync_edge_mutes_into_local(client, fomo_radar, _GROUP_UI, callouts_engine=_CALLOUTS, macro_radars=_MACRO_RADARS, watchdog_state=_WATCHDOG_PERSIST, on_learning_ledger=_merge_learning_ledger, on_apex_seen=_merge_apex_seen, on_pre_chart=_PRE_CHART.merge_state, on_paper_trader=_PAPER_TRADER.merge_state, on_digest_day=_merge_last_digest_day)
             if _MACRO_RADARS is not None:
                 _MACRO_RADARS.on_paper_event = lambda ev: _spawn_bg(_handle_macro_paper_event(client, cfg, ev))
             if not _PAPER_TRADER.welcomed and cfg.telegram_chat_id and not str(cfg.telegram_chat_id).startswith("-"):

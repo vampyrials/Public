@@ -2130,6 +2130,7 @@ class ElysiumFomoRadar:
         """Сохраняет снимок дайджеста по message_id (хранит последние 5) и обновляет fallback."""
         if not isinstance(snap, dict):
             return
+        now_ts = time.time()
         key = str(int(msg_id))
         snap_copy = dict(snap)
         self.digest_snapshots.pop(key, None)

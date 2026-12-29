@@ -1652,6 +1652,17 @@ class MacroRadarsEngine:
             "last_market_pulse_msg_id": int(self.last_market_pulse_msg_id or 0),
             "pm_seen_txs": list(self.pm_seen_txs)[-150:],
             "pm_last_trade_ts": int(self.pm_last_trade_ts or 0),
+            "pm_last_alert_prob": {
+                str(k): round(float(v), 4)
+                for k, v in list(self.pm_last_alert_prob.items())[-200:]
+                if v is not None
+            },
+            "pm_shock_count_24h": {
+                str(k): fresh_ts
+                for k, v in (self.pm_shock_count_24h or {}).items()
+                if isinstance(v, list)
+                and (fresh_ts := [round(float(t), 1) for t in v if (now - float(t or 0.0)) <= 86400.0][-6:])
+            },
             "pm_tracked_bets": dict(list(self.pm_tracked_bets.items())[-60:]),
             "pm_niche_snipers": {
                 str(k): dict(v)
@@ -1772,6 +1783,46 @@ class MacroRadarsEngine:
                 self._dirty = True
         except (TypeError, ValueError):
             pass
+        cloud_shocks = data.get("pm_shock_count_24h")
+        if isinstance(cloud_shocks, dict):
+            for mid_k, raw_list in cloud_shocks.items():
+                if not isinstance(raw_list, list):
+                    continue
+                smk = str(mid_k)
+                cur_list = [float(t) for t in (self.pm_shock_count_24h.get(smk) or []) if (now - float(t or 0.0)) <= 86400.0]
+                merged_ts = list(cur_list)
+                added_sh = False
+                for t_raw in raw_list:
+                    try:
+                        tf = float(t_raw)
+                    except (TypeError, ValueError):
+                        continue
+                    if (now - tf) > 86400.0 or tf <= 0.0:
+                        continue
+                    if not any(abs(tf - ex_t) <= 60.0 for ex_t in merged_ts):
+                        merged_ts.append(tf)
+                        added_sh = True
+                if added_sh or (merged_ts and len(merged_ts) != len(cur_list)):
+                    merged_ts.sort()
+                    self.pm_shock_count_24h[smk] = merged_ts[-6:]
+                    self._dirty = True
+        cloud_prob = data.get("pm_last_alert_prob")
+        if isinstance(cloud_prob, dict):
+            for mid_k, p_raw in cloud_prob.items():
+                try:
+                    pf = float(p_raw)
+                except (TypeError, ValueError):
+                    continue
+                smk = str(mid_k)
+                if smk not in self.pm_last_alert_prob:
+                    self.pm_last_alert_prob[smk] = round(pf, 4)
+                    self._dirty = True
+                else:
+                    c_sh = [float(t) for t in (cloud_shocks.get(smk) or [])] if isinstance(cloud_shocks, dict) else []
+                    l_sh = [float(t) for t in (self.pm_shock_count_24h.get(smk) or [])]
+                    if c_sh and (not l_sh or max(c_sh) > max(l_sh)):
+                        self.pm_last_alert_prob[smk] = round(pf, 4)
+                        self._dirty = True
         cloud_bets = data.get("pm_tracked_bets")
         if isinstance(cloud_bets, dict):
             for bk, bval in cloud_bets.items():
@@ -1786,6 +1837,21 @@ class MacroRadarsEngine:
                         bv["ts"] = bv["entry_ts"]
                     self.pm_tracked_bets[sbk] = bv
                     self._dirty = True
+                else:
+                    cur_b = self.pm_tracked_bets[sbk]
+                    if bval.get("odds_shift_12c_sent") and not cur_b.get("odds_shift_12c_sent"):
+                        cur_b["odds_shift_12c_sent"] = True
+                        self._dirty = True
+                    if bval.get("player_exited") and not cur_b.get("player_exited"):
+                        cur_b["player_exited"] = True
+                        self._dirty = True
+                    c_ms = [int(x) for x in (bval.get("milestones_sent") or []) if isinstance(x, (int, float))]
+                    if c_ms:
+                        l_ms = [int(x) for x in (cur_b.get("milestones_sent") or []) if isinstance(x, (int, float))]
+                        u_ms = sorted(set(l_ms) | set(c_ms))
+                        if u_ms != sorted(set(l_ms)):
+                            cur_b["milestones_sent"] = u_ms
+                            self._dirty = True
         cloud_out = data.get("pm_outcomes")
         if isinstance(cloud_out, list):
             seen_out = {
@@ -4609,21 +4675,20 @@ class MacroRadarsEngine:
                 continue
 
             cd_key = f"pm:{mid}"
-            last_alert_p = self.pm_last_alert_prob.get(mid)
+            cid_cd_key = f"pm_cid:{cond_id_m}" if cond_id_m else ""
             recent_shocks = [float(t) for t in (self.pm_shock_count_24h.get(mid) or []) if (now - float(t)) <= 86400.0]
             if len(recent_shocks) >= PM_MAX_SHOCKS_24H:
                 continue
-            is_refire = False
-            if self._on_cooldown(cd_key, PM_COOLDOWN_SEC, now):
-                if last_alert_p is None or abs(p0 - last_alert_p) < PM_REFIRE_DELTA:
-                    continue
-                is_refire = True
+            if self._on_cooldown(cd_key, 24 * 3600.0, now):
+                continue
+            if cid_cd_key and self._on_cooldown(cid_cd_key, 24 * 3600.0, now):
+                continue
 
             if not slug or alerts_sent >= 3:
                 continue
 
             ev_cd_key = f"pm_ev:{ev_slug or slug}"
-            if not is_refire and self._on_cooldown(ev_cd_key, PM_EV_COOLDOWN_SEC, now):
+            if self._on_cooldown(ev_cd_key, PM_EV_COOLDOWN_SEC, now):
                 continue
 
             topic_ok = await self._ensure_slot_topic(client, cfg, group_ui, PM_TOPIC_SLOT, PM_TOPIC_TITLE)
@@ -4632,10 +4697,13 @@ class MacroRadarsEngine:
 
             self.cooldowns[cd_key] = now
             self.cooldowns[ev_cd_key] = now
+            if cid_cd_key:
+                self.cooldowns[cid_cd_key] = now
             self.pm_last_alert_prob[mid] = round(p0, 4)
             recent_shocks.append(now)
             self.pm_shock_count_24h[mid] = recent_shocks[-6:]
             self._dirty = True
+            self.save(force=False)
 
             badge = _pm_category_badge(question, slug)
             up = best_delta > 0
@@ -5039,15 +5107,22 @@ class MacroRadarsEngine:
                 self._dirty = True
 
             delta_c_now = cur_c - entry_c
+            odds12_cd_key = f"pm_odds12:{cid}"
             if (
                 not ms_fired_now
                 and not ms_sent
                 and not bet.get("odds_shift_12c_sent")
+                and not self._on_cooldown(odds12_cd_key, 24 * 3600.0, now)
                 and abs(delta_c_now) >= 12
                 and str(bet.get("kind") or "") != "shift"
             ):
+                self.cooldowns[odds12_cd_key] = now
+                for _ob_k, _ob_v in self.pm_tracked_bets.items():
+                    if isinstance(_ob_v, dict) and str(_ob_v.get("cond_id") or "").strip() == cid:
+                        _ob_v["odds_shift_12c_sent"] = True
                 bet["odds_shift_12c_sent"] = True
                 self._dirty = True
+                self.save(force=True)
                 sh_ico = "📈" if delta_c_now > 0 else "📉"
                 sh_txt = (
                     f"{sh_ico} <b>ODDS {delta_c_now:+d}¢</b> · <code>{entry_c}¢ → {cur_c}¢</code> ({roi_now:+.0f}%)"

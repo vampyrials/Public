@@ -1231,6 +1231,116 @@ function buildOpsStatusMarkup(env) {
   return { inline_keyboard: [row] };
 }
 
+function mergeMacroState(existingMacro, incomingMacro, nowSec = Math.floor(Date.now() / 1000)) {
+  const ex = existingMacro && typeof existingMacro === "object" ? existingMacro : {};
+  const inc = incomingMacro && typeof incomingMacro === "object" ? incomingMacro : {};
+  if (!Object.keys(ex).length) return Object.assign({}, inc);
+  if (!Object.keys(inc).length) return Object.assign({}, ex);
+  const out = Object.assign({}, ex, inc);
+
+  // 1. cooldowns (union Math.max, prune > 48h, cap 400)
+  const cds = {};
+  for (const src of [ex.cooldowns, inc.cooldowns]) {
+    if (!src || typeof src !== "object") continue;
+    for (const [k, v] of Object.entries(src)) {
+      const ts = Number(v || 0);
+      if (Number.isFinite(ts) && ts > 0 && (nowSec - ts) <= 48 * 3600) {
+        if (!cds[k] || ts > cds[k]) cds[k] = ts;
+      }
+    }
+  }
+  const cdEnt = Object.entries(cds).sort((a, b) => b[1] - a[1]).slice(0, 400);
+  out.cooldowns = Object.fromEntries(cdEnt);
+
+  // 2. pm_resolved_keys (union Math.max, prune > 14d, cap 300)
+  const rks = {};
+  for (const src of [ex.pm_resolved_keys, inc.pm_resolved_keys]) {
+    if (!src || typeof src !== "object") continue;
+    for (const [k, v] of Object.entries(src)) {
+      const ts = Number(v || 0);
+      if (Number.isFinite(ts) && ts > 0 && (nowSec - ts) <= 14 * 86400) {
+        if (!rks[k] || ts > rks[k]) rks[k] = ts;
+      }
+    }
+  }
+  const rkEnt = Object.entries(rks).sort((a, b) => b[1] - a[1]).slice(0, 300);
+  out.pm_resolved_keys = Object.fromEntries(rkEnt);
+
+  // 3. pm_shock_count_24h (union timestamps <= 24h, dedup <= 60s, cap 6)
+  const shocks = {};
+  for (const src of [ex.pm_shock_count_24h, inc.pm_shock_count_24h]) {
+    if (!src || typeof src !== "object") continue;
+    for (const [k, arr] of Object.entries(src)) {
+      if (!Array.isArray(arr)) continue;
+      if (!shocks[k]) shocks[k] = [];
+      for (const tv of arr) {
+        const ts = Number(tv || 0);
+        if (!Number.isFinite(ts) || ts <= 0 || (nowSec - ts) > 86400) continue;
+        if (!shocks[k].some((x) => Math.abs(x - ts) <= 60)) shocks[k].push(ts);
+      }
+    }
+  }
+  for (const k of Object.keys(shocks)) {
+    shocks[k].sort((a, b) => a - b);
+    shocks[k] = shocks[k].slice(-6);
+    if (!shocks[k].length) delete shocks[k];
+  }
+  out.pm_shock_count_24h = shocks;
+
+  // 4. pm_last_alert_prob (merge preserving existing when incoming missing)
+  const probs = Object.assign({}, (ex.pm_last_alert_prob && typeof ex.pm_last_alert_prob === "object") ? ex.pm_last_alert_prob : {});
+  if (inc.pm_last_alert_prob && typeof inc.pm_last_alert_prob === "object") {
+    for (const [k, v] of Object.entries(inc.pm_last_alert_prob)) {
+      const p = Number(v);
+      if (Number.isFinite(p) && p > 0) probs[k] = p;
+    }
+  }
+  out.pm_last_alert_prob = probs;
+
+  // 5. pm_seen_txs (union, last 150) & pm_last_trade_ts (max) & pulse slot/msg_id
+  const txSeen = new Set();
+  const txList = [];
+  for (const src of [ex.pm_seen_txs, inc.pm_seen_txs]) {
+    if (!Array.isArray(src)) continue;
+    for (const t of src) {
+      const s = String(t || "");
+      if (s && !txSeen.has(s)) {
+        txSeen.add(s);
+        txList.push(s);
+      }
+    }
+  }
+  out.pm_seen_txs = txList.slice(-150);
+  out.pm_last_trade_ts = Math.max(Number(ex.pm_last_trade_ts || 0), Number(inc.pm_last_trade_ts || 0));
+  const exSlot = String(ex.last_market_pulse_slot || "");
+  const incSlot = String(inc.last_market_pulse_slot || "");
+  out.last_market_pulse_slot = incSlot > exSlot ? incSlot : exSlot;
+  out.last_market_pulse_msg_id = Math.max(Number(ex.last_market_pulse_msg_id || 0), Number(inc.last_market_pulse_msg_id || 0));
+
+  // 6. pm_tracked_bets (union excluding resolved, OR sticky flags, union milestones_sent)
+  const bets = {};
+  const exBets = ex.pm_tracked_bets && typeof ex.pm_tracked_bets === "object" ? ex.pm_tracked_bets : {};
+  const incBets = inc.pm_tracked_bets && typeof inc.pm_tracked_bets === "object" ? inc.pm_tracked_bets : {};
+  for (const src of [exBets, incBets]) {
+    for (const [k, bv] of Object.entries(src)) {
+      if (!bv || typeof bv !== "object" || out.pm_resolved_keys[k]) continue;
+      if (!bets[k]) {
+        bets[k] = Object.assign({}, bv);
+      } else {
+        const cur = bets[k];
+        if (bv.odds_shift_12c_sent) cur.odds_shift_12c_sent = true;
+        if (bv.player_exited) cur.player_exited = true;
+        const msSet = new Set();
+        for (const m of (Array.isArray(cur.milestones_sent) ? cur.milestones_sent : [])) msSet.add(Number(m));
+        for (const m of (Array.isArray(bv.milestones_sent) ? bv.milestones_sent : [])) msSet.add(Number(m));
+        if (msSet.size > 0) cur.milestones_sent = Array.from(msSet).filter(Number.isFinite).sort((a, b) => a - b);
+      }
+    }
+  }
+  out.pm_tracked_bets = Object.fromEntries(Object.entries(bets).slice(-60));
+  return out;
+}
+
 function mergeDedupStateForKv(existingState, incomingState, nowSec = Math.floor(Date.now() / 1000)) {
   if (!incomingState || typeof incomingState !== "object") return incomingState;
   const merged = Object.assign({}, incomingState);
@@ -1241,6 +1351,13 @@ function mergeDedupStateForKv(existingState, incomingState, nowSec = Math.floor(
   const existingPt = existingState && typeof existingState === "object" ? existingState.paper_trader : null;
   const mergedPt = mergePaperTraderState(existingPt, incomingState.paper_trader);
   if (mergedPt) merged.paper_trader = mergedPt;
+  const existingMacro = existingState && typeof existingState === "object" ? existingState.macro : null;
+  if (existingMacro || incomingState.macro) {
+    merged.macro = mergeMacroState(existingMacro, incomingState.macro, nowSec);
+  }
+  const exDig = existingState && typeof existingState === "object" ? String(existingState.last_digest_day || "") : "";
+  const inDig = String(incomingState.last_digest_day || "");
+  if (exDig || inDig) merged.last_digest_day = inDig > exDig ? inDig : exDig;
   const exTs = existingState && typeof existingState === "object" ? Number(existingState.saved_ts || 0) : 0;
   const inTs = Number(incomingState.saved_ts || 0);
   merged.saved_ts = Math.max(exTs, inTs, Number(nowSec || 0));
@@ -1308,6 +1425,12 @@ async function getFresherDedupState(env) {
   out.apex_seen = mergeApexSeen(older.apex_seen, newer.apex_seen);
   const mergedPt = mergePaperTraderState(older.paper_trader, newer.paper_trader);
   if (mergedPt) out.paper_trader = mergedPt;
+  if (older.macro || newer.macro) {
+    out.macro = mergeMacroState(older.macro, newer.macro, Math.floor(Date.now() / 1000));
+  }
+  const oDig = String(older.last_digest_day || "");
+  const nDig = String(newer.last_digest_day || "");
+  if (oDig || nDig) out.last_digest_day = nDig > oDig ? nDig : oDig;
   out.saved_ts = Math.max(kvTs, d1Ts);
   return out;
 }

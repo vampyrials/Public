@@ -11670,6 +11670,149 @@ vm.runInNewContext(src, ctx);
                 self.assertFalse(ok_no_ap)
         asyncio.run(_check_no_apex())
 
+    def test_v138_digest_set_snapshot_now_ts_guard_and_pm_odds_dedup(self) -> None:
+        import asyncio
+        import subprocess
+        import time
+        from datetime import datetime, timezone
+        from pathlib import Path
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, patch
+
+        import fomo_tracker
+        import macro_radars
+        import main as bot_main
+        import trader_stats
+
+        # 1. set_digest_snapshot must NOT raise NameError on non-empty midcap_accum and must prune >24h buyers
+        now_t = time.time()
+        radar = fomo_tracker.ElysiumFomoRadar(Path("/tmp/nonexistent_v138_fomo.json"))
+        radar.midcap_accum = {
+            "solana:tok_stale": {"buyers": {"alice": {"last_ts": now_t - 90_000.0}}},
+            "solana:tok_fresh": {"buyers": {"bob": {"last_ts": now_t - 60.0}, "old": {"last_ts": now_t - 90_000.0}}},
+        }
+        radar.set_digest_snapshot(12345, {"date_str": "29.12.2026"})
+        self.assertNotIn("solana:tok_stale", radar.midcap_accum)
+        self.assertIn("bob", radar.midcap_accum["solana:tok_fresh"]["buyers"])
+        self.assertNotIn("old", radar.midcap_accum["solana:tok_fresh"]["buyers"])
+
+        # 2. post_and_pin_digest marks today UTC immediately even if set_digest_snapshot & pin raise
+        today_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        ts_eng = trader_stats.TraderStatsEngine(Path("/tmp/nonexistent_v138_ts.json"))
+        ts_eng.last_digest_day = "2026-12-20"
+        orig_ts = bot_main._TRADER_STATS
+        orig_fr = bot_main._FOMO_RADAR
+        orig_cb = bot_main._CLOUD_BRIDGE
+        orig_gui = bot_main._GROUP_UI
+        orig_mem = set(bot_main._DIGEST_SENT_DAYS_MEM)
+        try:
+            bot_main._TRADER_STATS = ts_eng
+            bot_main._FOMO_RADAR = SimpleNamespace(
+                set_digest_snapshot=lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("boom")),
+                save_state=lambda: None,
+                last_digest_snapshot={},
+            )
+            bot_main._CLOUD_BRIDGE = SimpleNamespace(is_enabled=False)
+            bot_main._GROUP_UI = SimpleNamespace(group_chat_id="-1001", topics={"digest": 2065}, last_digest_pin_msg_id=0, save=lambda: None)
+            bot_main._DIGEST_SENT_DAYS_MEM.clear()
+            cfg = SimpleNamespace(telegram_bot_token="tok", telegram_chat_id="123")
+            with patch.object(bot_main, "broadcast_alert", AsyncMock(return_value=[("-1001", 777, 2065)])), \
+                 patch.object(bot_main, "render_digest_card_png", return_value=b"\x89PNG"), \
+                 patch.object(bot_main, "pin_telegram_message", AsyncMock(side_effect=RuntimeError("pin boom"))):
+                sent = asyncio.run(bot_main.post_and_pin_digest(None, cfg, {"total_tokens": 0, "top_runners": []}))
+            self.assertTrue(sent)
+            self.assertIn(today_utc, bot_main._DIGEST_SENT_DAYS_MEM)
+            self.assertEqual(ts_eng.last_digest_day, today_utc)
+            self.assertFalse(ts_eng.should_send_daily_digest(target_utc_hour=0))
+        finally:
+            bot_main._TRADER_STATS = orig_ts
+            bot_main._FOMO_RADAR = orig_fr
+            bot_main._CLOUD_BRIDGE = orig_cb
+            bot_main._GROUP_UI = orig_gui
+            bot_main._DIGEST_SENT_DAYS_MEM.clear()
+            bot_main._DIGEST_SENT_DAYS_MEM.update(orig_mem)
+
+        # 3. MacroRadarsEngine export/merge preserves pm_shock_count_24h, pm_last_alert_prob & sticky flags on existing bets
+        mr1 = macro_radars.MacroRadarsEngine(Path("/tmp/nonexistent_v138_mr1.json"))
+        mr1.pm_shock_count_24h["m1"] = [now_t - 300.0]
+        mr1.pm_last_alert_prob["m1"] = 0.62
+        mr1.pm_tracked_bets["-1001:10"] = {
+            "cond_id": "0xabc", "token_id": "t1", "outcome": "Yes", "entry_px": 0.40,
+            "usd": 1000.0, "msg_id": 10, "kind": "conviction", "odds_shift_12c_sent": True,
+            "player_exited": True, "milestones_sent": [40],
+        }
+        exp = mr1.export_dedup_state()
+        self.assertIn("m1", exp["pm_shock_count_24h"])
+        self.assertAlmostEqual(exp["pm_last_alert_prob"]["m1"], 0.62, places=2)
+
+        mr2 = macro_radars.MacroRadarsEngine(Path("/tmp/nonexistent_v138_mr2.json"))
+        mr2.pm_tracked_bets["-1001:10"] = {
+            "cond_id": "0xabc", "token_id": "t1", "outcome": "Yes", "entry_px": 0.40,
+            "usd": 1000.0, "msg_id": 10, "kind": "conviction", "milestones_sent": [],
+        }
+        mr2.merge_dedup_state(exp)
+        self.assertTrue(mr2.pm_tracked_bets["-1001:10"].get("odds_shift_12c_sent"))
+        self.assertTrue(mr2.pm_tracked_bets["-1001:10"].get("player_exited"))
+        self.assertEqual(mr2.pm_tracked_bets["-1001:10"].get("milestones_sent"), [40])
+        self.assertEqual(len(mr2.pm_shock_count_24h.get("m1") or []), 1)
+
+        # 4. _poll_pm_outcomes fires AT MOST 1 ODDS ±12¢ reply across 2 open bets sharing the same cond_id
+        mr3 = macro_radars.MacroRadarsEngine(Path("/tmp/nonexistent_v138_mr3.json"))
+        for mid_i in (101, 102):
+            mr3.pm_tracked_bets[f"-1001:{mid_i}"] = {
+                "cond_id": "0xsame", "token_id": "tok", "outcome": "Yes", "entry_px": 0.50,
+                "usd": 5000.0, "msg_id": mid_i, "kind": "conviction", "milestones_sent": [], "ts": now_t - 600.0,
+            }
+        sent_odds: list[str] = []
+
+        class _FakeResp:
+            def __init__(self, data: dict) -> None:
+                self.status_code = 200
+                self._d = data
+
+            def json(self) -> dict:
+                return self._d
+
+        class _FakeClient:
+            async def get(self, url: str, params=None, timeout=5.0):
+                if "markets" in url:
+                    return _FakeResp([{"conditionId": "0xsame", "closed": False, "outcomes": '["Yes","No"]', "outcomePrices": '["0.65","0.35"]'}])
+                return _FakeResp({"data": []})
+
+        async def _fake_send(_c, _cfg, _slot, txt, **_kw):
+            sent_odds.append(txt)
+            return [("-1001", 999, 927)]
+
+        mr3._last_pm_outcomes_mono = 0.0
+        with patch.object(mr3, "save", lambda **_kw: None):
+            asyncio.run(mr3._poll_pm_outcomes(_FakeClient(), SimpleNamespace(), SimpleNamespace(group_chat_id="-1001", topics={"polymarket": 927}), _fake_send))
+        odds_msgs = [m for m in sent_odds if "ODDS" in m]
+        self.assertEqual(len(odds_msgs), 1, msg=f"Expected 1 ODDS reply, got {odds_msgs}")
+        self.assertIn("pm_odds12:0xsame", mr3.cooldowns)
+        self.assertTrue(mr3.pm_tracked_bets["-1001:101"].get("odds_shift_12c_sent"))
+        self.assertTrue(mr3.pm_tracked_bets["-1001:102"].get("odds_shift_12c_sent"))
+
+        # 5. Cloudflare Worker JS: mergeDedupStateForKv & getFresherDedupState retain last_digest_day & sticky PM state
+        js_v138 = (
+            "const fs = require('fs'); const vm = require('vm');\n"
+            "let src = fs.readFileSync('cloudflare-worker/src/index.js', 'utf8').replace(/export default \\{[\\s\\S]*$/, '');\n"
+            "const ctx = { URL, Date, Math, Number, String, Boolean, Array, Object, Map, Set, JSON, RegExp, console, TextEncoder, AbortSignal, crypto: {} };\n"
+            "vm.runInNewContext(src, ctx);\n"
+            "const nowS = Math.floor(Date.now() / 1000);\n"
+            "const ex = { last_digest_day: '2026-12-29', saved_ts: nowS, macro: { cooldowns: { 'pm_odds12:0xabc': nowS - 60 }, pm_shock_count_24h: { m1: [nowS - 120] }, pm_last_alert_prob: { m1: 0.61 }, pm_tracked_bets: { '-1001:10': { cond_id: '0xabc', odds_shift_12c_sent: true, milestones_sent: [40] } } } };\n"
+            "const inc = { last_digest_day: '2026-12-28', saved_ts: nowS + 5, macro: { cooldowns: {}, pm_shock_count_24h: {}, pm_tracked_bets: { '-1001:10': { cond_id: '0xabc', milestones_sent: [] } } } };\n"
+            "const m = ctx.mergeDedupStateForKv(ex, inc, nowS + 5);\n"
+            "if (m.last_digest_day !== '2026-12-29') throw new Error('lost last_digest_day');\n"
+            "if (!m.macro.cooldowns['pm_odds12:0xabc']) throw new Error('lost pm_odds12 cd');\n"
+            "if (!m.macro.pm_tracked_bets['-1001:10'].odds_shift_12c_sent) throw new Error('lost odds_shift_12c_sent');\n"
+            "if ((m.macro.pm_tracked_bets['-1001:10'].milestones_sent || [])[0] !== 40) throw new Error('lost milestones_sent');\n"
+            "if ((m.macro.pm_shock_count_24h.m1 || []).length !== 1) throw new Error('lost pm_shock_count_24h');\n"
+            "console.log('V138_WORKER_DIGEST_PM_MERGE_OK');\n"
+        )
+        res_js = subprocess.run(["node", "-e", js_v138], capture_output=True, text=True, check=False)
+        self.assertEqual(res_js.returncode, 0, msg=res_js.stdout + "\n" + res_js.stderr)
+        self.assertIn("V138_WORKER_DIGEST_PM_MERGE_OK", res_js.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

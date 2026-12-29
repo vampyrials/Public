@@ -389,6 +389,7 @@ class CloudBridge:
         on_apex_seen: Any = None,
         on_pre_chart: Any = None,
         on_paper_trader: Any = None,
+        on_digest_day: Any = None,
     ) -> bool:
         """Синхронизирует Edge-муты (из веб-терминала и мгновенных кнопок) с локальным состоянием бота."""
         state = await self.pull_state(client)
@@ -469,6 +470,11 @@ class CloudBridge:
             if callable(on_paper_trader) and isinstance(cloud_ds.get("paper_trader"), dict):
                 try:
                     on_paper_trader(cloud_ds["paper_trader"])
+                except Exception:
+                    pass
+            if callable(on_digest_day) and cloud_ds.get("last_digest_day"):
+                try:
+                    on_digest_day(str(cloud_ds["last_digest_day"]))
                 except Exception:
                     pass
             self._dedup_bootstrapped = True
