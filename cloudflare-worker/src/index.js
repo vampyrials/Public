@@ -852,6 +852,127 @@ function mergeApexSeen(existingMap, incomingMap, nowSec = Math.floor(Date.now() 
   return capped;
 }
 
+function mergePaperTraderState(existingPt, incomingPt) {
+  const exOk = Boolean(existingPt && typeof existingPt === "object" && existingPt.portfolios && typeof existingPt.portfolios === "object");
+  const inOk = Boolean(incomingPt && typeof incomingPt === "object" && incomingPt.portfolios && typeof incomingPt.portfolios === "object");
+  if (!exOk && !inOk) return undefined;
+  if (exOk && !inOk) return existingPt;
+  if (inOk && !exOk) return incomingPt;
+  const exVer = Number(existingPt.state_ver || 0);
+  const inVer = Number(incomingPt.state_ver || 0);
+  const exTs = Number(existingPt.updated_ts || 0);
+  const inTs = Number(incomingPt.updated_ts || 0);
+  if (inVer > exVer) return incomingPt;
+  if (exVer > inVer) return existingPt;
+  return inTs >= exTs ? incomingPt : existingPt;
+}
+
+function _ppSignedUsd(v) {
+  const n = Number(v || 0);
+  return (n >= 0 ? "+" : "-") + "$" + Math.abs(n).toFixed(2);
+}
+
+function _ppPositionValue(p) {
+  if (!p || typeof p !== "object") return 0;
+  const rem = Number(p.remaining_stake_usd || 0);
+  if (rem <= 0) return 0;
+  if (p.market === "memes") {
+    const ent = Number(p.entry_fill_mcap || p.entry_mcap || 0);
+    const cur = Number(p.cur_mcap || ent);
+    return ent > 0 && cur > 0 ? Math.max(0, rem * (cur / ent)) : rem;
+  }
+  if (p.market === "hyperliquid") {
+    const ent = Number(p.entry_fill_px || p.entry_px || 0);
+    const cur = Number(p.cur_px || ent);
+    const lev = Number(p.lev || 2);
+    const sgn = String(p.side || "LONG").toUpperCase() === "LONG" ? 1 : -1;
+    return ent > 0 && cur > 0 ? Math.max(0, rem * (1 + ((cur - ent) / ent) * sgn * lev)) : rem;
+  }
+  if (p.market === "polymarket") {
+    const sh = Number(p.remaining_shares || 0);
+    const px = Math.max(0, Math.min(1, Number(p.cur_px || p.entry_fill_px || 0)));
+    return Math.max(0, sh * px);
+  }
+  return rem;
+}
+
+function formatPaperDashboardHtml(pt) {
+  if (!pt || typeof pt !== "object" || !pt.portfolios || typeof pt.portfolios !== "object") {
+    return (
+      "📊 <b>PAPER AUTO-TRADER</b> · <code>$50 × 3</code>\n" +
+      "<blockquote>Waiting for first sync from the scanner (usually &lt;1 min after boot).</blockquote>"
+    );
+  }
+  const initDef = Number(pt.initial_usd || 50);
+  const statusLbl = pt.paused ? "⏸ PAUSED" : "🟢 ACTIVE";
+  const lines = [`📊 <b>PAPER AUTO-TRADER</b> · <code>$${initDef.toFixed(0)} × 3</code> · ${statusLbl}`];
+  const labels = { memes: "MEMES", hyperliquid: "HL", polymarket: "PM" };
+  const openMap = pt.open_positions && typeof pt.open_positions === "object" ? pt.open_positions : {};
+  const openVals = Object.values(openMap).filter((p) => p && typeof p === "object");
+  let totInit = 0;
+  let totEq = 0;
+  for (const m of ["memes", "hyperliquid", "polymarket"]) {
+    const pf = pt.portfolios[m] && typeof pt.portfolios[m] === "object" ? pt.portfolios[m] : {};
+    const initU = Number(pf.initial_usd || initDef);
+    const cashU = Number(pf.cash_usd || 0);
+    const mOpen = openVals.filter((p) => p.market === m);
+    const openVal = mOpen.reduce((acc, p) => acc + _ppPositionValue(p), 0);
+    const eqU = Math.max(0, cashU + openVal);
+    const pnlU = eqU - initU;
+    const pnlPct = (pnlU / Math.max(1, initU)) * 100;
+    const wins = Number(pf.wins || 0);
+    const losses = Number(pf.losses || 0);
+    const nTr = wins + losses;
+    const wr = nTr > 0 ? (wins / nTr) * 100 : 0;
+    const gw = Number(pf.gross_win_usd || 0);
+    const gl = Number(pf.gross_loss_usd || 0);
+    const pfStr = gl > 0 ? (gw / gl).toFixed(2) : (gw > 0 ? "∞" : "—");
+    const fees = Number(pf.fees_paid_usd || 0);
+    const lockS = pf.daily_locked ? " · 🛑 DAY LOCK" : "";
+    totInit += initU;
+    totEq += eqU;
+    lines.push(
+      `<blockquote><b>${labels[m]}</b> · <code>$${eqU.toFixed(2)}</code> (<b>${_ppSignedUsd(pnlU)}</b> / <code>${pnlPct >= 0 ? "+" : ""}${pnlPct.toFixed(1)}%</code>)${lockS}\n` +
+      `<code>${wins}W/${losses}L</code> (<code>${wr.toFixed(0)}%</code> WR) · PF <code>${pfStr}</code> · Fees <code>$${fees.toFixed(2)}</code> · Open <code>${mOpen.length}</code></blockquote>`
+    );
+  }
+  const totPnl = totEq - totInit;
+  const totPct = (totPnl / Math.max(1, totInit)) * 100;
+  lines.push(`<b>TOTAL</b> <code>$${totInit.toFixed(0)} → $${totEq.toFixed(2)}</code> (<b>${_ppSignedUsd(totPnl)}</b> / <code>${totPct >= 0 ? "+" : ""}${totPct.toFixed(1)}%</code>)`);
+  if (openVals.length > 0) {
+    const opLines = openVals.slice(0, 6).map((p) => {
+      const mkt = labels[p.market] || "?";
+      const sym = escHtml(String(p.symbol || "TOKEN").slice(0, 16));
+      const val = _ppPositionValue(p);
+      const bas = Math.max(0.01, Number(p.remaining_stake_usd || p.initial_stake_usd || 1));
+      const upct = ((val - bas) / bas) * 100;
+      return `• <code>${mkt}</code> <b>${sym}</b> <code>$${val.toFixed(2)}</code> (${upct >= 0 ? "+" : ""}${upct.toFixed(1)}%)`;
+    });
+    lines.push("<b>Open</b>\n" + opLines.join("\n"));
+  }
+  lines.push("<i>DM tip: type <code>portfolio</code> anytime for instant stats.</i>");
+  return lines.join("\n");
+}
+
+function buildPaperDashboardMarkup(pt, confirmReset = false) {
+  if (confirmReset) {
+    return {
+      inline_keyboard: [[
+        { text: "⚠️ Confirm Reset $50", callback_data: "pp:reset_yes" },
+        { text: "↩️ Cancel", callback_data: "pp:reset_cancel" },
+      ]],
+    };
+  }
+  const paused = Boolean(pt && pt.paused);
+  return {
+    inline_keyboard: [[
+      { text: "🔄 Refresh", callback_data: "pp:refresh" },
+      { text: paused ? "▶️ Resume" : "⏸ Pause", callback_data: "pp:toggle" },
+      { text: "🗑 Reset $50", callback_data: "pp:reset" },
+    ]],
+  };
+}
+
 function mergeDedupStateForKv(existingState, incomingState, nowSec = Math.floor(Date.now() / 1000)) {
   if (!incomingState || typeof incomingState !== "object") return incomingState;
   const merged = Object.assign({}, incomingState);
@@ -859,6 +980,9 @@ function mergeDedupStateForKv(existingState, incomingState, nowSec = Math.floor(
   merged.learning_ledger = mergeLearningLedger(existingLedger, incomingState.learning_ledger);
   const existingApex = existingState && typeof existingState === "object" ? existingState.apex_seen : null;
   merged.apex_seen = mergeApexSeen(existingApex, incomingState.apex_seen, nowSec);
+  const existingPt = existingState && typeof existingState === "object" ? existingState.paper_trader : null;
+  const mergedPt = mergePaperTraderState(existingPt, incomingState.paper_trader);
+  if (mergedPt) merged.paper_trader = mergedPt;
   const exTs = existingState && typeof existingState === "object" ? Number(existingState.saved_ts || 0) : 0;
   const inTs = Number(incomingState.saved_ts || 0);
   merged.saved_ts = Math.max(exTs, inTs, Number(nowSec || 0));
@@ -924,6 +1048,8 @@ async function getFresherDedupState(env) {
   const out = Object.assign({}, newer);
   out.learning_ledger = mergeLearningLedger(older.learning_ledger, newer.learning_ledger);
   out.apex_seen = mergeApexSeen(older.apex_seen, newer.apex_seen);
+  const mergedPt = mergePaperTraderState(older.paper_trader, newer.paper_trader);
+  if (mergedPt) out.paper_trader = mergedPt;
   out.saved_ts = Math.max(kvTs, d1Ts);
   return out;
 }
@@ -1823,6 +1949,66 @@ async function handleTelegramWebhook(request, env, ctx) {
       return jsonResp({ ok: true });
     }
 
+    // 5g. Owner-only Paper Auto-Trader ($50 × 3) instant Edge dashboard
+    if (data.startsWith("pp:")) {
+      if (!isOwner) {
+        await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: "Owner only" });
+        return jsonResp({ ok: true });
+      }
+      if (data === "pp:dash" || data === "pp:refresh" || data === "pp:reset" || data === "pp:reset_cancel") {
+        const ds = await getFresherDedupState(env);
+        const pt = ds && typeof ds === "object" ? ds.paper_trader : null;
+        if (data === "pp:reset" && msgId) {
+          await tgCall(env, "editMessageReplyMarkup", {
+            chat_id: chatId,
+            message_id: msgId,
+            reply_markup: buildPaperDashboardMarkup(pt, true),
+          });
+          await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: "Confirm reset to $50 × 3?" });
+          return jsonResp({ ok: true });
+        }
+        if (data === "pp:reset_cancel" && msgId) {
+          await tgCall(env, "editMessageReplyMarkup", {
+            chat_id: chatId,
+            message_id: msgId,
+            reply_markup: buildPaperDashboardMarkup(pt, false),
+          });
+          await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: "Cancelled" });
+          return jsonResp({ ok: true });
+        }
+        const dashHtml = formatPaperDashboardHtml(pt);
+        const dashMk = buildPaperDashboardMarkup(pt, false);
+        if (data === "pp:refresh" && msgId) {
+          await tgCall(env, "editMessageText", {
+            chat_id: chatId,
+            message_id: msgId,
+            text: dashHtml,
+            parse_mode: "HTML",
+            disable_web_page_preview: true,
+            reply_markup: dashMk,
+          });
+        } else {
+          await tgCall(env, "sendMessage", {
+            chat_id: ownerId,
+            text: dashHtml,
+            parse_mode: "HTML",
+            disable_web_page_preview: true,
+            disable_notification: true,
+            reply_markup: dashMk,
+          });
+        }
+        await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: "📊 Portfolio updated" });
+        return jsonResp({ ok: true });
+      }
+      if (data === "pp:toggle" || data === "pp:reset_yes" || data.startsWith("pp:close:")) {
+        await enqueueCommand(env, "callback_query", update);
+        await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: "⏳ Applying..." });
+        return jsonResp({ ok: true });
+      }
+      await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: "Unknown action" });
+      return jsonResp({ ok: true });
+    }
+
     // Block unallowlisted callback spam to protect D1 write quota (Item #14)
     if (!isOwner) {
       await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: "Action expired" });
@@ -1850,6 +2036,19 @@ async function handleTelegramWebhook(request, env, ctx) {
     }
     // Все slash-команды удалены: в личке владельца пропускаем голый EVM 0x... или Solana mint для авто-чека
     if (!ownerId || chatId !== ownerId || fromId !== ownerId) return jsonResp({ ok: true });
+    if (txt && !txt.startsWith("/") && /^(?:p|paper|portfolio|портфель|баланс)$/i.test(txt)) {
+      const ds = await getFresherDedupState(env);
+      const pt = ds && typeof ds === "object" ? ds.paper_trader : null;
+      await tgCall(env, "sendMessage", {
+        chat_id: ownerId,
+        text: formatPaperDashboardHtml(pt),
+        parse_mode: "HTML",
+        disable_web_page_preview: true,
+        disable_notification: true,
+        reply_markup: buildPaperDashboardMarkup(pt, false),
+      });
+      return jsonResp({ ok: true });
+    }
     const isEvmAddr = /\b0x[0-9a-fA-F]{40}\b/.test(txt);
     const isSolMint = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(txt);
     if (txt && !txt.startsWith("/") && (isEvmAddr || isSolMint)) {

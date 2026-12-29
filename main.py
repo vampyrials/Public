@@ -128,6 +128,7 @@ from market_pulse import (
     maybe_send_market_pulse,
     select_bot_top_signals,
 )
+from paper_trader import PaperTraderEngine, MEME_ALLOWED_SETUPS as _PAPER_MEME_SETUPS
 from telegram_io import (
     _ALERT_RENDERED_TEXT_CACHE,
     _ALERT_META_CACHE,
@@ -1972,6 +1973,77 @@ async def handle_callback_query(
 
     lock = _get_msg_lock(chat_id, msg_id) if msg_id else asyncio.Lock()
     async with lock:
+        if data.startswith("pp:"):
+            if not is_owner:
+                await answer_callback_query(client, cfg, cb_id, "Owner only")
+                return
+            if data == "pp:toggle":
+                now_paused = _PAPER_TRADER.toggle_pause()
+                await _persist_dedup_state_now(client, _FOMO_RADAR_REF)
+                if msg_id:
+                    await edit_telegram_message(
+                        client, cfg, msg_id,
+                        _PAPER_TRADER.format_dashboard_html(),
+                        reply_markup=_PAPER_TRADER.build_dashboard_keyboard(),
+                        chat_id=chat_id,
+                    )
+                await answer_callback_query(
+                    client, cfg, cb_id,
+                    "⏸ Paper Auto-Trader paused" if now_paused else "▶️ Paper Auto-Trader resumed",
+                )
+                return
+            if data == "pp:reset_yes":
+                _PAPER_TRADER.reset_all(50.0)
+                await _persist_dedup_state_now(client, _FOMO_RADAR_REF)
+                if msg_id:
+                    await edit_telegram_message(
+                        client, cfg, msg_id,
+                        _PAPER_TRADER.format_dashboard_html(),
+                        reply_markup=_PAPER_TRADER.build_dashboard_keyboard(),
+                        chat_id=chat_id,
+                    )
+                await answer_callback_query(client, cfg, cb_id, "🔄 Paper Trader reset to $50 × 3")
+                return
+            if data.startswith("pp:close:"):
+                pos_id = data[9:].strip()
+                pos_obj = _PAPER_TRADER.open_positions.get(pos_id)
+                if not isinstance(pos_obj, dict):
+                    await answer_callback_query(client, cfg, cb_id, "Position already closed")
+                    return
+                mark_val: float | None = None
+                pmkt = str(pos_obj.get("market") or "")
+                if pmkt == "memes":
+                    pca = str(pos_obj.get("ca") or "")
+                    pch = str(pos_obj.get("chain") or "solana")
+                    cached_p = get_cached_live_pair(pch, pca, max_age_sec=30.0)
+                    if not isinstance(cached_p, dict):
+                        td_c = await fetch_dex_token_cached(client, pca, ttl_sec=10.0, timeout=6.0, max_retries=0)
+                        raw_ps_c = (td_c or {}).get("pairs") if isinstance(td_c, dict) else None
+                        if isinstance(raw_ps_c, list) and raw_ps_c:
+                            cached_p = select_best_pair(raw_ps_c, pch, pca)
+                    if isinstance(cached_p, dict):
+                        mark_val = float(cached_p.get("marketCap") or cached_p.get("fdv") or 0.0) or None
+                elif pmkt == "hyperliquid":
+                    cn_h = str(pos_obj.get("coin") or "").upper()
+                    hl_m = getattr(_MACRO_RADARS, "_hl_mark_prices", None) or {}
+                    mk_h = float(hl_m.get(cn_h) or 0.0)
+                    if mk_h > 0.0:
+                        mark_val = mk_h
+                ev_c = _PAPER_TRADER.manual_close_position(pos_id, mark_val=mark_val)
+                if ev_c is not None:
+                    await _persist_dedup_state_now(client, _FOMO_RADAR_REF)
+                    if msg_id:
+                        await edit_telegram_message(
+                            client, cfg, msg_id,
+                            ev_c["text"],
+                            reply_markup=ev_c.get("reply_markup"),
+                            chat_id=chat_id,
+                        )
+                    await answer_callback_query(client, cfg, cb_id, "✂️ Paper position closed")
+                else:
+                    await answer_callback_query(client, cfg, cb_id, "Could not close")
+                return
+
         if data.startswith("lt:") and _CALLOUTS is not None:
             raw_tab = data[3:].strip().lower()
             tab_alias = {"flippers": "fade", "pump": "top"}
@@ -3412,18 +3484,17 @@ async def _evaluate_and_send_volume_breakout(
                 f"🚀 <b>VOLUME BREAKOUT · ${sym_esc}</b> · <code>{ch_lbl}</code>{extra_vb_s}",
                 f"↳ {sub_line_vb}",
             ]
-            vb_conv_line = format_conviction_entry_line(
-                evaluate_conviction_entry_badge(
-                    setup="volume_breakout",
-                    mcap_val=mcap_val,
-                    liq_usd=liq_usd,
-                    best_pair=best_pair,
-                    hold_60s_confirmed=hold_60s_vb,
-                    top10_pct=top10_vb,
-                    bundle_pct=bundle_pct_vb,
-                    dev_pct=dev_pct_vb,
-                )
+            vb_conv_ev = evaluate_conviction_entry_badge(
+                setup="volume_breakout",
+                mcap_val=mcap_val,
+                liq_usd=liq_usd,
+                best_pair=best_pair,
+                hold_60s_confirmed=hold_60s_vb,
+                top10_pct=top10_vb,
+                bundle_pct=bundle_pct_vb,
+                dev_pct=dev_pct_vb,
             )
+            vb_conv_line = format_conviction_entry_line(vb_conv_ev)
             if vb_conv_line:
                 lines.append(vb_conv_line)
             lines.append(
@@ -3470,6 +3541,12 @@ async def _evaluate_and_send_volume_breakout(
                 entry_mcap=mcap_val, liq_usd=liq_usd, alpha_score=70, whales=1,
                 lead="vol_radar", msg_id=int(targets[0][1]), thread_id=targets[0][2],
             )
+            _spawn_bg(_paper_try_open_meme(
+                client, cfg, chain=ch, ca=ca, symbol=sym_raw, setup="volume_breakout",
+                entry_mcap=mcap_val, liq_usd=liq_usd,
+                conviction_tier=str((vb_conv_ev or {}).get("tier") or "buy_05x"),
+                lead="vol_radar", whales=1,
+            ))
             logger.info("🚀 VOLUME BREAKOUT (%s): $%s (MC %s, Liq %s, 5m %s, %.1fx)", ch, sym_raw, format_usd(mcap_val), format_usd(liq_usd), format_usd(v5_v), accel_v)
             return True
     except asyncio.CancelledError:
@@ -3623,18 +3700,17 @@ async def _evaluate_and_send_smart_dip_reclaim(
                 return False
             ch_lbl = "SOL" if ch == "solana" else ("ETH" if ch == "ethereum" else ch.upper())
             sym_esc = html.escape(sym_raw)
-            sd_conv_line = format_conviction_entry_line(
-                evaluate_conviction_entry_badge(
-                    setup="smart_dip_reclaim",
-                    mcap_val=mcap_val,
-                    liq_usd=liq_usd,
-                    best_pair=best_pair,
-                    hold_60s_confirmed=hold_60s_sd,
-                    top10_pct=top10_sd,
-                    bundle_pct=bundle_pct_sd,
-                    dev_pct=dev_pct_sd,
-                )
+            sd_conv_ev = evaluate_conviction_entry_badge(
+                setup="smart_dip_reclaim",
+                mcap_val=mcap_val,
+                liq_usd=liq_usd,
+                best_pair=best_pair,
+                hold_60s_confirmed=hold_60s_sd,
+                top10_pct=top10_sd,
+                bundle_pct=bundle_pct_sd,
+                dev_pct=dev_pct_sd,
             )
+            sd_conv_line = format_conviction_entry_line(sd_conv_ev)
             lines = [
                 f"🟢 <b>SMART DIP RECLAIM · ${sym_esc}</b> · <code>{ch_lbl}</code> <i>(-{sd_ev['drawdown_pct']:.0f}% dip · {sd_ev['buys_pct']:.0f}% B)</i>",
                 f"↳ <code>5m {format_usd(sd_ev['vol_m5'])}</code> · <code>5m {sd_ev['pc_m5']:+.0f}%</code>",
@@ -3683,6 +3759,12 @@ async def _evaluate_and_send_smart_dip_reclaim(
                 entry_mcap=mcap_val, liq_usd=liq_usd, alpha_score=74, whales=1,
                 lead="dip_radar", msg_id=int(targets[0][1]), thread_id=targets[0][2],
             )
+            _spawn_bg(_paper_try_open_meme(
+                client, cfg, chain=ch, ca=ca, symbol=sym_raw, setup="smart_dip_reclaim",
+                entry_mcap=mcap_val, liq_usd=liq_usd,
+                conviction_tier=str((sd_conv_ev or {}).get("tier") or "buy_05x"),
+                lead="dip_radar", whales=1,
+            ))
             logger.info("🟢 SMART DIP RECLAIM (%s): $%s (-%.0f%% dip, MC %s, Liq %s)", ch, sym_raw, sd_ev["drawdown_pct"], format_usd(mcap_val), format_usd(liq_usd))
             return True
     except asyncio.CancelledError:
@@ -4224,6 +4306,7 @@ async def process_fomo_radar_milestones(
                     disable_notification=age_since_alert_min > 240.0,
                 )
             logger.info("🚨 LP DRAIN: $%s -%.0f%% (%s -> %s)", sym_ac, lp_sig["drop_pct"], format_usd(lp_sig["ref_liq"]), format_usd(lp_sig["cur_liq"]))
+            _spawn_bg(_paper_handle_meme_event(client, cfg, ca=raw_ca, kind="lp_drain", cur_mcap=cur_mcap, liq_usd=liq_usd))
 
         w5_sig = evaluate_weak_5m_signal(rec, best_pair, cur_mcap, liq_usd, age_since_alert_min)
         if w5_sig is not None:
@@ -4243,6 +4326,7 @@ async def process_fomo_radar_milestones(
                     disable_notification=True,
                 )
             logger.info("⚠️ WEAK 5M: $%s %+.0f%% (%s)", sym_ac, w5_sig["pct"], w5_sig["reason"])
+            _spawn_bg(_paper_handle_meme_event(client, cfg, ca=raw_ca, kind="weak_5m", cur_mcap=cur_mcap, liq_usd=liq_usd))
 
         rv_sig = evaluate_revival_signal(rec, best_pair, cur_mcap, liq_usd, age_since_alert_min, now_ts=now_ts_ms)
         if rv_sig is not None:
@@ -4282,6 +4366,7 @@ async def process_fomo_radar_milestones(
                     disable_notification=True,
                 )
             logger.info("⚠️ FADING PEAK: $%s -%.0f%% off ×%.1f (%.0f%% B)", sym_ac, fp_sig["drawdown_pct"], fp_sig["peak_mult"], fp_sig["buys_pct"])
+            _spawn_bg(_paper_handle_meme_event(client, cfg, ca=raw_ca, kind="fading_peak", cur_mcap=cur_mcap, liq_usd=liq_usd))
 
         created_ms_cur = best_pair.get("pairCreatedAt")
         pair_age_min_cur: float | None = (
@@ -4670,9 +4755,10 @@ async def process_user_position_guards(
     cfg: Config,
     resolved_pairs: dict[str, dict[str, Any]] | None = None,
 ) -> int:
-    """Monitors personal 📌 Track positions via DM (×2.0 TP, FADING PEAK, LP DRAIN)."""
+    """Monitors personal 📌 Track positions via DM (×2.0 TP, FADING PEAK, LP DRAIN) + Paper Auto-Trader memes."""
     positions = await _refresh_user_positions_cache(client, max_age_sec=25.0)
-    if not positions:
+    paper_targets = _PAPER_TRADER.get_open_meme_targets()
+    if not positions and not paper_targets:
         return 0
     pair_map: dict[str, dict[str, Any]] = {}
     need_fetch: list[tuple[str, str, str]] = []
@@ -4691,6 +4777,15 @@ async def process_user_position_guards(
             pair_map[ca_l] = hit
         else:
             need_fetch.append((ch, ca_raw, ca_l))
+    for ch_p, ca_raw_p, ca_l_p in paper_targets:
+        if ca_l_p in seen_ca:
+            continue
+        seen_ca.add(ca_l_p)
+        hit_p = (resolved_pairs or {}).get(ca_l_p) or get_cached_live_pair(ch_p, ca_raw_p, max_age_sec=20.0)
+        if isinstance(hit_p, dict):
+            pair_map[ca_l_p] = hit_p
+        else:
+            need_fetch.append((ch_p, ca_raw_p, ca_l_p))
 
     if need_fetch:
         sol_mints = [r for c, r, _ in need_fetch if c == "solana"]
@@ -4765,6 +4860,25 @@ async def process_user_position_guards(
                     sent_cnt += 1
     if updates and _CLOUD_BRIDGE is not None and _CLOUD_BRIDGE.is_enabled:
         await _CLOUD_BRIDGE.push_user_position_updates(client, updates)
+    # Autonomous Paper Auto-Trader meme exit evaluation (owner DM only)
+    for _ch_p, ca_raw_p, ca_l_p in paper_targets:
+        bp_p = pair_map.get(ca_l_p)
+        if not isinstance(bp_p, dict):
+            continue
+        mc_p = float(bp_p.get("marketCap") or bp_p.get("fdv") or 0.0)
+        liq_p = float((bp_p.get("liquidity") or {}).get("usd") or 0.0)
+        if mc_p <= 0.0:
+            continue
+        evs_p = _PAPER_TRADER.evaluate_meme_tick(ca=ca_raw_p, best_pair=bp_p, cur_mcap=mc_p, liq_usd=liq_p)
+        if evs_p:
+            global _DEDUP_PUSH_URGENT
+            _DEDUP_PUSH_URGENT = True
+            for ev_p in evs_p:
+                await _paper_send_owner_dm(
+                    client, cfg, ev_p["text"],
+                    reply_markup=ev_p.get("reply_markup"),
+                    disable_notification=not bool(ev_p.get("loud", True)),
+                )
     return sent_cnt
 
 
@@ -4778,7 +4892,8 @@ async def _notify_position_guards_event(
     detail: str,
     cur_mcap: float = 0.0,
 ) -> int:
-    """Broadcasts loud DM alert to users tracking `ca` on LEAD OUT / DEV DUMP."""
+    """Broadcasts loud DM alert to users tracking `ca` on LEAD OUT / DEV DUMP (+ Paper Trader exits)."""
+    await _paper_handle_meme_event(client, cfg, ca=ca, kind=kind, detail=detail, cur_mcap=cur_mcap)
     flag_key = "alerted_dev" if kind == "dev_dump" else "alerted_exit"
     positions = await _refresh_user_positions_cache(client, max_age_sec=20.0)
     if not positions:
@@ -4860,6 +4975,182 @@ def _bump_telemetry(bucket: str, key: str, delta: int = 1) -> None:
 # ── 24/7 Setup EV & Outcome Learning Ledger (persisted privately in EDGE_KV, zero group noise) ──
 _LEARNING_LEDGER: dict[str, dict[str, Any]] = {}
 _PRE_CHART = PreChartEventEngine()
+_PAPER_TRADER = PaperTraderEngine(initial_usd=50.0)
+_FOMO_RADAR_REF: Any = None
+
+
+async def _paper_send_owner_dm(
+    client: httpx.AsyncClient,
+    cfg: Config,
+    text: str,
+    reply_markup: dict[str, Any] | None = None,
+    disable_notification: bool = True,
+) -> int | None:
+    """Strictly sends Paper Auto-Trader messages to owner private DM (NEVER to any group chat)."""
+    owner_cid = str(getattr(cfg, "telegram_chat_id", "") or "").strip()
+    if not owner_cid or owner_cid.startswith("-"):
+        return None
+    if _GROUP_UI is not None and str(getattr(_GROUP_UI, "group_chat_id", "") or "") == owner_cid:
+        return None
+    return await send_telegram_message(
+        client, cfg, text,
+        reply_markup=reply_markup,
+        chat_id=owner_cid,
+        disable_notification=disable_notification,
+    )
+
+
+async def _paper_try_open_meme(
+    client: httpx.AsyncClient,
+    cfg: Config,
+    *,
+    chain: str,
+    ca: str,
+    symbol: str,
+    setup: str,
+    entry_mcap: float,
+    liq_usd: float,
+    conviction_tier: str = "buy_05x",
+    lead: str = "",
+    whales: int = 1,
+) -> None:
+    global _DEDUP_PUSH_URGENT
+    try:
+        pos, txt, kb = _PAPER_TRADER.open_meme_position(
+            chain=chain, ca=ca, symbol=symbol, setup=setup,
+            entry_mcap=entry_mcap, liq_usd=liq_usd,
+            conviction_tier=conviction_tier, lead=lead, whales=whales,
+        )
+        if pos is not None and txt:
+            _DEDUP_PUSH_URGENT = True
+            await _paper_send_owner_dm(client, cfg, txt, reply_markup=kb, disable_notification=True)
+    except Exception as exc:
+        logger.debug("Paper meme open error: %s", _redact_secrets(exc))
+
+
+async def _paper_handle_meme_event(
+    client: httpx.AsyncClient,
+    cfg: Config,
+    *,
+    ca: str,
+    kind: str,
+    detail: str = "",
+    cur_mcap: float = 0.0,
+    liq_usd: float = 0.0,
+) -> None:
+    global _DEDUP_PUSH_URGENT
+    try:
+        evs = _PAPER_TRADER.handle_meme_event(
+            ca=ca, kind=kind, detail=detail, cur_mcap=cur_mcap, liq_usd=liq_usd,
+        )
+        if evs:
+            _DEDUP_PUSH_URGENT = True
+            for ev in evs:
+                await _paper_send_owner_dm(
+                    client, cfg, ev["text"],
+                    reply_markup=ev.get("reply_markup"),
+                    disable_notification=not bool(ev.get("loud", True)),
+                )
+    except Exception as exc:
+        logger.debug("Paper meme event error: %s", _redact_secrets(exc))
+
+
+async def _handle_macro_paper_event(
+    client: httpx.AsyncClient,
+    cfg: Config,
+    ev: dict[str, Any],
+) -> None:
+    global _DEDUP_PUSH_URGENT
+    if not isinstance(ev, dict):
+        return
+    try:
+        et = str(ev.get("type") or "")
+        if et == "hl_open":
+            pos, txt, kb = _PAPER_TRADER.open_hl_position(
+                coin=str(ev.get("coin") or ""),
+                side=str(ev.get("side") or ""),
+                entry_px=float(ev.get("entry_px") or 0.0),
+                setup=str(ev.get("setup") or "whale_open"),
+                notional_usd=float(ev.get("notional") or 0.0),
+                whale_addr=str(ev.get("addr") or ""),
+                whale_name=str(ev.get("whale_name") or ""),
+            )
+            if pos is not None and txt:
+                _DEDUP_PUSH_URGENT = True
+                await _paper_send_owner_dm(client, cfg, txt, reply_markup=kb, disable_notification=True)
+        elif et == "hl_ticks":
+            evs = _PAPER_TRADER.evaluate_hl_ticks(ev.get("mark_prices") or {})
+            if evs:
+                _DEDUP_PUSH_URGENT = True
+                for item in evs:
+                    await _paper_send_owner_dm(
+                        client, cfg, item["text"],
+                        reply_markup=item.get("reply_markup"),
+                        disable_notification=not bool(item.get("loud", True)),
+                    )
+        elif et == "hl_close":
+            evs = _PAPER_TRADER.handle_hl_whale_close(
+                addr=str(ev.get("addr") or ""),
+                coin=str(ev.get("coin") or ""),
+                exit_px=float(ev.get("exit_px") or 0.0),
+                reason=str(ev.get("reason") or "WHALE_CLOSED"),
+            )
+            if evs:
+                _DEDUP_PUSH_URGENT = True
+                for item in evs:
+                    await _paper_send_owner_dm(
+                        client, cfg, item["text"],
+                        reply_markup=item.get("reply_markup"),
+                        disable_notification=not bool(item.get("loud", True)),
+                    )
+        elif et == "pm_open":
+            pos, txt, kb = _PAPER_TRADER.open_pm_position(
+                cond_id=str(ev.get("cond_id") or ""),
+                token_id=str(ev.get("token_id") or ""),
+                outcome=str(ev.get("outcome") or "Yes"),
+                entry_px=float(ev.get("entry_px") or 0.0),
+                kind=str(ev.get("kind") or ""),
+                bet_usd=float(ev.get("usd") or 0.0),
+                title=str(ev.get("title") or ""),
+                slug=str(ev.get("slug") or ""),
+                wallet=str(ev.get("wallet") or ""),
+                trader_name=str(ev.get("trader_name") or ""),
+            )
+            if pos is not None and txt:
+                _DEDUP_PUSH_URGENT = True
+                await _paper_send_owner_dm(client, cfg, txt, reply_markup=kb, disable_notification=True)
+        elif et == "pm_tick":
+            evs = _PAPER_TRADER.evaluate_pm_tick(
+                cond_id=str(ev.get("cond_id") or ""),
+                outcome=str(ev.get("outcome") or ""),
+                cur_px=float(ev.get("cur_px") or 0.0),
+                resolved_won=ev.get("resolved_won"),
+            )
+            if evs:
+                _DEDUP_PUSH_URGENT = True
+                for item in evs:
+                    await _paper_send_owner_dm(
+                        client, cfg, item["text"],
+                        reply_markup=item.get("reply_markup"),
+                        disable_notification=not bool(item.get("loud", True)),
+                    )
+        elif et == "pm_sniper_out":
+            evs = _PAPER_TRADER.handle_pm_sniper_out(
+                cond_id=str(ev.get("cond_id") or ""),
+                outcome=str(ev.get("outcome") or ""),
+                sell_px=float(ev.get("sell_px") or 0.0),
+                trader_name=str(ev.get("trader_name") or ""),
+            )
+            if evs:
+                _DEDUP_PUSH_URGENT = True
+                for item in evs:
+                    await _paper_send_owner_dm(
+                        client, cfg, item["text"],
+                        reply_markup=item.get("reply_markup"),
+                        disable_notification=not bool(item.get("loud", True)),
+                    )
+    except Exception as exc:
+        logger.debug("Paper macro event error: %s", _redact_secrets(exc))
 
 
 _DEDUP_PUSH_URGENT: bool = False
@@ -5387,6 +5678,7 @@ def _build_dedup_kv_payload(fomo_radar: Any) -> dict[str, Any]:
     }
     dedup_kv["learning_ledger"] = _export_learning_ledger()
     dedup_kv["pre_chart"] = _PRE_CHART.export_state()
+    dedup_kv["paper_trader"] = _PAPER_TRADER.export_state()
     return dedup_kv
 
 
@@ -6750,21 +7042,20 @@ async def _handle_solana_ws_event(
             pre_chart=sol_pc_final["timeline"],
         )
         sol_proven_pre = sum(1 for h in non_muted_buyers if buyer_tiers.get(h) in ("ultra", "vip")) + (1 if is_high_wr_sol and not non_muted_buyers else 0)
-        sol_conv_line = format_conviction_entry_line(
-            evaluate_conviction_entry_badge(
-                setup=trigger_kind,
-                mcap_val=mcap_val,
-                liq_usd=liq_usd,
-                best_pair=best_pair,
-                whale_entry_mcap=whale_entry_mcap_sol,
-                hold_60s_confirmed=hold_60s_sol,
-                whale_count=max(combo_count, 1),
-                proven_count=sol_proven_pre,
-                top10_pct=float(snap.get("people_top10_pct") or 0.0),
-                bundle_pct=float(bundle.get("pct") or 0.0),
-                dev_pct=float(snap.get("creator_pct") or 0.0),
-            )
+        sol_conv_ev = evaluate_conviction_entry_badge(
+            setup=trigger_kind,
+            mcap_val=mcap_val,
+            liq_usd=liq_usd,
+            best_pair=best_pair,
+            whale_entry_mcap=whale_entry_mcap_sol,
+            hold_60s_confirmed=hold_60s_sol,
+            whale_count=max(combo_count, 1),
+            proven_count=sol_proven_pre,
+            top10_pct=float(snap.get("people_top10_pct") or 0.0),
+            bundle_pct=float(bundle.get("pct") or 0.0),
+            dev_pct=float(snap.get("creator_pct") or 0.0),
         )
+        sol_conv_line = format_conviction_entry_line(sol_conv_ev)
         targets = await _send_solana_alert_card(
             client,
             cfg,
@@ -6819,6 +7110,12 @@ async def _handle_solana_ws_event(
                 msg_id=int(targets[0][1]),
                 thread_id=targets[0][2],
             )
+            _spawn_bg(_paper_try_open_meme(
+                client, cfg, chain="solana", ca=mint, symbol=sym_raw, setup=trigger_kind,
+                entry_mcap=mcap_val, liq_usd=liq_usd,
+                conviction_tier=str((sol_conv_ev or {}).get("tier") or "buy_05x"),
+                lead=handle, whales=max(combo_count, 1),
+            ))
             logger.info("🔥 Solana %s: $%s (MC %s, Liq %s, Top10 %.1f%%, Bundle %.1f%%)", trigger_kind.upper(), sym_raw, format_usd(mcap_val), format_usd(liq_usd), float(snap.get("people_top10_pct") or 0.0), float(bundle.get("pct") or 0.0))
             sol_proven_cnt = sum(1 for h in non_muted_buyers if buyer_tiers.get(h) in ("ultra", "vip"))
             sol_apex = passes_apex_midcap_conviction_gate(
@@ -7772,20 +8069,19 @@ async def _handle_multichain_evm_ws_event(
             pre_chart=mc_pc_final["timeline"],
         )
         mc_proven_pre = sum(1 for h in non_muted_buyers if buyer_tiers.get(h) in ("ultra", "vip")) + (1 if mc_is_hw_pre and not non_muted_buyers else 0)
-        mc_conv_line = format_conviction_entry_line(
-            evaluate_conviction_entry_badge(
-                setup=trigger_kind,
-                mcap_val=mcap_val,
-                liq_usd=liq_usd,
-                best_pair=best_pair,
-                whale_entry_mcap=whale_entry_mcap_mc,
-                hold_60s_confirmed=hold_60s_mc,
-                whale_count=max(combo_count, 1),
-                proven_count=mc_proven_pre,
-                top10_pct=float(mc_sec.get("top10_pct") or 0.0),
-                dev_pct=float(mc_sec.get("dev_pct") or 0.0),
-            )
+        mc_conv_ev = evaluate_conviction_entry_badge(
+            setup=trigger_kind,
+            mcap_val=mcap_val,
+            liq_usd=liq_usd,
+            best_pair=best_pair,
+            whale_entry_mcap=whale_entry_mcap_mc,
+            hold_60s_confirmed=hold_60s_mc,
+            whale_count=max(combo_count, 1),
+            proven_count=mc_proven_pre,
+            top10_pct=float(mc_sec.get("top10_pct") or 0.0),
+            dev_pct=float(mc_sec.get("dev_pct") or 0.0),
         )
+        mc_conv_line = format_conviction_entry_line(mc_conv_ev)
         if mc_conv_line:
             head_lines.append(mc_conv_line)
         head_lines.append(
@@ -7895,6 +8191,12 @@ async def _handle_multichain_evm_ws_event(
                 msg_id=int(targets[0][1]),
                 thread_id=targets[0][2],
             )
+            _spawn_bg(_paper_try_open_meme(
+                client, cfg, chain=chain, ca=ca, symbol=sym_raw, setup=trigger_kind,
+                entry_mcap=mcap_val, liq_usd=liq_usd,
+                conviction_tier=str((mc_conv_ev or {}).get("tier") or "buy_05x"),
+                lead=handle, whales=max(combo_count, 1),
+            ))
             mc_proven_cnt = sum(1 for h in non_muted_buyers if buyer_tiers.get(h) in ("ultra", "vip"))
             evm_apex = passes_apex_midcap_conviction_gate(
                 mcap_val=mcap_val,
@@ -8681,21 +8983,20 @@ async def _handle_solana_shadow_ws_buy(
         track_s = _ALPHA_HUNTER.format_shadow_track_record(wallet_pk) if _ALPHA_HUNTER is not None else ""
         track_html = f" · <i>{html.escape(track_s)}</i>" if track_s else ""
         sub_line = f'↳ <a href="{w_url}"><b>{html.escape(sh_disp)}</b></a>{badge_s}{track_html} · <b>~{format_usd(usd_est)}</b>'
-        sh_conv_line = format_conviction_entry_line(
-            evaluate_conviction_entry_badge(
-                setup=sh_setup,
-                mcap_val=mcap_val,
-                liq_usd=liq_usd,
-                best_pair=best_pair,
-                whale_entry_mcap=whale_entry_mcap_sh,
-                hold_60s_confirmed=bool(incubated_ok),
-                whale_count=max(1, len(shadow_buyers)),
-                proven_count=len(proven_in_token),
-                top10_pct=float(snap.get("people_top10_pct") or 0.0),
-                bundle_pct=float(bundle.get("pct") or 0.0),
-                dev_pct=float(snap.get("creator_pct") or 0.0),
-            )
+        sh_conv_ev = evaluate_conviction_entry_badge(
+            setup=sh_setup,
+            mcap_val=mcap_val,
+            liq_usd=liq_usd,
+            best_pair=best_pair,
+            whale_entry_mcap=whale_entry_mcap_sh,
+            hold_60s_confirmed=bool(incubated_ok),
+            whale_count=max(1, len(shadow_buyers)),
+            proven_count=len(proven_in_token),
+            top10_pct=float(snap.get("people_top10_pct") or 0.0),
+            bundle_pct=float(bundle.get("pct") or 0.0),
+            dev_pct=float(snap.get("creator_pct") or 0.0),
         )
+        sh_conv_line = format_conviction_entry_line(sh_conv_ev)
         sh_targets = await _send_solana_alert_card(
             client,
             cfg,
@@ -8741,6 +9042,12 @@ async def _handle_solana_shadow_ws_buy(
                 msg_id=int(sh_targets[0][1]),
                 thread_id=sh_targets[0][2],
             )
+            _spawn_bg(_paper_try_open_meme(
+                client, cfg, chain="solana", ca=mint, symbol=sym_raw, setup=sh_setup,
+                entry_mcap=mcap_val, liq_usd=liq_usd,
+                conviction_tier=str((sh_conv_ev or {}).get("tier") or "buy_05x"),
+                lead=sh_label, whales=max(1, len(shadow_buyers)),
+            ))
         if sh_targets and passes_apex_midcap_conviction_gate(
             mcap_val=mcap_val,
             liq_usd=liq_usd,
@@ -9296,6 +9603,23 @@ async def _dispatch_callout_ws_event(
                 msg_id=int(res["msg_id"]),
                 thread_id=res.get("thread_id"),
             )
+            if alert_type == "buy" and (r_reason or "").strip().lower() in _PAPER_MEME_SETUPS:
+                _co_conv_ev = evaluate_conviction_entry_badge(
+                    setup=r_reason,
+                    mcap_val=mcap_v,
+                    liq_usd=liq_v,
+                    best_pair=bp,
+                    whale_entry_mcap=(whale_entry_mcap_co if whale_entry_mcap_co > 0.0 else mcap_v),
+                    hold_60s_confirmed=hold_60s_co,
+                    whale_count=max(int(res.get("co_cnt") or 1), 1),
+                    proven_count=(1 if (is_vip_co or is_clean_swing_co) else 0),
+                )
+                _spawn_bg(_paper_try_open_meme(
+                    client, cfg, chain=ch, ca=ca, symbol=sym_h, setup=r_reason,
+                    entry_mcap=mcap_v, liq_usd=liq_v,
+                    conviction_tier=str((_co_conv_ev or {}).get("tier") or "buy_05x"),
+                    lead=handle, whales=max(int(res.get("co_cnt") or 1), 1),
+                ))
             cid_s = str(res["chat_id"])
             mid_i = int(res["msg_id"])
             ca_norm = str(res.get("ca") or ca)
@@ -9464,7 +9788,7 @@ async def _maintenance_loop(
                     if (now_m - _CLOUD_BRIDGE.last_state_pull_mono) >= 60.0:
                         _CLOUD_BRIDGE.last_state_pull_mono = now_m
                         _maybe_log_telemetry()
-                        _spawn_bg(_CLOUD_BRIDGE.sync_edge_mutes_into_local(client, fomo_radar, _GROUP_UI, callouts_engine=_CALLOUTS, macro_radars=_MACRO_RADARS, watchdog_state=_WATCHDOG_PERSIST, on_learning_ledger=_merge_learning_ledger, on_apex_seen=_merge_apex_seen, on_pre_chart=_PRE_CHART.merge_state))
+                        _spawn_bg(_CLOUD_BRIDGE.sync_edge_mutes_into_local(client, fomo_radar, _GROUP_UI, callouts_engine=_CALLOUTS, macro_radars=_MACRO_RADARS, watchdog_state=_WATCHDOG_PERSIST, on_learning_ledger=_merge_learning_ledger, on_apex_seen=_merge_apex_seen, on_pre_chart=_PRE_CHART.merge_state, on_paper_trader=_PAPER_TRADER.merge_state))
                     dedup_elapsed = now_m - _CLOUD_BRIDGE.last_dedup_push_mono
                     if dedup_elapsed >= 300.0 or (_DEDUP_PUSH_URGENT and dedup_elapsed >= 15.0):
                         _CLOUD_BRIDGE.last_dedup_push_mono = now_m
@@ -9900,7 +10224,7 @@ async def start_health_server(port: int, stats: BotRuntimeStats) -> asyncio.Abst
 
 
 async def main() -> None:
-    global _FOMO_DIR, _FOMO_RADAR, _ALPHA_HUNTER, _TRADER_STATS, _GROUP_UI, _CLOUD_BRIDGE, _MACRO_RADARS, _CALLOUTS, _LAST_TELEMETRY_LOG_MONO, _TELEMETRY_STARTED_AT
+    global _FOMO_DIR, _FOMO_RADAR, _FOMO_RADAR_REF, _ALPHA_HUNTER, _TRADER_STATS, _GROUP_UI, _CLOUD_BRIDGE, _MACRO_RADARS, _CALLOUTS, _LAST_TELEMETRY_LOG_MONO, _TELEMETRY_STARTED_AT, _DEDUP_PUSH_URGENT
     _TELEMETRY_STARTED_AT = int(time.time())
     _LAST_TELEMETRY_LOG_MONO = time.monotonic()
     try:
@@ -9947,6 +10271,7 @@ async def main() -> None:
         state_path=cfg.fomo_state_file,
     )
     _FOMO_RADAR = fomo_radar
+    _FOMO_RADAR_REF = fomo_radar
     bind_fomo_radar(fomo_radar)
 
     stop_event = asyncio.Event()
@@ -10003,7 +10328,18 @@ async def main() -> None:
                 await _CALLOUTS.ensure_topic(client, cfg, _GROUP_UI)
         if _CLOUD_BRIDGE is not None and _CLOUD_BRIDGE.is_enabled:
             logger.info("☁️ Cloudflare Edge + D1 Bridge активен (%s) — Webhook-очередь включена", _CLOUD_BRIDGE.base_url)
-            await _CLOUD_BRIDGE.sync_edge_mutes_into_local(client, fomo_radar, _GROUP_UI, callouts_engine=_CALLOUTS, macro_radars=_MACRO_RADARS, watchdog_state=_WATCHDOG_PERSIST, on_learning_ledger=_merge_learning_ledger, on_apex_seen=_merge_apex_seen, on_pre_chart=_PRE_CHART.merge_state)
+            await _CLOUD_BRIDGE.sync_edge_mutes_into_local(client, fomo_radar, _GROUP_UI, callouts_engine=_CALLOUTS, macro_radars=_MACRO_RADARS, watchdog_state=_WATCHDOG_PERSIST, on_learning_ledger=_merge_learning_ledger, on_apex_seen=_merge_apex_seen, on_pre_chart=_PRE_CHART.merge_state, on_paper_trader=_PAPER_TRADER.merge_state)
+            if _MACRO_RADARS is not None:
+                _MACRO_RADARS.on_paper_event = lambda ev: _spawn_bg(_handle_macro_paper_event(client, cfg, ev))
+            if not _PAPER_TRADER.welcomed and cfg.telegram_chat_id and not str(cfg.telegram_chat_id).startswith("-"):
+                _PAPER_TRADER.mark_welcomed()
+                _DEDUP_PUSH_URGENT = True
+                _spawn_bg(_paper_send_owner_dm(
+                    client, cfg,
+                    _PAPER_TRADER.format_dashboard_html(),
+                    reply_markup=_PAPER_TRADER.build_dashboard_keyboard(),
+                    disable_notification=True,
+                ))
             if _CALLOUTS is not None and _TRADER_STATS is not None and hasattr(_CALLOUTS, "prune_fade_pinned_vips"):
                 evicted_boot = _CALLOUTS.prune_fade_pinned_vips(_TRADER_STATS)
                 if evicted_boot:

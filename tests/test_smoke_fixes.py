@@ -10768,6 +10768,185 @@ vm.runInNewContext(src, ctx);
                         seg = ast.get_source_segment(src_m, part.value) or ""
                         self.assertNotIn("\\", seg, msg=f"Backslash in f-string expression: {seg}")
 
+    def test_v133_paper_auto_trader_engine_edge_merge_and_hooks(self) -> None:
+        import ast
+        import asyncio
+        import subprocess
+        from pathlib import Path
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, patch
+
+        from paper_trader import PaperTraderEngine
+        import main as bot_main
+        from tools.pull_learning_snapshot import build_scoreboard_md
+
+        t0 = 1_798_500_000.0
+        pt = PaperTraderEngine(initial_usd=50.0)
+        self.assertEqual(pt.compute_equity("memes"), 50.0)
+        self.assertEqual(pt.compute_equity("hyperliquid"), 50.0)
+        self.assertEqual(pt.compute_equity("polymarket"), 50.0)
+
+        # 1. Memes gates: reject ETH, WAIT DIP, thin Liq
+        self.assertIsNone(pt.open_meme_position(chain="ethereum", ca="0x" + "1" * 40, symbol="ETHX", setup="pre_pump", entry_mcap=120_000, liq_usd=60_000, now_ts=t0)[0])
+        self.assertIsNone(pt.open_meme_position(chain="solana", ca="So11111111111111111111111111111111111111112", symbol="WD", setup="pre_pump", entry_mcap=120_000, liq_usd=60_000, conviction_tier="wait_dip", now_ts=t0)[0])
+        self.assertIsNone(pt.open_meme_position(chain="solana", ca="So22222222222222222222222222222222222222222", symbol="THIN", setup="pre_pump", entry_mcap=120_000, liq_usd=18_000, now_ts=t0)[0])
+
+        # Open SOL meme (1x) -> 2-tick 2x TP1 -> moonbag trail
+        ca_sol = "So33333333333333333333333333333333333333333"
+        p_m, txt_m, kb_m = pt.open_meme_position(
+            chain="solana", ca=ca_sol, symbol="PUMP1", setup="pre_pump",
+            entry_mcap=100_000.0, liq_usd=60_000.0, conviction_tier="buy_1x", now_ts=t0,
+        )
+        self.assertIsNotNone(p_m)
+        self.assertIn("PAPER BUY", txt_m)
+        self.assertEqual(kb_m["inline_keyboard"][0][1]["callback_data"], f"pp:close:{p_m['id']}")
+        self.assertLess(pt.portfolios["memes"]["cash_usd"], 50.0)
+        ent_fill = p_m["entry_fill_mcap"]
+        # 1st tick at 2.1x confirms nothing yet
+        self.assertEqual(pt.evaluate_meme_tick(ca=ca_sol, cur_mcap=ent_fill * 2.1, liq_usd=80_000.0, now_ts=t0 + 180.0), [])
+        # 2nd tick triggers TP1 50%
+        tp_evs = pt.evaluate_meme_tick(ca=ca_sol, cur_mcap=ent_fill * 2.1, liq_usd=80_000.0, now_ts=t0 + 210.0)
+        self.assertEqual(len(tp_evs), 1)
+        self.assertIn("PAPER TP1", tp_evs[0]["text"])
+        self.assertTrue(p_m["tp1_taken"])
+        # Drop 30% off peak closes moonbag
+        tr_evs = pt.evaluate_meme_tick(ca=ca_sol, cur_mcap=ent_fill * 1.4, liq_usd=60_000.0, now_ts=t0 + 300.0)
+        self.assertEqual(len(tr_evs), 1)
+        self.assertIn("MOONBAG_TRAIL", tr_evs[0]["text"])
+        self.assertEqual(len(pt.closed_trades), 1)
+        # Accounting identity: realized_pnl matches cash - initial to the penny
+        self.assertAlmostEqual(
+            pt.portfolios["memes"]["cash_usd"] - 50.0,
+            pt.portfolios["memes"]["realized_pnl_usd"],
+            places=2,
+        )
+
+        # WEAK 5M stop & LP DRAIN panic exit
+        ca_b = "0x" + "a" * 40
+        p_b, _, _ = pt.open_meme_position(chain="base", ca=ca_b, symbol="WEAK", setup="ultra_solo", entry_mcap=100_000.0, liq_usd=45_000.0, conviction_tier="buy_05x", now_ts=t0 + 400.0)
+        self.assertIsNotNone(p_b)
+        w5_evs = pt.evaluate_meme_tick(ca=ca_b, cur_mcap=80_000.0, liq_usd=40_000.0, now_ts=t0 + 800.0)
+        self.assertEqual(len(w5_evs), 1)
+        self.assertIn("WEAK_5M_STOP", w5_evs[0]["text"])
+
+        ca_c = "0x" + "b" * 40
+        p_c, _, _ = pt.open_meme_position(chain="bsc", ca=ca_c, symbol="DRAIN", setup="core_whale", entry_mcap=100_000.0, liq_usd=45_000.0, conviction_tier="buy_05x", now_ts=t0 + 900.0)
+        self.assertIsNotNone(p_c)
+        lp_evs = pt.handle_meme_event(ca=ca_c, kind="lp_drain", cur_mcap=70_000.0, liq_usd=1000.0, now_ts=t0 + 960.0)
+        self.assertEqual(len(lp_evs), 1)
+        self.assertIn("LP_DRAIN", lp_evs[0]["text"])
+
+        # 2. Hyperliquid: major filter, TP1 + BE stop, whale close
+        self.assertIsNone(pt.open_hl_position(coin="SOL", side="LONG", entry_px=150.0, setup="fresh_insider", notional_usd=200_000.0, now_ts=t0)[0])
+        p_hl, txt_hl, _ = pt.open_hl_position(coin="HYPE", side="LONG", entry_px=20.0, setup="fresh_insider", notional_usd=200_000.0, whale_addr="0x" + "c" * 40, now_ts=t0)
+        self.assertIsNotNone(p_hl)
+        self.assertIn("HL 2×", txt_hl)
+        hl_tp1 = pt.evaluate_hl_ticks({"HYPE": 22.8}, now_ts=t0 + 60.0)
+        self.assertEqual(len(hl_tp1), 1)
+        self.assertIn("PAPER TP1", hl_tp1[0]["text"])
+        hl_be = pt.evaluate_hl_ticks({"HYPE": 20.05}, now_ts=t0 + 120.0)
+        self.assertEqual(len(hl_be), 1)
+        self.assertIn("HL_BE_STOP", hl_be[0]["text"])
+
+        p_hl2, _, _ = pt.open_hl_position(coin="ARB", side="SHORT", entry_px=1.0, setup="whale_open", notional_usd=800_000.0, whale_addr="0x" + "d" * 40, now_ts=t0 + 200.0)
+        self.assertIsNotNone(p_hl2)
+        hl_wc = pt.handle_hl_whale_close(addr="0x" + "d" * 40, coin="ARB", exit_px=0.95, reason="WHALE_CLOSED", now_ts=t0 + 260.0)
+        self.assertEqual(len(hl_wc), 1)
+        self.assertIn("WHALE_CLOSED", hl_wc[0]["text"])
+
+        # 3. Polymarket: odds gate, +15c TP, SNIPER OUT, resolution WON
+        self.assertIsNone(pt.open_pm_position(cond_id="cid0", token_id="t0", outcome="Yes", entry_px=0.92, kind="niche_sniper", bet_usd=20_000.0, title="Too high", now_ts=t0)[0])
+        p_pm, _, _ = pt.open_pm_position(cond_id="cid1", token_id="t1", outcome="Yes", entry_px=0.40, kind="resonance", bet_usd=25_000.0, title="Rate cut", slug="rate-cut", now_ts=t0)
+        self.assertIsNotNone(p_pm)
+        pm_tp = pt.evaluate_pm_tick(cond_id="cid1", outcome="Yes", cur_px=0.58, now_ts=t0 + 120.0)
+        self.assertEqual(len(pm_tp), 1)
+        self.assertIn("PM_TP", pm_tp[0]["text"])
+
+        p_pm2, _, _ = pt.open_pm_position(cond_id="cid2", token_id="t2", outcome="No", entry_px=0.50, kind="niche_sniper", bet_usd=10_000.0, title="Event 2", now_ts=t0 + 200.0)
+        self.assertIsNotNone(p_pm2)
+        pm_so = pt.handle_pm_sniper_out(cond_id="cid2", outcome="No", sell_px=0.60, now_ts=t0 + 240.0)
+        self.assertEqual(len(pm_so), 1)
+        self.assertIn("PM_SNIPER_OUT", pm_so[0]["text"])
+
+        p_pm3, _, _ = pt.open_pm_position(cond_id="cid3", token_id="t3", outcome="Yes", entry_px=0.35, kind="insider", bet_usd=12_000.0, title="Event 3", now_ts=t0 + 300.0)
+        self.assertIsNotNone(p_pm3)
+        pm_win = pt.evaluate_pm_tick(cond_id="cid3", outcome="Yes", cur_px=1.0, resolved_won=True, now_ts=t0 + 400.0)
+        self.assertEqual(len(pm_win), 1)
+        self.assertIn("PM_WON", pm_win[0]["text"])
+
+        # 4. Persistence monotonicity & reset_all bumps state_ver
+        snap_before = pt.export_state()
+        ver_before = snap_before["state_ver"]
+        pt2 = PaperTraderEngine(initial_usd=50.0)
+        self.assertTrue(pt2.merge_state(snap_before))
+        self.assertEqual(pt2.state_ver, ver_before)
+        pt2.reset_all(50.0, now_ts=t0 + 500.0)
+        self.assertGreater(pt2.state_ver, ver_before)
+        self.assertFalse(pt2.merge_state(snap_before))
+        self.assertEqual(pt2.compute_equity("memes"), 50.0)
+
+        # 5. Daily kill-switch (-15%) locks market entries until UTC midnight
+        pt_ks = PaperTraderEngine(initial_usd=50.0)
+        p_ks, _, _ = pt_ks.open_meme_position(chain="solana", ca="So99999999999999999999999999999999999999999", symbol="RUGME", setup="pre_pump", entry_mcap=100_000.0, liq_usd=30_000.0, conviction_tier="buy_1x", now_ts=t0)
+        self.assertIsNotNone(p_ks)
+        rug_evs = pt_ks.evaluate_meme_tick(ca="So99999999999999999999999999999999999999999", cur_mcap=5_000.0, liq_usd=500.0, now_ts=t0 + 60.0)
+        self.assertEqual(len(rug_evs), 1)
+        # Force daily_pnl_usd under -15% if stake cap kept it under $7.50
+        if not pt_ks.portfolios["memes"]["daily_locked"]:
+            pt_ks._update_portfolio_metrics("memes", pnl_delta=-8.0, fee_delta=0.0, setup="pre_pump", final_trade_pnl=-8.0, now=t0 + 61.0)
+        self.assertTrue(pt_ks.portfolios["memes"]["daily_locked"])
+        self.assertIsNone(pt_ks.open_meme_position(chain="solana", ca="So88888888888888888888888888888888888888888", symbol="BLOCKED", setup="pre_pump", entry_mcap=100_000.0, liq_usd=50_000.0, conviction_tier="buy_1x", now_ts=t0 + 70.0)[0])
+
+        # 6. Hard safety guard: never send Paper DM to negative group chat ID
+        mock_send = AsyncMock(return_value=123)
+        with patch.object(bot_main, "send_telegram_message", mock_send):
+            res_grp = asyncio.run(bot_main._paper_send_owner_dm(None, SimpleNamespace(telegram_chat_id="-1006018703691"), "hello"))
+            self.assertIsNone(res_grp)
+            mock_send.assert_not_called()
+            res_dm = asyncio.run(bot_main._paper_send_owner_dm(None, SimpleNamespace(telegram_chat_id="123456789"), "hello"))
+            self.assertEqual(res_dm, 123)
+            mock_send.assert_awaited_once()
+
+        # 7. Obsidian scoreboard exports Paper Trader section
+        sb = build_scoreboard_md(
+            now_iso="2026-12-29 01:00 UTC",
+            ledger={},
+            setup_rows=[],
+            learning_7d={},
+            paper_trader=snap_before,
+        )
+        self.assertIn("Авто-Paper Trader ($50 × 3)", sb)
+        self.assertIn("PUMP1", sb)
+
+        # 8. Cloudflare Worker JS mergePaperTraderState & formatPaperDashboardHtml
+        js_check = (
+            "const fs = require('fs'); const vm = require('vm');\n"
+            "let src = fs.readFileSync('cloudflare-worker/src/index.js', 'utf8').replace(/export default \\{[\\s\\S]*$/, '');\n"
+            "const ctx = { URL, Date, Math, Number, String, Boolean, Array, Object, Map, Set, JSON, RegExp, console, TextEncoder, crypto: {}, fetch: () => {} };\n"
+            "vm.runInNewContext(src, ctx);\n"
+            "const oldPt = { state_ver: 2, updated_ts: 100, initial_usd: 50, portfolios: { memes: { initial_usd: 50, cash_usd: 45 }, hyperliquid: { initial_usd: 50, cash_usd: 50 }, polymarket: { initial_usd: 50, cash_usd: 50 } } };\n"
+            "const newPt = { state_ver: 3, updated_ts: 120, initial_usd: 50, portfolios: { memes: { initial_usd: 50, cash_usd: 58.25, wins: 1, losses: 0, gross_win_usd: 8.25, gross_loss_usd: 0, fees_paid_usd: 0.42 }, hyperliquid: { initial_usd: 50, cash_usd: 50 }, polymarket: { initial_usd: 50, cash_usd: 50 } } };\n"
+            "const m = ctx.mergeDedupStateForKv({ paper_trader: newPt }, { paper_trader: oldPt }, 200);\n"
+            "if (m.paper_trader.state_ver !== 3) throw new Error('Should keep higher state_ver');\n"
+            "const h = ctx.formatPaperDashboardHtml(m.paper_trader);\n"
+            "if (!h.includes('$58.25') || !h.includes('MEMES')) throw new Error('Dashboard HTML missing equity');\n"
+            "console.log('V133_PAPER_WORKER_OK');\n"
+        )
+        res_js = subprocess.run(["node", "-e", js_check], capture_output=True, text=True, check=False)
+        self.assertEqual(res_js.returncode, 0, msg=res_js.stdout + "\n" + res_js.stderr)
+        self.assertIn("V133_PAPER_WORKER_OK", res_js.stdout)
+
+        # 9. Python 3.11 AST check (no backslashes inside f-string expressions)
+        for fname in ("paper_trader.py", "macro_radars.py", "cloud_bridge.py"):
+            src_f = Path(fname).read_text(encoding="utf-8")
+            tree_f = ast.parse(src_f, filename=fname)
+            for node in ast.walk(tree_f):
+                if isinstance(node, ast.JoinedStr):
+                    for part in node.values:
+                        if isinstance(part, ast.FormattedValue):
+                            seg = ast.get_source_segment(src_f, part.value) or ""
+                            self.assertNotIn("\\", seg, msg=f"Backslash in {fname} f-string: {seg}")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -626,6 +626,7 @@ def build_scoreboard_md(
     learning_7d: dict[str, Any],
     private_state: dict[str, Any] | None = None,
     trader_stats_fades: set[str] | None = None,
+    paper_trader: dict[str, Any] | None = None,
 ) -> str:
     anomalies = [
         (rec, _ledger_anomaly_reason(rec))
@@ -816,6 +817,73 @@ def build_scoreboard_md(
             )
         elif learning_7d.get("avg_mult"):
             lines.append(f"- Средний пик: **×{float(learning_7d.get('avg_mult') or 0.0):.2f}**")
+
+    if isinstance(paper_trader, dict) and isinstance(paper_trader.get("portfolios"), dict):
+        init_def = float(paper_trader.get("initial_usd") or 50.0)
+        pfs = paper_trader["portfolios"]
+        open_pos = paper_trader.get("open_positions") if isinstance(paper_trader.get("open_positions"), dict) else {}
+        closed_tr = paper_trader.get("closed_trades") if isinstance(paper_trader.get("closed_trades"), list) else []
+        lines.extend([
+            "",
+            f"## 🤖 Авто-Paper Trader (${init_def:.0f} × 3)",
+            "",
+            "| Рынок | Старт | Баланс | PnL | Сделок | WR | PF | Комиссии | Открыто |",
+            "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
+        ])
+        mkt_names = (("memes", "Memes (SOL/Base/BSC)"), ("hyperliquid", "Hyperliquid (2×)"), ("polymarket", "Polymarket"))
+        for m_key, m_lbl in mkt_names:
+            pf = pfs.get(m_key) if isinstance(pfs.get(m_key), dict) else {}
+            init_u = float(pf.get("initial_usd") or init_def)
+            cash_u = float(pf.get("cash_usd") or 0.0)
+            m_open = [p for p in open_pos.values() if isinstance(p, dict) and p.get("market") == m_key]
+            open_val = 0.0
+            for p in m_open:
+                rem = float(p.get("remaining_stake_usd") or 0.0)
+                if m_key == "memes":
+                    ent = float(p.get("entry_fill_mcap") or p.get("entry_mcap") or 0.0)
+                    cur = float(p.get("cur_mcap") or ent)
+                    open_val += max(0.0, rem * (cur / ent)) if (ent > 0 and cur > 0) else rem
+                elif m_key == "hyperliquid":
+                    ent = float(p.get("entry_fill_px") or p.get("entry_px") or 0.0)
+                    cur = float(p.get("cur_px") or ent)
+                    sgn = 1.0 if str(p.get("side") or "LONG").upper() == "LONG" else -1.0
+                    lev = float(p.get("lev") or 2.0)
+                    open_val += max(0.0, rem * (1.0 + ((cur - ent) / ent) * sgn * lev)) if (ent > 0 and cur > 0) else rem
+                elif m_key == "polymarket":
+                    sh = float(p.get("remaining_shares") or 0.0)
+                    px = max(0.0, min(1.0, float(p.get("cur_px") or p.get("entry_fill_px") or 0.0)))
+                    open_val += max(0.0, sh * px)
+            eq_u = max(0.0, cash_u + open_val)
+            pnl_u = eq_u - init_u
+            wins = int(pf.get("wins") or 0)
+            losses = int(pf.get("losses") or 0)
+            n_tr = wins + losses
+            wr = (wins / n_tr * 100.0) if n_tr > 0 else 0.0
+            gw = float(pf.get("gross_win_usd") or 0.0)
+            gl = float(pf.get("gross_loss_usd") or 0.0)
+            pf_s = f"{gw / gl:.2f}" if gl > 0.0 else ("∞" if gw > 0.0 else "—")
+            fees = float(pf.get("fees_paid_usd") or 0.0)
+            sgn_p = "+" if pnl_u >= 0 else "-"
+            lines.append(
+                f"| `{m_lbl}` | ${init_u:.2f} | ${eq_u:.2f} | {sgn_p}${abs(pnl_u):.2f} | "
+                f"{n_tr} | {wr:.0f}% | {pf_s} | ${fees:.2f} | {len(m_open)} |"
+            )
+        if closed_tr:
+            lines.extend([
+                "",
+                "| Время UTC | Рынок | Актив | Сетап | Ставка | PnL | ROI | Причина |",
+                "|---|---|---|---|---:|---:|---:|---|",
+            ])
+            for tr in reversed(closed_tr[-15:]):
+                if not isinstance(tr, dict):
+                    continue
+                t_c = datetime.fromtimestamp(float(tr.get("closed_at") or 0.0), tz=timezone.utc).strftime("%m-%d %H:%M")
+                tp = float(tr.get("pnl_usd") or 0.0)
+                tp_s = ("+" if tp >= 0 else "-") + f"${abs(tp):.2f}"
+                lines.append(
+                    f"| `{t_c}` | `{tr.get('market')}` | `{tr.get('symbol')}` | `{tr.get('setup')}` | "
+                    f"${float(tr.get('stake_usd') or 0.0):.2f} | {tp_s} | {float(tr.get('roi_pct') or 0.0):+.1f}% | `{tr.get('reason')}` |"
+                )
 
     lines.append("")
     return "\n".join(lines)
@@ -1580,6 +1648,7 @@ def main() -> int:
     dedup_state = state.get("dedup_state") if isinstance(state.get("dedup_state"), dict) else {}
     telemetry = dedup_state.get("telemetry") if isinstance(dedup_state.get("telemetry"), dict) else {}
     ledger = dedup_state.get("learning_ledger") if isinstance(dedup_state.get("learning_ledger"), dict) else {}
+    paper_trader = dedup_state.get("paper_trader") if isinstance(dedup_state.get("paper_trader"), dict) else None
 
     now_utc = datetime.now(timezone.utc)
     now_iso = now_utc.strftime("%Y-%m-%d %H:%M UTC")
@@ -1601,6 +1670,7 @@ def main() -> int:
             learning_7d=learning_7d,
             private_state=private_state,
             trader_stats_fades=ts_fades,
+            paper_trader=paper_trader,
         ),
         encoding="utf-8",
     )

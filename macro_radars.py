@@ -1299,8 +1299,18 @@ class MacroRadarsEngine:
         self._hl_pred_fund_fail_mono: float = 0.0
         self._hl_candle_cache: dict[str, tuple[float, list[list[float]]]] = {}
         self._pm_series_cache: dict[str, tuple[float, list[tuple[float, float]], str]] = {}
+        self.on_paper_event: Any = None
 
         self.load()
+
+    def _emit_paper_event(self, payload: dict[str, Any]) -> None:
+        cb = getattr(self, "on_paper_event", None)
+        if not callable(cb):
+            return
+        try:
+            cb(payload)
+        except Exception:
+            pass
 
     def load(self) -> None:
         if not self.state_path.exists():
@@ -2176,6 +2186,7 @@ class MacroRadarsEngine:
         lev: int,
         targets: Any,
         now: float,
+        setup: str = "whale_open",
     ) -> None:
         chosen = _extract_primary_msg_target(targets)
         if chosen is None:
@@ -2203,6 +2214,18 @@ class MacroRadarsEngine:
             )
             self.hl_tracked_alerts = dict(ordered_h[:50])
         self._dirty = True
+        self._emit_paper_event(
+            {
+                "type": "hl_open",
+                "coin": str(coin).upper(),
+                "side": str(side).upper(),
+                "entry_px": float(entry_px or 0.0),
+                "setup": str(setup or "whale_open"),
+                "notional": float(notional or 0.0),
+                "addr": str(addr or "").lower(),
+                "whale_name": str(whale_name or "")[:32],
+            }
+        )
 
     def get_hl_summary(self, days: int = 7) -> dict[str, Any]:
         cutoff = time.time() - max(1.0, float(days)) * 86400.0
@@ -2435,6 +2458,8 @@ class MacroRadarsEngine:
                     self._hl_mids_ts = now_m_mids
             except Exception:
                 pass
+        if self._hl_mark_prices:
+            self._emit_paper_event({"type": "hl_ticks", "mark_prices": dict(self._hl_mark_prices)})
 
         alerts_sent = 0
         for whale_idx, (whale, margin_av, curr_positions) in enumerate(parsed_whales, 1):
@@ -2744,6 +2769,7 @@ class MacroRadarsEngine:
                         lev=int(cur.get("lev") or 1),
                         targets=cl_targets,
                         now=now,
+                        setup="whale_cluster",
                     )
                     alerts_sent += 1
                     continue
@@ -2873,6 +2899,7 @@ class MacroRadarsEngine:
                         lev=int(cur.get("lev") or 1),
                         targets=sent_targets,
                         now=now,
+                        setup="whale_open",
                     )
                 elif action_tag == "ADD" and f"{addr}:{coin}" in self.hl_tracked_alerts:
                     self.hl_tracked_alerts[f"{addr}:{coin}"]["notional"] = round(notional, 2)
@@ -3037,6 +3064,15 @@ class MacroRadarsEngine:
 
                 text = f"{hdr}\n<blockquote>" + "\n".join(bq_lines) + "</blockquote>"
                 kb = {"inline_keyboard": [[{"text": f"HL · {coin}", "url": trade_url}]]}
+                self._emit_paper_event(
+                    {
+                        "type": "hl_close",
+                        "addr": str(addr or "").lower(),
+                        "coin": str(coin).upper(),
+                        "exit_px": float(exit_px or mark_px_ex or 0.0),
+                        "reason": "WHALE_LIQ" if is_liq else "WHALE_CLOSED",
+                    }
+                )
                 await send_fn(
                     client,
                     cfg,
@@ -3920,6 +3956,15 @@ class MacroRadarsEngine:
                             reply_to_message_id=int(matched_bet["msg_id"]),
                             disable_notification=is_stale_b,
                         )
+                        self._emit_paper_event(
+                            {
+                                "type": "pm_sniper_out",
+                                "cond_id": str(cond_id),
+                                "outcome": str(outcome or "Yes"),
+                                "sell_px": float(sell_px),
+                                "trader_name": str(matched_bet.get("trader_name") or item.get("name") or ""),
+                            }
+                        )
                         alerts_sent += 1
                         continue
 
@@ -4716,6 +4761,21 @@ class MacroRadarsEngine:
             )
             self.pm_tracked_bets = dict(ordered[:60])
         self._dirty = True
+        self._emit_paper_event(
+            {
+                "type": "pm_open",
+                "cond_id": str(cond_id),
+                "token_id": str(token_id or ""),
+                "outcome": str(outcome or "Yes"),
+                "entry_px": float(entry_px),
+                "kind": str(kind),
+                "usd": float(usd),
+                "title": str(title or "")[:120],
+                "slug": str(slug or ""),
+                "wallet": str(wallet or "").lower(),
+                "trader_name": str(trader_name or "")[:32],
+            }
+        )
 
     def get_open_pm_bets_deduped(self, limit: int = 4) -> list[dict[str, Any]]:
         if limit <= 0:
@@ -4875,6 +4935,15 @@ class MacroRadarsEngine:
                     continue
                 if cur_px >= 0.95 or cur_px <= 0.05:
                     won = cur_px >= 0.50
+                    self._emit_paper_event(
+                        {
+                            "type": "pm_tick",
+                            "cond_id": cid,
+                            "outcome": str(bet.get("outcome") or "Yes"),
+                            "cur_px": 1.0 if won else 0.0,
+                            "resolved_won": bool(won),
+                        }
+                    )
                     roi_pct = ((1.0 / entry_px) - 1.0) * 100.0 if won else -100.0
                     pnl_usd = usd * ((1.0 / entry_px) - 1.0) if won else -usd
                     bet_title_esc = html.escape(str(bet.get("title") or "")[:90])
@@ -4920,6 +4989,15 @@ class MacroRadarsEngine:
                 continue
 
             # 2. Profit milestones while open (+40% / +100% 2x) + silent ±12¢ odds shift reply
+            self._emit_paper_event(
+                {
+                    "type": "pm_tick",
+                    "cond_id": cid,
+                    "outcome": str(bet.get("outcome") or "Yes"),
+                    "cur_px": float(cur_px),
+                    "resolved_won": None,
+                }
+            )
             roi_now = ((cur_px - entry_px) / entry_px) * 100.0
             ms_sent = list(bet.get("milestones_sent") or [])
             ms_fired_now = False
@@ -5030,6 +5108,15 @@ class MacroRadarsEngine:
                                         txt,
                                         reply_to_message_id=msg_id,
                                         disable_notification=ex_quiet,
+                                    )
+                                    self._emit_paper_event(
+                                        {
+                                            "type": "pm_sniper_out",
+                                            "cond_id": cid,
+                                            "outcome": str(bet.get("outcome") or "Yes"),
+                                            "sell_px": float(cur_px),
+                                            "trader_name": str(bet.get("trader_name") or ""),
+                                        }
                                     )
                     except Exception:
                         pass
@@ -5217,6 +5304,7 @@ class MacroRadarsEngine:
                 lev=lev_v,
                 targets=cl_targets,
                 now=now,
+                setup="fresh_cluster",
             )
             logger.info("🔥 HL FRESH INSIDER CLUSTER: %s %s (%d wallets, %s)", coin, side, len(bucket), _fmt_usd(total_ntl))
             return True
@@ -5247,6 +5335,11 @@ class MacroRadarsEngine:
         except Exception:
             fr_png = None
         targets = await _send_macro_card(send_fn, client, cfg, HL_TOPIC_SLOT, txt, reply_markup=kb, photo_bytes=fr_png)
+        _fr_setup_raw = str(badge or res.verdict or "fresh_insider").strip().lower()
+        _fr_setup = (
+            "armed_fresh" if "armed" in _fr_setup_raw
+            else ("dormant_insider" if "dormant" in _fr_setup_raw else "fresh_insider")
+        )
         self._record_hl_tracked_alert(
             addr=addr,
             whale_name=f"Fresh {_short_addr(addr)}",
@@ -5257,6 +5350,7 @@ class MacroRadarsEngine:
             lev=lev_v,
             targets=targets,
             now=now,
+            setup=_fr_setup,
         )
         logger.info("🕵️ HL %s: %s %s %s (%s)", badge or res.verdict, coin, side, _fmt_usd(ntl), _short_addr(addr))
         return True
