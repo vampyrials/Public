@@ -1503,17 +1503,31 @@ def evaluate_smart_dip_reclaim(
     tracked_peak_mcap: float = 0.0,
     has_proven_whale: bool = False,
     whale_buy_usd: float = 0.0,
-    min_dd: float = 25.0,
-    max_dd: float = 45.0,
+    min_dd: float = 20.0,
+    max_dd: float = 55.0,
+    chain: str = "",
 ) -> dict[str, Any] | None:
-    """Detects survivor token ($150K-$3M, Liq>=$35K, age>=30m) reclaiming -25..-45% dip."""
+    """Detects survivor token reclaiming a dip with calibrated Core vs L2 liquidity/flow floors."""
     if not isinstance(best_pair, dict):
         return None
+    ch_l = str(chain or best_pair.get("chainId") or "").strip().lower()
+    is_l2 = ch_l in ("xlayer", "x-layer", "ink")
     mc_f = float(mcap_val or 0.0)
     liq_f = float(liq_usd or 0.0)
-    if not (150_000.0 <= mc_f <= 3_000_000.0) or liq_f < 35_000.0:
+    min_mc = 60_000.0 if is_l2 else 100_000.0
+    max_mc = 5_000_000.0
+    min_liq = 15_000.0 if is_l2 else 25_000.0
+    if not (min_mc <= mc_f <= max_mc) or liq_f < min_liq:
         return None
-    if (liq_f / max(mc_f, 1.0)) < 0.08:
+    if mc_f < 150_000.0:
+        min_ratio = 0.10 if is_l2 else 0.12
+    elif mc_f < 500_000.0:
+        min_ratio = 0.05 if is_l2 else 0.07
+    elif mc_f < 2_000_000.0:
+        min_ratio = 0.04
+    else:
+        min_ratio = 0.025
+    if (liq_f / max(mc_f, 1.0)) < min_ratio:
         return None
     if age_min is None or float(age_min) < 30.0:
         return None
@@ -1538,18 +1552,21 @@ def evaluate_smart_dip_reclaim(
         pc_m5 = float((best_pair.get("priceChange") or {}).get("m5") or 0.0)
     except (TypeError, ValueError):
         pc_m5 = 0.0
+    min_tot5 = 6 if is_l2 else 10
+    min_b5 = 4 if is_l2 else 6
+    min_v5 = max(2_000.0, liq_f * 0.08) if is_l2 else max(6_000.0, liq_f * 0.15)
     flow_ok = bool(
-        tot5 >= 15
-        and b5 >= 10
-        and b5_ratio >= 0.65
-        and vol_m5 >= max(10_000.0, liq_f * 0.25)
-        and 2.0 <= pc_m5 < 35.0
+        tot5 >= min_tot5
+        and b5 >= min_b5
+        and b5_ratio >= 0.58
+        and vol_m5 >= min_v5
+        and 1.5 <= pc_m5 < 40.0
     )
     proven_ok = bool(
         has_proven_whale
         and float(whale_buy_usd or 0.0) >= 500.0
-        and -8.0 <= pc_m5 < 35.0
-        and (tot5 < 8 or b5_ratio >= 0.52)
+        and -8.0 <= pc_m5 < 40.0
+        and (tot5 < 8 or b5_ratio >= 0.50)
     )
     if not (flow_ok or proven_ok):
         return None

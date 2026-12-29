@@ -45,7 +45,26 @@ GECKO_NETWORK_SLUGS: dict[str, str] = {
     "ink": "ink",
 }
 _GT_TOKEN_PAIRS_CACHE: dict[tuple[str, str], tuple[float, list[dict[str, Any]]]] = {}
+_GT_RL_LOCK: asyncio.Lock | None = None
+_GT_RL_LOCK_LOOP_ID: int | None = None
+_GT_RL_LAST_MONO: float = 0.0
 _MAX_SITE_BYTES = 262_144
+
+
+async def gt_rate_limit_wait(min_gap_sec: float = 1.6) -> None:
+    """Shared global GeckoTerminal rate limiter (~30 req/min cap across all radars/charts)."""
+    global _GT_RL_LOCK, _GT_RL_LOCK_LOOP_ID, _GT_RL_LAST_MONO
+    loop = asyncio.get_running_loop()
+    lid = id(loop)
+    if _GT_RL_LOCK is None or _GT_RL_LOCK_LOOP_ID != lid:
+        _GT_RL_LOCK = asyncio.Lock()
+        _GT_RL_LOCK_LOOP_ID = lid
+    async with _GT_RL_LOCK:
+        now_m = time.monotonic()
+        wait_s = min_gap_sec - (now_m - _GT_RL_LAST_MONO)
+        if wait_s > 0.0:
+            await asyncio.sleep(wait_s)
+        _GT_RL_LAST_MONO = time.monotonic()
 _DEX_TOKEN_CACHE: dict[str, tuple[float, dict[str, Any] | None]] = {}
 _DEX_TOKEN_INFLIGHT: dict[str, asyncio.Task[Any]] = {}
 _TWITTER_VERIFY_CACHE: dict[str, tuple[float, bool]] = {}
@@ -358,13 +377,14 @@ async def fetch_geckoterminal_token_pairs(
         chunk = to_fetch[i : i + 20]
         csv = ",".join(chunk)
         url = f"https://api.geckoterminal.com/api/v2/networks/{gt_slug}/tokens/multi/{csv}?include=top_pools"
+        await gt_rate_limit_wait(1.6)
         data = await request_json_safe(
             client,
             "GET",
             url,
             headers={"Accept": "application/json", "User-Agent": "hex-oracle/13.7"},
             timeout=timeout,
-            max_retries=0,
+            max_retries=1,
         )
         by_addr: dict[str, list[dict[str, Any]]] = {a: [] for a in chunk}
         if isinstance(data, dict):

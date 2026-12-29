@@ -1184,8 +1184,9 @@ class TraderStatsEngine:
             wr2 = w2 / n
             rug_rate = rugs / n
             if (
-                (n >= 3 and rug_rate >= 0.30)
-                or (rugs >= 3 and rug_rate >= 0.25)
+                (n >= 5 and rug_rate >= 0.38)
+                or (n >= 3 and rugs >= 2 and w2 == 0)
+                or (rugs >= 3 and rug_rate >= 0.30)
                 or (n >= 6 and w2 == 0)
                 or (n >= AUTO_MUTE_MIN_CALLS and wr2 <= AUTO_MUTE_MAX_WR2)
             ):
@@ -1204,8 +1205,9 @@ class TraderStatsEngine:
             agg_rr = agg_rugs / agg_n
             agg_wr2 = agg_w2 / agg_n
             if (
-                agg_rr >= 0.30
-                or (agg_rugs >= 3 and agg_rr >= 0.25)
+                (agg_n >= 5 and agg_rr >= 0.38)
+                or (agg_rugs >= 2 and agg_w2 == 0)
+                or (agg_rugs >= 3 and agg_rr >= 0.30)
                 or (agg_n >= 6 and agg_w2 == 0)
                 or (agg_n >= AUTO_MUTE_MIN_CALLS and agg_wr2 <= AUTO_MUTE_MAX_WR2)
             ):

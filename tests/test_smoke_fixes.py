@@ -6725,7 +6725,7 @@ class TestSmokeAndRegressions(unittest.TestCase):
         clean_sol_pair = {"marketCap": 250_000.0, "liquidity": {"usd": 35_000.0}, "volume": {"h1": 25_000.0}, "txns": {"h1": {"buys": 120, "sells": 80}}}
         self.assertTrue(sf.evaluate_solana_firewall(clean_sol_snap, clean_sol_bundle, clean_sol_pair, 250_000.0, 35_000.0, helius_api_key="k")[0])
         self.assertFalse(sf.evaluate_solana_firewall(clean_sol_snap, {"checked": False}, clean_sol_pair, 250_000.0, 35_000.0, helius_api_key="k")[0])
-        self.assertFalse(sf.evaluate_solana_firewall(dict(clean_sol_snap, people_top20_pct=41.0), clean_sol_bundle, clean_sol_pair, 250_000.0, 35_000.0)[0])
+        self.assertFalse(sf.evaluate_solana_firewall(dict(clean_sol_snap, people_top20_pct=45.0), clean_sol_bundle, clean_sol_pair, 250_000.0, 35_000.0)[0])
         self.assertFalse(sf.evaluate_solana_firewall(dict(clean_sol_snap, total_holders=45), clean_sol_bundle, clean_sol_pair, 250_000.0, 35_000.0)[0])
         self.assertFalse(sf.evaluate_solana_firewall(dict(clean_sol_snap, creator_tokens_cnt=5), clean_sol_bundle, clean_sol_pair, 250_000.0, 35_000.0)[0])
         self.assertFalse(sf.evaluate_solana_firewall(dict(clean_sol_snap, graph_insiders_detected=35), clean_sol_bundle, clean_sol_pair, 250_000.0, 35_000.0)[0])
@@ -8920,7 +8920,8 @@ class TestSmokeAndRegressions(unittest.TestCase):
         self.assertEqual(chart_renderer.select_adaptive_timeframe(120_000.0, 25.0), ("trades_30s", 30, "30s"))
         self.assertEqual(chart_renderer.select_adaptive_timeframe(120_000.0, 60.0), ("minute", 1, "1m"))
         self.assertEqual(chart_renderer.select_adaptive_timeframe(120_000.0, 120.0), ("minute", 5, "5m"))
-        self.assertEqual(chart_renderer.select_adaptive_timeframe(350_000.0, 90.0), ("minute", 15, "15m"))
+        self.assertEqual(chart_renderer.select_adaptive_timeframe(350_000.0, 90.0), ("minute", 5, "5m"))
+        self.assertEqual(chart_renderer.select_adaptive_timeframe(350_000.0, 240.0), ("minute", 15, "15m"))
         self.assertEqual(chart_renderer.select_adaptive_timeframe(950_000.0, 200.0), ("minute", 15, "15m"))
         self.assertEqual(chart_renderer.select_adaptive_timeframe(1_500_000.0, 2000.0), ("hour", 1, "1h"))
         self.assertEqual(chart_renderer.select_adaptive_timeframe(0.0, 30.0), ("minute", 1, "1m"))
@@ -9470,7 +9471,9 @@ vm.runInContext(src + '; this.handleApiPrivateSync = handleApiPrivateSync;', ctx
                 self.assertNotIn(ARMED_W, eng.hl_armed_wallets)
                 self.assertEqual(len(sent), 2)
                 self.assertIn("FRESH INSIDER CLUSTER", sent[1][1])
-                self.assertIn(f"{ARMED_W}:HYPE", eng.hl_tracked_alerts)
+                lead_cluster_key = "0x3333333333333333333333333333333333333333:HYPE"
+                self.assertIn(lead_cluster_key, eng.hl_tracked_alerts)
+                self.assertEqual(eng.hl_tracked_alerts[lead_cluster_key].get("setup"), "fresh_cluster")
 
                 # Save/load & export/merge round-trip
                 eng.hl_known_solvers.append("0x4444444444444444444444444444444444444444")
@@ -9648,10 +9651,15 @@ vm.runInContext(src + '; this.handleApiPrivateSync = handleApiPrivateSync;', ctx
 
                 batch_idx["i"] = 2
                 await eng._poll_pm_whales(fc, cfg, gui, _fake_send)
-                self.assertEqual(len(sent), 3)
+                # Both the NICHE SNIPER card and the RESONANCE card receive SNIPER OUT replies
+                self.assertEqual(len(sent), 4)
                 self.assertIn("SNIPER OUT", sent[2][0])
+                self.assertIn("SNIPER OUT", sent[3][0])
                 self.assertIsNotNone(sent[2][1])
+                self.assertIsNotNone(sent[3][1])
+                self.assertNotEqual(sent[2][1], sent[3][1])
                 self.assertFalse(sent[2][2])
+                self.assertFalse(sent[3][2])
 
                 eng.save(force=True)
                 exp = eng.export_dedup_state()
@@ -10336,7 +10344,7 @@ const waitCtx = { waitUntil(p) { if (p && p.catch) p.catch(() => {}); } };
         self.assertIsNotNone(sd_w)
         self.assertEqual(sd_w["mode"], "proven_dip")
         # Reject outside MC/Liq/Age/Dip/Overheated
-        self.assertIsNone(evaluate_smart_dip_reclaim(bp_dip, 120_000.0, 55_000.0, 90.0))
+        self.assertIsNone(evaluate_smart_dip_reclaim(bp_dip, 80_000.0, 55_000.0, 90.0))
         self.assertIsNone(evaluate_smart_dip_reclaim(bp_dip, 400_000.0, 25_000.0, 90.0))
         self.assertIsNone(evaluate_smart_dip_reclaim(bp_dip, 400_000.0, 55_000.0, 20.0))
         self.assertIsNone(evaluate_smart_dip_reclaim({"txns": {"m5": {"buys": 18, "sells": 7}}, "volume": {"m5": 16_000.0}, "priceChange": {"m5": 7.0, "h1": -10.0}}, 400_000.0, 55_000.0, 90.0))
@@ -11466,8 +11474,12 @@ vm.runInNewContext(src, ctx);
             scam_firewall.evaluate_evm_volume_candidate("xlayer", "0x1ec639bd0da5b45b63f2939fc9b9bf3c36aa98bb", adapted)
         )
         # Same modest L2 volume should NOT pass core base thresholds (unchanged!)
+        modest_l2 = {**adapted, "volume": {"m5": 6_000.0, "h1": 32_000.0}}
+        self.assertIsNotNone(
+            scam_firewall.evaluate_evm_volume_candidate("xlayer", "0x1ec639bd0da5b45b63f2939fc9b9bf3c36aa98bb", modest_l2)
+        )
         self.assertIsNone(
-            scam_firewall.evaluate_evm_volume_candidate("base", "0x1ec639bd0da5b45b63f2939fc9b9bf3c36aa98bb", adapted)
+            scam_firewall.evaluate_evm_volume_candidate("base", "0x1ec639bd0da5b45b63f2939fc9b9bf3c36aa98bb", modest_l2)
         )
         # Sell-heavy dump on X Layer MUST be rejected (e.g. b5/s5 = 18/23)
         dump_pair = dict(adapted)
@@ -11513,7 +11525,7 @@ vm.runInNewContext(src, ctx);
 
             # X Layer blocks high Top-10 from GT info
             with patch("fomo_tracker.check_evm_multichain_security", new=AsyncMock(return_value={"ok": True, "blocked": False, "holder_count": 0, "top10_pct": 0.0, "creator_address": "", "sec_text": ""})), \
-                 patch.object(scam_firewall, "fetch_geckoterminal_token_info", new=AsyncMock(return_value={"ok": True, "gt_score": 70.0, "holder_count": 1200, "top10_pct": 48.0})), \
+                 patch.object(scam_firewall, "fetch_geckoterminal_token_info", new=AsyncMock(return_value={"ok": True, "gt_score": 70.0, "holder_count": 1200, "top10_pct": 62.0})), \
                  patch.object(scam_firewall, "check_evm_rpc_contract_safety", new=AsyncMock(return_value={"ok": True, "has_selfdestruct": False})):
                 ok_xl3, r_xl3, _ = await scam_firewall.evaluate_evm_firewall(
                     None, "xlayer", "0x1ec639bd0da5b45b63f2939fc9b9bf3c36aa98bb", adapted, 60.0, mcap_val=440_000.0, liq_usd=80_000.0
@@ -11812,6 +11824,209 @@ vm.runInNewContext(src, ctx);
         res_js = subprocess.run(["node", "-e", js_v138], capture_output=True, text=True, check=False)
         self.assertEqual(res_js.returncode, 0, msg=res_js.stdout + "\n" + res_js.stderr)
         self.assertIn("V138_WORKER_DIGEST_PM_MERGE_OK", res_js.stdout)
+
+    def test_v139_hl_pm_exits_png_fixes_and_meme_signal_calibration(self) -> None:
+        import asyncio
+        import subprocess
+        import tempfile
+        import time
+        from pathlib import Path
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        import chart_renderer as cr
+        import formatting_ui
+        import macro_radars
+        import main as bot_main
+        import scam_firewall as sf
+        from trader_stats import TraderStatsEngine
+
+        now_t = time.time()
+
+        # 1. _reconcile_hl_tracked_alerts catches non-Top-40 Fresh Insider + Top-40 under cooldowns / <$15K PnL
+        mr = macro_radars.MacroRadarsEngine(Path("/tmp/nonexistent_v139_mr.json"))
+        w_ins = "0x1111111111111111111111111111111111111111"
+        w_top = "0x2222222222222222222222222222222222222222"
+        mr.hl_tracked_alerts[f"{w_ins}:SOL"] = {
+            "addr": w_ins, "coin": "SOL", "side": "LONG", "entry_px": 180.0, "notional": 80_000.0,
+            "lev": 5, "msg_id": 501, "whale_name": "FreshIns", "entry_ts": now_t - 600.0, "milestones_sent": [],
+        }
+        mr.hl_tracked_alerts[f"{w_top}:ETH"] = {
+            "addr": w_top, "coin": "ETH", "side": "SHORT", "entry_px": 3400.0, "notional": 120_000.0,
+            "lev": 10, "msg_id": 502, "whale_name": "TopWhale", "entry_ts": now_t - 900.0, "milestones_sent": [],
+        }
+        # Active whale cooldowns MUST NOT suppress close replies for tracked alerts
+        mr.cooldowns[f"hl_wc:{w_top}:ETH"] = now_t - 10.0
+        mr.cooldowns[f"hl_wg:{w_top}"] = now_t - 10.0
+
+        sent_hl: list[tuple[str, int | None]] = []
+
+        class _HlResp:
+            def __init__(self, payload) -> None:
+                self.status_code = 200
+                self._p = payload
+
+            def json(self):
+                return self._p
+
+        class _HlClient:
+            async def post(self, url: str, json=None, timeout=8.0):
+                jtype = (json or {}).get("type")
+                user = str((json or {}).get("user") or "").lower()
+                if jtype == "clearinghouseState":
+                    return _HlResp({"assetPositions": []})
+                if jtype == "userFillsByTime":
+                    if user == w_ins:
+                        return _HlResp([{"coin": "SOL", "dir": "Close Long", "closedPnl": "4200", "px": "190", "sz": "440", "time": int((now_t - 120) * 1000)}])
+                    return _HlResp([{"coin": "ETH", "dir": "Close Short", "closedPnl": "-3100", "px": "3480", "sz": "35", "time": int((now_t - 60) * 1000)}])
+                return _HlResp([])
+
+        async def _fake_hl_send(_c, _cfg, _slot, txt, reply_to_message_id=None, **_kw):
+            sent_hl.append((txt, reply_to_message_id))
+            return [("-1001", 800 + len(sent_hl), 926)]
+
+        closed_n = asyncio.run(mr._reconcile_hl_tracked_alerts(
+            _HlClient(), SimpleNamespace(), SimpleNamespace(group_chat_id="-1001", topics={"hyperliquid": 926}),
+            _fake_hl_send, fetched_positions={w_top: {}}, now=now_t,
+        ))
+        self.assertEqual(closed_n, 2)
+        self.assertEqual(len(sent_hl), 2)
+        self.assertIn(f"{w_ins}:SOL", mr.hl_closed_keys)
+        self.assertIn(f"{w_top}:ETH", mr.hl_closed_keys)
+        # Reopen timestamp safety: newer entry_ts > closed tombstone MUST survive merge_dedup_state
+        mr.merge_dedup_state({
+            "hl_closed_keys": {f"{w_ins}:SOL": now_t - 300.0},
+            "hl_tracked_alerts": {f"{w_ins}:SOL": {
+                "addr": w_ins, "coin": "SOL", "side": "LONG", "entry_px": 195.0,
+                "notional": 90_000.0, "msg_id": 601, "entry_ts": now_t + 30.0,
+            }},
+        })
+        self.assertIn(f"{w_ins}:SOL", mr.hl_tracked_alerts)
+        self.assertEqual(mr.hl_tracked_alerts[f"{w_ins}:SOL"]["msg_id"], 601)
+
+        # 2. PM exit check uses condition_id param, respects pagination truncation, and never raises NameError on empty trader_name
+        mr_pm = macro_radars.MacroRadarsEngine(Path("/tmp/nonexistent_v139_pm.json"))
+        w_pri = "0x3333333333333333333333333333333333333333"
+        w_sec = "0x4444444444444444444444444444444444444444"
+        mr_pm.pm_tracked_bets["-1001:701"] = {
+            "cond_id": "0xcond1", "token_id": "tok1", "outcome": "Yes", "entry_px": 0.45,
+            "usd": 5000.0, "shares": 10000.0, "wallet": w_pri, "trader_name": "",
+            "secondary_wallet": w_sec, "secondary_shares": 5000.0,
+            "msg_id": 701, "kind": "resonance", "milestones_sent": [], "ts": now_t - 400.0, "entry_ts": now_t - 400.0,
+        }
+        seen_pos_params: list[dict] = []
+        sent_pm: list[str] = []
+
+        class _PmClient:
+            def __init__(self, trunc: bool) -> None:
+                self.trunc = trunc
+
+            async def get(self, url: str, params=None, timeout=5.0):
+                if "markets" in url:
+                    return _HlResp([{"conditionId": "0xcond1", "closed": False, "outcomes": '["Yes","No"]', "outcomePrices": '["0.50","0.50"]'}])
+                if "positions" in url:
+                    seen_pos_params.append(dict(params or {}))
+                    if self.trunc:
+                        return _HlResp({"data": [{"condition_id": "0xother"}] * 20, "pagination": {"has_more": True}})
+                    return _HlResp({"data": [], "pagination": {"has_more": False}})
+                return _HlResp({})
+
+        async def _fake_pm_send(_c, _cfg, _slot, txt, **_kw):
+            sent_pm.append(txt)
+            return [("-1001", 900, 927)]
+
+        with patch.object(mr_pm, "save", lambda **_kw: None):
+            # Truncated page MUST NOT falsely mark exited
+            asyncio.run(mr_pm._poll_pm_outcomes(_PmClient(trunc=True), SimpleNamespace(), SimpleNamespace(group_chat_id="-1001", topics={"polymarket": 927}), _fake_pm_send))
+            self.assertFalse(mr_pm.pm_tracked_bets["-1001:701"].get("player_exited"))
+            self.assertTrue(all(p.get("condition_id") == "0xcond1" for p in seen_pos_params))
+            # Non-truncated empty page marks exited cleanly without NameError
+            mr_pm._pm_exit_cursor = 0
+            asyncio.run(mr_pm._poll_pm_outcomes(_PmClient(trunc=False), SimpleNamespace(), SimpleNamespace(group_chat_id="-1001", topics={"polymarket": 927}), _fake_pm_send))
+            self.assertTrue(mr_pm.pm_tracked_bets["-1001:701"].get("player_exited"))
+            self.assertTrue(any("SNIPER OUT" in m for m in sent_pm))
+
+        # 3. Worker mergeMacroState timestamp reopen safety + hlpnl:/pmo: source invariants
+        js_v139 = (
+            "const fs = require('fs'); const vm = require('vm');\n"
+            "const full = fs.readFileSync('cloudflare-worker/src/index.js', 'utf8');\n"
+            "if (!full.includes('userFillsByTime')) throw new Error('hlpnl missing userFillsByTime');\n"
+            "if (!full.includes('${sideShort} ${uSign}')) throw new Error('hlpnl missing L/S sideShort');\n"
+            "if (!full.includes('v2/positions?user=')) throw new Error('pmo missing v2/positions');\n"
+            "if (!full.includes('rawOuts[winIdx]')) throw new Error('pmo missing outcomes resolved label');\n"
+            "const src = full.replace(/export default \\{[\\s\\S]*$/, '');\n"
+            "const ctx = { URL, Date, Math, Number, String, Boolean, Array, Object, Map, Set, JSON, RegExp, console, TextEncoder, AbortSignal, crypto: {} };\n"
+            "vm.runInNewContext(src, ctx);\n"
+            "const nowS = Math.floor(Date.now() / 1000);\n"
+            "const m = ctx.mergeMacroState(\n"
+            "  { hl_closed_keys: { '0xa:SOL': nowS - 100 }, hl_tracked_alerts: { '0xa:SOL': { msg_id: 1, entry_ts: nowS - 200 } } },\n"
+            "  { hl_tracked_alerts: { '0xa:SOL': { msg_id: 2, entry_ts: nowS + 10 } } },\n"
+            "  nowS\n"
+            ");\n"
+            "if (!m.hl_tracked_alerts['0xa:SOL'] || m.hl_tracked_alerts['0xa:SOL'].msg_id !== 2) throw new Error('reopen failed');\n"
+            "if (m.hl_closed_keys['0xa:SOL']) throw new Error('stale tombstone not cleared');\n"
+            "console.log('V139_WORKER_OK');\n"
+        )
+        res_js = subprocess.run(["node", "-e", js_v139], capture_output=True, text=True, check=False)
+        self.assertEqual(res_js.returncode, 0, msg=res_js.stdout + "\n" + res_js.stderr)
+        self.assertIn("V139_WORKER_OK", res_js.stdout)
+
+        # 4. Tiered LP/MC, L2 Smart Dip, $RUSHPAD decay guard, transient security block guard, 1-in-3 rug cliff
+        # 量子猫 X Layer 3.6% on ~$2M+ MC passes tiered LP/MC; BEAST Ink 5.4% on $350K MC passes; thin <$150K rejected
+        self.assertTrue(sf.check_pair_pool_health(None, 2_200_000.0, 80_000.0, chain="xlayer")[0])
+        self.assertTrue(sf.check_pair_pool_health(None, 350_000.0, 19_000.0, chain="ink")[0])
+        self.assertFalse(sf.check_pair_pool_health(None, 100_000.0, 8_000.0, chain="ink")[0])
+
+        bp_l2_dip = {
+            "txns": {"m5": {"buys": 5, "sells": 2}},
+            "volume": {"m5": 3_000.0},
+            "priceChange": {"m5": 5.0, "h1": -28.0},
+        }
+        self.assertIsNotNone(formatting_ui.evaluate_smart_dip_reclaim(bp_l2_dip, 85_000.0, 18_000.0, 60.0, chain="xlayer"))
+        # $RUSHPAD-like decay (1h vol collapsed vs 6h/24h average) MUST still be rejected
+        rush_decay = {
+            "id": "SoRushPad111111111111111111111111111111111", "symbol": "RUSHPAD",
+            "mcap": 260_000.0, "liquidity": 42_000.0, "holderCount": 500, "organicScore": 65.0,
+            "audit": {"mintAuthorityDisabled": True, "freezeAuthorityDisabled": True, "devBalancePercentage": 1.0, "topHoldersPercentage": 20.0},
+            "stats5m": {"buyVolume": 7_000.0, "sellVolume": 3_500.0, "numOrganicBuyers": 10, "numBuys": 20, "numSells": 8, "priceChange": 8.0},
+            "stats1h": {"buyVolume": 35_000.0, "sellVolume": 20_000.0, "priceChange": 22.0},
+            "stats6h": {"buyVolume": 400_000.0, "sellVolume": 350_000.0, "priceChange": 80.0},
+            "stats24h": {"buyVolume": 900_000.0, "sellVolume": 800_000.0, "priceChange": 620.0},
+        }
+        self.assertIsNone(sf.evaluate_jupiter_volume_candidate(rush_decay))
+        self.assertFalse(bot_main._should_cache_security_block("GoPlus unavailable"))
+        self.assertFalse(bot_main._should_cache_security_block("RPC timeout"))
+        self.assertTrue(bot_main._should_cache_security_block("Mint enabled"))
+
+        with tempfile.TemporaryDirectory() as td:
+            eng = TraderStatsEngine(Path(td) / "ts.json")
+            # 1-in-3 rug with 1x 2x-win should NOT be muted by the old cliff
+            eng.evm_chain_traders["bsc"]["one_rug"] = {"total_calls": 3, "wins_2x": 1, "rugs": 1, "sum_peak_mult": 4.2}
+            self.assertFalse(eng.is_cross_chain_fade("one_rug"))
+            # 2-of-3 rugs with 0 wins MUST still fade
+            eng.evm_chain_traders["bsc"]["two_rugs"] = {"total_calls": 3, "wins_2x": 0, "rugs": 2, "sum_peak_mult": 2.0}
+            self.assertTrue(eng.is_cross_chain_fade("two_rugs"))
+
+        # 5. PNG chart regression checks
+        self.assertEqual(cr._clean_mono_label("±1.2¢"), "±1.2¢")
+        self.assertEqual(cr._clean_symbol_text("≤≥₮\u200bCAT", 12), "<=>=TCAT")
+        ink_r, ink_g, ink_b = cr._CHAIN_COLORS["ink"]
+        self.assertLessEqual(max(ink_r, ink_g, ink_b) - min(ink_r, ink_g, ink_b), 20)
+        hl_c = [[now_t - (12 - i) * 900, 100.0 - i * 0.1, 100.4 - i * 0.1, 99.6 - i * 0.1, 99.9 - i * 0.1, 10000.0] for i in range(12)]
+        self.assertIsNotNone(cr.render_hl_perp_card_png("ETH", "SHORT", hl_c, entry_px=99.8, cur_px=98.2, liq_px=104.0, tp_px=97.0, sl_px=101.0))
+        pm_c = [((now_t - (10 - i) * 3600) * 1000.0, 0.40 + 0.015 * i) for i in range(10)]
+        self.assertIsNotNone(cr.render_pm_odds_card_png("Test ms?", "Yes", pm_c, entry_px=0.42, fill_tag="Fill $10K (±1.2¢)", ends_tag="2d 4h"))
+        tr_same_blk = [
+            {"attributes": {"block_timestamp": "2026-12-29T12:00:00Z", "block_number": 100, "to_token_address": "0xaa", "price_to_in_usd": "1.2", "volume_in_usd": "100"}},
+            {"attributes": {"block_timestamp": "2026-12-29T12:00:00Z", "block_number": 100, "to_token_address": "0xaa", "price_to_in_usd": "1.0", "volume_in_usd": "100"}},
+            {"attributes": {"block_timestamp": "2026-12-29T12:00:30Z", "block_number": 101, "to_token_address": "0xaa", "price_to_in_usd": "1.3", "volume_in_usd": "100"}},
+            {"attributes": {"block_timestamp": "2026-12-29T12:01:00Z", "block_number": 102, "to_token_address": "0xaa", "price_to_in_usd": "1.4", "volume_in_usd": "100"}},
+            {"attributes": {"block_timestamp": "2026-12-29T12:01:30Z", "block_number": 103, "to_token_address": "0xaa", "price_to_in_usd": "1.5", "volume_in_usd": "100"}},
+        ]
+        b30 = cr.build_30s_candles_from_trades(tr_same_blk, "0xaa")
+        self.assertEqual(len(b30), 4)
+        self.assertAlmostEqual(b30[0][1], 1.0, places=4)
+        self.assertAlmostEqual(b30[0][4], 1.2, places=4)
 
 
 if __name__ == "__main__":

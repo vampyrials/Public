@@ -51,17 +51,17 @@ _FONT_CACHE: dict[tuple[str, int], ImageFont.FreeTypeFont | ImageFont.ImageFont]
 
 _BOLD_FONT_PATHS = [
     "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
     "/System/Library/Fonts/Helvetica.ttc",
     "/System/Library/Fonts/Supplemental/DIN Alternate Bold.ttf",
-    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
     "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
     "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
     "/usr/share/fonts/truetype/freefont/FreeSansBold.ttf",
 ]
 _REG_FONT_PATHS = [
     "/System/Library/Fonts/Supplemental/Arial.ttf",
-    "/System/Library/Fonts/Helvetica.ttc",
     "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+    "/System/Library/Fonts/Helvetica.ttc",
     "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
     "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
     "/usr/share/fonts/truetype/freefont/FreeSans.ttf",
@@ -99,11 +99,76 @@ def _get_font(kind: str, size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageF
     return f
 
 
+_CJK_FONT_PATHS = [
+    "/System/Library/Fonts/PingFang.ttc",
+    "/System/Library/Fonts/Hiragino Sans GB.ttc",
+    "/System/Library/Fonts/STHeiti Medium.ttc",
+    "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
+    "/usr/share/fonts/truetype/noto/NotoSansCJK-Bold.ttc",
+    "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+]
+_CJK_FONT_PATH_CACHE: str | None = None
+_CJK_FONT_CHECKED: bool = False
+
+
+def _get_cjk_font_path() -> str | None:
+    global _CJK_FONT_PATH_CACHE, _CJK_FONT_CHECKED
+    if not _CJK_FONT_CHECKED:
+        _CJK_FONT_CHECKED = True
+        for p in _CJK_FONT_PATHS:
+            if Path(p).exists():
+                _CJK_FONT_PATH_CACHE = p
+                break
+    return _CJK_FONT_PATH_CACHE
+
+
+def _has_cjk(text: str) -> bool:
+    return any(0x4E00 <= ord(ch) <= 0x9FFF for ch in str(text or ""))
+
+
+def _get_symbol_font(text: str, size: int, fallback: ImageFont.FreeTypeFont | ImageFont.ImageFont) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+    if _has_cjk(text):
+        cjk_p = _get_cjk_font_path()
+        if cjk_p:
+            key = ("cjk", int(size))
+            if key in _FONT_CACHE:
+                return _FONT_CACHE[key]
+            try:
+                f = ImageFont.truetype(cjk_p, size=int(size))
+                _FONT_CACHE[key] = f
+                return f
+            except Exception:
+                pass
+    return fallback
+
+
+def _normalize_glyphs(text: str) -> str:
+    return (
+        str(text or "")
+        .replace("\u2264", "<=")
+        .replace("\u2265", ">=")
+        .replace("\u20ae", "T")
+    )
+
+
+def _is_bidi_or_fmt_cp(cp: int) -> bool:
+    return (
+        (0x200B <= cp <= 0x200F)
+        or (0x202A <= cp <= 0x202E)
+        or (0x2066 <= cp <= 0x2069)
+        or cp == 0xFEFF
+        or (0x2200 <= cp <= 0x22FF)
+    )
+
+
 def _clean_symbol_text(text: str, max_len: int) -> str:
+    allow_cjk = _get_cjk_font_path() is not None
     out_chars: list[str] = []
-    for ch in str(text or ""):
+    for ch in _normalize_glyphs(text):
         cp = ord(ch)
-        if (0x0020 <= cp <= 0x007E) or (0x00A0 <= cp <= 0x052F) or (0x2000 <= cp <= 0x22FF):
+        if _is_bidi_or_fmt_cp(cp):
+            continue
+        if (0x0020 <= cp <= 0x007E) or (0x00A0 <= cp <= 0x052F) or (0x2000 <= cp <= 0x21FF) or (allow_cjk and 0x4E00 <= cp <= 0x9FFF):
             out_chars.append(ch)
     cleaned = " ".join("".join(out_chars).split()).strip().lstrip("$")
     return cleaned[:max_len] if cleaned else "TOKEN"
@@ -128,6 +193,10 @@ def _fmt_compact_usd(val: float, high_precision: bool = False) -> str:
         val = 0.0
     if val >= 1_000_000_000:
         return f"${val / 1_000_000_000:.2f}B"
+    if val >= 100_000_000:
+        return f"${val / 1_000_000:.0f}M"
+    if val >= 10_000_000:
+        return f"${val / 1_000_000:.1f}M"
     if val >= 1_000_000:
         return f"${val / 1_000_000:.2f}M"
     if val >= 100_000:
@@ -145,7 +214,7 @@ def _nice_ticks(lo: float, hi: float, count: int = 5, use_log: bool = False) -> 
         return [lo] if lo > 0 else []
     if use_log:
         log_lo, log_hi = math.log10(lo), math.log10(hi)
-        raw = [10.0 ** (log_lo + (log_hi - log_lo) * i / max(1, count - 1)) for i in range(count)]
+        raw = [10.0 ** (log_lo + (log_hi - log_lo) * i / (count + 1)) for i in range(1, count + 1)]
         nice: list[float] = []
         for v in raw:
             mag = 10.0 ** math.floor(math.log10(max(v, 1e-9)))
@@ -153,7 +222,7 @@ def _nice_ticks(lo: float, hi: float, count: int = 5, use_log: bool = False) -> 
             rv = round(v / step) * step
             if lo * 1.02 <= rv <= hi * 0.98 and (not nice or abs(rv - nice[-1]) / max(nice[-1], 1e-9) > 0.08):
                 nice.append(rv)
-        return nice or raw[1:-1]
+        return nice or raw
     span = hi - lo
     raw_step = span / max(1, count - 1)
     mag = 10.0 ** math.floor(math.log10(max(raw_step, 1e-9)))
@@ -421,7 +490,7 @@ def _draw_fresnel_rim(
     # Crisp 1px upper specular glint catching overhead studio light
     span_inset = max(r, 14)
     if cw - span_inset * 2 > 16:
-        gd = ImageDraw.Draw(canvas)
+        gd = ImageDraw.Draw(canvas, "RGBA")
         gd.line(
             [(x0 + span_inset, y0 + 2), (x1 - span_inset, y0 + 2)],
             fill=(255, 255, 255, _clamp_c(125 * intensity)),
@@ -872,7 +941,10 @@ def _draw_area_and_ema(
 
 
 def _finalize_ss(img_hi: Image.Image, target_w: int, target_h: int) -> bytes:
-    if img_hi.mode != "RGB":
+    if img_hi.mode == "RGBA":
+        base_opaque = Image.new("RGBA", img_hi.size, (*BG, 255))
+        img_hi = Image.alpha_composite(base_opaque, img_hi).convert("RGB")
+    elif img_hi.mode != "RGB":
         img_hi = img_hi.convert("RGB")
     out = img_hi.resize((target_w, target_h), Image.Resampling.LANCZOS)
     buf = io.BytesIO()
@@ -883,7 +955,7 @@ def _finalize_ss(img_hi: Image.Image, target_w: int, target_h: int) -> bytes:
 def _parse_ohlcv_rows(raw_rows: Any) -> list[list[float]]:
     if not isinstance(raw_rows, list):
         return []
-    out: list[list[float]] = []
+    by_ts: dict[float, list[float]] = {}
     for row in reversed(raw_rows):
         if not isinstance(row, list) or len(row) < 6:
             continue
@@ -896,8 +968,8 @@ def _parse_ohlcv_rows(raw_rows: Any) -> list[list[float]]:
         ts, o, h, l, c, v = vals
         if o <= 0.0 or h <= 0.0 or l <= 0.0 or c <= 0.0:
             continue
-        out.append([ts, o, max(h, o, c), min(l, o, c), c, max(0.0, v)])
-    return out
+        by_ts[ts] = [ts, o, max(h, o, c), min(l, o, c), c, max(0.0, v)]
+    return [by_ts[k] for k in sorted(by_ts.keys())]
 
 
 _OHLCV_CACHE: dict[str, tuple[float, list[list[float]], str]] = {}
@@ -907,7 +979,7 @@ _GECKO_NETWORK_SLUGS = {
     "ethereum": "eth", "eth": "eth",
     "base": "base",
     "bsc": "bsc", "bnb": "bsc",
-    "xlayer": "x-layer", "x-layer": "x-layer",
+    "xlayer": "x-layer", "x-layer": "x-layer", "x_layer": "x-layer",
     "ink": "ink",
     "solana": "solana", "sol": "solana",
 }
@@ -927,7 +999,7 @@ _CHAIN_COLORS = {
     "eth": (196, 202, 212),
     "xlayer": (222, 226, 232),
     "x-layer": (222, 226, 232),
-    "ink": (200, 188, 236),
+    "ink": (192, 198, 208),
     "solana": (220, 224, 232),
     "sol": (220, 224, 232),
 }
@@ -1032,7 +1104,7 @@ def _compute_ema_series(values: list[float], period: int = 7) -> list[float]:
 
 
 def _gecko_network_slug(network: str) -> str:
-    return _GECKO_NETWORK_SLUGS.get(str(network or "solana").strip().lower(), "solana")
+    return _GECKO_NETWORK_SLUGS.get(str(network or "").strip().lower(), "")
 
 
 def select_adaptive_timeframe(cur_mcap: float, age_min: float = 0.0) -> tuple[str, int, str]:
@@ -1040,8 +1112,8 @@ def select_adaptive_timeframe(cur_mcap: float, age_min: float = 0.0) -> tuple[st
     Adaptive timeframe selector:
     - Ultra-lowcaps (<$80K MC, or <$150K & <45m old): 30s (built from live GeckoTerminal /trades).
     - Lowcaps ($80K-$200K MC): 1m (<90m) or 5m (>=90m).
-    - Midcap memes ($200K-$1M MC): 15m.
-    - Large memes (>$1M MC): 15m (<24h) or 1h (>=24h).
+    - Midcap memes ($200K-$1M MC): 1m (<45m), 5m (45-180m), or 15m (>=180m).
+    - Large memes (>$1M MC): 1m (<45m), 5m (45-180m), 15m (<24h), or 1h (>=24h).
     - Legacy cur_mcap<=0: age-based fallback.
     """
     mc = float(cur_mcap or 0.0)
@@ -1051,6 +1123,10 @@ def select_adaptive_timeframe(cur_mcap: float, age_min: float = 0.0) -> tuple[st
             return ("trades_30s", 30, "30s")
         if mc < 200_000.0:
             return ("minute", 1, "1m") if (age <= 0.0 or age < 90.0) else ("minute", 5, "5m")
+        if 0.0 < age < 45.0:
+            return ("minute", 1, "1m")
+        if 45.0 <= age < 180.0:
+            return ("minute", 5, "5m")
         if mc <= 1_000_000.0:
             return ("minute", 15, "15m")
         return ("minute", 15, "15m") if (age <= 0.0 or age < 1440.0) else ("hour", 1, "1h")
@@ -1068,8 +1144,8 @@ def build_30s_candles_from_trades(raw_trades: Any, base_token_address: str = "")
     if not isinstance(raw_trades, list) or not raw_trades:
         return []
     base_low = str(base_token_address or "").strip().lower()
-    parsed: list[tuple[float, int, float, float]] = []
-    for item in raw_trades:
+    parsed: list[tuple[float, int, int, float, float]] = []
+    for idx_tr, item in enumerate(raw_trades):
         if not isinstance(item, dict):
             continue
         attrs = item.get("attributes") if isinstance(item.get("attributes"), dict) else item
@@ -1113,12 +1189,12 @@ def build_30s_candles_from_trades(raw_trades: Any, base_token_address: str = "")
             blk = int(attrs.get("block_number") or 0)
         except (TypeError, ValueError):
             blk = 0
-        parsed.append((ts_f, blk, px, vol))
+        parsed.append((ts_f, blk, -idx_tr, px, vol))
     if not parsed:
         return []
-    parsed.sort(key=lambda t: (t[0], t[1]))
+    parsed.sort(key=lambda t: (t[0], t[1], t[2]))
     buckets: dict[int, list[float]] = {}
-    for ts_f, _blk, px, vol in parsed:
+    for ts_f, _blk, _neg_idx, px, vol in parsed:
         bkt = int(ts_f // 30) * 30
         cur = buckets.get(bkt)
         if cur is None:
@@ -1133,7 +1209,8 @@ def build_30s_candles_from_trades(raw_trades: Any, base_token_address: str = "")
     ordered = [buckets[k] for k in sorted(buckets.keys())][-48:]
     if len(ordered) < 4:
         return []
-    if len({round(c[4], 12) for c in ordered}) <= 1:
+    closes_o = [c[4] for c in ordered]
+    if max(closes_o) <= min(closes_o) * (1.0 + 1e-9):
         return []
     return ordered
 
@@ -1153,6 +1230,8 @@ async def fetch_elysium_ohlcv(
     - Midcap memes ($200K-$1M): 15m candles (5m -> 1m fallback for very fresh launches).
     """
     net = _gecko_network_slug(network)
+    if not net:
+        return [], ""
     if net == "solana":
         pool = pool_address.strip()
         if not _VALID_SOL_POOL_RE.match(pool):
@@ -1178,66 +1257,80 @@ async def fetch_elysium_ohlcv(
             return [], ""
 
     async def _fetch_ohlcv() -> tuple[list[list[float]], str]:
+        from web_intel import gt_rate_limit_wait
+
         eff_tf = tf_label
         candles: list[list[float]] = []
+
+        async def _gt_get(url: str, *, params: dict[str, Any] | None = None, headers: dict[str, str] | None = None, timeout: float = 2.6) -> httpx.Response:
+            eff_hdrs = dict(headers or {})
+            eff_hdrs.setdefault("Accept", "application/json;version=20230302")
+            await gt_rate_limit_wait(1.6)
+            resp = await client.get(url, params=params, headers=eff_hdrs, timeout=timeout)
+            if resp.status_code == 429:
+                await asyncio.sleep(1.2)
+                await gt_rate_limit_wait(1.6)
+                resp = await client.get(url, params=params, headers=eff_hdrs, timeout=timeout)
+            return resp
+
+        base_tok_p = str(base_token_address or "").strip()
+        if net != "solana":
+            base_tok_p = base_tok_p.lower()
+
+        async def _gt_get_ohlcv(kind: str, agg_v: int, timeout: float = 2.4) -> list[list[float]]:
+            url_o = GECKOTERMINAL_OHLCV_URL.format(network=net, pool=pool, timeframe=kind)
+            q_params: dict[str, Any] = {"aggregate": agg_v, "limit": 48, "currency": "usd"}
+            if base_tok_p:
+                q_params["token"] = base_tok_p
+            ro = await _gt_get(url_o, params=q_params, timeout=timeout)
+            if ro.status_code in (400, 422) and "token" in q_params:
+                q_params.pop("token", None)
+                ro = await _gt_get(url_o, params=q_params, timeout=timeout)
+            if ro.status_code == 200:
+                raw_o = (((ro.json() or {}).get("data") or {}).get("attributes") or {}).get("ohlcv_list") or []
+                return _parse_ohlcv_rows(raw_o)
+            return []
+
         try:
             if tf_kind == "trades_30s":
-                rt = await client.get(
-                    GECKOTERMINAL_TRADES_URL.format(network=net, pool=pool),
-                    headers={"Accept": "application/json;version=20230302"},
-                    timeout=2.6,
-                )
+                rt = await _gt_get(GECKOTERMINAL_TRADES_URL.format(network=net, pool=pool), timeout=2.6)
                 if rt.status_code == 200:
                     raw_tr = (rt.json() or {}).get("data") or []
                     candles = build_30s_candles_from_trades(raw_tr, base_token_address)
                 if len(candles) < 6:
-                    r_fb = await client.get(
-                        GECKOTERMINAL_OHLCV_URL.format(network=net, pool=pool, timeframe="minute"),
-                        params={"aggregate": 1, "limit": 48, "currency": "usd"},
-                        timeout=2.4,
-                    )
-                    if r_fb.status_code == 200:
-                        raw_fb = (((r_fb.json() or {}).get("data") or {}).get("attributes") or {}).get("ohlcv_list") or []
-                        c_fb = _parse_ohlcv_rows(raw_fb)
-                        if len(c_fb) >= 4:
-                            candles = c_fb
-                            eff_tf = "1m"
+                    c_fb = await _gt_get_ohlcv("minute", 1, timeout=2.4)
+                    if len(c_fb) >= 4:
+                        candles = c_fb
+                        eff_tf = "1m"
             else:
-                r = await client.get(
-                    GECKOTERMINAL_OHLCV_URL.format(network=net, pool=pool, timeframe=tf_kind),
-                    params={"aggregate": agg, "limit": 48, "currency": "usd"},
-                    timeout=2.6,
-                )
-                if r.status_code == 200:
-                    raw_ohlcv = (((r.json() or {}).get("data") or {}).get("attributes") or {}).get("ohlcv_list") or []
-                    candles = _parse_ohlcv_rows(raw_ohlcv)
-                if len(candles) < 6 and (tf_kind == "minute" and agg >= 15):
-                    for fb_agg, fb_lbl in ((5, "5m"), (1, "1m")):
-                        r2 = await client.get(
-                            GECKOTERMINAL_OHLCV_URL.format(network=net, pool=pool, timeframe="minute"),
-                            params={"aggregate": fb_agg, "limit": 48, "currency": "usd"},
-                            timeout=2.2,
-                        )
-                        if r2.status_code == 200:
-                            raw2 = (((r2.json() or {}).get("data") or {}).get("attributes") or {}).get("ohlcv_list") or []
-                            c2 = _parse_ohlcv_rows(raw2)
-                            if len(c2) >= 4:
-                                candles = c2
-                                eff_tf = fb_lbl
-                                break
-                elif len(candles) < 4 and (allow_fallback or (tf_kind == "minute" and agg >= 5)):
-                    fb_kind, fb_agg, fb_lbl = ("minute", 1, "1m") if tf_kind == "minute" else ("minute", 15, "15m")
-                    r2 = await client.get(
-                        GECKOTERMINAL_OHLCV_URL.format(network=net, pool=pool, timeframe=fb_kind),
-                        params={"aggregate": fb_agg, "limit": 48, "currency": "usd"},
-                        timeout=2.2,
-                    )
-                    if r2.status_code == 200:
-                        raw2 = (((r2.json() or {}).get("data") or {}).get("attributes") or {}).get("ohlcv_list") or []
-                        c2 = _parse_ohlcv_rows(raw2)
+                candles = await _gt_get_ohlcv(tf_kind, agg, timeout=2.6)
+                if len(candles) < 4 and tf_kind == "minute" and agg == 1:
+                    rt_fb = await _gt_get(GECKOTERMINAL_TRADES_URL.format(network=net, pool=pool), timeout=2.4)
+                    if rt_fb.status_code == 200:
+                        c_30 = build_30s_candles_from_trades((rt_fb.json() or {}).get("data") or [], base_token_address)
+                        if len(c_30) >= 4:
+                            candles = c_30
+                            eff_tf = "30s"
+                elif len(candles) < 6 and tf_kind == "hour":
+                    for fb_agg, fb_lbl in ((15, "15m"), (5, "5m")):
+                        c2 = await _gt_get_ohlcv("minute", fb_agg, timeout=2.2)
                         if len(c2) >= 4:
                             candles = c2
                             eff_tf = fb_lbl
+                            break
+                elif len(candles) < 6 and (tf_kind == "minute" and agg >= 15):
+                    for fb_agg, fb_lbl in ((5, "5m"), (1, "1m")):
+                        c2 = await _gt_get_ohlcv("minute", fb_agg, timeout=2.2)
+                        if len(c2) >= 4:
+                            candles = c2
+                            eff_tf = fb_lbl
+                            break
+                elif len(candles) < 4 and (allow_fallback or (tf_kind == "minute" and agg >= 5)):
+                    fb_kind, fb_agg, fb_lbl = ("minute", 1, "1m") if tf_kind == "minute" else ("minute", 15, "15m")
+                    c2 = await _gt_get_ohlcv(fb_kind, fb_agg, timeout=2.2)
+                    if len(c2) >= 4:
+                        candles = c2
+                        eff_tf = fb_lbl
             if len(candles) < 4:
                 return [], ""
             out_c = candles[-48:]
@@ -1347,6 +1440,7 @@ def render_token_chart_png(
     elif 0.55 <= (cur_mcap / last_c_mc) <= 1.80:
         step_s = 30.0 if str(tf_label).lower() == "30s" else (60.0 if str(tf_label).lower() == "1m" else (300.0 if str(tf_label).lower() == "5m" else (900.0 if str(tf_label).lower() == "15m" else 3600.0)))
         mc_candles.append([mc_candles[-1][0] + step_s, last_c_mc, max(last_c_mc, cur_mcap), min(last_c_mc, cur_mcap), cur_mcap, 0.0])
+    mc_candles = mc_candles[-48:]
 
     # Tight continuity stitching (only <=3% flat 1-trade bars) so real price gaps stay accurate
     for i in range(1, len(mc_candles)):
@@ -1414,10 +1508,11 @@ def render_token_chart_png(
     pill_w = _draw_chain_pill(draw, pill_x, 57, network, f_mono_sm, height=44, canvas=img)
     sym_x = pill_x + pill_w + 22
     raw_sym = f"${_clean_symbol_text(str(symbol or 'TOKEN').upper(), 12)}"
-    sym_clean = _fit_text_width(draw, raw_sym, f_title, max(200, right_start - sym_x - 24))
-    draw = ImageDraw.Draw(img)
-    draw.text((sym_x, 48), sym_clean, font=f_title, fill=TEXT_HI)
-    sym_w = int(draw.textlength(sym_clean, font=f_title))
+    f_sym_t = _get_symbol_font(raw_sym, int(getattr(f_title, "size", 46)), f_title)
+    sym_clean = _fit_text_width(draw, raw_sym, f_sym_t, max(200, right_start - sym_x - 24))
+    draw = ImageDraw.Draw(img, "RGBA")
+    draw.text((sym_x, 48), sym_clean, font=f_sym_t, fill=TEXT_HI)
+    sym_w = int(draw.textlength(sym_clean, font=f_sym_t))
     sub_x = sym_x + sym_w + 24
     avail_sub_w = right_start - 28 - sub_x
     if avail_sub_w >= 80:
@@ -1438,9 +1533,9 @@ def render_token_chart_png(
     plot_h = plot_b - plot_t
 
     _draw_liquid_recess(img, 58, 178, plot_r + 12, vol_b + 8, radius=12, dark_alpha=234)
-    draw = ImageDraw.Draw(img)
-    draw.line([(62, vol_t - 12), (plot_r + 8, vol_t - 12)], fill=(204, 208, 214, 34), width=2)
-    draw.text((plot_l + 6, vol_t - 1), "VOL", font=f_micro, fill=TEXT_DIM)
+    draw = ImageDraw.Draw(img, "RGBA")
+    draw.line([(62, vol_t - 12), (plot_r + 8, vol_t - 12)], fill=(204, 208, 214, 48), width=2)
+    draw.text((plot_r + 26, vol_t + 2), "VOL", font=f_micro, fill=TEXT_DIM)
 
     # Outlier-wick protection: anchor Y scale to candle bodies + p5..p95 extremes so 1 spike never crushes bodies
     body_vals: list[float] = []
@@ -1452,8 +1547,8 @@ def render_token_chart_png(
     b_span = max(b_hi - b_lo, b_lo * 0.04)
     raw_lo = min(x[3] for x in mc_candles)
     raw_hi = max(x[2] for x in mc_candles)
-    wick_lo_cap = max(raw_lo, b_lo - b_span * 1.4)
-    wick_hi_cap = min(raw_hi, b_hi + b_span * 1.4)
+    wick_lo_cap = max(raw_lo, b_lo - b_span * 1.4, b_lo * 0.55)
+    wick_hi_cap = min(raw_hi, b_hi + b_span * 1.4, b_hi * 2.2)
     clipped_hi = raw_hi > wick_hi_cap * 1.005
     clipped_lo = raw_lo < wick_lo_cap * 0.995
 
@@ -1465,9 +1560,6 @@ def render_token_chart_png(
     if entry_mcap > 0.0 and lo_val * 0.70 <= entry_mcap <= hi_val * 1.35:
         lo_val = min(lo_val, entry_mcap)
         hi_val = max(hi_val, entry_mcap)
-    if whale_entry_mcap > 0.0 and lo_val * 0.70 <= whale_entry_mcap <= hi_val * 1.35:
-        lo_val = min(lo_val, whale_entry_mcap)
-        hi_val = max(hi_val, whale_entry_mcap)
 
     if hi_val <= lo_val * 1.002:
         hi_val = lo_val * 1.05
@@ -1506,12 +1598,12 @@ def render_token_chart_png(
             draw.text((plot_r + 26, yy - 13), _fmt_compact_usd(val, high_precision=tight_span), font=f_mono_sm, fill=TEXT_DIM)
 
     n = len(mc_candles)
-    eff_slots = max(n, 20)
+    eff_slots = max(n, 10)
     slot_w = plot_w / eff_slots
     start_slot = eff_slots - n
-    body_w = max(14, min(64, int(slot_w * 0.72)))
+    body_w = max(8, min(72, int(slot_w * 0.68), max(4, int(slot_w * 0.80))))
     if body_w % 2 == 1:
-        body_w += 1
+        body_w = max(4, body_w - 1)
     wick_w = 3
     min_body_h = 8
 
@@ -1532,8 +1624,8 @@ def render_token_chart_png(
         top_y, bot_y = min(y_o, y_c), max(y_o, y_c)
         if (bot_y - top_y) < min_body_h:
             mid_y = (top_y + bot_y) // 2
-            top_y = mid_y - min_body_h // 2
-            bot_y = top_y + min_body_h
+            top_y = max(plot_t, min(plot_b - min_body_h, mid_y - min_body_h // 2))
+            bot_y = min(plot_b, top_y + min_body_h)
         x0 = cx - body_w // 2
         x1 = cx + body_w // 2
         _draw_liquid_candle(
@@ -1552,12 +1644,18 @@ def render_token_chart_png(
             if body_w >= 8:
                 draw.line([(x0 + v_rad, v_top + 1), (x1 - v_rad, v_top + 1)], fill=(136, 142, 154, 130), width=1)
 
-    # ONLY Line 1: Entry dashed line + monochrome platinum plaque
+    # Draw ALL horizontal dashed lines FIRST so floating pills sit cleanly on top
+    if entry_mcap > 0.0 and y_min <= entry_mcap <= y_max:
+        ye_d = y_of(entry_mcap)
+        if abs(ye_d - yc) >= 6:
+            _draw_dashed_hline(draw, plot_l, plot_r, ye_d, (186, 192, 202), dash=12, gap=9, width=2)
+    _draw_dashed_hline(draw, plot_l, plot_r, yc, (242, 246, 252), dash=6, gap=7, width=2)
+
+    # ONLY Line 1 pill: Entry monochrome platinum plaque
     entry_rect: tuple[int, int, int, int] | None = None
     if entry_mcap > 0.0:
         if y_min <= entry_mcap <= y_max:
             ye = y_of(entry_mcap)
-            _draw_dashed_hline(draw, plot_l, plot_r, ye, (186, 192, 202), dash=12, gap=9, width=2)
             lbl = f"ENTRY {_fmt_compact_usd(entry_mcap)}"
             box_top = max(plot_t + 6, min(plot_b - 44, ye - 46))
             epw = _draw_liquid_pill(img, draw, plot_l + 10, box_top, lbl, f_mono_sm, GOLD, style="frosted", height=36, pad_x=16, text_color=TEXT_HI)
@@ -1568,6 +1666,7 @@ def render_token_chart_png(
             box_top = (plot_b - 44) if entry_mcap < y_min else (plot_t + 8)
             epw = _draw_liquid_pill(img, draw, plot_l + 10, box_top, lbl, f_mono_sm, GOLD, style="frosted", height=36, pad_x=16, text_color=TEXT_HI)
             entry_rect = (plot_l + 10, box_top, plot_l + 10 + epw, box_top + 36)
+        draw = ImageDraw.Draw(img, "RGBA")
 
     # Crisp monochrome Liquid Chrome ▲ marker on the whale entry candle (pure grayscale)
     whale_rect: tuple[int, int, int, int] | None = None
@@ -1623,12 +1722,24 @@ def render_token_chart_png(
     y_hi = max(plot_t + 6, min(plot_b - 6, y_of(hi_c)))
     hi_lbl = f"{'▲ ' if clipped_hi else ''}HI {_fmt_compact_usd(hi_c, high_precision=tight_span)}"
     hi_lw = int(draw.textlength(hi_lbl, font=f_mono_sm)) + 28
-    hi_lx = max(plot_l + 8, min(plot_r - hi_lw - 8, cx_hi - hi_lw // 2))
-    hi_ly = max(plot_t + 6, y_hi - 42)
+    if clipped_hi or y_hi < plot_t + 46:
+        hi_lx = cx_hi - hi_lw - 14 if (cx_hi - hi_lw - 14 >= plot_l + 8) else min(plot_r - hi_lw - 8, cx_hi + 14)
+        hi_ly = max(plot_t + 6, min(plot_b - 40, y_hi + 2))
+    else:
+        hi_lx = max(plot_l + 8, min(plot_r - hi_lw - 8, cx_hi - hi_lw // 2))
+        hi_ly = max(plot_t + 6, y_hi - 42)
     hi_rect = (hi_lx, hi_ly, hi_lx + hi_lw, hi_ly + 34)
-    if _rects_overlap(hi_rect, entry_rect):
-        hi_lx = min(plot_r - hi_lw - 10, (entry_rect[2] if entry_rect else plot_l) + 18)
-        hi_rect = (hi_lx, hi_ly, hi_lx + hi_lw, hi_ly + 34)
+    if _rects_overlap(hi_rect, entry_rect) or _rects_overlap(hi_rect, whale_rect):
+        for cand_hx in (
+            min(plot_r - hi_lw - 10, (entry_rect[2] if entry_rect else plot_l) + 18),
+            max(plot_l + 8, cx_hi - hi_lw - 18),
+            min(plot_r - hi_lw - 10, cx_hi + 18),
+        ):
+            cr_h = (cand_hx, hi_ly, cand_hx + hi_lw, hi_ly + 34)
+            if not _rects_overlap(cr_h, entry_rect) and not _rects_overlap(cr_h, whale_rect):
+                hi_lx = cand_hx
+                hi_rect = cr_h
+                break
     _draw_liquid_pill(img, draw, hi_lx, hi_ly, hi_lbl, f_mono_sm, (168, 198, 240), style="frosted", height=34, pad_x=14, text_color=TEXT_HI)
 
     if hi_c > lo_c * 1.008:
@@ -1639,6 +1750,18 @@ def render_token_chart_png(
         lo_lx = max(plot_l + 8, min(plot_r - lo_lw - 8, cx_lo - lo_lw // 2))
         lo_ly = min(plot_b - 38, y_lo + 10)
         lo_rect = (lo_lx, lo_ly, lo_lx + lo_lw, lo_ly + 34)
+        if _rects_overlap(lo_rect, entry_rect) or _rects_overlap(lo_rect, hi_rect) or _rects_overlap(lo_rect, whale_rect):
+            for cand_lx in (
+                min(plot_r - lo_lw - 8, cx_lo + 18),
+                max(plot_l + 8, cx_lo - lo_lw - 18),
+                max(plot_l + 8, (whale_rect[0] - lo_lw - 12) if whale_rect else plot_l + 8),
+                min(plot_r - lo_lw - 8, (whale_rect[2] + 12) if whale_rect else plot_r - lo_lw - 8),
+            ):
+                cr_l = (cand_lx, lo_ly, cand_lx + lo_lw, lo_ly + 34)
+                if not _rects_overlap(cr_l, entry_rect) and not _rects_overlap(cr_l, hi_rect) and not _rects_overlap(cr_l, whale_rect):
+                    lo_lx = cand_lx
+                    lo_rect = cr_l
+                    break
         if not _rects_overlap(lo_rect, entry_rect) and not _rects_overlap(lo_rect, hi_rect) and not _rects_overlap(lo_rect, whale_rect):
             _draw_liquid_pill(img, draw, lo_lx, lo_ly, lo_lbl, f_mono_sm, (132, 156, 196), style="frosted", height=34, pad_x=14, text_color=TEXT_MID)
 
@@ -1663,16 +1786,15 @@ def render_token_chart_png(
             draw.text((tx, vol_b + 24), t_lbl, font=f_mono_sm, fill=TEXT_DIM)
             prev_tx_end = tx + tw
 
-    # ONLY Line 2: bright pure-white dashed live MC line + sharp monochrome pointer tag
+    # ONLY Line 2 tag: sharp monochrome pointer tag (dashed line already drawn behind pills)
     pill_fg = (6, 7, 9) if is_green_now else (246, 248, 252)
-    _draw_dashed_hline(draw, plot_l, plot_r, yc, (242, 246, 252), dash=6, gap=7, width=2)
     pill_txt = _fmt_compact_usd(cur_mcap, high_precision=tight_span)
     pill_tip = plot_r + 12
     pill_l, pill_r = plot_r + 28, W - 54
     p_w = pill_r - pill_l
     p_h = 44
     _paste_shadow_rect(img, pill_l, yc - p_h // 2 + 4, pill_r, yc + p_h // 2 + 6, 8, alpha=130, blur=6, scale=2)
-    draw = ImageDraw.Draw(img)
+    draw = ImageDraw.Draw(img, "RGBA")
     ptr_fill = (242, 246, 252, 252) if is_green_now else (196, 202, 212, 240)
     draw.polygon([(pill_tip, yc), (pill_l + 6, yc - p_h // 2 + 7), (pill_l + 6, yc + p_h // 2 - 7)], fill=ptr_fill)
     pt_fit = _fit_text_width(draw, pill_txt, f_mono_sm, p_w - 22)
@@ -1729,7 +1851,9 @@ def render_digest_card_png(
     draw.text((64, 46), "HEX // ORACLE", font=f_title, fill=TEXT_HI)
     bw = int(draw.textlength("HEX // ORACLE", font=f_title))
     draw.text((64 + bw + 28, 58), f"DAILY REPORT  ·  {date_str}", font=f_sub, fill=TEXT_MID)
-    _draw_liquid_pill(img, draw, W - 270, 48, "24H SUMMARY", _get_font("bold", 21), X_BLUE, style="frosted", height=44, pad_x=24)
+    f_sum_p = _get_font("bold", 21)
+    sum_pw = int(draw.textlength("24H SUMMARY", font=f_sum_p)) + 48
+    _draw_liquid_pill(img, draw, W - 64 - sum_pw, 48, "24H SUMMARY", f_sum_p, X_BLUE, style="frosted", height=44, pad_x=24)
 
     total = int(digest.get("total_tokens") or 0)
     green = int(digest.get("green_count") or 0)
@@ -1764,7 +1888,7 @@ def render_digest_card_png(
 
     # Floating optical Liquid Glass Top 24H Calls slab
     _draw_liquid_glass_card(img, 54, 306, W - 54, H - 84, radius=32, accent=EMERALD, tint_alpha=158, blur_radius=26)
-    draw = ImageDraw.Draw(img)
+    draw = ImageDraw.Draw(img, "RGBA")
     draw.text((88, 336), "TOP 24H CALLS  ·  PEAK FROM ALERT", font=f_kpi_lbl, fill=TEXT_DIM)
     draw.line([(88, 372), (W - 88, 372)], fill=(216, 220, 226, 42), width=2)
     runners = [
@@ -1783,8 +1907,7 @@ def render_digest_card_png(
                 ImageDraw.Draw(row_bg).rounded_rectangle([0, 0, W - 157, 67], radius=20, fill=(255, 255, 255, 14), outline=(255, 255, 255, 28), width=1)
                 img.alpha_composite(row_bg, (78, yy - 6))
                 draw = ImageDraw.Draw(img)
-            ch_item = str(item.get("chain_id") or "solana").lower()
-            sym = _fit_text_width(draw, f"${_clean_symbol_text(str(item.get('symbol') or 'TOKEN'), 11)}", f_sym, 250)
+            ch_item = str(item.get("chain_id") or item.get("chain") or "solana").lower()
             pm = max(0.0, float(item.get("peak_mult") or 1.0))
             em = max(0.0, float(item.get("entry_mcap") or 0.0))
             pk = max(0.0, float(item.get("peak_mcap") or 0.0))
@@ -1792,9 +1915,13 @@ def render_digest_card_png(
             is_rug = bool(item.get("is_rug"))
             bar_col = CRIMSON if is_rug else (EMERALD if pm >= 1.5 else X_BLUE)
             pill_fg = (255, 255, 255) if is_rug else (6, 12, 20)
-            _draw_chain_pill(draw, 94, yy + 10, ch_item, _get_font("bold", 19), height=36, canvas=img)
-            draw = ImageDraw.Draw(img)
-            draw.text((206, yy + 11), sym, font=f_sym, fill=TEXT_HI)
+            cpw = _draw_chain_pill(draw, 94, yy + 10, ch_item, _get_font("bold", 19), height=36, canvas=img)
+            draw = ImageDraw.Draw(img, "RGBA")
+            sym_raw_d = f"${_clean_symbol_text(str(item.get('symbol') or 'TOKEN'), 11)}"
+            f_sym_d = _get_symbol_font(sym_raw_d, int(getattr(f_sym, "size", 28)), f_sym)
+            sym_x_d = 94 + cpw + 16
+            sym = _fit_text_width(draw, sym_raw_d, f_sym_d, max(140, bar_x0 - sym_x_d - 20))
+            draw.text((sym_x_d, yy + 11), sym, font=f_sym_d, fill=TEXT_HI)
 
             frac = math.sqrt(min(pm, max_m)) / max(sqrt_max, 1e-9)
             _draw_liquid_bar(img, bar_x0, yy + 16, bar_x0 + bar_max_w, yy + 38, frac, bar_col, min_px=28)
@@ -1837,9 +1964,11 @@ def render_digest_card_png(
 
 def _clean_quote_text(text: str, max_len: int = 360) -> str:
     out_chars: list[str] = []
-    for ch in str(text or ""):
+    for ch in _normalize_glyphs(text):
         cp = ord(ch)
-        if (0x0020 <= cp <= 0x007E) or (0x00A0 <= cp <= 0x052F) or (0x2000 <= cp <= 0x22FF):
+        if _is_bidi_or_fmt_cp(cp):
+            continue
+        if (0x0020 <= cp <= 0x007E) or (0x00A0 <= cp <= 0x052F) or (0x2000 <= cp <= 0x21FF):
             out_chars.append(ch)
         elif ch in ("\n", "\r", "\t"):
             out_chars.append(" ")
@@ -1861,7 +1990,7 @@ def _wrap_text_lines(
     if not words:
         return ([""], False)
     lines: list[str] = []
-    cur = words[0]
+    cur = _fit_text_width(draw, words[0], font, max_width)
     overflow = False
     for w in words[1:]:
         cand = cur + " " + w
@@ -1872,11 +2001,12 @@ def _wrap_text_lines(
             if len(lines) >= max_lines:
                 overflow = True
                 break
-            cur = w
+            cur = _fit_text_width(draw, w, font, max_width)
     if not overflow:
         lines.append(cur)
     if overflow and lines:
-        lines[-1] = _fit_text_width(draw, lines[-1] + "…", font, max_width)
+        last_clean = lines[-1].rstrip("…").rstrip()
+        lines[-1] = _fit_text_width(draw, last_clean + "…", font, max_width)
     return (lines[:max_lines], overflow)
 
 
@@ -1921,9 +2051,12 @@ def render_callout_quote_card(
     h_clean = _clean_symbol_text(str(handle or "wallet").lstrip("@"), 24)
     date_s = date_label or datetime.now(timezone.utc).strftime("%b %d · %H:%M UTC").upper()
     cpw = _draw_chain_pill(draw, 132, 124, ch_clean.lower(), _get_font("bold", 20), height=38, canvas=img)
-    draw = ImageDraw.Draw(img)
-    draw.text((132 + cpw + 18, 127), f"${sym_clean}", font=_get_font("bold", 32), fill=TEXT_HI)
+    draw = ImageDraw.Draw(img, "RGBA")
     dw = int(draw.textlength(date_s, font=f_hdr))
+    f_sym_q = _get_symbol_font(f"${sym_clean}", 32, _get_font("bold", 32))
+    sym_q_x = 132 + cpw + 18
+    sym_q_fit = _fit_text_width(draw, f"${sym_clean}", f_sym_q, max(160, (W - 132 - dw) - sym_q_x - 28))
+    draw.text((sym_q_x, 127), sym_q_fit, font=f_sym_q, fill=TEXT_HI)
     draw.text((W - 132 - dw, 130), date_s, font=f_hdr, fill=TEXT_DIM)
     draw.line([(132, 192), (W - 132, 192)], fill=(216, 220, 226, 44), width=2)
 
@@ -1936,7 +2069,12 @@ def render_callout_quote_card(
         qy += 70
 
     draw.line([(132, H - 252), (W - 132, H - 252)], fill=(216, 220, 226, 44), width=2)
-    draw.text((132, H - 208), f"@{h_clean}", font=f_h, fill=CRIMSON if is_flipper else TEXT_HI)
+    mc_lbl = f"{_fmt_compact_usd(entry_mcap)} → {_fmt_compact_usd(now_mc)}" if (entry_mcap > 0 and abs(now_mc - entry_mcap) / max(entry_mcap, 1) >= 0.05) else _fmt_compact_usd(now_mc)
+    mc_acc = EMERALD if now_mc >= entry_mcap else CRIMSON
+    mc_fg = (6, 12, 20) if now_mc >= entry_mcap else (255, 255, 255)
+    mw = int(draw.textlength(mc_lbl, font=f_h)) + 52
+    left_max_w = max(200, (W - 132 - mw) - 132 - 32)
+    draw.text((132, H - 208), _fit_text_width(draw, f"@{h_clean}", f_h, left_max_w), font=f_h, fill=CRIMSON if is_flipper else TEXT_HI)
     bits = []
     if buy_usd >= 100:
         bits.append(f"IN {_fmt_compact_usd(buy_usd)}")
@@ -1945,11 +2083,7 @@ def render_callout_quote_card(
     if liq_usd > 0:
         bits.append(f"Liq {_fmt_compact_usd(liq_usd)}")
     if bits:
-        draw.text((132, H - 150), "  ·  ".join(bits), font=f_meta, fill=TEXT_MID)
-    mc_lbl = f"{_fmt_compact_usd(entry_mcap)} → {_fmt_compact_usd(now_mc)}" if (entry_mcap > 0 and abs(now_mc - entry_mcap) / max(entry_mcap, 1) >= 0.05) else _fmt_compact_usd(now_mc)
-    mc_acc = EMERALD if now_mc >= entry_mcap else CRIMSON
-    mc_fg = (6, 12, 20) if now_mc >= entry_mcap else (255, 255, 255)
-    mw = int(draw.textlength(mc_lbl, font=f_h)) + 52
+        draw.text((132, H - 150), _fit_text_width(draw, "  ·  ".join(bits), f_meta, left_max_w), font=f_meta, fill=TEXT_MID)
     _draw_liquid_pill(img, draw, W - 132 - mw, H - 202, mc_lbl, f_h, mc_acc, style="jewel", height=64, pad_x=26, text_color=mc_fg)
 
     return _finalize_ss(img, 960, 540)
@@ -2008,12 +2142,12 @@ def render_live_traders_table(
         _draw_liquid_glass_card(img, x0, 126, x0 + kw, 244, radius=26, accent=ka, tint_alpha=152, blur_radius=24)
         draw = ImageDraw.Draw(img)
         draw.text((x0 + 32, 150), kl, font=f_kpi_lbl, fill=TEXT_DIM)
-        draw.text((x0 + 32, 184), kv, font=f_kpi_val, fill=kc)
+        draw.text((x0 + 32, 184), _fit_text_width(draw, kv, f_kpi_val, kw - 60), font=f_kpi_val, fill=kc)
 
     tx0, ty0, tx1, ty1 = 56, 274, W - 56, H - 80
     _draw_liquid_glass_card(img, tx0, ty0, tx1, ty1, radius=32, accent=tab_col, tint_alpha=158, blur_radius=26)
-    draw = ImageDraw.Draw(img)
-    c_idx, c_trd, c_m1, c_m2, c_sts = tx0 + 38, tx0 + 114, tx0 + 890, tx0 + 1250, tx0 + 1545
+    draw = ImageDraw.Draw(img, "RGBA")
+    c_idx, c_trd, c_m1, c_m2, c_sts = tx0 + 38, tx0 + 114, tx0 + 890, tx0 + 1250, tx1 - 38 - 178
     h1, h2 = ("7D PNL", "BOT AVG") if kind == "vip" else (("2X WR", "RUGS / FLIPS") if kind == "fade" else ("2X WR", "AVG PEAK"))
     draw.text((c_idx, ty0 + 28), "#", font=f_hdr, fill=TEXT_DIM)
     draw.text((c_trd, ty0 + 28), "WALLET", font=f_hdr, fill=TEXT_DIM)
@@ -2081,16 +2215,17 @@ def render_live_traders_table(
             elif row_st == "PROVEN":
                 st_t, st_c = "PROVEN", EMERALD
 
-            draw.text((c_m1, y + 10), m1_t, font=f_mono, fill=m1_c)
+            m1_y = y + (10 if (kind != "vip" and calls_v > 0) else 18)
+            draw.text((c_m1, m1_y), _fit_text_width(draw, m1_t, f_mono, c_m2 - c_m1 - 24), font=f_mono, fill=m1_c)
             if kind != "vip" and calls_v > 0:
                 _draw_liquid_bar(img, c_m1, y + 48, c_m1 + 196, y + 60, max(0.0, min(100.0, wr_pct)) / 100.0, m1_c, min_px=12, glow=False)
-                draw = ImageDraw.Draw(img)
-            draw.text((c_m2, y + 18), m2_t, font=f_mono, fill=m2_c)
+                draw = ImageDraw.Draw(img, "RGBA")
+            draw.text((c_m2, y + 18), _fit_text_width(draw, m2_t, f_mono, c_sts - c_m2 - 24), font=f_mono, fill=m2_c)
             _draw_liquid_pill(img, draw, c_sts, y + 12, st_t, f_pill, st_c, style="frosted", height=46, fixed_w=178)
             draw = ImageDraw.Draw(img)
             y += row_h
 
-    draw.text((64, H - 52), "Performance-Earned Tiers  ·  SOL · BASE · BSC · ETH", font=f_foot, fill=TEXT_DIM)
+    draw.text((64, H - 52), "Performance-Earned Tiers  ·  SOL · BASE · BSC · ETH · XLAYER · INK", font=f_foot, fill=TEXT_DIM)
     frw = int(draw.textlength("HEX // ORACLE", font=f_foot))
     draw.text((W - 64 - frw, H - 52), "HEX // ORACLE", font=f_foot, fill=TEXT_DIM)
 
@@ -2238,7 +2373,7 @@ def render_market_pulse_png(
         "BSC": (204, 210, 220),
         "ETH": (164, 170, 180),
         "XLAYER": (222, 226, 232),
-        "INK": (200, 188, 236),
+        "INK": (192, 198, 208),
     }
     f_ch_sm = _get_font("bold", 17)
     for i, (cl, cv, d1, ok) in enumerate(norm_cv):
@@ -2248,18 +2383,22 @@ def render_market_pulse_png(
         _draw_chain_pill(draw, px1 + 34, yy, cl.lower(), f_ch_sm, height=30, canvas=img)
         bx0, bmw = px1 + 168, pw - 585
         _draw_liquid_bar(img, bx0, yy + 6, bx0 + bmw, yy + 24, sh if cv > 0 else 0.0, col, min_px=14)
-        draw = ImageDraw.Draw(img)
+        draw = ImageDraw.Draw(img, "RGBA")
         if ok and tot_v > 0:
-            vol_s = f"{int(round(sh * 100)):>2d}%  {_fmt_compact_usd(cv)}"
-            draw.text((bx0 + bmw + 20, yy + 3), vol_s, font=f_mono, fill=TEXT_HI)
+            pct_s = "<1%" if (0.0 < sh < 0.005) else f"{int(round(sh * 100)):>2d}%"
+            vol_s = f"{pct_s}  {_fmt_compact_usd(cv)}"
+            badge_x = px1 + pw - 34
             if d1 is not None and math.isfinite(d1):
                 ds = f"{d1:+.0f}%"
                 dw_tot = int(draw.textlength(ds, font=f_badge_sm)) + 26
+                badge_x = px1 + pw - 34 - dw_tot
                 d_acc = EMERALD if d1 >= 0 else CRIMSON
-                _draw_liquid_pill(img, draw, px1 + pw - 34 - dw_tot, yy + 4, ds, f_badge_sm, d_acc, style="frosted", height=34, pad_x=13, shadow=False)
-                draw = ImageDraw.Draw(img)
+                _draw_liquid_pill(img, draw, badge_x, yy, ds, f_badge_sm, d_acc, style="frosted", height=30, pad_x=13, shadow=False)
+                draw = ImageDraw.Draw(img, "RGBA")
+            vol_max_w = max(80, badge_x - (bx0 + bmw + 20) - 14)
+            draw.text((bx0 + bmw + 20, yy + 3), _fit_text_width(draw, vol_s, f_mono, vol_max_w), font=f_mono, fill=TEXT_HI)
         else:
-            draw.text((bx0 + bmw + 20, yy + 8), "N/A", font=f_mono, fill=TEXT_DIM)
+            draw.text((bx0 + bmw + 20, yy + 3), "N/A", font=f_mono, fill=TEXT_DIM)
 
     # Panel 2 (Bottom Left): HL Whale Positioning & Frosted Clustered Liq Bands
     _draw_liquid_glass_card(img, px1, y2, px1 + pw, y2 + ph2, radius=32, accent=INDIGO, tint_alpha=154, blur_radius=26)
@@ -2286,27 +2425,30 @@ def render_market_pulse_png(
         shown_hb += 1
     mags = [m for m in (hl_liq_magnets or []) if isinstance(m, dict)][:2]
     if mags:
+        draw = ImageDraw.Draw(img, "RGBA")
         draw.line([(px1 + 34, hy + 6), (px1 + pw - 34, hy + 6)], fill=(216, 220, 226, 42), width=2)
         my = hy + 24
         for m in mags:
             c_m, s_m = str(m.get("coin") or "").upper(), str(m.get("side") or "").upper()
             px_m = float(m.get("liq_px") or 0.0)
-            px_sm = f"${px_m:,.0f}" if px_m >= 100 else f"${px_m:.2f}"
+            px_sm = _fmt_perp_px(px_m)
             s_acc = CRIMSON if s_m == "SHORT" else EMERALD
             strip_bg = Image.new("RGBA", (pw - 68, 44), (0, 0, 0, 0))
             ImageDraw.Draw(strip_bg).rounded_rectangle([0, 0, pw - 69, 43], radius=22, fill=(*s_acc, 20), outline=(255, 255, 255, 48), width=1)
             img.alpha_composite(strip_bg, (px1 + 34, my - 4))
-            draw = ImageDraw.Draw(img)
+            draw = ImageDraw.Draw(img, "RGBA")
+            dist_lbl = f"{'+' if s_m == 'SHORT' else '-'}{float(m.get('dist_pct') or 0.0):.1f}%"
+            dist_w = int(draw.textlength(dist_lbl, font=f_badge_sm)) + 26
+            dist_x = px1 + pw - 42 - dist_w
+            mag_txt = f"{c_m} {s_m}S  {_fmt_compact_usd(float(m.get('notional') or 0.0))} @ {px_sm}"
             draw.text(
                 (px1 + 52, my + 5),
-                f"{c_m} {s_m}S  {_fmt_compact_usd(float(m.get('notional') or 0.0))} @ {px_sm}",
+                _fit_text_width(draw, mag_txt, f_mono, max(120, dist_x - (px1 + 52) - 16)),
                 font=f_mono,
                 fill=_tint_rgb(s_acc, 1.24),
             )
-            dist_lbl = f"{'+' if s_m == 'SHORT' else '-'}{float(m.get('dist_pct') or 0.0):.1f}%"
-            dist_w = int(draw.textlength(dist_lbl, font=f_badge_sm)) + 26
-            _draw_liquid_pill(img, draw, px1 + pw - 42 - dist_w, my + 1, dist_lbl, f_badge_sm, s_acc, style="frosted", height=34, pad_x=13, shadow=False)
-            draw = ImageDraw.Draw(img)
+            _draw_liquid_pill(img, draw, dist_x, my + 1, dist_lbl, f_badge_sm, s_acc, style="frosted", height=34, pad_x=13, shadow=False)
+            draw = ImageDraw.Draw(img, "RGBA")
             my += 52
     elif shown_hb == 0:
         draw.text((px1 + 34, y2 + 120), "No HL whale snapshot cached yet", font=f_small, fill=TEXT_DIM)
@@ -2331,12 +2473,14 @@ def render_market_pulse_png(
                 draw = ImageDraw.Draw(img)
             draw.text((px2 + 36, cy + 8), f"{i}.", font=f_mono, fill=TEXT_DIM)
             cpw = _draw_chain_pill(draw, px2 + 78, cy + 5, ch, f_ch_sm, height=32, canvas=img)
-            draw = ImageDraw.Draw(img)
-            draw.text((px2 + 78 + cpw + 14, cy + 5), _fit_text_width(draw, f"${sym}", f_lbl, 215), font=f_lbl, fill=TEXT_HI)
+            draw = ImageDraw.Draw(img, "RGBA")
             bx0, bmw = px2 + 414, 248
+            sym_x = px2 + 78 + cpw + 14
+            f_sym_p3 = _get_symbol_font(f"${sym}", int(getattr(f_lbl, "size", 27)), f_lbl)
+            draw.text((sym_x, cy + 5), _fit_text_width(draw, f"${sym}", f_sym_p3, max(120, bx0 - sym_x - 16)), font=f_sym_p3, fill=TEXT_HI)
             pcol = EMERALD if pm >= 2.0 else X_BLUE
-            _draw_liquid_bar(img, bx0, cy + 13, bx0 + bmw, cy + 31, math.sqrt(pm) / sqrt_m, pcol, min_px=16)
-            draw = ImageDraw.Draw(img)
+            _draw_liquid_bar(img, bx0, cy + 13, bx0 + bmw, cy + 31, math.sqrt(max(0.0, pm)) / sqrt_m, pcol, min_px=16)
+            draw = ImageDraw.Draw(img, "RGBA")
             rtxt = f"×{pm:.1f}"
             rw_t = int(draw.textlength(rtxt, font=f_mono)) + 30
             _draw_liquid_pill(img, draw, px2 + pw - 34 - rw_t, cy + 3, rtxt, f_mono, pcol, style="jewel", height=36, pad_x=15, text_color=(6, 12, 20))
@@ -2350,6 +2494,7 @@ def render_market_pulse_png(
     if not carries and isinstance(top_carry, dict) and float(top_carry.get("spread_apr") or 0.0) >= 15.0:
         carries = [top_carry]
     cry_y = y2 + ph2 - 220
+    draw = ImageDraw.Draw(img, "RGBA")
     draw.line([(px2 + 34, cry_y), (px2 + pw - 34, cry_y)], fill=(216, 220, 226, 42), width=2)
     draw.text((px2 + 34, cry_y + 22), "TOP FUNDING CARRIES (NORMALIZED APR)", font=f_sec, fill=TEXT_DIM)
     if carries:
@@ -2358,13 +2503,18 @@ def render_market_pulse_png(
             cc = str(c.get("coin") or "").upper()
             apr = float(c.get("spread_apr") or 0.0)
             sv, lv = str(c.get("short_v") or ""), str(c.get("long_v") or "")
-            draw.text((px2 + 34, ry), f"${cc}", font=f_lbl, fill=TEXT_HI)
-            draw.text((px2 + 180, ry + 3), f"S {sv} / L {lv}", font=f_mono, fill=TEXT_DIM)
             atxt = f"{apr:.0f}% APR"
             aw = int(draw.textlength(atxt, font=f_badge_sm)) + 30
+            apr_x = px2 + pw - 34 - aw
+            cc_txt = f"${cc}"
+            cc_w = int(draw.textlength(cc_txt, font=f_lbl))
+            draw.text((px2 + 34, ry), cc_txt, font=f_lbl, fill=TEXT_HI)
+            v_x = max(px2 + 180, px2 + 34 + cc_w + 18)
+            v_max_w = max(80, apr_x - v_x - 16)
+            draw.text((v_x, ry + 3), _fit_text_width(draw, f"S {sv} / L {lv}", f_mono, v_max_w), font=f_mono, fill=TEXT_DIM)
             a_col = EMERALD if apr >= 40 else GOLD
-            _draw_liquid_pill(img, draw, px2 + pw - 34 - aw, ry, atxt, f_badge_sm, a_col, style="frosted", height=34, pad_x=15, shadow=False)
-            draw = ImageDraw.Draw(img)
+            _draw_liquid_pill(img, draw, apr_x, ry, atxt, f_badge_sm, a_col, style="frosted", height=34, pad_x=15, shadow=False)
+            draw = ImageDraw.Draw(img, "RGBA")
             ry += 48
     else:
         draw.text((px2 + 34, cry_y + 80), "No cross-exchange carry >= 15% APR", font=f_small, fill=TEXT_DIM)
@@ -2392,17 +2542,21 @@ def _fmt_perp_px(v: float) -> str:
         return f"${v:.2f}"
     if v >= 1.0:
         return f"${v:.3f}"
-    return f"${v:.4f}"
+    if v >= 0.01:
+        return f"${v:.4f}"
+    return f"${v:.6f}"
 
 
 def _clean_mono_label(text: str, max_len: int = 80) -> str:
-    """Strips emojis/non-BMP glyphs that render as □ while keeping ASCII, ¢, ×, ·, —, …."""
+    """Strips emojis/non-BMP glyphs that render as □ while keeping ASCII, ±, ¢, ×, ·, —, …, →, ▲, ▼."""
     out_chars: list[str] = []
-    for ch in str(text or ""):
+    for ch in _normalize_glyphs(text):
         cp = ord(ch)
+        if _is_bidi_or_fmt_cp(cp):
+            continue
         if (
             (0x0020 <= cp <= 0x007E)
-            or cp in (0x00A2, 0x00B7, 0x00D7, 0x2013, 0x2014, 0x2018, 0x2019, 0x201C, 0x201D, 0x2026)
+            or cp in (0x00A2, 0x00B1, 0x00B7, 0x00D7, 0x2013, 0x2014, 0x2018, 0x2019, 0x201C, 0x201D, 0x2026, 0x2192, 0x25B2, 0x25BC)
             or (0x0400 <= cp <= 0x04FF)
         ):
             out_chars.append(ch)
@@ -2548,17 +2702,20 @@ def render_hl_perp_card_png(
     plot_h = plot_b - plot_t
 
     _draw_liquid_recess(img, 58, 178, plot_r + 12, vol_b + 8, radius=12, dark_alpha=234)
-    draw = ImageDraw.Draw(img)
+    draw = ImageDraw.Draw(img, "RGBA")
     draw.line([(62, vol_t - 12), (plot_r + 8, vol_t - 12)], fill=(48, 52, 58, 255), width=2)
-    draw.text((plot_l + 6, vol_t - 1), "VOL", font=f_micro, fill=TEXT_DIM)
+    draw.text((plot_r + 26, vol_t + 2), "VOL", font=f_micro, fill=TEXT_DIM)
 
-    # Y-scale: always include candles, entry_px, cur_px; optional levels only if in [lo*0.72, hi*1.35]
+    # Y-scale: always include candles & cur_px; include entry/liq/tp/sl/mag only within tight band
     c_lo = min(x[3] for x in parsed)
     c_hi = max(x[2] for x in parsed)
-    lo_val = min(c_lo, cur_v, entry_v)
-    hi_val = max(c_hi, cur_v, entry_v)
-    for opt_px in (liq_v, tp_v, sl_v, mag_v):
-        if opt_px > 0.0 and c_lo * 0.72 <= opt_px <= c_hi * 1.35:
+    c_span = max(c_hi - c_lo, c_lo * 0.03)
+    band_lo = c_lo - c_span * 1.25
+    band_hi = c_hi + c_span * 1.25
+    lo_val = min(c_lo, cur_v)
+    hi_val = max(c_hi, cur_v)
+    for opt_px in (entry_v, liq_v, tp_v, sl_v, mag_v):
+        if opt_px > 0.0 and band_lo <= opt_px <= band_hi:
             lo_val = min(lo_val, opt_px)
             hi_val = max(hi_val, opt_px)
 
@@ -2583,10 +2740,10 @@ def render_hl_perp_card_png(
 
     # Candles + volume bars
     n = len(parsed)
-    eff_slots = max(n, 20)
+    eff_slots = max(n, 10)
     slot_w = plot_w / eff_slots
     start_slot = eff_slots - n
-    body_w = max(14, min(60, int(slot_w * 0.72)))
+    body_w = max(14, min(72, int(slot_w * 0.68)))
     if body_w % 2 == 1:
         body_w += 1
     max_vol = max((x[5] for x in parsed), default=1.0) or 1.0
@@ -2600,8 +2757,8 @@ def render_hl_perp_card_png(
         top_y, bot_y = min(y_o, y_c), max(y_o, y_c)
         if (bot_y - top_y) < 8:
             mid_y = (top_y + bot_y) // 2
-            top_y = mid_y - 4
-            bot_y = top_y + 8
+            top_y = max(plot_t, min(plot_b - 8, mid_y - 4))
+            bot_y = min(plot_b, top_y + 8)
         x0 = cx - body_w // 2
         x1 = cx + body_w // 2
         _draw_liquid_candle(
@@ -2620,11 +2777,13 @@ def render_hl_perp_card_png(
             if body_w >= 8:
                 draw.line([(x0 + v_rad, v_top + 1), (x1 - v_rad, v_top + 1)], fill=(138, 142, 148, 130), width=1)
 
-    draw = ImageDraw.Draw(img)
+    draw = ImageDraw.Draw(img, "RGBA")
     placed_rects: list[tuple[int, int, int, int]] = []
 
-    def _pct_lbl(target_v: float) -> str:
+    def _pct_lbl(target_v: float, *, signed_pnl: bool = False) -> str:
         pct = (target_v - entry_v) / entry_v * 100.0
+        if signed_pnl and not is_long:
+            pct = -pct
         return f"{pct:+.0f}%" if abs(pct) >= 1.0 else f"{pct:+.1f}%"
 
     def _place_level_pill(
@@ -2637,29 +2796,42 @@ def render_hl_perp_card_png(
         text_color: tuple[int, int, int] = TEXT_HI,
         align_right: bool = False,
         force: bool = False,
-    ) -> None:
+    ) -> bool:
         nonlocal draw
         ph = 34
         pw = int(draw.textlength(lbl, font=f_mono_sm)) + 28
         px_p = (x_pref - pw) if align_right else x_pref
         px_p = max(plot_l + 8, min(plot_r - pw - 8, px_p))
-        chosen_y: int | None = None
-        for dy in (0, -40, 40, -80, 80, -120, 120):
-            cand_y = max(plot_t + 6, min(plot_b - ph - 6, y_pref + dy))
-            cand_r = (px_p, cand_y, px_p + pw, cand_y + ph)
-            if not any(_rects_overlap(cand_r, ex, pad=6) for ex in placed_rects):
-                chosen_y = cand_y
+        chosen_xy: tuple[int, int] | None = None
+        cand_xs = [px_p]
+        if not align_right:
+            cand_xs.extend([min(plot_r - pw - 8, px_p + 180), plot_r - pw - 10])
+        else:
+            cand_xs.extend([max(plot_l + 8, px_p - 180), plot_l + 10])
+        for cx_c in cand_xs:
+            cy_0 = max(plot_t + 6, min(plot_b - ph - 6, y_pref))
+            cr_0 = (cx_c, cy_0, cx_c + pw, cy_0 + ph)
+            if not any(_rects_overlap(cr_0, ex, pad=6) for ex in placed_rects):
+                chosen_xy = (cx_c, cy_0)
                 break
-        if chosen_y is None:
+        if chosen_xy is None:
+            for dy in (-40, 40, -80, 80, -120, 120):
+                cand_y = max(plot_t + 6, min(plot_b - ph - 6, y_pref + dy))
+                cand_r = (px_p, cand_y, px_p + pw, cand_y + ph)
+                if not any(_rects_overlap(cand_r, ex, pad=6) for ex in placed_rects):
+                    chosen_xy = (px_p, cand_y)
+                    break
+        if chosen_xy is None:
             if not force:
-                return
-            chosen_y = max(plot_t + 6, min(plot_b - ph - 6, y_pref))
+                return False
+            chosen_xy = (px_p, max(plot_t + 6, min(plot_b - ph - 6, y_pref)))
         real_w = _draw_liquid_pill(
-            img, draw, px_p, chosen_y, lbl, f_mono_sm, accent,
+            img, draw, chosen_xy[0], chosen_xy[1], lbl, f_mono_sm, accent,
             style=style, height=ph, pad_x=14, text_color=text_color,
         )
-        draw = ImageDraw.Draw(img)
-        placed_rects.append((px_p, chosen_y, px_p + real_w, chosen_y + ph))
+        draw = ImageDraw.Draw(img, "RGBA")
+        placed_rects.append((chosen_xy[0], chosen_xy[1], chosen_xy[0] + real_w, chosen_xy[1] + ph))
+        return True
 
     # Latest candle ▲ (LONG) or ▼ (SHORT) chrome marker
     cx_last = int(plot_l + (start_slot + n - 0.5) * slot_w)
@@ -2681,47 +2853,56 @@ def render_hl_perp_card_png(
         draw.polygon([(cx_last, tip_y - 2), (cx_last - tri_hw + 3, base_y + 2), (cx_last, base_y + 2)], fill=(246, 248, 250, 255))
         placed_rects.append((cx_last - tri_hw - 4, base_y - 4, cx_last + tri_hw + 4, tip_y + 4))
 
-    # ENTRY dashed line + plaque
+    # Draw ALL horizontal dashed lines FIRST so level plaques sit cleanly on top
     ye = y_of(entry_v)
-    _draw_dashed_hline(draw, plot_l, plot_r, ye, (206, 210, 216), dash=12, gap=9, width=2)
-    _place_level_pill(f"ENTRY {_fmt_perp_px(entry_v)}", plot_l + 10, ye - 42, (206, 210, 216), style="frosted", text_color=TEXT_HI, force=True)
+    entry_in_range = y_min <= entry_v <= y_max
+    if entry_in_range and abs(ye - yc) >= 6:
+        _draw_dashed_hline(draw, plot_l, plot_r, ye, (206, 210, 216), dash=12, gap=9, width=2)
+    if liq_v > 0.0 and y_min <= liq_v <= y_max:
+        _draw_dashed_hline(draw, plot_l, plot_r, y_of(liq_v), (140, 144, 150), dash=8, gap=6, width=2)
+    if tp_v > 0.0 and y_min <= tp_v <= y_max:
+        _draw_dashed_hline(draw, plot_l, plot_r, y_of(tp_v), (226, 230, 234), dash=10, gap=8, width=2)
+    if sl_v > 0.0 and y_min <= sl_v <= y_max:
+        _draw_dashed_hline(draw, plot_l, plot_r, y_of(sl_v), (124, 128, 134), dash=6, gap=6, width=2)
+    if mag_v > 0.0 and y_min <= mag_v <= y_max:
+        _draw_dashed_hline(draw, plot_l, plot_r, y_of(mag_v), (164, 168, 174), dash=4, gap=8, width=2)
+    _draw_dashed_hline(draw, plot_l, plot_r, yc, (242, 244, 248), dash=6, gap=7, width=2)
 
-    # LIQ dashed line + plaque (or edge pill if out of range)
+    # ENTRY plaque (edge arrow if outside tight Y band)
+    if entry_in_range:
+        _place_level_pill(f"ENTRY {_fmt_perp_px(entry_v)}", plot_l + 10, ye - 42, (206, 210, 216), style="frosted", text_color=TEXT_HI, force=True)
+    else:
+        e_arr = "▼" if entry_v < y_min else "▲"
+        e_ey = (plot_b - 42) if entry_v < y_min else (plot_t + 8)
+        _place_level_pill(f"{e_arr} ENTRY {_fmt_perp_px(entry_v)}", plot_l + 10, e_ey, (206, 210, 216), style="frosted", text_color=TEXT_HI, force=True)
+
+    # LIQ plaque (or edge pill if out of range)
     if liq_v > 0.0:
-        lp_s = _pct_lbl(liq_v)
+        lp_s = _pct_lbl(liq_v, signed_pnl=True)
         if y_min <= liq_v <= y_max:
-            y_liq = y_of(liq_v)
-            _draw_dashed_hline(draw, plot_l, plot_r, y_liq, (140, 144, 150), dash=8, gap=6, width=2)
-            _place_level_pill(f"LIQ {_fmt_perp_px(liq_v)} ({lp_s})", plot_l + 10, y_liq - 17, (68, 72, 78), style="jewel", force=True)
+            _place_level_pill(f"LIQ {_fmt_perp_px(liq_v)} ({lp_s})", plot_l + 10, y_of(liq_v) - 17, (68, 72, 78), style="jewel", force=True)
         else:
             arrow = "▼" if liq_v < y_min else "▲"
             ey = (plot_b - 42) if liq_v < y_min else (plot_t + 8)
             _place_level_pill(f"{arrow} LIQ {_fmt_perp_px(liq_v)} ({lp_s})", plot_l + 10, ey, (68, 72, 78), style="jewel", force=True)
 
-    # TP / SL dashed lines + plaques (collision-checked)
+    # TP / SL plaques (collision-checked, signed PnL % for SHORTs)
     if tp_v > 0.0 and y_min <= tp_v <= y_max:
-        y_tp = y_of(tp_v)
-        _draw_dashed_hline(draw, plot_l, plot_r, y_tp, (226, 230, 234), dash=10, gap=8, width=2)
-        _place_level_pill(f"TP {_fmt_perp_px(tp_v)} ({_pct_lbl(tp_v)})", plot_l + 10, y_tp - 40, (226, 230, 234), style="frosted", text_color=TEXT_HI)
+        _place_level_pill(f"TP {_fmt_perp_px(tp_v)} ({_pct_lbl(tp_v, signed_pnl=True)})", plot_l + 10, y_of(tp_v) - 40, (226, 230, 234), style="frosted", text_color=TEXT_HI)
     if sl_v > 0.0 and y_min <= sl_v <= y_max:
-        y_sl = y_of(sl_v)
-        _draw_dashed_hline(draw, plot_l, plot_r, y_sl, (124, 128, 134), dash=6, gap=6, width=2)
-        _place_level_pill(f"SL {_fmt_perp_px(sl_v)} ({_pct_lbl(sl_v)})", plot_l + 10, y_sl + 8, (124, 128, 134), style="frosted", text_color=TEXT_MID)
+        _place_level_pill(f"SL {_fmt_perp_px(sl_v)} ({_pct_lbl(sl_v, signed_pnl=True)})", plot_l + 10, y_of(sl_v) + 8, (124, 128, 134), style="frosted", text_color=TEXT_MID)
 
     # MAGNET level pill if in range (collision-checked, right-aligned inside plot)
     if mag_v > 0.0 and y_min <= mag_v <= y_max:
-        y_mag = y_of(mag_v)
-        _draw_dashed_hline(draw, plot_l, plot_r, y_mag, (164, 168, 174), dash=4, gap=8, width=2)
-        _place_level_pill(f"MAGNET {_fmt_perp_px(mag_v)}", plot_r - 12, y_mag - 40, (164, 168, 174), style="frosted", text_color=TEXT_HI, align_right=True)
+        _place_level_pill(f"MAGNET {_fmt_perp_px(mag_v)}", plot_r - 12, y_of(mag_v) - 40, (164, 168, 174), style="frosted", text_color=TEXT_HI, align_right=True)
 
-    # Live price dashed line + sharp monochrome right-axis pointer tag
+    # Live price right-axis pointer tag (dashed line already drawn behind pills)
     in_profit = (cur_v >= entry_v) if is_long else (cur_v <= entry_v)
-    _draw_dashed_hline(draw, plot_l, plot_r, yc, (242, 244, 248), dash=6, gap=7, width=2)
     pill_tip = plot_r + 12
     pill_l, pill_r_ax = plot_r + 28, W - 54
     p_w, p_h = pill_r_ax - pill_l, 44
     _paste_shadow_rect(img, pill_l, yc - p_h // 2 + 4, pill_r_ax, yc + p_h // 2 + 6, 8, alpha=130, blur=6, scale=2)
-    draw = ImageDraw.Draw(img)
+    draw = ImageDraw.Draw(img, "RGBA")
     ptr_acc = (240, 242, 246) if in_profit else (72, 76, 82)
     ptr_fill = (242, 244, 248, 252) if in_profit else (142, 146, 152, 240)
     draw.polygon([(pill_tip, yc), (pill_l + 6, yc - p_h // 2 + 7), (pill_l + 6, yc + p_h // 2 - 7)], fill=ptr_fill)
@@ -2789,6 +2970,8 @@ def render_pm_odds_card_png(
             continue
         if not math.isfinite(ts_v) or not math.isfinite(p_v) or not (0.0 <= p_v <= 1.0):
             continue
+        if ts_v > 1e11:
+            ts_v /= 1000.0
         pts.append((ts_v, p_v))
     if len(pts) < 4:
         return None
@@ -2809,7 +2992,7 @@ def render_pm_odds_card_png(
     iv_clean = _clean_mono_label(str(interval_label or "24H").upper(), 10) or "24H"
     entry_cents = max(0, min(100, int(round(entry_v * 100.0))))
     cur_cents = max(0, min(100, int(round(cur_p * 100.0))))
-    mult_v = 1.0 / entry_v
+    mult_v = 1.0 / max(cur_p, 0.01)
 
     W, H = 1920, 960
     img = _make_liquid_bg(W, H, "chart_mono")
@@ -2904,7 +3087,7 @@ def render_pm_odds_card_png(
 
     ts_span = (pts[-1][0] - pts[0][0]) if (all(t > 0.0 for t, _ in pts)) else 0.0
     use_ts_x = ts_span > 0.0
-    x_lo_pt, x_hi_pt = plot_l + 6, plot_r - 12
+    x_lo_pt, x_hi_pt = plot_l + 6, plot_r - 18
     span_x_px = max(1, x_hi_pt - x_lo_pt)
     xy_pts: list[tuple[int, int]] = []
     n = len(pts)
@@ -2915,11 +3098,14 @@ def render_pm_odds_card_png(
         xy_pts.append((xx, yy))
 
     # Subtle dashed 50¢ reference line if inside [y_min, y_max]
+    yc = max(plot_t + 22, min(plot_b - 22, xy_pts[-1][1]))
+    ye = y_of(entry_v)
     if y_min <= 0.50 <= y_max:
         y50 = y_of(0.50)
         _draw_dashed_hline(draw, plot_l, plot_r, y50, (96, 100, 106), dash=8, gap=10, width=2)
-        if abs(y50 - y_of(entry_v)) > 26:
-            draw.text((plot_r - 58, y50 - 28), "50¢", font=f_mono_sm, fill=TEXT_DIM)
+        if abs(y50 - ye) > 30:
+            x50 = (plot_l + 10) if abs(y50 - yc) < 36 else (plot_r - 58)
+            draw.text((x50, y50 - 28), "50¢", font=f_mono_sm, fill=TEXT_DIM)
 
     # Monochrome translucent polygon fill under curve + crisp chrome polyline
     fill_layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
@@ -2928,31 +3114,35 @@ def render_pm_odds_card_png(
     fd.polygon(poly_pts, fill=(216, 220, 228, 38))
     img.alpha_composite(fill_layer)
 
-    draw = ImageDraw.Draw(img)
+    draw = ImageDraw.Draw(img, "RGBA")
     draw.line(xy_pts, fill=(242, 246, 252, 255), width=5, joint="curve")
 
-    # Dashed ENTRY line + plaque
-    ye = y_of(entry_v)
-    _draw_dashed_hline(draw, plot_l, plot_r, ye, (192, 196, 202), dash=12, gap=9, width=2)
+    # Dashed ENTRY & live lines drawn BEFORE ENTRY plaque so lines never cut across text
+    if abs(ye - yc) >= 6:
+        _draw_dashed_hline(draw, plot_l, plot_r, ye, (192, 196, 202), dash=12, gap=9, width=2)
+    _draw_dashed_hline(draw, plot_l, plot_r, yc, (240, 242, 246), dash=6, gap=7, width=2)
     e_lbl = f"ENTRY {entry_cents}¢"
     e_top = (ye - 44) if (ye - 44 >= plot_t + 6) else min(plot_b - 42, ye + 10)
     _draw_liquid_pill(
         img, draw, plot_l + 10, e_top, e_lbl, f_mono_sm, (196, 200, 206),
         style="frosted", height=34, pad_x=14, text_color=TEXT_HI,
     )
-    draw = ImageDraw.Draw(img)
+    draw = ImageDraw.Draw(img, "RGBA")
 
-    # Chrome ▲ marker on latest point
+    # Chrome ▲/▼ marker on latest point (flip above when near bottom border)
     lx_pt, ly_pt = xy_pts[-1]
     tri_h, tri_hw = 22, 13
-    tip_y = max(plot_t + 8, min(plot_b - tri_h - 6, ly_pt + 10))
-    base_y = tip_y + tri_h
+    if ly_pt > plot_b - 42:
+        tip_y = max(plot_t + tri_h + 6, ly_pt - 10)
+        base_y = tip_y - tri_h
+    else:
+        tip_y = max(plot_t + 8, min(plot_b - tri_h - 6, ly_pt + 10))
+        base_y = tip_y + tri_h
     draw.polygon([(lx_pt, tip_y + 3), (lx_pt - tri_hw, base_y + 3), (lx_pt + tri_hw, base_y + 3)], fill=(8, 9, 11, 200))
     draw.polygon([(lx_pt, tip_y), (lx_pt - tri_hw, base_y), (lx_pt + tri_hw, base_y)], fill=(236, 238, 242, 255), outline=(140, 144, 150, 235))
-    draw.polygon([(lx_pt, tip_y + 2), (lx_pt - tri_hw + 3, base_y - 2), (lx_pt, base_y - 2)], fill=(252, 253, 254, 255))
+    draw.polygon([(lx_pt, tip_y + (2 if base_y > tip_y else -2)), (lx_pt - tri_hw + 3, base_y + (-2 if base_y > tip_y else 2)), (lx_pt, base_y + (-2 if base_y > tip_y else 2))], fill=(252, 253, 254, 255))
 
     # Right-axis cent ticks + live odds pointer tag
-    yc = max(plot_t + 22, min(plot_b - 22, xy_pts[-1][1]))
     span_p = y_max - y_min
     step_p = 0.05 if span_p <= 0.25 else (0.10 if span_p <= 0.55 else 0.20)
     t_val = math.ceil(y_min / step_p) * step_p
@@ -2962,13 +3152,12 @@ def render_pm_odds_card_png(
             draw.text((plot_r + 28, yy - 12), f"{int(round(t_val * 100))}¢", font=f_mono_sm, fill=TEXT_DIM)
         t_val += step_p
 
-    _draw_dashed_hline(draw, plot_l, plot_r, yc, (240, 242, 246), dash=6, gap=7, width=2)
     pill_tip = plot_r + 12
     pill_l, pill_r_ax = plot_r + 28, W - 54
     p_w, p_h = pill_r_ax - pill_l, 44
     in_fav = cur_p >= entry_v
     _paste_shadow_rect(img, pill_l, yc - p_h // 2 + 4, pill_r_ax, yc + p_h // 2 + 6, 8, alpha=130, blur=6, scale=2)
-    draw = ImageDraw.Draw(img)
+    draw = ImageDraw.Draw(img, "RGBA")
     ptr_acc = (240, 242, 246) if in_fav else (70, 74, 80)
     ptr_fill = (242, 244, 248, 252) if in_fav else (142, 146, 152, 240)
     draw.polygon([(pill_tip, yc), (pill_l + 6, yc - p_h // 2 + 7), (pill_l + 6, yc + p_h // 2 - 7)], fill=ptr_fill)
@@ -3004,7 +3193,10 @@ def render_pm_odds_card_png(
     wm_x = W - 66 - wm_w
 
     meta_bits: list[str] = []
-    for raw_tag in (trader_tag, fill_tag, ends_tag):
+    ends_clean = str(ends_tag or "").strip()
+    if ends_clean and ends_clean[0].isdigit():
+        ends_clean = f"Ends {ends_clean}"
+    for raw_tag in (trader_tag, fill_tag, ends_clean):
         cl_tag = _clean_mono_label(raw_tag, 42)
         if cl_tag:
             meta_bits.append(cl_tag)
@@ -3012,12 +3204,12 @@ def render_pm_odds_card_png(
         meta_bits.append(f"Liq {_fmt_compact_usd(liq_v)}")
     if vol_v > 0.0:
         meta_bits.append(f"24h {_fmt_compact_usd(vol_v)}")
+    smart_tot = sy_v + sn_v
     meta_str = _fit_text_width(draw, "  ·  ".join(meta_bits), f_mono_sm, max(160, wm_x - 36 - 74))
     if meta_str:
-        draw.text((74, H - 104), meta_str, font=f_mono_sm, fill=TEXT_MID)
+        draw.text((74, (H - 104) if smart_tot > 0.0 else (H - 86)), meta_str, font=f_mono_sm, fill=TEXT_MID)
 
     # Optional sleek monochrome dual bar for Smart YES / NO flow
-    smart_tot = sy_v + sn_v
     if smart_tot > 0.0:
         yes_frac = sy_v / smart_tot
         yes_pct = int(round(yes_frac * 100.0))

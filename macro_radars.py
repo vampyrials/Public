@@ -992,9 +992,15 @@ async def _fetch_hl_close_pnl(
     addr: str,
     coin: str,
     now_ts: float,
+    *,
+    since_ts: float = 0.0,
 ) -> tuple[float, float, bool]:
     try:
-        start_ms = int((now_ts - 3600.0) * 1000.0)
+        if since_ts > 0.0:
+            start_s = max(now_ts - 7 * 86400.0, since_ts - 60.0)
+        else:
+            start_s = now_ts - 3600.0
+        start_ms = int(start_s * 1000.0)
         resp = await client.post(
             HL_INFO_URL,
             json={"type": "userFillsByTime", "user": addr, "startTime": start_ms},
@@ -1005,11 +1011,8 @@ async def _fetch_hl_close_pnl(
         fills = resp.json()
         if not isinstance(fills, list):
             return 0.0, 0.0, False
-        total_pnl = 0.0
-        weighted_px_num = 0.0
-        total_sz = 0.0
-        is_liq = False
         target = coin.upper()
+        close_fills: list[tuple[int, float, float, float, bool]] = []
         for f in fills:
             if not isinstance(f, dict):
                 continue
@@ -1020,16 +1023,31 @@ async def _fetch_hl_close_pnl(
                 cpnl = float(f.get("closedPnl") or 0.0)
                 px = float(f.get("px") or 0.0)
                 sz = abs(float(f.get("sz") or 0.0))
+                t_ms = int(f.get("time") or 0)
             except (TypeError, ValueError):
                 continue
             has_liq = bool(f.get("liquidation"))
             if "Close" in dir_s or cpnl != 0.0 or has_liq:
-                total_pnl += cpnl
-                if px > 0.0 and sz > 0.0:
-                    weighted_px_num += px * sz
-                    total_sz += sz
-                if has_liq:
-                    is_liq = True
+                close_fills.append((t_ms, cpnl, px, sz, has_liq))
+        if not close_fills:
+            return 0.0, 0.0, False
+        # Group latest closing burst (within 60m of most recent close fill) so earlier scalps don't pollute
+        max_t = max(x[0] for x in close_fills)
+        if max_t > 0:
+            burst = [x for x in close_fills if (max_t - x[0]) <= 3600_000]
+        else:
+            burst = close_fills
+        total_pnl = 0.0
+        weighted_px_num = 0.0
+        total_sz = 0.0
+        is_liq = False
+        for _t_ms, cpnl, px, sz, has_liq in burst:
+            total_pnl += cpnl
+            if px > 0.0 and sz > 0.0:
+                weighted_px_num += px * sz
+                total_sz += sz
+            if has_liq:
+                is_liq = True
         exit_px = (weighted_px_num / total_sz) if total_sz > 0.0 else 0.0
         return total_pnl, exit_px, is_liq
     except Exception:
@@ -1246,6 +1264,7 @@ class MacroRadarsEngine:
         self.hl_known_perps: list[str] = []
         self.hl_coin_bias: dict[str, dict[str, Any]] = {}
         self.hl_tracked_alerts: dict[str, dict[str, Any]] = {}
+        self.hl_closed_keys: dict[str, float] = {}
         self.hl_outcomes: list[dict[str, Any]] = []
         self.hl_bridge_last_block: int = 0
         self.hl_relay_last_ts: int = 0
@@ -1333,11 +1352,19 @@ class MacroRadarsEngine:
                 self.hl_known_perps = [str(c).upper() for c in raw["hl_known_perps"] if c]
             if isinstance(raw.get("hl_coin_bias"), dict):
                 self.hl_coin_bias = raw["hl_coin_bias"]
+            if isinstance(raw.get("hl_closed_keys"), dict):
+                now_hl_ld = time.time()
+                self.hl_closed_keys = {
+                    str(k): float(v) for k, v in raw["hl_closed_keys"].items()
+                    if (now_hl_ld - float(v or 0.0)) <= 14 * 86400.0
+                }
             if isinstance(raw.get("hl_tracked_alerts"), dict):
                 self.hl_tracked_alerts = {
                     str(k): dict(v)
                     for k, v in raw["hl_tracked_alerts"].items()
-                    if isinstance(v, dict) and int(v.get("msg_id") or 0) > 0
+                    if isinstance(v, dict)
+                    and int(v.get("msg_id") or 0) > 0
+                    and float(v.get("entry_ts") or 0.0) > float(self.hl_closed_keys.get(str(k)) or 0.0)
                 }
             if isinstance(raw.get("hl_outcomes"), list):
                 self.hl_outcomes = [
@@ -1594,6 +1621,7 @@ class MacroRadarsEngine:
             "hl_known_perps": self.hl_known_perps,
             "hl_coin_bias": self.hl_coin_bias,
             "hl_tracked_alerts": self.hl_tracked_alerts,
+            "hl_closed_keys": self.hl_closed_keys,
             "hl_outcomes": self.hl_outcomes[-300:],
             "hl_bridge_last_block": int(self.hl_bridge_last_block or 0),
             "hl_relay_last_ts": int(self.hl_relay_last_ts or 0),
@@ -1663,7 +1691,13 @@ class MacroRadarsEngine:
                 if isinstance(v, list)
                 and (fresh_ts := [round(float(t), 1) for t in v if (now - float(t or 0.0)) <= 86400.0][-6:])
             },
-            "pm_tracked_bets": dict(list(self.pm_tracked_bets.items())[-60:]),
+            "pm_tracked_bets": dict(
+                sorted(
+                    self.pm_tracked_bets.items(),
+                    key=lambda kv: float((kv[1] or {}).get("entry_ts") or (kv[1] or {}).get("ts") or 0.0),
+                    reverse=True,
+                )[:60]
+            ),
             "pm_niche_snipers": {
                 str(k): dict(v)
                 for k, v in list(self.pm_niche_snipers.items())[-150:]
@@ -1679,7 +1713,20 @@ class MacroRadarsEngine:
             },
             "pm_resolved_keys": dict(rk_fresh[:300]),
             "pm_outcomes": list(self.pm_outcomes)[-150:],
-            "hl_tracked_alerts": dict(list(self.hl_tracked_alerts.items())[-50:]),
+            "hl_tracked_alerts": dict(
+                sorted(
+                    self.hl_tracked_alerts.items(),
+                    key=lambda kv: float((kv[1] or {}).get("entry_ts") or 0.0),
+                    reverse=True,
+                )[:50]
+            ),
+            "hl_closed_keys": dict(
+                sorted(
+                    ((str(k), round(float(v), 1)) for k, v in (self.hl_closed_keys or {}).items() if (now - float(v or 0.0)) <= 14 * 86400.0),
+                    key=lambda kv: kv[1],
+                    reverse=True,
+                )[:200]
+            ),
             "hl_outcomes": list(self.hl_outcomes)[-150:],
             "hl_bridge_last_block": int(self.hl_bridge_last_block or 0),
             "hl_relay_last_ts": int(self.hl_relay_last_ts or 0),
@@ -1869,11 +1916,41 @@ class MacroRadarsEngine:
                     self._dirty = True
             if len(self.pm_outcomes) > 300:
                 self.pm_outcomes = self.pm_outcomes[-300:]
+        cloud_hl_ck = data.get("hl_closed_keys")
+        if isinstance(cloud_hl_ck, dict):
+            for hk, hv in cloud_hl_ck.items():
+                try:
+                    ts_h = float(hv)
+                except (TypeError, ValueError):
+                    continue
+                if (now - ts_h) <= 14 * 86400.0:
+                    shk = str(hk)
+                    if ts_h > float(self.hl_closed_keys.get(shk) or 0.0):
+                        self.hl_closed_keys[shk] = ts_h
+                        self._dirty = True
+        for chk in list(self.hl_closed_keys.keys()):
+            if chk in self.hl_tracked_alerts:
+                if float(self.hl_tracked_alerts[chk].get("entry_ts") or 0.0) <= float(self.hl_closed_keys.get(chk) or 0.0):
+                    self.hl_tracked_alerts.pop(chk, None)
+                    self._dirty = True
+                else:
+                    self.hl_closed_keys.pop(chk, None)
+                    self._dirty = True
         cloud_hl_tr = data.get("hl_tracked_alerts")
         if isinstance(cloud_hl_tr, dict):
             for hk, hval in cloud_hl_tr.items():
-                if isinstance(hval, dict) and int(hval.get("msg_id") or 0) > 0 and hk not in self.hl_tracked_alerts:
-                    self.hl_tracked_alerts[str(hk)] = dict(hval)
+                shk = str(hk)
+                if not isinstance(hval, dict) or int(hval.get("msg_id") or 0) <= 0:
+                    continue
+                h_ts = float(hval.get("entry_ts") or 0.0)
+                c_ts = float(self.hl_closed_keys.get(shk) or 0.0)
+                if c_ts > 0.0 and h_ts <= c_ts:
+                    continue
+                if c_ts > 0.0 and h_ts > c_ts:
+                    self.hl_closed_keys.pop(shk, None)
+                    self._dirty = True
+                if shk not in self.hl_tracked_alerts:
+                    self.hl_tracked_alerts[shk] = dict(hval)
                     self._dirty = True
         cloud_hl_fl = data.get("hl_recent_flips")
         if isinstance(cloud_hl_fl, dict):
@@ -2077,6 +2154,8 @@ class MacroRadarsEngine:
                     continue
                 if o_v > 0.0 and h_v > 0.0 and l_v > 0.0 and c_v > 0.0:
                     out.append([t_s, o_v, h_v, l_v, c_v, max(0.0, v_v)])
+            if out:
+                out.sort(key=lambda r: r[0])
             if len(self._hl_candle_cache) > 80:
                 self._hl_candle_cache.clear()
             if out:
@@ -2118,7 +2197,13 @@ class MacroRadarsEngine:
                         continue
                     try:
                         px = float(pt.get("price"))
-                        ts_v = float(pt.get("timestamp") or idx_pt)
+                        raw_ts_p = pt.get("timestamp")
+                        if isinstance(raw_ts_p, str) and ("-" in raw_ts_p or "T" in raw_ts_p):
+                            ts_v = datetime.fromisoformat(raw_ts_p.replace("Z", "+00:00")).timestamp()
+                        else:
+                            ts_v = float(raw_ts_p or idx_pt)
+                        if ts_v > 1e11:
+                            ts_v /= 1000.0
                     except (TypeError, ValueError):
                         continue
                     if 0.0 <= px <= 1.0:
@@ -2259,6 +2344,7 @@ class MacroRadarsEngine:
             return
         chat_id, msg_id = chosen
         key = f"{str(addr).lower()}:{str(coin).upper()}"
+        self.hl_closed_keys.pop(key, None)
         self.hl_tracked_alerts[key] = {
             "chat_id": chat_id,
             "msg_id": msg_id,
@@ -2270,6 +2356,7 @@ class MacroRadarsEngine:
             "notional": round(float(notional or 0.0), 2),
             "lev": max(1, int(lev or 1)),
             "entry_ts": round(float(now), 1),
+            "setup": str(setup or "whale_open"),
             "milestones_sent": [],
         }
         if len(self.hl_tracked_alerts) > 50:
@@ -2437,6 +2524,7 @@ class MacroRadarsEngine:
 
         # Parse all responses first so Top-25 consensus bias is fresh for every alert below
         parsed_whales: list[tuple[dict[str, Any], float, dict[str, dict[str, Any]]]] = []
+        curr_pos_by_addr: dict[str, dict[str, dict[str, Any]]] = {}
         new_bias: dict[str, dict[str, Any]] = {}
 
         for whale, st in results:
@@ -2503,6 +2591,7 @@ class MacroRadarsEngine:
                         b["short_usd"] = round(b["short_usd"] + notional, 2)
 
             parsed_whales.append((whale, margin_av, curr_positions))
+            curr_pos_by_addr[addr] = curr_positions
 
         if new_bias != self.hl_coin_bias:
             self.hl_coin_bias = new_bias
@@ -2778,6 +2867,7 @@ class MacroRadarsEngine:
                                     cur_px=float(self._hl_mark_prices.get(coin) or fl_candles[-1][4]),
                                     liq_px=liq_fl, notional_usd=notional,
                                     leverage=int(cur.get("lev") or 1),
+                                    equity_pct=float((notional / max(total_acct_eq, 1.0)) * 100.0) if total_acct_eq > 0.0 else 0.0,
                                     badge="WHALE FLIP",
                                     liq_magnet_px=(float(fl_mag["liq_px"]) if fl_mag else 0.0),
                                 )
@@ -2967,9 +3057,17 @@ class MacroRadarsEngine:
                         now=now,
                         setup="whale_open",
                     )
-                elif action_tag == "ADD" and f"{addr}:{coin}" in self.hl_tracked_alerts:
-                    self.hl_tracked_alerts[f"{addr}:{coin}"]["notional"] = round(notional, 2)
-                    self.hl_tracked_alerts[f"{addr}:{coin}"]["entry_px"] = ent_px_v
+                elif action_tag == "ADD":
+                    if f"{addr}:{coin}" in self.hl_tracked_alerts:
+                        self.hl_tracked_alerts[f"{addr}:{coin}"]["notional"] = round(notional, 2)
+                        self.hl_tracked_alerts[f"{addr}:{coin}"]["entry_px"] = ent_px_v
+                    else:
+                        self._record_hl_tracked_alert(
+                            addr=addr, whale_name=whale_label, coin=coin, side=side,
+                            entry_px=ent_px_v, notional=notional,
+                            lev=int(cur.get("lev") or 1), targets=sent_targets, now=now,
+                            setup="whale_add",
+                        )
                     self._dirty = True
                 alerts_sent += 1
 
@@ -3102,6 +3200,8 @@ class MacroRadarsEngine:
                     px_line,
                 ]
                 tracked_exit = self.hl_tracked_alerts.pop(f"{addr}:{coin}", None)
+                if tracked_exit is not None:
+                    self.hl_closed_keys[f"{addr}:{coin}"] = round(now, 1)
                 reply_mid = int(tracked_exit["msg_id"]) if (isinstance(tracked_exit, dict) and int(tracked_exit.get("msg_id") or 0) > 0) else None
                 lev_ex = max(1.0, float(prev.get("lev") or (tracked_exit or {}).get("lev") or 1.0))
                 roe_ex = (realized_pnl / max(closed_usd / lev_ex, 1.0)) * 100.0 if realized_pnl != 0.0 else 0.0
@@ -3154,7 +3254,201 @@ class MacroRadarsEngine:
                 self.hl_whale_positions[addr] = curr_positions
                 self._dirty = True
 
+        await self._reconcile_hl_tracked_alerts(client, cfg, group_ui, send_fn, fetched_positions=curr_pos_by_addr, now=now)
         self.flush_if_dirty()
+
+    async def _reconcile_hl_tracked_alerts(
+        self,
+        client: httpx.AsyncClient,
+        cfg: Any,
+        group_ui: Any,
+        send_fn: SendAlertFn,
+        *,
+        fetched_positions: dict[str, dict[str, dict[str, Any]]] | None = None,
+        now: float | None = None,
+    ) -> int:
+        """
+        Reconciles EVERY open alert in self.hl_tracked_alerts (including non-Top-40
+        FRESH/DORMANT/ARMED insiders and dropped leaderboard whales) directly against
+        live Hyperliquid clearinghouseState. NEVER suppressed by hl_wc/hl_wg cooldowns,
+        HL_CLOSE_MIN_PREV_USD, anti-scalp PnL filters, or alerts_sent cap!
+        """
+        if not self.hl_tracked_alerts:
+            return 0
+        now_ts = float(now if now is not None else time.time())
+        pos_map: dict[str, dict[str, dict[str, Any]]] = dict(fetched_positions or {})
+        missing_addrs = sorted({
+            str(tr.get("addr") or "").strip().lower()
+            for tr in self.hl_tracked_alerts.values()
+            if isinstance(tr, dict) and tr.get("addr") and str(tr.get("addr") or "").strip().lower() not in pos_map
+        })
+        if missing_addrs:
+            sem = asyncio.Semaphore(8)
+
+            async def _fetch_extra_state(w_addr: str) -> tuple[str, dict[str, dict[str, Any]] | None]:
+                async with sem:
+                    try:
+                        r = await client.post(
+                            HL_INFO_URL,
+                            json={"type": "clearinghouseState", "user": w_addr},
+                            timeout=8.0,
+                        )
+                        if r.status_code != 200:
+                            return w_addr, None
+                        data = r.json()
+                        if not isinstance(data, dict):
+                            return w_addr, None
+                        out_p: dict[str, dict[str, Any]] = {}
+                        for ap in data.get("assetPositions") or []:
+                            pos = (ap or {}).get("position") if isinstance(ap, dict) else None
+                            if not isinstance(pos, dict):
+                                continue
+                            coin_s = str(pos.get("coin") or "").strip().upper()
+                            try:
+                                szi_v = float(pos.get("szi") or 0.0)
+                            except (TypeError, ValueError):
+                                continue
+                            if not coin_s or szi_v == 0.0:
+                                continue
+                            ntl_v = abs(float(pos.get("positionValue") or 0.0))
+                            ent_v = float(pos.get("entryPx") or 0.0)
+                            upnl_v = float(pos.get("unrealizedPnl") or 0.0)
+                            lev_v = int(((pos.get("leverage") or {}).get("value")) or 1)
+                            out_p[coin_s] = {
+                                "side": "LONG" if szi_v > 0 else "SHORT",
+                                "notional": round(ntl_v, 2),
+                                "entry_px": ent_v,
+                                "upnl": round(upnl_v, 2),
+                                "lev": max(1, lev_v),
+                            }
+                        return w_addr, out_p
+                    except Exception:
+                        return w_addr, None
+
+            extra_res = await asyncio.gather(*(_fetch_extra_state(a) for a in missing_addrs))
+            for wa, wp in extra_res:
+                if wp is not None:
+                    pos_map[wa] = wp
+
+        closed_cnt = 0
+        for tk in list(self.hl_tracked_alerts.keys()):
+            tr = self.hl_tracked_alerts.get(tk)
+            if not isinstance(tr, dict):
+                continue
+            addr = str(tr.get("addr") or "").strip().lower()
+            coin = str(tr.get("coin") or "").strip().upper()
+            if not addr or not coin or addr not in pos_map:
+                continue
+            curr_p = pos_map[addr].get(coin)
+            tr_side = str(tr.get("side") or "").upper()
+            tr_ntl = float(tr.get("notional") or 0.0)
+            tr_entry_px = float(tr.get("entry_px") or 0.0)
+            tr_entry_ts = float(tr.get("entry_ts") or 0.0)
+            tr_msg_id = int(tr.get("msg_id") or 0)
+            whale_label = str(tr.get("whale_name") or _short_addr(addr))
+            is_flipped = curr_p is not None and str(curr_p.get("side") or "").upper() != tr_side
+            is_closed = curr_p is None
+            is_heavy_reduce = (
+                curr_p is not None
+                and not is_flipped
+                and tr_ntl > 0.0
+                and float(curr_p.get("notional") or 0.0) <= tr_ntl * HL_CLOSE_REMAIN_RATIO
+            )
+            if not (is_closed or is_flipped or is_heavy_reduce):
+                # Milestones for tracked non-Top-40 wallets (not yet checked by _poll_hl_whales)
+                if addr not in self.hl_whale_positions and curr_p is not None and tr_msg_id > 0:
+                    ntl_m = float(curr_p.get("notional") or 0.0)
+                    upnl_m = float(curr_p.get("upnl") or 0.0)
+                    lev_m = max(1.0, float(curr_p.get("lev") or tr.get("lev") or 1.0))
+                    roe_m = (upnl_m / max(ntl_m / lev_m, 1.0)) * 100.0 if ntl_m > 0.0 else 0.0
+                    mk_m = float(self._hl_mark_prices.get(coin) or 0.0)
+                    is_l = tr_side == "LONG"
+                    px_pct_m = (((mk_m - tr_entry_px) / tr_entry_px) * 100.0 * (1.0 if is_l else -1.0)) if (mk_m > 0.0 and tr_entry_px > 0.0) else 0.0
+                    ms_sent = tr.setdefault("milestones_sent", [])
+                    hit_lvl = 0
+                    if (roe_m >= 75.0 or px_pct_m >= 10.0) and 75 not in ms_sent:
+                        hit_lvl = 75
+                        ms_sent.extend([x for x in (35, 75) if x not in ms_sent])
+                    elif (roe_m >= 35.0 or px_pct_m >= 5.0) and 35 not in ms_sent:
+                        hit_lvl = 35
+                        ms_sent.append(35)
+                    if hit_lvl:
+                        self._dirty = True
+                        ms_icon = "🚀" if hit_lvl >= 75 else "📈"
+                        ep_ms, mk_ms = _fmt_price_pair(tr_entry_px, mk_m) if mk_m > 0.0 else (_fmt_price(tr_entry_px), "—")
+                        upnl_sgn = "+" if upnl_m >= 0 else ""
+                        ms_txt = (
+                            f"{ms_icon} <b>HL MILESTONE · {roe_m:+.0f}% ROE</b> · {tr_side} <b>${html.escape(coin)}</b> · "
+                            f"<code>{ep_ms} → {mk_ms}</code> ({px_pct_m:+.1f}%) · uPnL <code>{upnl_sgn}{_fmt_usd(upnl_m)}</code>"
+                        )
+                        await send_fn(client, cfg, HL_TOPIC_SLOT, ms_txt, reply_to_message_id=tr_msg_id, disable_notification=True)
+                continue
+
+            topic_ok = await self._ensure_slot_topic(client, cfg, group_ui, HL_TOPIC_SLOT, HL_TOPIC_TITLE)
+            if not topic_ok:
+                continue
+            rem_ntl = 0.0 if (is_closed or is_flipped) else float((curr_p or {}).get("notional") or 0.0)
+            closed_usd = max(0.0, tr_ntl - rem_ntl)
+            realized_pnl, exit_px, is_liq = await _fetch_hl_close_pnl(client, addr, coin, now_ts, since_ts=tr_entry_ts)
+            self.hl_tracked_alerts.pop(tk, None)
+            self.hl_closed_keys[tk] = round(now_ts, 1)
+            self._dirty = True
+            safe_coin = html.escape(coin)
+            safe_whale = html.escape(whale_label)
+            scan_url = f"https://hypurrscan.io/address/{addr}#perps"
+            trade_url = f"https://app.hyperliquid.xyz/trade/{quote(coin, safe='')}"
+            if is_liq:
+                hdr = f"💀 <b>${safe_coin} {tr_side}</b> · <code>HL</code> · <b>WHALE LIQUIDATED</b>"
+            elif is_flipped:
+                new_s = str((curr_p or {}).get("side") or "").upper()
+                hdr = f"🔄 <b>${safe_coin} {tr_side} → {new_s}</b> · <code>HL</code> · <b>WHALE FLIPPED OUT</b>"
+            elif realized_pnl > 0.0:
+                hdr = f"💰 <b>${safe_coin} {tr_side}</b> · <code>HL</code> · <b>WHALE TOOK PROFIT</b>"
+            elif realized_pnl < 0.0:
+                hdr = f"✂️ <b>${safe_coin} {tr_side}</b> · <code>HL</code> · <b>WHALE CUT LOSS</b>"
+            else:
+                hdr = f"🏁 <b>${safe_coin} {tr_side}</b> · <code>HL</code> · <b>WHALE CLOSED</b>"
+            rem_label = "flipped" if is_flipped else ("closed all" if rem_ntl < 1_000.0 else f"rem. {_fmt_usd(rem_ntl)}")
+            mark_px_ex = float(self._hl_mark_prices.get(coin) or 0.0)
+            if exit_px > 0.0:
+                ep_s, ex_s = _fmt_price_pair(tr_entry_px, exit_px)
+                px_line = f"<b>Entry → Exit</b> <code>{ep_s} → {ex_s}</code>"
+            elif tr_entry_px > 0.0 and mark_px_ex > 0.0:
+                ep_s, mk_s = _fmt_price_pair(tr_entry_px, mark_px_ex)
+                mv_pct = ((mark_px_ex - tr_entry_px) / tr_entry_px) * 100.0 * (1.0 if tr_side == "LONG" else -1.0)
+                px_line = f"<b>Entry → Mark</b> <code>{ep_s} → {mk_s}</code> ({mv_pct:+.1f}%)"
+            else:
+                px_line = f"<b>Entry</b> <code>{_fmt_price(tr_entry_px)}</code>"
+            lev_ex = max(1.0, float(tr.get("lev") or 1.0))
+            roe_ex = (realized_pnl / max(closed_usd / lev_ex, 1.0)) * 100.0 if (realized_pnl != 0.0 and closed_usd > 0.0) else 0.0
+            bq_lines = [f"<b>Closed</b> <code>{_fmt_usd(closed_usd)}</code> ({rem_label})", px_line]
+            if realized_pnl != 0.0:
+                pnl_sign = "+" if realized_pnl > 0 else ""
+                bq_lines.append(f"<b>Result</b> <code>{pnl_sign}{_fmt_usd(realized_pnl)}</code> ({roe_ex:+.0f}% ROE)")
+            bq_lines.append(f'↳ <a href="{scan_url}"><b>{safe_whale}</b></a>')
+            text = hdr + "\n<blockquote>" + "\n".join(bq_lines) + "</blockquote>"
+            kb = {"inline_keyboard": [[{"text": f"HL · {coin}", "url": trade_url}, {"text": "🔄 Live PnL", "callback_data": _build_hl_live_pnl_cb(addr, coin)}]]}
+            if realized_pnl != 0.0 or is_liq:
+                self.hl_outcomes.append({
+                    "ts": round(now_ts, 1), "coin": coin, "side": tr_side,
+                    "whale_name": whale_label, "pnl_usd": round(realized_pnl, 2),
+                    "roe_pct": round(roe_ex, 1), "won": bool(realized_pnl > 0.0 and not is_liq),
+                    "is_liq": bool(is_liq),
+                })
+                if len(self.hl_outcomes) > 300:
+                    self.hl_outcomes = self.hl_outcomes[-300:]
+            self._emit_paper_event({
+                "type": "hl_close", "addr": addr, "coin": coin,
+                "exit_px": float(exit_px or mark_px_ex or 0.0),
+                "reason": "WHALE_LIQ" if is_liq else "WHALE_CLOSED",
+            })
+            await send_fn(
+                client, cfg, HL_TOPIC_SLOT, text, reply_markup=kb,
+                reply_to_message_id=(tr_msg_id if tr_msg_id > 0 else None),
+                disable_notification=(not is_liq),
+            )
+            closed_cnt += 1
+        return closed_cnt
 
     async def _poll_hl_market(
         self,
@@ -3869,19 +4163,20 @@ class MacroRadarsEngine:
             txh = str(r.get("transaction_hash") or "").strip().lower()
             if ts < cutoff_ts or sz <= 0.0:
                 continue
-            if not (PM_PRICE_MIN <= px <= PM_PRICE_MAX):
+            side = str(r.get("side") or "").strip().upper()
+            wallet = str(r.get("proxy_wallet") or "").strip().lower()
+            cond_id = str(r.get("condition_id") or "").strip()
+            outcome = str(r.get("outcome") or "Yes").strip() or "Yes"
+            if not _VALID_EVM_RE.match(wallet) or not cond_id or side not in ("BUY", "SELL"):
+                continue
+            # Allow SELL exits at >85¢ (take profit) and <8¢ (stop loss) for tracked open positions!
+            if side == "BUY" and not (PM_PRICE_MIN <= px <= PM_PRICE_MAX):
                 continue
             if _is_sports_market(r):
                 continue
             title_raw = str(r.get("title") or r.get("slug") or "").strip()
             ev_slug_raw = str(r.get("event_slug") or r.get("slug") or "").strip()
             if _is_crypto_price_ladder(title_raw, ev_slug_raw):
-                continue
-            wallet = str(r.get("proxy_wallet") or "").strip().lower()
-            cond_id = str(r.get("condition_id") or "").strip()
-            side = str(r.get("side") or "").strip().upper()
-            outcome = str(r.get("outcome") or "Yes").strip() or "Yes"
-            if not _VALID_EVM_RE.match(wallet) or not cond_id or side not in ("BUY", "SELL"):
                 continue
             if txh:
                 seen_k = f"{txh}:{wallet}:{cond_id}:{outcome}:{side}:{round(sz, 2)}"
@@ -3980,25 +4275,26 @@ class MacroRadarsEngine:
             if not ev_slug:
                 continue
 
-            # Immediate SNIPER OUT reply on live SELL matching an open tracked bet
+            # Immediate SNIPER OUT reply on live SELL matching ALL open tracked bets (incl. secondary wallet on resonance)
             if side == "SELL" and total_usd >= PM_SNIPER_SELL_MIN_USD:
                 out_l_sell = str(outcome or "").strip().lower()
-                matched_bet = next(
-                    (
-                        b for b in self.pm_tracked_bets.values()
-                        if isinstance(b, dict)
-                        and not b.get("resolved")
-                        and not b.get("player_exited")
-                        and str(b.get("wallet") or "").lower() == wallet
-                        and str(b.get("cond_id") or "") == cond_id
-                        and str(b.get("outcome") or "").strip().lower() == out_l_sell
-                        and int(b.get("msg_id") or 0) > 0
-                    ),
-                    None,
-                )
-                if matched_bet is not None:
-                    b_shares = float(matched_bet.get("shares") or 0.0)
-                    b_usd = float(matched_bet.get("usd") or 0.0)
+                matched_bets = [
+                    b for b in self.pm_tracked_bets.values()
+                    if isinstance(b, dict)
+                    and not b.get("resolved")
+                    and not b.get("player_exited")
+                    and str(b.get("cond_id") or "").lower() == cond_id.lower()
+                    and str(b.get("outcome") or "").strip().lower() == out_l_sell
+                    and int(b.get("msg_id") or 0) > 0
+                    and (
+                        str(b.get("wallet") or "").lower() == wallet
+                        or str(b.get("secondary_wallet") or "").lower() == wallet
+                    )
+                ]
+                for matched_bet in matched_bets:
+                    is_sec = str(matched_bet.get("secondary_wallet") or "").lower() == wallet and str(matched_bet.get("wallet") or "").lower() != wallet
+                    b_shares = float((matched_bet.get("secondary_shares") if is_sec else matched_bet.get("shares")) or 0.0)
+                    b_usd = float((matched_bet.get("secondary_usd") if is_sec else matched_bet.get("usd")) or 0.0)
                     if (b_shares > 0.0 and float(item["shares"]) >= b_shares * 0.40) or (b_usd > 0.0 and total_usd >= b_usd * 0.40):
                         matched_bet["player_exited"] = True
                         self._dirty = True
@@ -4007,7 +4303,7 @@ class MacroRadarsEngine:
                         est_roi_b = ((sell_px - ent_px_b) / ent_px_b) * 100.0
                         est_pnl_b = b_usd * ((sell_px - ent_px_b) / ent_px_b) if b_usd > 0.0 else 0.0
                         pnl_str_b = f"{'+' if est_pnl_b >= 0 else ''}{_fmt_usd(est_pnl_b)}"
-                        safe_tr_b = html.escape(str(matched_bet.get("trader_name") or item["name"] or _short_addr(wallet))[:32])
+                        safe_tr_b = html.escape(str(item["name"] or matched_bet.get("trader_name") or _short_addr(wallet))[:32])
                         s_txt = (
                             f"🚪 <b>SNIPER OUT · {est_roi_b:+.0f}%</b> (<code>~{pnl_str_b}</code>) · "
                             f"<b>{safe_tr_b}</b> sold <code>{_fmt_usd(total_usd)}</code> @ <code>{int(round(sell_px * 100.0))}¢</code> "
@@ -4250,8 +4546,8 @@ class MacroRadarsEngine:
             tot_book = float((clob_det or {}).get("total_usd") or 0.0)
             spread_c = float((clob_det or {}).get("spread_c") or 0.0)
             thin_warn = (0.0 < tot_book < 1_000.0) or (spread_c >= 6.0)
-            mkt_vol24 = float((meta or {}).get("volume24hr") or (meta or {}).get("volumeNum") or 0.0)
-            mkt_liq = float((meta or {}).get("liquidityNum") or (meta or {}).get("liquidity") or 0.0)
+            mkt_vol24 = float((meta or {}).get("vol24") or (meta or {}).get("volume24hr") or (meta or {}).get("volumeNum") or 0.0)
+            mkt_liq = float((meta or {}).get("liq") or (meta or {}).get("liquidityNum") or (meta or {}).get("liquidity") or 0.0)
             is_niche_insider = bool(
                 is_insider
                 and total_usd >= PM_NICHE_INSIDER_MIN_USD
@@ -4309,6 +4605,9 @@ class MacroRadarsEngine:
                 except Exception:
                     rs_png = None
                 rs_targets = await _send_macro_card(send_fn, client, cfg, PM_TOPIC_SLOT, rs_text, reply_markup=rs_kb, disable_notification=False, photo_bytes=rs_png)
+                rs_sn_usd = float(sn_lead.get("usd") or 0.0)
+                rs_sn_px = max(0.01, float(sn_lead.get("px") or w_avg_px))
+                rs_sn_shares = rs_sn_usd / rs_sn_px if rs_sn_usd > 0.0 else 0.0
                 self._record_pm_tracked_bet(
                     rs_targets,
                     kind="resonance",
@@ -4319,11 +4618,21 @@ class MacroRadarsEngine:
                     outcome=outcome,
                     entry_px=w_avg_px,
                     usd=rb_tot_usd,
-                    shares=rb_tot_usd / max(0.01, w_avg_px),
+                    shares=rs_sn_shares,
                     title=item["title"],
                     slug=ev_slug,
                     now=now,
                 )
+                rs_ch = _extract_primary_msg_target(rs_targets)
+                if rs_ch is not None:
+                    rs_rec = self.pm_tracked_bets.get(f"{rs_ch[0]}:{rs_ch[1]}")
+                    fr_lead_rec = next((b for b in rb_rows if str(b.get("wallet") or "").lower() != str(sn_lead.get("wallet") or "").lower()), None)
+                    if isinstance(rs_rec, dict) and isinstance(fr_lead_rec, dict):
+                        fr_u = float(fr_lead_rec.get("usd") or 0.0)
+                        fr_p = max(0.01, float(fr_lead_rec.get("px") or w_avg_px))
+                        rs_rec["secondary_wallet"] = str(fr_lead_rec.get("wallet") or "").lower()
+                        rs_rec["secondary_usd"] = round(fr_u, 2)
+                        rs_rec["secondary_shares"] = round(fr_u / fr_p, 4) if fr_u > 0.0 else 0.0
                 alerts_sent += 1
                 continue
 
@@ -4377,17 +4686,21 @@ class MacroRadarsEngine:
                 except Exception:
                     cl_png = None
                 cl_targets = await _send_macro_card(send_fn, client, cfg, PM_TOPIC_SLOT, cl_text, reply_markup=cl_kb, disable_notification=False, photo_bytes=cl_png)
+                cl_lead = max(cl_rows, key=lambda b: float(b.get("usd") or 0.0)) if cl_rows else {}
+                cl_lead_w = str(cl_lead.get("wallet") or wallet).lower()
+                cl_lead_u = float(cl_lead.get("usd") or total_usd)
+                cl_lead_px = max(0.01, float(cl_lead.get("px") or w_avg_px))
                 self._record_pm_tracked_bet(
                     cl_targets,
                     kind="cluster",
                     cond_id=cond_id,
                     token_id=item["token_id"],
-                    wallet="",
-                    trader_name=f"{len(cl_rows)} whales",
+                    wallet=cl_lead_w,
+                    trader_name=str(cl_lead.get("name") or f"{len(cl_rows)} whales"),
                     outcome=outcome,
                     entry_px=w_avg_px,
                     usd=cl_tot_usd,
-                    shares=cl_tot_usd / max(0.01, w_avg_px),
+                    shares=cl_lead_u / cl_lead_px,
                     title=item["title"],
                     slug=ev_slug,
                     now=now,
@@ -4905,7 +5218,7 @@ class MacroRadarsEngine:
         if not self.pm_tracked_bets:
             return
         now = time.time()
-        unique_cids = list({str(b.get("cond_id") or "") for b in self.pm_tracked_bets.values() if b.get("cond_id") and not b.get("resolved")})[:20]
+        unique_cids = list({str(b.get("cond_id") or "") for b in self.pm_tracked_bets.values() if b.get("cond_id") and not b.get("resolved")})
         if not unique_cids:
             return
 
@@ -4923,21 +5236,22 @@ class MacroRadarsEngine:
                 except Exception:
                     pass
 
-        await asyncio.gather(*(_fetch_mkt(c) for c in unique_cids))
+        for ci in range(0, len(unique_cids), 20):
+            await asyncio.gather(*(_fetch_mkt(c) for c in unique_cids[ci : ci + 20]))
 
-        # Collect open wallet bets eligible for round-robin exit checks (age >= 10m)
+        # Collect open wallet bets eligible for round-robin exit checks (age >= 3m)
         wallet_keys = [
             bk
             for bk, b in self.pm_tracked_bets.items()
-            if b.get("wallet")
+            if (b.get("wallet") or b.get("secondary_wallet"))
             and not b.get("player_exited")
             and not b.get("resolved")
-            and (now - float(b.get("entry_ts") or 0.0)) >= 600.0
+            and (now - float(b.get("entry_ts") or b.get("ts") or 0.0)) >= 180.0
         ]
         exit_check_keys: set[str] = set()
         if wallet_keys:
             start = self._pm_exit_cursor % len(wallet_keys)
-            batch_n = min(6, len(wallet_keys))
+            batch_n = min(12, len(wallet_keys))
             exit_check_keys = {wallet_keys[(start + i) % len(wallet_keys)] for i in range(batch_n)}
             self._pm_exit_cursor = (start + batch_n) % len(wallet_keys)
 
@@ -5136,39 +5450,71 @@ class MacroRadarsEngine:
                     disable_notification=True,
                 )
 
-            # 3. Player exited check (ONLY mark exited when API returns 200 valid list!)
+            # 3. Player exited check using verified condition_id filter + truncation safety guard
             if bk in exit_check_keys:
-                w = str(bet.get("wallet") or "")
-                entry_shares = float(bet.get("shares") or 0.0)
-                if w and entry_shares > 0.0:
+                check_pairs: list[tuple[str, float]] = []
+                w_pri = str(bet.get("wallet") or "").strip().lower()
+                sh_pri = float(bet.get("shares") or 0.0)
+                if w_pri and sh_pri > 0.0:
+                    check_pairs.append((w_pri, sh_pri))
+                w_sec = str(bet.get("secondary_wallet") or "").strip().lower()
+                sh_sec = float(bet.get("secondary_shares") or 0.0)
+                if w_sec and w_sec != w_pri and sh_sec > 0.0:
+                    check_pairs.append((w_sec, sh_sec))
+                b_tid = str(bet.get("token_id") or "").strip()
+                cid_low = cid.lower()
+                for w_chk, entry_shares in check_pairs:
+                    if bet.get("player_exited"):
+                        break
                     try:
                         rp = await client.get(
                             PM_POSITIONS_URL,
-                            params={"user": w, "limit": 50},
+                            params={"user": w_chk, "condition_id": cid, "limit": 20},
                             timeout=5.0,
                         )
                         if rp.status_code == 200:
-                            pdata = (rp.json() or {}).get("data")
+                            body_p = rp.json() or {}
+                            pdata = body_p.get("data") if isinstance(body_p, dict) else (body_p if isinstance(body_p, list) else None)
+                            pag = body_p.get("pagination") if isinstance(body_p, dict) else {}
                             if isinstance(pdata, list):
                                 rem_shares = 0.0
                                 for prow in pdata:
                                     if not isinstance(prow, dict):
                                         continue
-                                    if str(prow.get("condition_id") or "").strip() != cid:
+                                    p_tid = str(prow.get("token_id") or prow.get("asset") or "").strip()
+                                    p_cid = str(prow.get("condition_id") or prow.get("conditionId") or "").strip().lower()
+                                    if p_cid and p_cid != cid_low:
+                                        continue
+                                    if not p_cid and b_tid and p_tid and p_tid != b_tid:
                                         continue
                                     p_out = str(prow.get("outcome") or "").strip().lower()
-                                    if p_out == target_out or (target_out == "yes" and prow.get("outcome_index") == 0) or (target_out == "no" and prow.get("outcome_index") == 1):
+                                    raw_oi = prow.get("outcome_index") if prow.get("outcome_index") is not None else prow.get("outcomeIndex")
+                                    try:
+                                        p_oi = int(raw_oi) if raw_oi is not None else -1
+                                    except (TypeError, ValueError):
+                                        p_oi = -1
+                                    is_match_out = (
+                                        (b_tid and p_tid == b_tid)
+                                        or p_out == target_out
+                                        or (target_out == "yes" and p_oi == 0)
+                                        or (target_out == "no" and p_oi == 1)
+                                    )
+                                    if is_match_out:
                                         try:
-                                            rem_shares += float(prow.get("current_size") or 0.0)
+                                            sz_val = prow.get("current_size") if prow.get("current_size") is not None else prow.get("size")
+                                            rem_shares += float(sz_val or 0.0)
                                         except (TypeError, ValueError):
                                             pass
-                                if rem_shares <= entry_shares * 0.25:
+                                # Safety guard: never fire false exit on truncated/paginated response
+                                is_trunc = (len(pdata) >= 20) or bool((pag or {}).get("has_more"))
+                                if rem_shares <= entry_shares * 0.25 and not (rem_shares <= 0.0 and is_trunc):
                                     bet["player_exited"] = True
                                     self._dirty = True
                                     est_roi = ((cur_px - entry_px) / entry_px) * 100.0
                                     est_pnl = usd * ((cur_px - entry_px) / entry_px)
                                     pnl_str = f"{'+' if est_pnl >= 0 else ''}{_fmt_usd(est_pnl)}"
-                                    safe_tr = html.escape(str(bet.get("trader_name") or _short_addr(w))[:32])
+                                    disp_tr = str(bet.get("trader_name") or _short_addr(w_chk)) if w_chk == w_pri else _short_addr(w_chk)
+                                    safe_tr = html.escape(disp_tr[:32])
                                     is_sniper_kind = str(bet.get("kind") or "") in ("niche_sniper", "insider", "resonance")
                                     ex_hdr = "SNIPER OUT" if is_sniper_kind else "PLAYER EXITED"
                                     ex_quiet = True if not is_sniper_kind else ((now - float(bet.get("entry_ts") or now)) > 24 * 3600.0)
@@ -5369,13 +5715,15 @@ class MacroRadarsEngine:
             except Exception:
                 cl_f_png = None
             cl_targets = await _send_macro_card(send_fn, client, cfg, HL_TOPIC_SLOT, cl_txt, reply_markup=cl_kb, photo_bytes=cl_f_png)
+            cl_lead = max(bucket, key=lambda e: float(e.get("notional") or 0.0)) if bucket else {}
+            cl_lead_addr = str(cl_lead.get("addr") or addr).strip().lower()
             self._record_hl_tracked_alert(
-                addr=addr,
-                whale_name=f"Fresh {_short_addr(addr)}",
+                addr=cl_lead_addr,
+                whale_name=f"Fresh {_short_addr(cl_lead_addr)}",
                 coin=coin,
                 side=side,
                 entry_px=ent_px,
-                notional=ntl,
+                notional=total_ntl,
                 lev=lev_v,
                 targets=cl_targets,
                 now=now,

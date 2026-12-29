@@ -284,6 +284,18 @@ async def check_evm_fresh_cabal_rpc(
     return res
 
 
+def _min_lp_mc_ratio(mcap_val: float, *, is_l2: bool = False) -> tuple[float, float]:
+    """Returns (min_lp_mc_ratio, min_abs_liq_usd) tiered by market cap (AMM x*y=k aware)."""
+    mc = _safe_float(mcap_val, 0.0)
+    if mc < 150_000.0:
+        return (0.10 if is_l2 else 0.12, 15_000.0 if is_l2 else 18_000.0)
+    if mc < 500_000.0:
+        return (0.05 if is_l2 else 0.07, 15_000.0 if is_l2 else 20_000.0)
+    if mc < 2_000_000.0:
+        return (0.04, 20_000.0 if is_l2 else 30_000.0)
+    return (0.025, 35_000.0 if is_l2 else 65_000.0)
+
+
 def check_pair_pool_health(
     best_pair: dict[str, Any] | None,
     mcap_val: float,
@@ -293,18 +305,21 @@ def check_pair_pool_health(
 ) -> tuple[bool, str]:
     """
     Shared pool health & wash-volume check for both Solana and EVM:
-    - LP/MC >= 12% for MC < $150K, >= 8% for $150K <= MC < $5M.
+    - Tiered LP/MC ratio by market cap (AMM x*y=k aware) with absolute liquidity floor.
     - One-sided pool check when DexScreener quote/base + native price allow clean quote USD estimate.
     - Wash volume check on ALL setups (Solana & EVM).
     """
     mc = _safe_float(mcap_val, 0.0)
     liq = _safe_float(liq_usd, 0.0)
+    ch_low_p = str(chain or "").strip().lower()
+    is_l2_p = ch_low_p in ("xlayer", "x-layer", "ink")
     if mc > 0.0 and liq > 0.0:
         ratio = liq / mc
-        if mc < 150_000.0 and ratio < 0.12:
+        min_ratio, min_abs_liq = _min_lp_mc_ratio(mc, is_l2=is_l2_p)
+        if ratio < min_ratio:
             return (False, f"Low LP/MC {ratio * 100.0:.1f}%")
-        if 150_000.0 <= mc < 5_000_000.0 and ratio < 0.08:
-            return (False, f"Low LP/MC {ratio * 100.0:.1f}%")
+        if mc >= 500_000.0 and liq < min_abs_liq:
+            return (False, f"Thin midcap LP (${liq / 1000.0:.0f}K)")
 
     if not isinstance(best_pair, dict):
         return (True, "")
@@ -526,6 +541,9 @@ async def fetch_geckoterminal_token_info(
     if hit and (time.monotonic() - hit[0]) <= 120.0:
         return dict(hit[1])
     try:
+        from web_intel import gt_rate_limit_wait
+
+        await gt_rate_limit_wait(1.6)
         r = await client.get(
             f"https://api.geckoterminal.com/api/v2/networks/{gt_slug}/tokens/{ca}/info",
             headers={"Accept": "application/json", "User-Agent": "hex-oracle/13.7"},
@@ -618,6 +636,7 @@ async def evaluate_evm_firewall(
         merged = dict(gp_sec or {})
         merged["gt_info"] = dict(gt_info or {})
         merged["rpc_safety"] = dict(rpc_sec or {})
+        used_gt_t10 = False
         if not merged.get("ok"):
             return (False, "GoPlus unavailable", merged)
         if merged.get("blocked"):
@@ -636,15 +655,17 @@ async def evaluate_evm_firewall(
             merged["holder_count"] = gt_hld
         if _safe_float(merged.get("top10_pct"), 0.0) <= 0.0 and gt_t10 > 0.0:
             merged["top10_pct"] = gt_t10
+            used_gt_t10 = True
         eff_hld = _safe_int(merged.get("holder_count"), 0)
         eff_t10 = _safe_float(merged.get("top10_pct"), 0.0)
         merged["effective_holders"] = eff_hld
 
-        if mc < 5_000_000.0 and eff_t10 >= 40.0:
+        max_xl_t10 = 60.0 if used_gt_t10 else 40.0
+        if mc < 5_000_000.0 and eff_t10 >= max_xl_t10:
             return (False, f"Top-10 {eff_t10:.0f}%", merged)
-        if mc < 500_000.0 and 0 < eff_hld < 80:
+        if mc < 500_000.0 and 0 < eff_hld < 45:
             return (False, f"Low holders ({eff_hld})", merged)
-        if mc < 1_000_000.0 and 0.0 < gt_score < 35.0:
+        if mc < 500_000.0 and 0.0 < gt_score < 25.0:
             return (False, f"Low GT score ({gt_score:.0f})", merged)
 
         sell_ok, sell_reason = check_pair_live_sellability(best_pair, mc)
@@ -707,11 +728,12 @@ async def evaluate_evm_firewall(
         gt_t10 = _safe_float((gt_info or {}).get("top10_pct"), 0.0)
         gt_hld = _safe_int((gt_info or {}).get("holder_count"), 0)
         gt_score = _safe_float((gt_info or {}).get("gt_score"), 0.0)
-        if mc < 5_000_000.0 and gt_t10 >= 40.0:
+        # GT distribution_percentage.top_10 often includes AMM LP pools & burn addresses
+        if mc < 5_000_000.0 and gt_t10 >= 60.0:
             return (False, f"Top-10 {gt_t10:.0f}%", merged)
-        if mc < 500_000.0 and 0 < gt_hld < 80:
+        if mc < 500_000.0 and 0 < gt_hld < 45:
             return (False, f"Low holders ({gt_hld})", merged)
-        if mc < 1_000_000.0 and 0.0 < gt_score < 35.0:
+        if mc < 500_000.0 and 0.0 < gt_score < 25.0:
             return (False, f"Low GT score ({gt_score:.0f})", merged)
 
         sell_ok, sell_reason = check_pair_live_sellability(best_pair, mc)
@@ -744,11 +766,15 @@ async def evaluate_evm_firewall(
     eff_holders = max(gp_holders, hp_holders)
     merged["effective_holders"] = eff_holders
 
-    # Strict fail-closed API checks
+    # Strict fail-closed API checks (allow live-sellable GoPlus-clean pass if Honeypot.is times out on >=$500K)
     if not merged.get("ok"):
         return (False, "GoPlus unavailable", merged)
-    if not (hp_sec or {}).get("ok") and mc < 2_000_000.0:
+    if not (hp_sec or {}).get("ok") and mc < 500_000.0:
         return (False, "Honeypot sim unavailable", merged)
+    if not (hp_sec or {}).get("ok") and mc >= 500_000.0:
+        sell_ok_fb, sell_r_fb = check_pair_live_sellability(best_pair, mc)
+        if not sell_ok_fb:
+            return (False, f"Honeypot sim unavailable ({sell_r_fb})", merged)
 
     if merged.get("blocked"):
         return (False, str(merged.get("reason") or "GoPlus blocked"), merged)
@@ -761,9 +787,9 @@ async def evaluate_evm_firewall(
             return (False, "Serial rugger dev", merged)
 
     top20_pct = _safe_float(merged.get("top20_pct"), 0.0)
-    if mc < 5_000_000.0 and top20_pct >= 38.0:
+    if mc < 5_000_000.0 and top20_pct >= 48.0:
         return (False, f"Top-20 {top20_pct:.0f}%", merged)
-    if mc < 500_000.0 and 0 < eff_holders < 120:
+    if mc < 500_000.0 and 0 < eff_holders < 80:
         return (False, f"Low holders ({eff_holders})", merged)
 
     top_people = merged.get("top_people_holders") or []
@@ -842,11 +868,11 @@ def evaluate_solana_firewall(
         return (False, f"Top-1 {top1_pct:.1f}%")
     if top10_pct > max_top10_pct:
         return (False, f"Top-10 {top10_pct:.1f}%")
-    if top20_pct > 36.0:
+    if top20_pct > 44.0:
         return (False, f"Top-20 {top20_pct:.1f}%")
     if ins_net_pct >= 15.0:
         return (False, f"Insider networks {ins_net_pct:.1f}%")
-    if mc < 500_000.0 and 0 < tot_holders < 120:
+    if mc < 500_000.0 and 0 < tot_holders < 80:
         return (False, f"Low holders ({tot_holders})")
     if creator_tokens_cnt >= 4 and (tot_holders < 1000 or mc < 500_000.0):
         return (False, f"Serial creator ({creator_tokens_cnt} tokens)")
@@ -871,7 +897,7 @@ def evaluate_solana_firewall(
         return (False, f"Fresh wallets {f_pct:.1f}%")
     if ei_pct >= 25.0:
         return (False, f"Early insiders {ei_pct:.1f}%")
-    if same_slot >= 4:
+    if same_slot >= 5:
         return (False, f"Same-slot buyers ({same_slot})")
 
     pool_ok, pool_reason = check_pair_pool_health(best_pair, mc, liq, chain="solana")
@@ -887,9 +913,10 @@ def check_entry_volume_quality(
     liq_usd: float,
     *,
     age_min: float | None = None,
-    min_buys_pct: float = 51.0,
+    min_buys_pct: float = 46.0,
     pairs: list[dict[str, Any]] | None = None,
     whale_count: int = 1,
+    chain: str = "",
 ) -> tuple[bool, str]:
     """
     Shared entry volume & buy-pressure filter (kept separate from evaluate_*_firewall so legacy
@@ -953,19 +980,44 @@ def check_entry_volume_quality(
         tx1_s += _safe_int(tx1.get("sells"), 0)
 
     liq = _safe_float(liq_usd, 0.0)
+    ch_v = str(chain or (best_pair.get("chainId") or "")).strip().lower()
+    is_l2_v = ch_v in ("xlayer", "x-layer", "ink")
+    is_evm_core_v = ch_v in ("base", "bsc", "ethereum", "eth")
     is_fresh = age_min is not None and float(age_min) < 30.0
     wc = max(int(whale_count or 1), 1)
-    if wc >= 3:
-        min_v1 = min(10_000.0, max(5_000.0, liq * 0.10))
-        min_v5 = min(4_000.0, max(2_000.0, liq * 0.06))
-        min_tx1, min_tx5 = 8, 4
+    if is_l2_v:
+        if wc >= 2:
+            min_v1 = min(6_000.0, max(2_000.0, liq * 0.08))
+            min_v5 = min(2_000.0, max(800.0, liq * 0.04))
+            min_tx1, min_tx5 = 4, 2
+        else:
+            min_v1 = min(8_000.0, max(3_000.0, liq * 0.12))
+            min_v5 = min(3_000.0, max(1_000.0, liq * 0.05))
+            min_tx1, min_tx5 = 6, 3
+    elif is_evm_core_v:
+        if wc >= 3:
+            min_v1 = min(8_000.0, max(3_500.0, liq * 0.08))
+            min_v5 = min(3_000.0, max(1_500.0, liq * 0.05))
+            min_tx1, min_tx5 = 5, 3
+        elif wc == 2:
+            min_v1 = min(10_000.0, max(4_500.0, liq * 0.12))
+            min_v5 = min(4_000.0, max(2_000.0, liq * 0.07))
+            min_tx1, min_tx5 = 6, 3
+        else:
+            min_v1 = min(12_000.0, max(6_000.0, liq * 0.15))
+            min_v5 = min(4_500.0, max(2_000.0, liq * 0.08))
+            min_tx1, min_tx5 = 8, 4
+    elif wc >= 3:
+        min_v1 = min(8_000.0, max(4_000.0, liq * 0.09))
+        min_v5 = min(3_500.0, max(1_500.0, liq * 0.05))
+        min_tx1, min_tx5 = 6, 3
     elif wc == 2:
-        min_v1 = min(15_000.0, max(8_000.0, liq * 0.15))
-        min_v5 = min(6_000.0, max(3_000.0, liq * 0.10))
-        min_tx1, min_tx5 = 12, 5
+        min_v1 = min(10_000.0, max(5_000.0, liq * 0.12))
+        min_v5 = min(4_500.0, max(2_000.0, liq * 0.08))
+        min_tx1, min_tx5 = 8, 4
     else:
-        min_v1 = min(25_000.0, max(12_000.0, liq * 0.30))
-        min_v5 = min(8_000.0, max(3_500.0, liq * 0.12))
+        min_v1 = max(15_000.0, min(30_000.0, liq * 0.22))
+        min_v5 = max(4_000.0, min(8_000.0, liq * 0.10))
         min_tx1, min_tx5 = 18, 6
 
     tot_5 = tx5_b + tx5_s
@@ -1006,16 +1058,17 @@ def evaluate_jupiter_volume_candidate(tok: dict[str, Any]) -> dict[str, Any] | N
     liq = _safe_float(tok.get("liquidity"), 0.0)
     holders = _safe_int(tok.get("holderCount"), 0)
     org_score = _safe_float(tok.get("organicScore"), 0.0)
-    if not (50_000.0 <= mc <= 4_000_000.0) or liq < 25_000.0 or (liq / mc) < 0.08:
+    min_r_sol, _ = _min_lp_mc_ratio(mc, is_l2=False)
+    if not (45_000.0 <= mc <= 5_000_000.0) or liq < 20_000.0 or (liq / mc) < min_r_sol:
         return None
-    if holders < 150 or org_score <= 50.0:
+    if holders < 100 or org_score < 52.0:
         return None
     audit = tok.get("audit") if isinstance(tok.get("audit"), dict) else {}
     if audit.get("mintAuthorityDisabled") is False or audit.get("freezeAuthorityDisabled") is False:
         return None
     if _safe_float(audit.get("devBalancePercentage"), 0.0) > 5.0:
         return None
-    if _safe_float(audit.get("topHoldersPercentage"), 0.0) > 35.0:
+    if _safe_float(audit.get("topHoldersPercentage"), 0.0) > 38.0:
         return None
     s5 = tok.get("stats5m") if isinstance(tok.get("stats5m"), dict) else {}
     s1 = tok.get("stats1h") if isinstance(tok.get("stats1h"), dict) else {}
@@ -1031,28 +1084,28 @@ def evaluate_jupiter_volume_candidate(tok: dict[str, Any]) -> dict[str, Any] | N
     tr5 = _safe_int(s5.get("numTraders"), 0)
     nb5 = _safe_int(s5.get("numBuys"), 0)
     ns5 = _safe_int(s5.get("numSells"), 0)
-    if ob5 < 8 and not (tr5 >= 25 and nb5 >= 20):
+    if ob5 < 6 and not (tr5 >= 18 and nb5 >= 14):
         return None
-    v5_min = max(15_000.0, min(60_000.0, liq * 0.28))
-    v1_min = max(75_000.0, min(350_000.0, liq * 1.25))
+    v5_min = max(10_000.0, min(45_000.0, liq * 0.18))
+    v1_min = max(45_000.0, min(220_000.0, liq * 0.85))
     if v5 < v5_min or v1 < v1_min:
         return None
     accel = (v5 * 12.0) / max(v1, 1.0)
     b5_pct = (bv5 / v5) * 100.0 if v5 > 0.0 else 0.0
     net_buy_5m = bv5 - sv5
-    if b5_pct < 57.0 or net_buy_5m < max(3_500.0, v5 * 0.13):
+    if b5_pct < 55.0 or net_buy_5m < max(2_000.0, v5 * 0.10):
         return None
-    if (nb5 + ns5) >= 10 and (nb5 / (nb5 + ns5) * 100.0) < 54.0:
+    if (nb5 + ns5) >= 10 and (nb5 / (nb5 + ns5) * 100.0) < 52.0:
         return None
     pc5 = _safe_float(s5.get("priceChange"), 0.0)
     pc1 = _safe_float(s1.get("priceChange"), 0.0)
-    is_accel_brk = (accel >= 1.80 and 6.0 <= pc5 <= 65.0 and 15.0 <= pc1 <= 220.0)
+    is_accel_brk = (accel >= 1.50 and 3.5 <= pc5 <= 75.0 and 10.0 <= pc1 <= 260.0)
     is_sustained_brk = (
-        v1 >= max(180_000.0, liq * 2.50)
-        and v5 >= max(22_000.0, min(75_000.0, liq * 0.35))
-        and accel >= 1.30
-        and 5.0 <= pc5 <= 65.0
-        and 18.0 <= pc1 <= 220.0
+        v1 >= max(100_000.0, liq * 1.50)
+        and v5 >= max(14_000.0, min(55_000.0, liq * 0.24))
+        and accel >= 1.15
+        and 3.0 <= pc5 <= 75.0
+        and 12.0 <= pc1 <= 260.0
     )
     if not (is_accel_brk or is_sustained_brk):
         return None
@@ -1099,11 +1152,12 @@ def evaluate_evm_volume_candidate(
     is_l2 = ch_l in ("xlayer", "ink")
     mc = _safe_float(best_pair.get("marketCap") or best_pair.get("fdv"), 0.0)
     liq = _safe_float((best_pair.get("liquidity") or {}).get("usd"), 0.0)
+    min_r_ev, _ = _min_lp_mc_ratio(mc, is_l2=is_l2)
     if is_l2:
-        if not (35_000.0 <= mc <= 8_000_000.0) or liq < 15_000.0 or (liq / mc) < 0.08:
+        if not (35_000.0 <= mc <= 8_000_000.0) or liq < 15_000.0 or (liq / mc) < min_r_ev:
             return None
     else:
-        if not (50_000.0 <= mc <= 4_000_000.0) or liq < 25_000.0 or (liq / mc) < 0.08:
+        if not (45_000.0 <= mc <= 5_000_000.0) or liq < 18_000.0 or (liq / mc) < min_r_ev:
             return None
     if not is_sane_mcap_for_liq(mc, liq):
         return None
@@ -1113,11 +1167,11 @@ def evaluate_evm_volume_candidate(
     v6 = _safe_float(vol_d.get("h6"), 0.0)
     v24 = _safe_float(vol_d.get("h24"), 0.0)
     if is_l2:
-        v5_min = max(2_500.0, min(20_000.0, liq * 0.10))
-        v1_min = max(12_000.0, min(80_000.0, liq * 0.45))
+        v5_min = max(1_500.0, min(15_000.0, liq * 0.06))
+        v1_min = max(8_000.0, min(60_000.0, liq * 0.30))
     else:
-        v5_min = max(15_000.0, min(55_000.0, liq * 0.25))
-        v1_min = max(65_000.0, min(300_000.0, liq * 1.15))
+        v5_min = max(8_000.0, min(40_000.0, liq * 0.15))
+        v1_min = max(35_000.0, min(200_000.0, liq * 0.70))
     if v5 < v5_min or v1 < v1_min:
         return None
     accel = (v5 * 12.0) / max(v1, 1.0)
@@ -1128,41 +1182,41 @@ def evaluate_evm_volume_candidate(
     s5 = _safe_int(tx5.get("sells"), 0)
     b1 = _safe_int(tx1.get("buys"), 0)
     s1 = _safe_int(tx1.get("sells"), 0)
-    min_b5 = 6 if is_l2 else 10
+    min_b5 = 4 if is_l2 else (4 if ch_l == "ethereum" else 6)
     if b5 < min_b5 or (b5 + s5) <= 0:
         return None
-    if is_l2 and tx5.get("buyers") is not None and _safe_int(tx5.get("buyers"), 0) < 4:
+    if is_l2 and tx5.get("buyers") is not None and _safe_int(tx5.get("buyers"), 0) < 3:
         return None
     b5_pct = (b5 / (b5 + s5)) * 100.0
-    if b5_pct < (58.0 if is_l2 else 57.0):
+    if b5_pct < 54.0:
         return None
     if is_l2:
-        if (b1 + s1) >= 15 and ((b1 / (b1 + s1) * 100.0) < 54.0 or s1 < 2):
+        if (b1 + s1) >= 15 and ((b1 / (b1 + s1) * 100.0) < 52.0 or s1 < 2):
             return None
     else:
-        if (b1 + s1) >= 20 and (b1 / (b1 + s1) * 100.0) < 54.0:
+        if (b1 + s1) >= 20 and (b1 / (b1 + s1) * 100.0) < 52.0:
             return None
     pc_d = best_pair.get("priceChange") if isinstance(best_pair.get("priceChange"), dict) else {}
     pc5 = _safe_float(pc_d.get("m5"), 0.0)
     pc1 = _safe_float(pc_d.get("h1"), 0.0)
     pc24 = _safe_float(pc_d.get("h24"), 0.0)
     if is_l2:
-        is_accel_brk = (accel >= 1.60 and 4.0 <= pc5 <= 65.0 and 8.0 <= pc1 <= 220.0)
+        is_accel_brk = (accel >= 1.35 and 3.0 <= pc5 <= 75.0 and 6.0 <= pc1 <= 250.0)
         is_sustained_brk = (
-            v1 >= max(35_000.0, liq * 1.25)
-            and v5 >= max(4_000.0, min(25_000.0, liq * 0.15))
-            and accel >= 1.25
-            and 3.5 <= pc5 <= 65.0
-            and 12.0 <= pc1 <= 220.0
+            v1 >= max(24_000.0, liq * 0.90)
+            and v5 >= max(2_500.0, min(18_000.0, liq * 0.10))
+            and accel >= 1.15
+            and 2.5 <= pc5 <= 75.0
+            and 8.0 <= pc1 <= 250.0
         )
     else:
-        is_accel_brk = (accel >= 1.80 and 5.5 <= pc5 <= 65.0 and 12.0 <= pc1 <= 220.0)
+        is_accel_brk = (accel >= 1.45 and 3.5 <= pc5 <= 75.0 and 10.0 <= pc1 <= 260.0)
         is_sustained_brk = (
-            v1 >= max(150_000.0, liq * 2.20)
-            and v5 >= max(20_000.0, min(70_000.0, liq * 0.32))
-            and accel >= 1.30
-            and 5.0 <= pc5 <= 65.0
-            and 16.0 <= pc1 <= 220.0
+            v1 >= max(80_000.0, liq * 1.40)
+            and v5 >= max(12_000.0, min(50_000.0, liq * 0.22))
+            and accel >= 1.15
+            and 3.0 <= pc5 <= 75.0
+            and 10.0 <= pc1 <= 260.0
         )
     if not (is_accel_brk or is_sustained_brk):
         return None
@@ -1201,16 +1255,17 @@ def evaluate_jupiter_dip_reclaim_candidate(tok: dict[str, Any]) -> dict[str, Any
     liq = _safe_float(tok.get("liquidity"), 0.0)
     holders = _safe_int(tok.get("holderCount"), 0)
     org_score = _safe_float(tok.get("organicScore"), 0.0)
-    if not (150_000.0 <= mc <= 3_000_000.0) or liq < 35_000.0 or (liq / mc) < 0.08:
+    min_r_d, _ = _min_lp_mc_ratio(mc, is_l2=False)
+    if not (100_000.0 <= mc <= 5_000_000.0) or liq < 25_000.0 or (liq / mc) < min_r_d:
         return None
-    if holders < 150 or org_score < 50.0:
+    if holders < 100 or org_score < 50.0:
         return None
     audit = tok.get("audit") if isinstance(tok.get("audit"), dict) else {}
     if audit.get("mintAuthorityDisabled") is False or audit.get("freezeAuthorityDisabled") is False:
         return None
     if _safe_float(audit.get("devBalancePercentage"), 0.0) > 5.0:
         return None
-    if _safe_float(audit.get("topHoldersPercentage"), 0.0) > 35.0:
+    if _safe_float(audit.get("topHoldersPercentage"), 0.0) > 38.0:
         return None
     s5 = tok.get("stats5m") if isinstance(tok.get("stats5m"), dict) else {}
     s1 = tok.get("stats1h") if isinstance(tok.get("stats1h"), dict) else {}
@@ -1231,11 +1286,11 @@ def evaluate_jupiter_dip_reclaim_candidate(tok: dict[str, Any]) -> dict[str, Any
     nb5 = _safe_int(s5.get("numBuys"), 0)
     ns5 = _safe_int(s5.get("numSells"), 0)
     pc5 = _safe_float(s5.get("priceChange"), 0.0)
-    if v5 < max(10_000.0, liq * 0.22) or nb5 < 10:
+    if v5 < max(6_000.0, liq * 0.15) or nb5 < 6:
         return None
     b5_pct = (bv5 / v5) * 100.0 if v5 > 0.0 else 0.0
     tx_b5_pct = (nb5 / max(1, nb5 + ns5)) * 100.0
-    if b5_pct < 65.0 or tx_b5_pct < 58.0 or not (2.0 <= pc5 < 35.0):
+    if b5_pct < 58.0 or tx_b5_pct < 54.0 or not (1.5 <= pc5 < 40.0):
         return None
     return {
         "chain": "solana",

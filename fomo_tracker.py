@@ -573,7 +573,7 @@ async def check_evm_multichain_security(
         elif top1_pct >= 12.0:
             res["blocked"] = True
             res["reason"] = f"Top-1 {top1_pct:.0f}%"
-        elif lp_locked_pct is not None and lp_locked_pct < 50.0 and holder_count < 1500:
+        elif lp_locked_pct is not None and lp_locked_pct < 50.0 and holder_count < 1500 and not (lp_locked_pct == 0.0 and holder_count >= 150):
             res["blocked"] = True
             res["reason"] = f"LP lock {lp_locked_pct:.0f}%"
         elif strict_traps and is_mintable:

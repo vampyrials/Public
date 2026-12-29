@@ -1611,16 +1611,23 @@ class AlphaHunter:
         Every 30m ($0) pulls fresh (<7d) EVM runners from GeckoTerminal trending_pools
         to feed SHADOW EVM insiders.
         """
-        from web_intel import GECKO_NETWORK_SLUGS
+        from web_intel import GECKO_NETWORK_SLUGS, gt_rate_limit_wait
 
         now_m = time.monotonic()
         if (now_m - self._last_evm_gt_trending_mono) < min_interval_sec:
             return 0
         self._last_evm_gt_trending_mono = now_m
 
+        # Rotate starting chain each cycle so xlayer/ink never get starved by 429s
+        ch_list = list(chains)
+        if ch_list:
+            rot = int(getattr(self, "_evm_gt_rot_idx", 0) or 0) % len(ch_list)
+            self._evm_gt_rot_idx = rot + 1
+            ch_list = ch_list[rot:] + ch_list[:rot]
+
         now_ts = time.time()
         total_scanned = 0
-        for raw_ch in chains:
+        for raw_ch in ch_list:
             ch = str(raw_ch or "").strip().lower()
             if ch == "x-layer":
                 ch = "xlayer"
@@ -1629,6 +1636,7 @@ class AlphaHunter:
             is_l2 = ch in ("xlayer", "ink")
             gt_slug = GECKO_NETWORK_SLUGS.get(ch, ch)
             try:
+                await gt_rate_limit_wait(1.8)
                 r = await client.get(
                     f"https://api.geckoterminal.com/api/v2/networks/{gt_slug}/trending_pools",
                     params={"page": 1},
@@ -1636,8 +1644,9 @@ class AlphaHunter:
                     timeout=10.0,
                 )
                 if r.status_code == 429:
-                    logger.debug("GeckoTerminal %s trending_pools 429 rate-limited", ch)
-                    break
+                    logger.debug("GeckoTerminal %s trending_pools 429 rate-limited — continuing next chain", ch)
+                    await asyncio.sleep(1.5)
+                    continue
                 if r.status_code != 200:
                     continue
                 pools = (r.json() or {}).get("data") or []
@@ -1671,7 +1680,7 @@ class AlphaHunter:
                     liq = float(attrs.get("reserve_in_usd") or 0.0)
                 except Exception:
                     continue
-                if fdv < (150_000.0 if is_l2 else 350_000.0) or (liq > 0.0 and liq < (15_000.0 if is_l2 else 35_000.0)):
+                if fdv < (80_000.0 if is_l2 else 200_000.0) or (liq > 0.0 and liq < (12_000.0 if is_l2 else 25_000.0)):
                     continue
                 pc_obj = attrs.get("price_change_percentage") or {}
                 try:
@@ -1680,18 +1689,19 @@ class AlphaHunter:
                 except (TypeError, ValueError):
                     chg_h24, chg_h6 = 0.0, 0.0
                 best_chg = max(chg_h24, chg_h6)
-                if best_chg < (200.0 if is_l2 else 300.0):
+                if best_chg < (120.0 if is_l2 else 150.0):
                     continue
                 est_mult = round(1.0 + best_chg / 100.0, 1)
-                if est_mult < (3.0 if is_l2 else 4.0):
+                if est_mult < (2.2 if is_l2 else 2.5):
                     continue
                 created_str = str(attrs.get("pool_created_at") or "").strip()
                 if created_str:
                     try:
                         dt = datetime.fromisoformat(created_str.replace("Z", "+00:00"))
                         pool_age_s = now_ts - dt.timestamp()
-                        # Survivor Age Gate: learn repeat buyers ONLY from survived runners (3h..7d old)
-                        if pool_age_s < 3 * 3600.0 or pool_age_s > 7 * 86400.0:
+                        # Survivor Age Gate: learn repeat buyers ONLY from survived runners (1h/2h..7d old)
+                        min_age_s = 3600.0 if is_l2 else 2 * 3600.0
+                        if pool_age_s < min_age_s or pool_age_s > 7 * 86400.0:
                             continue
                     except Exception:
                         pass

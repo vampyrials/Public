@@ -1337,7 +1337,45 @@ function mergeMacroState(existingMacro, incomingMacro, nowSec = Math.floor(Date.
       }
     }
   }
-  out.pm_tracked_bets = Object.fromEntries(Object.entries(bets).slice(-60));
+  const sortedBets = Object.entries(bets)
+    .sort((a, b) => Number(b[1]?.entry_ts || b[1]?.ts || 0) - Number(a[1]?.entry_ts || a[1]?.ts || 0))
+    .slice(0, 60);
+  out.pm_tracked_bets = Object.fromEntries(sortedBets);
+
+  // 7. hl_closed_keys (14d tombstone) & hl_tracked_alerts (union excluding closed, newest 50)
+  const hlClosed = {};
+  for (const src of [ex.hl_closed_keys, inc.hl_closed_keys]) {
+    if (!src || typeof src !== "object") continue;
+    for (const [k, v] of Object.entries(src)) {
+      const ts = Number(v || 0);
+      if (Number.isFinite(ts) && ts > 0 && (nowSec - ts) <= 14 * 86400) {
+        if (!hlClosed[k] || ts > hlClosed[k]) hlClosed[k] = ts;
+      }
+    }
+  }
+  const hlTr = {};
+  for (const src of [ex.hl_tracked_alerts, inc.hl_tracked_alerts]) {
+    if (!src || typeof src !== "object") continue;
+    for (const [k, hv] of Object.entries(src)) {
+      if (!hv || typeof hv !== "object" || Number(hv.msg_id || 0) <= 0) continue;
+      const hvTs = Number(hv.entry_ts || 0);
+      const clTs = Number(hlClosed[k] || 0);
+      if (clTs > 0 && hvTs <= clTs) continue;
+      if (clTs > 0 && hvTs > clTs) delete hlClosed[k];
+      if (!hlTr[k]) hlTr[k] = Object.assign({}, hv);
+      else {
+        const curH = hlTr[k];
+        const msSet = new Set();
+        for (const m of (Array.isArray(curH.milestones_sent) ? curH.milestones_sent : [])) msSet.add(Number(m));
+        for (const m of (Array.isArray(hv.milestones_sent) ? hv.milestones_sent : [])) msSet.add(Number(m));
+        if (msSet.size > 0) curH.milestones_sent = Array.from(msSet).filter(Number.isFinite).sort((a, b) => a - b);
+      }
+    }
+  }
+  out.hl_closed_keys = Object.fromEntries(Object.entries(hlClosed).sort((a, b) => b[1] - a[1]).slice(0, 200));
+  out.hl_tracked_alerts = Object.fromEntries(
+    Object.entries(hlTr).sort((a, b) => Number(b[1]?.entry_ts || 0) - Number(a[1]?.entry_ts || 0)).slice(0, 50)
+  );
   return out;
 }
 
@@ -1968,7 +2006,52 @@ async function handleTelegramWebhook(request, env, ctx) {
         const curMk = msg?.reply_markup;
         const fmtPxS = (p) => (p >= 1000 ? `$${Math.round(p).toLocaleString("en-US")}` : p >= 1 ? `$${p.toFixed(2)}` : `$${p.toFixed(4)}`);
         if (!posWrap) {
-          const btnClosed = { text: "🏁 Closed · 🔄", callback_data: data };
+          let btnClosed = { text: "🏁 Closed · 🔄", callback_data: data };
+          let toastClosed = markPx > 0 ? `Whale closed $${coin} (Mark ${fmtPxS(markPx)})` : `Whale closed $${coin} position`;
+          try {
+            const msgDateMs = Number(msg?.date || 0) > 1e9 ? Number(msg.date) * 1000 - 60_000 : (Date.now() - 7 * 86400_000);
+            const fRes = await fetch("https://api.hyperliquid.xyz/info", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ type: "userFillsByTime", user: addr, startTime: msgDateMs }),
+              signal: AbortSignal.timeout(3500),
+            });
+            if (fRes.ok) {
+              const fills = await fRes.json();
+              const cFills = (Array.isArray(fills) ? fills : []).filter((f) => {
+                if (!f || String(f.coin || "").toUpperCase() !== coin) return false;
+                const d = String(f.dir || "");
+                const cp = Number(f.closedPnl || 0);
+                return d.includes("Close") || cp !== 0 || Boolean(f.liquidation);
+              });
+              if (cFills.length > 0) {
+                const maxT = Math.max(...cFills.map((f) => Number(f.time || 0)));
+                const burst = maxT > 0 ? cFills.filter((f) => maxT - Number(f.time || 0) <= 3600_000) : cFills;
+                let totPnl = 0; let wNum = 0; let tSz = 0; let isLiq = false;
+                for (const bf of burst) {
+                  totPnl += Number(bf.closedPnl || 0);
+                  const px = Number(bf.px || 0); const sz = Math.abs(Number(bf.sz || 0));
+                  if (px > 0 && sz > 0) { wNum += px * sz; tSz += sz; }
+                  if (bf.liquidation) isLiq = true;
+                }
+                const exPx = tSz > 0 ? wNum / tSz : 0;
+                const sgn = totPnl >= 0 ? "+" : "-";
+                const ico = isLiq ? "💀 Liq" : (totPnl >= 0 ? "💰 Closed" : "✂️ Closed");
+                btnClosed = {
+                  text: `${ico} ${sgn}${fmtUsd(Math.abs(totPnl))} · 🔄`,
+                  callback_data: data,
+                  style: totPnl >= 0 && !isLiq ? "success" : "danger",
+                };
+                const agoMin = maxT > 0 ? Math.max(0, Math.round((Date.now() - maxT) / 60_000)) : -1;
+                const agoStr = agoMin >= 1440 ? `${Math.round(agoMin / 1440)}d ago` : (agoMin >= 60 ? `${Math.round(agoMin / 60)}h ago` : (agoMin >= 0 ? `${agoMin}m ago` : ""));
+                const bits = [`Closed${agoStr ? " " + agoStr : ""}`];
+                if (exPx > 0) bits.push(`@ ${fmtPxS(exPx)}`);
+                bits.push(`PnL ${sgn}${fmtUsd(Math.abs(totPnl))}`);
+                if (markPx > 0) bits.push(`Mark ${fmtPxS(markPx)}`);
+                toastClosed = bits.join(" · ");
+              }
+            }
+          } catch {}
           if (msgId) {
             await tgCall(env, "editMessageReplyMarkup", {
               chat_id: chatId,
@@ -1976,13 +2059,11 @@ async function handleTelegramWebhook(request, env, ctx) {
               reply_markup: patchHlLivePnlMarkup(curMk, coin, data, btnClosed),
             });
           }
-          await tgCall(env, "answerCallbackQuery", {
-            callback_query_id: cbId,
-            text: markPx > 0 ? `Whale closed $${coin} (Mark ${fmtPxS(markPx)})` : `Whale closed $${coin} position`,
-          });
+          await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: toastClosed });
           return jsonResp({ ok: true });
         }
         const p = posWrap.position;
+        const sideShort = Number(p.szi || 0) > 0 ? "L" : "S";
         const ntl = Math.abs(Number(p.positionValue || 0));
         const upnl = Number(p.unrealizedPnl || 0);
         const lev = Math.max(1, Number(p?.leverage?.value || 1));
@@ -1991,7 +2072,7 @@ async function handleTelegramWebhook(request, env, ctx) {
         const uSign = upnl >= 0 ? "+" : "-";
         const rSign = roe >= 0 ? "+" : "";
         const btnLive = {
-          text: `${upnl >= 0 ? "🟢" : "🔴"} ${uSign}${fmtUsd(Math.abs(upnl))} (${rSign}${Math.round(roe)}% ROE) · 🔄`,
+          text: `${upnl >= 0 ? "🟢" : "🔴"} ${sideShort} ${uSign}${fmtUsd(Math.abs(upnl))} (${rSign}${Math.round(roe)}% ROE) · 🔄`,
           callback_data: data,
           style: upnl >= 0 ? "success" : "danger",
         };
@@ -2004,7 +2085,7 @@ async function handleTelegramWebhook(request, env, ctx) {
         }
         const toastParts = [];
         if (markPx > 0) toastParts.push(`Mark ${fmtPxS(markPx)}`);
-        toastParts.push(`Pos ${fmtUsd(ntl)}`);
+        toastParts.push(`${sideShort} ${fmtUsd(ntl)}`);
         toastParts.push(`uPnL ${uSign}${fmtUsd(Math.abs(upnl))} (${rSign}${Math.round(roe)}% ROE)`);
         await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: toastParts.join(" · ") });
         return jsonResp({ ok: true });
@@ -2033,30 +2114,128 @@ async function handleTelegramWebhook(request, env, ctx) {
         return jsonResp({ ok: true });
       }
       try {
-        const res = await fetch(`https://clob.polymarket.com/midpoint?token_id=${encodeURIComponent(tokenId)}`, {
+        const kvDsProm = env.EDGE_KV
+          ? env.EDGE_KV.get("kv:dedup_state", "json").catch(() => null)
+          : Promise.resolve(null);
+        const midProm = fetch(`https://clob.polymarket.com/midpoint?token_id=${encodeURIComponent(tokenId)}`, {
           headers: { "Accept": "application/json", "User-Agent": "hex-oracle-edge/3.0" },
           signal: AbortSignal.timeout(3000),
-        });
-        if (!res.ok) {
-          await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: "⏳ PM API busy — retry in a moment" });
-          return jsonResp({ ok: true });
+        }).catch(() => null);
+        const [res, kvDs] = await Promise.all([midProm, kvDsProm]);
+
+        // Extract tracked bet (0 KV writes) or fallback wallet from message profile link entities
+        const bet = kvDs?.macro?.pm_tracked_bets?.[cardKey] || null;
+        let wAddr = String(bet?.wallet || "").trim().toLowerCase();
+        if (!/^0x[a-f0-9]{40}$/.test(wAddr)) {
+          const ents = [].concat(Array.isArray(msg?.caption_entities) ? msg.caption_entities : [], Array.isArray(msg?.entities) ? msg.entities : []);
+          for (const e of ents) {
+            const m = String(e?.url || "").match(/polymarket\.com\/profile\/(0x[a-f0-9]{40})/i);
+            if (m) { wAddr = m[1].toLowerCase(); break; }
+          }
         }
-        const j = await res.json();
-        const mid = Number(j?.mid || 0);
+        const bCid = String(bet?.cond_id || "").trim();
+        let mid = 0;
+        if (res && res.ok) {
+          const j = await res.json().catch(() => null);
+          mid = Number(j?.mid || 0);
+        }
+        // Handle resolved markets cleanly when CLOB midpoint returns 404 or 0/1
         if (!Number.isFinite(mid) || mid <= 0 || mid >= 1) {
+          try {
+            const gmUrl = bCid
+              ? `https://gamma-api.polymarket.com/markets?condition_ids=${encodeURIComponent(bCid)}&limit=1`
+              : `https://gamma-api.polymarket.com/markets?clob_token_ids=${encodeURIComponent(tokenId)}&limit=1`;
+            const gmRes = await fetch(gmUrl, { signal: AbortSignal.timeout(3000) });
+            if (gmRes.ok) {
+              const gmRows = await gmRes.json();
+              const gm = Array.isArray(gmRows) && gmRows[0] ? gmRows[0] : null;
+              if (gm && gm.closed) {
+                const rawP = typeof gm.outcomePrices === "string" ? safeJsonParse(gm.outcomePrices, []) : (gm.outcomePrices || []);
+                const rawOuts = typeof gm.outcomes === "string" ? safeJsonParse(gm.outcomes, []) : (gm.outcomes || []);
+                let winIdx = -1;
+                if (Array.isArray(rawP)) {
+                  for (let oi = 0; oi < rawP.length; oi++) {
+                    if (Number(rawP[oi] || 0) >= 0.9) { winIdx = oi; break; }
+                  }
+                }
+                const p0 = Number((Array.isArray(rawP) ? rawP[0] : 0) || 0);
+                const rLbl = (winIdx >= 0 && Array.isArray(rawOuts) && rawOuts[winIdx])
+                  ? `✅ Resolved ${String(rawOuts[winIdx]).slice(0, 12)}`
+                  : (p0 >= 0.9 ? "✅ Resolved YES" : (p0 <= 0.1 ? "✖️ Resolved NO" : "🏁 Resolved"));
+                if (msgId) {
+                  await tgCall(env, "editMessageReplyMarkup", {
+                    chat_id: chatId, message_id: msgId,
+                    reply_markup: patchPmLiveOddsMarkup(msg?.reply_markup, data, { text: rLbl, callback_data: data }),
+                  });
+                }
+                await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: rLbl });
+                return jsonResp({ ok: true });
+              }
+            }
+          } catch {}
           await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: "⏳ PM API busy — retry in a moment" });
           return jsonResp({ ok: true });
         }
+
+        // Check live whale position status in parallel-ready fashion (only when wallet known)
+        let whaleStatus = ""; // "", "exited", "holding"
+        let remValUsd = 0;
+        if (/^0x[a-f0-9]{40}$/.test(wAddr)) {
+          try {
+            const posUrl = bCid
+              ? `https://data-api.polymarket.com/v2/positions?user=${encodeURIComponent(wAddr)}&condition_id=${encodeURIComponent(bCid)}&limit=20`
+              : `https://data-api.polymarket.com/v2/positions?user=${encodeURIComponent(wAddr)}&limit=200`;
+            const pRes = await fetch(posUrl, { headers: { "Accept": "application/json" }, signal: AbortSignal.timeout(3000) });
+            if (pRes.ok) {
+              const pJson = await pRes.json();
+              const rows = Array.isArray(pJson?.data) ? pJson.data : (Array.isArray(pJson) ? pJson : null);
+              if (rows) {
+                let remSh = 0;
+                const bOut = String(bet?.outcome || "").trim().toLowerCase();
+                for (const pr of rows) {
+                  if (!pr || typeof pr !== "object") continue;
+                  const pTid = String(pr.token_id || pr.asset || "").trim();
+                  const pCid = String(pr.condition_id || pr.conditionId || "").trim().toLowerCase();
+                  if (bCid && pCid && pCid !== bCid.toLowerCase()) continue;
+                  const pOut = String(pr.outcome || "").trim().toLowerCase();
+                  const matched = (pTid && pTid === tokenId) || (bCid && bOut && pOut === bOut);
+                  if (matched) {
+                    remSh += Number(pr.current_size !== undefined ? pr.current_size : (pr.size || 0));
+                    remValUsd += Number(pr.current_value || 0);
+                  }
+                }
+                const entrySh = Number(bet?.shares || 0);
+                const isTrunc = rows.length >= (bCid ? 20 : 200) || Boolean(pJson?.pagination?.has_more);
+                if (remSh > 0 && remValUsd <= 0) remValUsd = remSh * mid;
+                if ((remSh <= 0 && !isTrunc) || (entrySh > 0 && remSh <= entrySh * 0.25) || Boolean(bet?.player_exited)) {
+                  whaleStatus = "exited";
+                } else if (remSh > 0) {
+                  whaleStatus = "holding";
+                }
+              }
+            }
+          } catch {}
+        }
+
         const curC = Math.round(mid * 100);
         const validEntry = Number.isFinite(entryC) && entryC > 0 && entryC < 100;
         const deltaC = validEntry ? curC - Math.round(entryC) : 0;
         const roiPct = validEntry ? Math.round(((curC - entryC) / entryC) * 100) : 0;
-        const nextBtn =
-          deltaC > 0
-            ? { text: "🟢 " + curC + "¢ (+" + deltaC + "¢ · +" + roiPct + "%) · 🔄", callback_data: data, style: "success" }
-            : deltaC < 0
-              ? { text: "🔴 " + curC + "¢ (" + deltaC + "¢ · " + roiPct + "%) · 🔄", callback_data: data, style: "danger" }
-              : { text: "⚪ " + curC + "¢ (0¢) · 🔄", callback_data: data };
+        const dSign = deltaC > 0 ? "+" : "";
+        const rSign = roiPct > 0 ? "+" : "";
+        const ico = deltaC > 0 ? "🟢" : (deltaC < 0 ? "🔴" : "⚪");
+        const stStyle = whaleStatus === "exited" ? "danger" : (deltaC > 0 ? "success" : (deltaC < 0 ? "danger" : undefined));
+        let btnTxt;
+        if (whaleStatus === "exited") {
+          btnTxt = `🚪 Exited · ${curC}¢ (${dSign}${deltaC}¢) · 🔄`;
+        } else if (whaleStatus === "holding" && remValUsd > 0) {
+          btnTxt = `${ico} ${curC}¢ (${dSign}${deltaC}¢) · Holds ${fmtUsd(remValUsd)} · 🔄`;
+        } else {
+          btnTxt = deltaC !== 0
+            ? `${ico} ${curC}¢ (${dSign}${deltaC}¢ · ${rSign}${roiPct}%) · 🔄`
+            : `⚪ ${curC}¢ (0¢) · 🔄`;
+        }
+        const nextBtn = stStyle ? { text: btnTxt, callback_data: data, style: stStyle } : { text: btnTxt, callback_data: data };
         if (msgId) {
           await tgCall(env, "editMessageReplyMarkup", {
             chat_id: chatId,
@@ -2064,10 +2243,14 @@ async function handleTelegramWebhook(request, env, ctx) {
             reply_markup: patchPmLiveOddsMarkup(msg?.reply_markup, data, nextBtn),
           });
         }
-        const deltaSign = deltaC > 0 ? "+" : "";
-        const toast = validEntry
-          ? `⚡ Live ${curC}¢ (${deltaSign}${deltaC}¢ · ×${(1 / mid).toFixed(2)})`
-          : `⚡ Live ${curC}¢ (×${(1 / mid).toFixed(2)})`;
+        const toastBase = validEntry
+          ? `Live ${curC}¢ (${dSign}${deltaC}¢ · ×${(1 / mid).toFixed(2)})`
+          : `Live ${curC}¢ (×${(1 / mid).toFixed(2)})`;
+        const toast = whaleStatus === "exited"
+          ? `🚪 Whale EXITED · ${toastBase}`
+          : (whaleStatus === "holding" && remValUsd > 0
+              ? `⚡ ${toastBase} · Holds ${fmtUsd(remValUsd)}`
+              : `⚡ ${toastBase}`);
         await tgCall(env, "answerCallbackQuery", { callback_query_id: cbId, text: toast });
         return jsonResp({ ok: true });
       } catch {

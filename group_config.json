@@ -6,8 +6,8 @@
     "hyperliquid": 926,
     "polymarket": 927,
     "callouts": 2064,
-    "digest": 2065,
-    "xlayer_ink": 2080
+    "xlayer_ink": 2080,
+    "digest": 4280
   },
   "send_to_dm": false,
   "fomo_ref": "",
@@ -15,5 +15,5 @@
   "custom_emojis": {},
   "muted_traders": [],
   "last_digest_pin_msg_id": 0,
-  "live_traders_msg_id": 2066
+  "live_traders_msg_id": 4281
 }
