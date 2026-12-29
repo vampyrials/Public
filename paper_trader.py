@@ -279,7 +279,7 @@ class PaperTraderEngine:
         self.profile_id: str = str(merged_cfg.get("profile_id") or "champion")
         self.label: str = str(merged_cfg.get("label") or self.profile_id)
         self.is_shadow: bool = bool(is_shadow)
-        self._closed_cap: int = 60 if self.is_shadow else 120
+        self._closed_cap: int = 200 if self.is_shadow else 250
         self._cooldown_cap: int = 50 if self.is_shadow else 100
         self.initial_usd = round(max(1.0, float(initial_usd or PAPER_INITIAL_USD)), 2)
         self.state_ver = 0
@@ -647,8 +647,8 @@ class PaperTraderEngine:
             rec_m["jup_rt_pct"] = round(float(jq["roundtrip_drag_pct"]), 2)
         self.manual_positions.pop(str(pos.get("id") or ""), None)
         self.manual_closed_trades.append(rec_m)
-        if len(self.manual_closed_trades) > 40:
-            self.manual_closed_trades = self.manual_closed_trades[-40:]
+        if len(self.manual_closed_trades) > 80:
+            self.manual_closed_trades = self.manual_closed_trades[-80:]
         self._bump(now)
         ico = "✅" if tot_pnl >= 0.0 else "🛑"
         txt = (
@@ -1717,7 +1717,7 @@ class PaperTraderEngine:
             "open_positions": self.open_positions,
             "closed_trades": self.closed_trades[-self._closed_cap :],
             "manual_positions": self.manual_positions,
-            "manual_closed_trades": self.manual_closed_trades[-40:],
+            "manual_closed_trades": self.manual_closed_trades[-80:],
             "cooldowns": self.cooldowns,
         }
         if not self.is_shadow and self.challengers:
@@ -1759,7 +1759,7 @@ class PaperTraderEngine:
         raw_mp = cloud.get("manual_positions")
         self.manual_positions = dict(raw_mp) if isinstance(raw_mp, dict) else {}
         raw_mct = cloud.get("manual_closed_trades")
-        self.manual_closed_trades = list(raw_mct)[-40:] if isinstance(raw_mct, list) else []
+        self.manual_closed_trades = list(raw_mct)[-80:] if isinstance(raw_mct, list) else []
         raw_cd = cloud.get("cooldowns")
         self.cooldowns = {str(k): float(v) for k, v in raw_cd.items()} if isinstance(raw_cd, dict) else {}
         if not self.is_shadow and isinstance(cloud.get("arena"), dict):

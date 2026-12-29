@@ -4,6 +4,7 @@ import asyncio
 from datetime import datetime, timezone
 import html
 import ipaddress
+import json
 import logging
 import math
 import os
@@ -992,6 +993,158 @@ async def call_llm_with_fallback(
             continue
 
     return "⚠️ AI audit unavailable (all models temporarily offline)."
+
+
+_KOLSCAN_RESERVED_TW = {"home", "i", "search", "explore", "intent", "share", "status"}
+_KOLSCAN_HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36"
+    ),
+    "Accept": "text/html",
+}
+
+
+def parse_kolscan_leaderboard_html(
+    html_text: str,
+    *,
+    max_wallets: int = 60,
+    sol_usd: float = 140.0,
+) -> list[dict[str, Any]]:
+    """Parses live kolscan.io/leaderboard SSR payload into filtered profitable Solana KOL profiles."""
+    if not html_text:
+        return []
+    unesc = html_text.replace('\\"', '"')
+    by_w: dict[str, dict[str, Any]] = {}
+    for m in re.finditer(
+        r'\{[^{}]*"wallet_address"\s*:\s*"[1-9A-HJ-NP-Za-km-z]{32,44}"[^{}]*\}',
+        unesc,
+    ):
+        try:
+            obj = json.loads(m.group(0))
+        except Exception:
+            continue
+        if not isinstance(obj, dict):
+            continue
+        try:
+            tf = int(obj.get("timeframe") or 0)
+        except (TypeError, ValueError):
+            continue
+        if tf not in (1, 7, 30):
+            continue
+        wallet = str(obj.get("wallet_address") or "").strip()
+        if not wallet or len(wallet) < 32 or len(wallet) > 44:
+            continue
+        rec = by_w.setdefault(
+            wallet,
+            {
+                "wallet": wallet,
+                "name": str(obj.get("name") or "").strip(),
+                "twitter": str(obj.get("twitter") or "").strip(),
+                "tfs": {},
+            },
+        )
+        if not rec["name"] and obj.get("name"):
+            rec["name"] = str(obj.get("name") or "").strip()
+        if not rec["twitter"] and obj.get("twitter"):
+            rec["twitter"] = str(obj.get("twitter") or "").strip()
+        try:
+            prof = float(obj.get("profit") or 0.0)
+        except (TypeError, ValueError):
+            prof = 0.0
+        try:
+            wins = max(0, int(obj.get("wins") or 0))
+            losses = max(0, int(obj.get("losses") or 0))
+        except (TypeError, ValueError):
+            wins, losses = 0, 0
+        prev_tf = rec["tfs"].get(tf)
+        if prev_tf is None or prof > float(prev_tf["profit"]):
+            rec["tfs"][tf] = {"profit": prof, "wins": wins, "losses": losses}
+
+    sol_px = max(20.0, float(sol_usd or 140.0))
+    scored: list[tuple[float, dict[str, Any]]] = []
+    for wallet, rec in by_w.items():
+        tfs = rec["tfs"]
+        best_tf = 30 if 30 in tfs else (7 if 7 in tfs else 1)
+        st = tfs.get(best_tf) or {}
+        best_profit = float(st.get("profit") or 0.0)
+        wins = int(st.get("wins") or 0)
+        losses = int(st.get("losses") or 0)
+        tot = wins + losses
+        wr = (wins / tot) if tot > 0 else 0.0
+        if best_profit < 5.0 or tot < 3:
+            continue
+        if not (wr >= 0.40 or (best_profit >= 50.0 and wr >= 0.35)):
+            continue
+        tw_url = rec["twitter"]
+        clean_handle = ""
+        if tw_url:
+            m_tw = re.search(
+                r"https?://(?:x\.com|twitter\.com)/([A-Za-z0-9_]{2,24})(?:[/?#]|$)",
+                tw_url,
+                re.I,
+            )
+            if m_tw and m_tw.group(1).lower() not in _KOLSCAN_RESERVED_TW:
+                clean_handle = m_tw.group(1)
+        if not clean_handle:
+            clean_handle = re.sub(r"[^A-Za-z0-9_]", "", rec["name"])[:24]
+        if not clean_handle:
+            clean_handle = f"ks_{wallet[:6]}"
+        p1 = float((tfs.get(1) or {}).get("profit") or 0.0)
+        p7 = float((tfs.get(7) or {}).get("profit") or 0.0)
+        p30 = float((tfs.get(30) or {}).get("profit") or 0.0)
+        tf_bonus = 1.5 if (7 in tfs and 30 in tfs) else (1.2 if best_tf in (7, 30) else 0.8)
+        score = best_profit * wr * tf_bonus
+        scored.append(
+            (
+                score,
+                {
+                    "handle": clean_handle,
+                    "solana": wallet,
+                    "pnl_24h": round(p1 * sol_px, 2),
+                    "pnl_7d": round(p7 * sol_px, 2),
+                    "pnl_30d": round(p30 * sol_px, 2),
+                    "kolscan_profit_sol": round(best_profit, 2),
+                    "kolscan_wr": round(wr, 3),
+                    "kolscan_wins": wins,
+                    "kolscan_losses": losses,
+                    "kolscan_tf": best_tf,
+                    "fomo_verified": False,
+                    "kolscan_verified": True,
+                    "external_source": "kolscan",
+                },
+            )
+        )
+    scored.sort(key=lambda item: item[0], reverse=True)
+    return [item for _sc, item in scored[: max(1, int(max_wallets))]]
+
+
+async def fetch_kolscan_solana_kols(
+    client: httpx.AsyncClient,
+    *,
+    max_wallets: int = 60,
+    sol_usd: float = 140.0,
+    timeout: float = 10.0,
+) -> list[dict[str, Any]]:
+    """Fetches profitable Solana KOL wallets from kolscan.io/leaderboard (free, keyless, fail-open)."""
+    try:
+        r = await client.get(
+            "https://kolscan.io/leaderboard",
+            headers=_KOLSCAN_HEADERS,
+            follow_redirects=True,
+            timeout=timeout,
+        )
+        if r.status_code != 200 or not r.text:
+            return []
+        return parse_kolscan_leaderboard_html(
+            r.text,
+            max_wallets=max_wallets,
+            sol_usd=sol_usd,
+        )
+    except Exception as exc:
+        logger.debug("fetch_kolscan_solana_kols error: %s", _redact_secrets(exc))
+        return []
+
 
 
 

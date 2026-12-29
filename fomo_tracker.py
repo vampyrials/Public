@@ -856,6 +856,7 @@ class FomoDirectory:
         self.by_handle: dict[str, dict[str, Any]] = {}
         self.by_evm: dict[str, dict[str, Any]] = {}
         self.by_solana: dict[str, dict[str, Any]] = {}
+        self.external_sol_kols: list[dict[str, Any]] = []
         self.load()
 
     def load(self) -> None:
@@ -868,6 +869,7 @@ class FomoDirectory:
             self.by_handle.clear()
             self.by_evm.clear()
             self.by_solana.clear()
+            self.external_sol_kols.clear()
             for item in items:
                 if not isinstance(item, dict) or not item.get("handle"):
                     continue
@@ -916,11 +918,81 @@ class FomoDirectory:
             if "elysium_holders" in (it.get("windows") or [])
         )
 
+    def merge_external_solana_kols(self, entries: list[dict[str, Any]]) -> int:
+        """Merges runtime-only external Solana KOL wallets (e.g. kolscan.io) without overwriting FOMO profiles or Git JSON."""
+        if not isinstance(entries, list):
+            return 0
+        ordered: list[dict[str, Any]] = []
+        seen_sol: set[str] = set()
+        added = 0
+        for raw in entries:
+            if not isinstance(raw, dict):
+                continue
+            sol = str(raw.get("solana") or "").strip()
+            h_raw = str(raw.get("handle") or "").strip().lstrip("@")
+            if len(sol) < 32 or not h_raw or sol in seen_sol:
+                continue
+            seen_sol.add(sol)
+            cur_sol = self.by_solana.get(sol)
+            if isinstance(cur_sol, dict):
+                if cur_sol.get("external_source") == "kolscan":
+                    for fk in (
+                        "pnl_24h",
+                        "pnl_7d",
+                        "pnl_30d",
+                        "kolscan_profit_sol",
+                        "kolscan_wr",
+                        "kolscan_wins",
+                        "kolscan_losses",
+                        "kolscan_tf",
+                    ):
+                        if fk in raw:
+                            cur_sol[fk] = raw[fk]
+                    ordered.append(cur_sol)
+                else:
+                    ordered.append(cur_sol)
+                continue
+            cand_handle = h_raw
+            h_key = cand_handle.lower()
+            existing_h = self.by_handle.get(h_key)
+            if isinstance(existing_h, dict) and str(existing_h.get("solana") or "").strip() != sol:
+                cand_handle = f"{h_raw}_ks"
+                h_key = cand_handle.lower()
+                existing_h2 = self.by_handle.get(h_key)
+                if isinstance(existing_h2, dict) and str(existing_h2.get("solana") or "").strip() != sol:
+                    cand_handle = f"{h_raw}_{sol[:4]}"
+                    h_key = cand_handle.lower()
+            item: dict[str, Any] = {
+                "handle": cand_handle,
+                "solana": sol,
+                "pnl_24h": float(raw.get("pnl_24h") or 0.0),
+                "pnl_7d": float(raw.get("pnl_7d") or 0.0),
+                "pnl_30d": float(raw.get("pnl_30d") or 0.0),
+                "kolscan_profit_sol": float(raw.get("kolscan_profit_sol") or 0.0),
+                "kolscan_wr": float(raw.get("kolscan_wr") or 0.0),
+                "kolscan_wins": int(raw.get("kolscan_wins") or 0),
+                "kolscan_losses": int(raw.get("kolscan_losses") or 0),
+                "kolscan_tf": int(raw.get("kolscan_tf") or 30),
+                "fomo_verified": False,
+                "kolscan_verified": True,
+                "external_source": "kolscan",
+            }
+            self.by_handle[h_key] = item
+            self.by_solana[sol] = item
+            ordered.append(item)
+            added += 1
+        self.external_sol_kols = ordered
+        return added
+
     def save(self) -> None:
         try:
             tmp = self.path.with_suffix(".tmp")
             rows = sorted(
-                self.by_handle.values(),
+                (
+                    x
+                    for x in self.by_handle.values()
+                    if isinstance(x, dict) and x.get("external_source") != "kolscan"
+                ),
                 key=lambda x: _safe_int(x.get("followers"), 0),
                 reverse=True,
             )

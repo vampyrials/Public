@@ -3188,15 +3188,15 @@ class TestSmokeAndRegressions(unittest.TestCase):
             "if (start < 0 || end < 0 || end <= start) process.exit(2);\n"
             "eval(src.slice(start, end));\n"
             "const existing = {};\n"
-            "for (let i = 0; i < 501; i++) {\n"
+            "for (let i = 0; i < 801; i++) {\n"
             "  existing['base:' + i] = { entry_mcap: 100 + i, peak_mcap: 200 + i, max_mult: 2, ts: i + 1 };\n"
             "}\n"
             "const incoming = { 'base:new': { entry_mcap: 50, peak_mcap: 80, max_mult: 1.6, ts: 10000 } };\n"
             "const merged = mergeDedupStateForKv({ learning_ledger: existing }, { learning_ledger: incoming });\n"
             "const keys = Object.keys(merged.learning_ledger);\n"
-            "if (keys.length !== 500) process.exit(3);\n"
+            "if (keys.length !== 800) process.exit(3);\n"
             "if (merged.learning_ledger['base:0']) process.exit(4);\n"
-            "if (!merged.learning_ledger['base:new'] || !merged.learning_ledger['base:500']) process.exit(5);\n"
+            "if (!merged.learning_ledger['base:new'] || !merged.learning_ledger['base:800']) process.exit(5);\n"
             "const partialExisting = { 'base:aaa': { entry_mcap: 100, peak_mcap: 300, max_mult: 3, ts: 1 } };\n"
             "const kept = mergeDedupStateForKv({ learning_ledger: partialExisting }, { fomo: { b: 2 } });\n"
             "if (!kept.learning_ledger['base:aaa']) process.exit(6);\n"
@@ -12229,6 +12229,172 @@ vm.runInNewContext(src, ctx);
 
         # 7. Python 3.11 f-string backslash AST check
         for fname in ("paper_trader.py", "main.py", "cloud_bridge.py"):
+            src_f = Path(fname).read_text(encoding="utf-8")
+            tree_f = ast.parse(src_f, filename=fname)
+            for node in ast.walk(tree_f):
+                if isinstance(node, ast.JoinedStr):
+                    for part in node.values:
+                        if isinstance(part, ast.FormattedValue):
+                            seg = ast.get_source_segment(src_f, part.value) or ""
+                            self.assertNotIn("\\", seg, msg=f"Backslash in {fname} f-string: {seg}")
+
+    def test_v1311_afk_stats_armor_and_kolscan_solana_sync(self) -> None:
+        import ast
+        import json as _json
+        import subprocess
+        import tempfile
+        import time as _t
+        from pathlib import Path
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        import fomo_tracker
+        import main as bot_main
+        import web_intel
+        from paper_trader import PaperTraderEngine
+
+        # 1. PaperTraderEngine caps: Champion 250 / Challenger 200, manual 80; survive export/merge round-trip
+        eng = PaperTraderEngine(initial_usd=50.0)
+        self.assertEqual(eng._closed_cap, 250)
+        self.assertEqual(eng.challengers["chal_a"]._closed_cap, 200)
+        self.assertEqual(eng.challengers["chal_b"]._closed_cap, 200)
+        eng.closed_trades = [{"id": f"c{i}", "market": "memes", "closed_at": float(1000 + i)} for i in range(180)]
+        eng.challengers["chal_a"].closed_trades = [{"id": f"a{i}", "market": "memes", "closed_at": float(1000 + i)} for i in range(130)]
+        eng.manual_closed_trades = [{"id": f"m{i}", "market": "memes", "closed_at": float(1000 + i)} for i in range(60)]
+        eng._bump(2000.0)
+        snap = eng.export_state()
+        eng2 = PaperTraderEngine(initial_usd=50.0)
+        self.assertTrue(eng2.merge_state(snap))
+        self.assertEqual(len(eng2.closed_trades), 180)
+        self.assertEqual(len(eng2.challengers["chal_a"].closed_trades), 130)
+        self.assertEqual(len(eng2.manual_closed_trades), 60)
+
+        # 2. _LEARNING_LEDGER_CAP == 800 and _reconcile_learning_ledger_outcomes fixes stale >72h entries
+        self.assertEqual(bot_main._LEARNING_LEDGER_CAP, 800)
+        now = _t.time()
+        orig_ledger = dict(bot_main._LEARNING_LEDGER)
+        try:
+            bot_main._LEARNING_LEDGER.clear()
+            bot_main._LEARNING_LEDGER["solana:dead_rug"] = {
+                "ts": now - 100 * 3600.0, "entry_mcap": 100_000.0, "cur_mcap": 1_000.0,
+                "peak_mcap": 105_000.0, "max_mult": 1.05, "entry_liq": 30_000.0, "liq_usd": 900.0,
+                "outcome": "open",
+            }
+            bot_main._LEARNING_LEDGER["solana:old_surv"] = {
+                "ts": now - 90 * 3600.0, "entry_mcap": 100_000.0, "cur_mcap": 115_000.0,
+                "peak_mcap": 138_000.0, "max_mult": 1.38, "entry_liq": 30_000.0, "liq_usd": 31_000.0,
+                "outcome": "open",
+            }
+            bot_main._LEARNING_LEDGER["solana:fresh"] = {
+                "ts": now - 5 * 3600.0, "entry_mcap": 100_000.0, "cur_mcap": 110_000.0,
+                "peak_mcap": 120_000.0, "max_mult": 1.20, "entry_liq": 30_000.0, "liq_usd": 32_000.0,
+                "outcome": "open",
+            }
+            fixed = bot_main._reconcile_learning_ledger_outcomes(now_ts=now)
+            self.assertEqual(fixed, 2)
+            self.assertEqual(bot_main._LEARNING_LEDGER["solana:dead_rug"]["outcome"], "rug")
+            self.assertEqual(bot_main._LEARNING_LEDGER["solana:old_surv"]["outcome"], "closed")
+            self.assertEqual(bot_main._LEARNING_LEDGER["solana:fresh"]["outcome"], "open")
+        finally:
+            bot_main._LEARNING_LEDGER.clear()
+            bot_main._LEARNING_LEDGER.update(orig_ledger)
+
+        # 3. parse_kolscan_leaderboard_html parses RSC JSON, filters trash, prefers 30d/7d, derives clean handle
+        w_good = "5YRgrP3mjGzrzirYYN5HAQH19cTYREYwGxW6XRJQUzij"
+        w_zero = "6HJetMbd999999999999999999999999999999999999"
+        w_null = "7HJetMbd999999999999999999999999999999999999"
+        w_bad_wr = "8HJetMbd999999999999999999999999999999999999"
+        w_name = "9HJetMbd999999999999999999999999999999999999"
+        sample_objs = [
+            {"wallet_address": w_good, "name": "GoodGuy", "twitter": "https://x.com/goodguy_sol?ref=1", "profit": 25.0, "wins": 10, "losses": 5, "timeframe": 7},
+            {"wallet_address": w_good, "name": "GoodGuy", "twitter": "https://x.com/goodguy_sol", "profit": 120.0, "wins": 40, "losses": 20, "timeframe": 30},
+            {"wallet_address": w_zero, "name": "ZeroTrades", "twitter": "https://x.com/zero", "profit": 500.0, "wins": 0, "losses": 0, "timeframe": 30},
+            {"wallet_address": w_null, "name": "NullTf", "twitter": "https://x.com/nulltf", "profit": 500.0, "wins": 20, "losses": 2, "timeframe": None},
+            {"wallet_address": w_bad_wr, "name": "LowWr", "twitter": "https://x.com/lowwr", "profit": 20.0, "wins": 2, "losses": 18, "timeframe": 30},
+            {"wallet_address": w_name, "name": "Alpha! Bot$", "twitter": "https://x.com/home", "profit": 30.0, "wins": 6, "losses": 4, "timeframe": 1},
+        ]
+        fake_html = "RSC:" + _json.dumps(sample_objs).replace('"', '\\"')
+        parsed = web_intel.parse_kolscan_leaderboard_html(fake_html, max_wallets=10, sol_usd=150.0)
+        self.assertEqual([x["solana"] for x in parsed], [w_good, w_name])
+        self.assertEqual(parsed[0]["handle"], "goodguy_sol")
+        self.assertEqual(parsed[0]["kolscan_tf"], 30)
+        self.assertAlmostEqual(parsed[0]["pnl_30d"], 18000.0, places=1)
+        self.assertEqual(parsed[1]["handle"], "AlphaBot")
+        self.assertEqual(len(web_intel.parse_kolscan_leaderboard_html(fake_html, max_wallets=1, sol_usd=150.0)), 1)
+
+        # 4. FomoDirectory.merge_external_solana_kols preserves FOMO profiles, disambiguates handle, and never writes to Git JSON
+        with tempfile.TemporaryDirectory() as td:
+            p_json = Path(td) / "fomo_kols.json"
+            existing_fomo = [{
+                "handle": "goodguy_sol", "solana": "Fam1111111111111111111111111111111111111111",
+                "evm": "0x" + "a" * 40, "fomo_verified": True, "followers": 999,
+            }]
+            p_json.write_text(_json.dumps(existing_fomo), encoding="utf-8")
+            fd = fomo_tracker.FomoDirectory(p_json)
+            added = fd.merge_external_solana_kols([
+                {"handle": "other", "solana": existing_fomo[0]["solana"], "kolscan_profit_sol": 99.0},
+                {"handle": "goodguy_sol", "solana": w_good, "kolscan_profit_sol": 120.0},
+                {"handle": "alphabot", "solana": w_name, "kolscan_profit_sol": 30.0},
+            ])
+            self.assertEqual(added, 2)
+            # Existing FOMO profile untouched
+            self.assertTrue(fd.by_solana[existing_fomo[0]["solana"]]["fomo_verified"])
+            # Collision disambiguated with _ks
+            self.assertEqual(fd.by_solana[w_good]["handle"], "goodguy_sol_ks")
+            self.assertIn("goodguy_sol_ks", fd.by_handle)
+            # save() must NOT persist external kolscan wallets
+            fd.save()
+            saved_rows = _json.loads(p_json.read_text(encoding="utf-8"))
+            self.assertEqual(len(saved_rows), 1)
+            self.assertEqual(saved_rows[0]["solana"], existing_fomo[0]["solana"])
+
+            # 5. _get_watched_sol_wallets includes qualified Kolscan wallets and excludes faded ones
+            fake_ts = SimpleNamespace(
+                sol_traders={},
+                get_leaderboard=lambda min_calls=3, chain_id="solana": ([], []),
+                get_tier=lambda *a, **kw: "normal",
+                is_cross_chain_fade=lambda h: str(h).lower() == "alphabot",
+            )
+            with (
+                patch.object(bot_main, "_FOMO_DIR", fd),
+                patch.object(bot_main, "_TRADER_STATS", fake_ts),
+                patch.object(bot_main, "_ALPHA_HUNTER", None),
+                patch.object(bot_main, "_CALLOUTS", None),
+                patch.object(bot_main, "_GROUP_UI", None),
+            ):
+                ws_map = bot_main._get_watched_sol_wallets(limit=10)
+            self.assertIn(w_good, ws_map)
+            self.assertNotIn(w_name, ws_map)
+
+        # 6. Worker JS Node VM: mergeLearningLedger cap 800 + 6h D1 dedup_state backup
+        js_check = (
+            "const fs = require('fs'); const vm = require('vm');\n"
+            "let src = fs.readFileSync('cloudflare-worker/src/index.js', 'utf8').replace(/export default \\{[\\s\\S]*$/, '');\n"
+            "const ctx = { URL, Date, Math, Number, String, Boolean, Array, Object, Map, Set, JSON, RegExp, console, TextEncoder, Response, Request, Headers, crypto: {}, fetch: () => {} };\n"
+            "vm.runInNewContext(src, ctx);\n"
+            "(async () => {\n"
+            "  const big = {}; for (let i = 0; i < 820; i++) big['solana:t' + i] = { ts: 1000 + i, entry_mcap: 100, peak_mcap: 150 };\n"
+            "  const merged = ctx.mergeLearningLedger({}, big);\n"
+            "  if (Object.keys(merged).length !== 800) throw new Error('Expected 800 cap, got ' + Object.keys(merged).length);\n"
+            "  if (merged['solana:t0'] || !merged['solana:t819']) throw new Error('Sort order wrong in 800 cap');\n"
+            "  const kvMap = new Map(); let d1Calls = 0;\n"
+            "  const env = {\n"
+            "    EDGE_KV: { get: async (k, fmt) => { const v = kvMap.get(k); if (!v) return null; return fmt === 'json' ? JSON.parse(v) : v; }, put: async (k, v) => { kvMap.set(k, v); } },\n"
+            "    DB: { prepare: (sql) => ({ bind: (...a) => ({ sql, a, first: async () => null }) }), batch: async (arr) => { d1Calls += arr.length; return arr; } },\n"
+            "  };\n"
+            "  const r1 = await (await ctx.handleApiSync(new Request('https://x/api/sync', { method: 'POST', body: JSON.stringify({ kv: { dedup_state: { learning_ledger: { 'sol:a': { ts: 10, entry_mcap: 10 } } } } }) }), env)).json();\n"
+            "  if (!r1.ok || !r1.kv_synced || r1.applied !== 1 || d1Calls !== 1) throw new Error('First sync should backup to D1: ' + JSON.stringify(r1));\n"
+            "  const r2 = await (await ctx.handleApiSync(new Request('https://x/api/sync', { method: 'POST', body: JSON.stringify({ kv: { dedup_state: { learning_ledger: { 'sol:b': { ts: 20, entry_mcap: 20 } } } } }) }), env)).json();\n"
+            "  if (!r2.ok || !r2.kv_synced || r2.applied !== 0 || d1Calls !== 1) throw new Error('Second sync should skip D1 backup: ' + JSON.stringify(r2));\n"
+            "  console.log('V1311_WORKER_OK');\n"
+            "})().catch((e) => { console.error(e); process.exit(1); });\n"
+        )
+        res_js = subprocess.run(["node", "-e", js_check], capture_output=True, text=True, check=False)
+        self.assertEqual(res_js.returncode, 0, msg=res_js.stdout + "\n" + res_js.stderr)
+        self.assertIn("V1311_WORKER_OK", res_js.stdout)
+
+        # 7. Python 3.11 f-string backslash AST check
+        for fname in ("paper_trader.py", "web_intel.py", "fomo_tracker.py", "main.py"):
             src_f = Path(fname).read_text(encoding="utf-8")
             tree_f = ast.parse(src_f, filename=fname)
             for node in ast.walk(tree_f):

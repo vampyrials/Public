@@ -118,6 +118,7 @@ from web_intel import (
     get_cached_live_pair,
     put_cached_live_pair,
     fetch_jupiter_v3_prices,
+    fetch_kolscan_solana_kols,
     fetch_solana_roundtrip_quote_impact,
     fetch_twitter_info,
     call_llm_with_fallback,
@@ -4415,6 +4416,7 @@ async def _reprice_shadow_learning_ledger(
     if _LAST_SHADOW_REPRICE_MONO > 0.0 and (now_m - _LAST_SHADOW_REPRICE_MONO) < min_interval_sec:
         return 0
     _LAST_SHADOW_REPRICE_MONO = now_m
+    _reconcile_learning_ledger_outcomes(now_ts=time.time())
 
     now_ts = time.time()
     tracked_keys = getattr(fomo_radar, "tracked_alerts", None) or {}
@@ -5407,6 +5409,8 @@ def _bump_telemetry(bucket: str, key: str, delta: int = 1) -> None:
 
 # ── 24/7 Setup EV & Outcome Learning Ledger (persisted privately in EDGE_KV, zero group noise) ──
 _LEARNING_LEDGER: dict[str, dict[str, Any]] = {}
+_LEARNING_LEDGER_CAP: int = 800
+_LAST_KOLSCAN_SYNC_MONO: float = 0.0
 _PRE_CHART = PreChartEventEngine()
 _PAPER_TRADER = PaperTraderEngine(initial_usd=50.0)
 _FOMO_RADAR_REF: Any = None
@@ -5686,8 +5690,8 @@ def _record_learning_alert(
         "peak_tier": "sub_2x",
         "outcome": "open",
     }
-    if len(_LEARNING_LEDGER) > 500:
-        oldest = sorted(_LEARNING_LEDGER.items(), key=lambda kv: float(kv[1].get("ts") or 0.0))[:100]
+    if len(_LEARNING_LEDGER) > _LEARNING_LEDGER_CAP:
+        oldest = sorted(_LEARNING_LEDGER.items(), key=lambda kv: float(kv[1].get("ts") or 0.0))[: max(1, len(_LEARNING_LEDGER) - _LEARNING_LEDGER_CAP)]
         for ok, _ in oldest:
             _LEARNING_LEDGER.pop(ok, None)
     global _DEDUP_PUSH_URGENT
@@ -5889,7 +5893,7 @@ def _update_learning_outcome(
 
 
 def _export_learning_ledger() -> dict[str, dict[str, Any]]:
-    items = sorted(_LEARNING_LEDGER.items(), key=lambda kv: float(kv[1].get("ts") or 0.0), reverse=True)[:500]
+    items = sorted(_LEARNING_LEDGER.items(), key=lambda kv: float(kv[1].get("ts") or 0.0), reverse=True)[:_LEARNING_LEDGER_CAP]
     return {k: dict(v) for k, v in items}
 
 
@@ -5952,12 +5956,74 @@ def _merge_learning_ledger(cloud_data: dict[str, Any]) -> None:
                 if float(v.get("cur_mcap") or 0.0) > 0.0:
                     cur["cur_mcap"] = round(float(v["cur_mcap"]), 2)
                 cur["updated_ts"] = float(v["updated_ts"])
-                if v.get("outcome") in ("win_5x", "win_2x", "dumped_after_peak", "rug", "open"):
+                if v.get("outcome") in ("win_5x", "win_2x", "dumped_after_peak", "rug", "open", "closed"):
                     cur["outcome"] = v["outcome"]
-    if len(_LEARNING_LEDGER) > 500:
-        keep = sorted(_LEARNING_LEDGER.items(), key=lambda kv: float(kv[1].get("ts") or 0.0), reverse=True)[:500]
+    if len(_LEARNING_LEDGER) > _LEARNING_LEDGER_CAP:
+        keep = sorted(_LEARNING_LEDGER.items(), key=lambda kv: float(kv[1].get("ts") or 0.0), reverse=True)[:_LEARNING_LEDGER_CAP]
         _LEARNING_LEDGER.clear()
         _LEARNING_LEDGER.update(keep)
+
+
+def _reconcile_learning_ledger_outcomes(now_ts: float | None = None) -> int:
+    """Reconciles stale >72h open ledger entries into rug/dumped_after_peak/win_2x/win_5x/closed."""
+    now = time.time() if now_ts is None else float(now_ts)
+    fixed = 0
+    for rec in _LEARNING_LEDGER.values():
+        if not isinstance(rec, dict):
+            continue
+        em = float(rec.get("entry_mcap") or 0.0)
+        cm = float(rec.get("cur_mcap") or 0.0)
+        if em <= 0.0 or cm <= 0.0:
+            continue
+        pm = max(float(rec.get("peak_mcap") or 0.0), em, cm)
+        mm = max(float(rec.get("max_mult") or 0.0), pm / em)
+        cur_mult = cm / em
+        entry_liq = float(rec.get("entry_liq") or 0.0)
+        liq = float(rec.get("liq_usd") or 0.0)
+        is_liq_rug = bool(
+            0.0 < liq < 2_000.0
+            and (cur_mult <= 0.50 or (entry_liq >= 5_000.0 and liq <= entry_liq * 0.25))
+        )
+        age_s = max(0.0, now - float(rec.get("ts") or now))
+        if cur_mult <= 0.25 or is_liq_rug:
+            new_outcome = "rug"
+        elif mm >= 2.0 and cur_mult <= 0.50:
+            new_outcome = "dumped_after_peak"
+        elif mm >= 5.0:
+            new_outcome = "win_5x"
+        elif mm >= 2.0:
+            new_outcome = "win_2x"
+        elif age_s >= 72 * 3600.0:
+            new_outcome = "closed"
+        else:
+            new_outcome = "open"
+        rec["peak_tier"] = "win_5x" if mm >= 5.0 else ("win_2x" if mm >= 2.0 else "sub_2x")
+        if rec.get("outcome") != new_outcome:
+            rec["outcome"] = new_outcome
+            rec["updated_ts"] = now
+            fixed += 1
+    return fixed
+
+
+async def _sync_kolscan_solana_kols(client: httpx.AsyncClient, *, force: bool = False) -> int:
+    """Refreshes profitable Solana KOL wallets from kolscan.io/leaderboard (throttled to 6h, keyless)."""
+    global _LAST_KOLSCAN_SYNC_MONO
+    if _FOMO_DIR is None:
+        return 0
+    now_m = time.monotonic()
+    if not force and _LAST_KOLSCAN_SYNC_MONO > 0.0 and (now_m - _LAST_KOLSCAN_SYNC_MONO) < 6 * 3600.0:
+        return 0
+    _LAST_KOLSCAN_SYNC_MONO = now_m
+    sol_usd = float((getattr(_MACRO_RADARS, "_hl_mark_prices", None) or {}).get("SOL") or 140.0)
+    entries = await fetch_kolscan_solana_kols(client, max_wallets=60, sol_usd=sol_usd, timeout=10.0)
+    if entries:
+        added = _FOMO_DIR.merge_external_solana_kols(entries)
+        logger.info(
+            "🐋 Kolscan SOL KOL sync: %d qualified (%d new wallets added to Helius WS pool)",
+            len(entries),
+            added,
+        )
+    return len(entries)
 
 
 # One-time hints for cards that are still tracked but were lost from ledger before a74b538.
@@ -6098,8 +6164,8 @@ def _backfill_learning_ledger_from_tracked(fomo_radar: Any) -> int:
             if peak > prev_pk and entry > 0.0:
                 existing["peak_mcap"] = round(peak, 2)
                 existing["max_mult"] = round(peak / entry, 2)
-    if len(_LEARNING_LEDGER) > 500:
-        keep = sorted(_LEARNING_LEDGER.items(), key=lambda kv: float(kv[1].get("ts") or 0.0), reverse=True)[:500]
+    if len(_LEARNING_LEDGER) > _LEARNING_LEDGER_CAP:
+        keep = sorted(_LEARNING_LEDGER.items(), key=lambda kv: float(kv[1].get("ts") or 0.0), reverse=True)[:_LEARNING_LEDGER_CAP]
         _LEARNING_LEDGER.clear()
         _LEARNING_LEDGER.update(keep)
     return restored
@@ -8963,6 +9029,24 @@ def _get_watched_sol_wallets(limit: int = 320) -> dict[str, dict[str, Any]]:
             if _is_valid_sol_ws_pubkey(sol_pk_t) and sol_pk_t not in watched and disp_t:
                 watched[sol_pk_t] = {"label": f"@{disp_t}", "handle": disp_t, "is_shadow": False}
 
+    # 3.8) Top profitable Kolscan Solana KOLs (<=60 slots, auto-demoted if fade/muted)
+    if _FOMO_DIR is not None and len(watched) < cap:
+        ks_added = 0
+        for prof_ks in (getattr(_FOMO_DIR, "external_sol_kols", None) or []):
+            if len(watched) >= cap or ks_added >= 60:
+                break
+            if not isinstance(prof_ks, dict):
+                continue
+            sol_pk_ks = str(prof_ks.get("solana") or "").strip()
+            h_ks = str(prof_ks.get("handle") or "").strip().lstrip("@")
+            if not h_ks or _is_sol_muted_handle(h_ks):
+                continue
+            if _TRADER_STATS is not None and hasattr(_TRADER_STATS, "is_cross_chain_fade") and _TRADER_STATS.is_cross_chain_fade(h_ks):
+                continue
+            if _is_valid_sol_ws_pubkey(sol_pk_ks) and sol_pk_ks not in watched:
+                watched[sol_pk_ks] = {"label": f"@{h_ks}", "handle": h_ks, "is_shadow": False}
+                ks_added += 1
+
     # 4) Golden Core verified positive-PnL Solana FOMO traders (excludes cross-chain fades; allows balance_usd=None!)
     if _FOMO_DIR is not None and len(watched) < cap:
         reserve_for_cands = min(20, cap // 5) if (_ALPHA_HUNTER is not None and (_ALPHA_HUNTER.sol_early_candidates or {})) else 0
@@ -10276,6 +10360,8 @@ async def _maintenance_loop(
                 except Exception as exc:
                     logger.warning("Ошибка Morning Brief / Arena Ready: %s", _redact_secrets(exc))
 
+                _spawn_bg(_sync_kolscan_solana_kols(client))
+
                 if _CLOUD_BRIDGE is not None and _CLOUD_BRIDGE.is_enabled:
                     now_m = time.monotonic()
                     if (now_m - _CLOUD_BRIDGE.last_state_pull_mono) >= 60.0:
@@ -10909,6 +10995,10 @@ async def main() -> None:
             restored_n = _backfill_learning_ledger_from_tracked(fomo_radar)
             if restored_n:
                 logger.info("📚 Learning ledger backfill from tracked_alerts: %d", restored_n)
+            reconciled_n = _reconcile_learning_ledger_outcomes()
+            if reconciled_n:
+                logger.info("🧹 Reconciled %d stale learning_ledger outcomes", reconciled_n)
+                _DEDUP_PUSH_URGENT = True
             _spawn_bg(
                 _CLOUD_BRIDGE.push_sync(
                     client,
@@ -11178,6 +11268,11 @@ async def main() -> None:
                     if wk:
                         tr_wallets.add(str(wk).strip().lower())
             return (tr_mints, tr_wallets)
+
+        try:
+            await _sync_kolscan_solana_kols(client, force=True)
+        except Exception as exc:
+            logger.debug("Initial Kolscan SOL KOL sync error: %s", _redact_secrets(exc))
 
         sol_shadow_ws_task = (
             asyncio.create_task(

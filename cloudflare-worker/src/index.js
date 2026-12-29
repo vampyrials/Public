@@ -915,14 +915,14 @@ function mergeLearningLedger(existingLedger, incomingLedger) {
   take(existingLedger);
   take(incomingLedger);
   const entries = Object.entries(out);
-  if (entries.length <= 500) return out;
+  if (entries.length <= 800) return out;
   entries.sort((a, b) => {
     const tb = Number((b[1] && b[1].ts) || 0);
     const ta = Number((a[1] && a[1].ts) || 0);
     return (Number.isFinite(tb) ? tb : 0) - (Number.isFinite(ta) ? ta : 0);
   });
   const capped = {};
-  for (let i = 0; i < 500; i++) {
+  for (let i = 0; i < 800; i++) {
     capped[entries[i][0]] = entries[i][1];
   }
   return capped;
@@ -2739,6 +2739,7 @@ async function handleApiSync(request, env) {
   const nowSec = Math.floor(Date.now() / 1000);
   const stmts = [];
   let hotKvSynced = false;
+  let pendingDedupD1BakTs = 0;
 
   if (body.heartbeat && typeof body.heartbeat === "object") {
     const hbObj = { ...body.heartbeat, ts: nowSec };
@@ -2750,9 +2751,38 @@ async function handleApiSync(request, env) {
     for (const [k, v] of Object.entries(body.kv)) {
       if (k === "muted_tokens" || k === "muted_traders") continue;
       if (k === "dedup_state") {
-        const dedupKvOk = await putHotKv(env, "dedup_state", v);
+        let existingKv = null;
+        if (env.EDGE_KV) {
+          try {
+            existingKv = await env.EDGE_KV.get("kv:dedup_state", "json");
+          } catch {
+            existingKv = null;
+          }
+        }
+        const mergedDedup = mergeDedupStateForKv(existingKv, v, nowSec);
+        const mergedDedupJson = JSON.stringify(mergedDedup);
+        let dedupKvOk = false;
+        if (env.EDGE_KV) {
+          try {
+            await env.EDGE_KV.put("kv:dedup_state", mergedDedupJson, { expirationTtl: 259200 });
+            dedupKvOk = true;
+          } catch (err) {
+            console.error(JSON.stringify({ event: "edge_kv_write_error", key: "dedup_state", err: String(err) }));
+          }
+        }
         if (dedupKvOk) {
           hotKvSynced = true;
+          if (env.EDGE_KV && mergedDedupJson.length <= 900_000) {
+            const lastD1Bak = Number((await env.EDGE_KV.get("kv:dedup_d1_bak_ts").catch(() => 0)) || 0);
+            if (!lastD1Bak || (nowSec - lastD1Bak) >= 21600) {
+              stmts.push(
+                env.DB.prepare(
+                  "INSERT INTO kv_state (key, value_json, updated_at) VALUES ('dedup_state', ?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at"
+                ).bind(mergedDedupJson, nowSec)
+              );
+              pendingDedupD1BakTs = nowSec;
+            }
+          }
         } else {
           const d1Existing = await getD1KvRow(env, "dedup_state");
           const mergedD1 = mergeDedupStateForKv(d1Existing ? d1Existing.val : null, v, nowSec);
@@ -2852,6 +2882,9 @@ async function handleApiSync(request, env) {
   }
   try {
     for (let i = 0; i < stmts.length; i += 50) await env.DB.batch(stmts.slice(i, i + 50));
+    if (pendingDedupD1BakTs > 0 && env.EDGE_KV) {
+      await env.EDGE_KV.put("kv:dedup_d1_bak_ts", String(pendingDedupD1BakTs), { expirationTtl: 86400 }).catch(() => {});
+    }
     return jsonResp({ ok: true, applied: stmts.length, kv_synced: hotKvSynced, ts: nowSec });
   } catch (err) {
     if (isD1QuotaErr(err)) {
