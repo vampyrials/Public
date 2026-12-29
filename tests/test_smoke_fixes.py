@@ -10947,6 +10947,173 @@ vm.runInNewContext(src, ctx);
                             seg = ast.get_source_segment(src_f, part.value) or ""
                             self.assertNotIn("\\", seg, msg=f"Backslash in {fname} f-string: {seg}")
 
+    def test_v134_quant_lab_shadow_arena_and_tribunal_contracts(self) -> None:
+        import ast
+        import subprocess
+        from pathlib import Path
+
+        from paper_trader import PaperTraderEngine
+        from tools.quant_lab import (
+            bootstrap_edge_stats,
+            build_quant_dossier,
+            build_quant_lab_md,
+            compute_loss_autopsy,
+            compute_shadow_regret,
+            paired_arena_ab_test,
+            walk_forward_meme_replay,
+            wilson_lower_bound,
+        )
+        from tools.pull_learning_snapshot import build_scoreboard_md
+
+        t0 = 1_798_600_000.0
+        eng = PaperTraderEngine(initial_usd=50.0)
+        self.assertIn("chal_a", eng.challengers)
+        self.assertIn("chal_b", eng.challengers)
+
+        # 1. Liq=$30K meme: Champion & chal_b enter, chal_a (min_liq=$45K) rejects
+        ca_30 = "So30303030303030303030303030303030303030303"
+        p_ch, txt_ch, _ = eng.open_meme_position(
+            chain="solana", ca=ca_30, symbol="MID30", setup="pre_pump",
+            entry_mcap=100_000.0, liq_usd=30_000.0, conviction_tier="buy_1x", now_ts=t0,
+        )
+        self.assertIsNotNone(p_ch)
+        self.assertIn("PAPER BUY", txt_ch)
+        self.assertEqual(eng.challengers["chal_a"]._open_count("memes"), 0)
+        self.assertEqual(eng.challengers["chal_b"]._open_count("memes"), 1)
+        self.assertIn("ARENA", eng.format_dashboard_html())
+
+        # chal_b takes TP1 at x1.6 (2-tick) while Champion (x2.0) is still waiting
+        ent_f_b = list(eng.challengers["chal_b"].open_positions.values())[0]["entry_fill_mcap"]
+        self.assertEqual(eng.evaluate_meme_tick(ca=ca_30, cur_mcap=ent_f_b * 1.65, liq_usd=40_000.0, now_ts=t0 + 60.0), [])
+        self.assertEqual(eng.evaluate_meme_tick(ca=ca_30, cur_mcap=ent_f_b * 1.65, liq_usd=40_000.0, now_ts=t0 + 90.0), [])
+        self.assertTrue(list(eng.challengers["chal_b"].open_positions.values())[0]["tp1_taken"])
+        self.assertFalse(list(eng.open_positions.values())[0]["tp1_taken"])
+
+        # Union targets include shadow-only open meme positions
+        ca_only_b = "So40404040404040404040404040404040404040404"
+        eng.open_meme_position(
+            chain="solana", ca=ca_only_b, symbol="ONLYB", setup="ultra_solo",
+            entry_mcap=100_000.0, liq_usd=30_000.0, conviction_tier="buy_05x", now_ts=t0 + 100.0,
+        )
+        # Force close Champion ONLY, leaving chal_b open
+        for pid in [k for k, v in list(eng.open_positions.items()) if v.get("ca") == ca_only_b]:
+            eng.manual_close_position(pid, mark_val=100_000.0, now_ts=t0 + 120.0)
+        union_cas = {r[1] for r in eng.get_open_meme_targets()}
+        self.assertIn(ca_only_b, union_cas)
+        self.assertTrue(eng.has_open_memes())
+
+        # Shadow challengers NEVER return DM text directly
+        sh_p, sh_txt, sh_kb = eng.challengers["chal_b"].open_meme_position(
+            chain="base", ca="0x" + "7" * 40, symbol="SILENT", setup="pre_pump",
+            entry_mcap=120_000.0, liq_usd=60_000.0, conviction_tier="buy_1x", now_ts=t0 + 200.0,
+        )
+        self.assertIsNotNone(sh_p)
+        self.assertEqual(sh_txt, "")
+        self.assertIsNone(sh_kb)
+
+        # 2. Export/merge round-trip with arena AND backward compatibility with legacy v13.3 snapshot (no arena key)
+        full_snap = eng.export_state()
+        self.assertIn("arena", full_snap)
+        eng_rt = PaperTraderEngine(initial_usd=50.0)
+        self.assertTrue(eng_rt.merge_state(full_snap))
+        self.assertEqual(eng_rt.challengers["chal_b"]._open_count("memes"), eng.challengers["chal_b"]._open_count("memes"))
+
+        legacy_snap = {k: v for k, v in full_snap.items() if k != "arena"}
+        legacy_snap["state_ver"] = 1
+        legacy_snap["updated_ts"] = t0
+        eng_leg = PaperTraderEngine(initial_usd=50.0)
+        self.assertTrue(eng_leg.merge_state(legacy_snap))
+        self.assertIn("chal_a", eng_leg.challengers)
+        self.assertIn("chal_b", eng_leg.challengers)
+
+        ver_before = eng.state_ver
+        eng.reset_all(50.0, now_ts=t0 + 500.0)
+        self.assertGreater(eng.state_ver, ver_before)
+        self.assertEqual(eng.challengers["chal_b"]._open_count("memes"), 0)
+
+        # 3. Deterministic Quant Lab primitives
+        self.assertGreater(wilson_lower_bound(8, 10), 40.0)
+        self.assertEqual(wilson_lower_bound(0, 0), 0.0)
+        boot = bootstrap_edge_stats([15.0, -10.0, 25.0, 40.0, -12.0, 18.0, 10.0, -8.0], n_iter=1000, seed=42)
+        self.assertEqual(boot["n"], 8)
+        self.assertGreater(boot["prob_edge_pos"], 50.0)
+        ab_wait = paired_arena_ab_test([{"roi_pct": 10.0, "pnl_usd": 1.0}] * 5, [{"roi_pct": 20.0, "pnl_usd": 2.0}] * 5, n_iter=500)
+        self.assertEqual(ab_wait["verdict"], "WAIT_DATA")
+        ab_prom = paired_arena_ab_test([{"roi_pct": -10.0, "pnl_usd": -1.0}] * 35, [{"roi_pct": 30.0, "pnl_usd": 3.0}] * 35, n_iter=500)
+        self.assertEqual(ab_prom["verdict"], "PROMOTE")
+
+        # Synthetic ledger to verify Walk-Forward + overfit flag + autopsy + regret
+        syn_ledger = {}
+        for i in range(25):
+            is_early = i < 15
+            syn_ledger[f"solana:t{i}"] = {
+                "ts": t0 + i * 3600.0,
+                "chain": "solana",
+                "setup": "pre_pump",
+                "entry_mcap": 100_000.0,
+                "entry_liq": 55_000.0 if i % 2 == 0 else 18_000.0,
+                "liq_usd": 55_000.0 if i % 2 == 0 else 18_000.0,
+                "mc_5m": 110_000.0 if is_early else 80_000.0,
+                "min_mcap": 95_000.0 if is_early else 60_000.0,
+                "peak_mcap": 230_000.0 if is_early else 110_000.0,
+                "cur_mcap": 190_000.0 if is_early else 65_000.0,
+                "max_mult": 2.3 if is_early else 1.1,
+                "outcome": "win_2x" if is_early else "rug",
+                "shadow_only": (i % 5 == 0),
+            }
+        syn_ledger["ethereum:eth1"] = {
+            "ts": t0 + 99999.0, "chain": "ethereum", "setup": "combo",
+            "entry_mcap": 100_000.0, "entry_liq": 50_000.0, "max_mult": 1.3,
+            "cur_mcap": 90_000.0, "outcome": "open",
+        }
+        wf = walk_forward_meme_replay(syn_ledger)
+        self.assertGreater(wf["total_candidates"], 20)
+        self.assertTrue(any(r["overfit"] for r in wf["rows"]))
+        aut = compute_loss_autopsy(syn_ledger, None)
+        self.assertIn("RUG_LP_TRAP", aut["buckets"])
+        reg = compute_shadow_regret(syn_ledger)
+        self.assertTrue(any(x["cohort"] == "filtered_ethereum" for x in reg))
+
+        dossier = build_quant_dossier({"dedup_state": {"learning_ledger": syn_ledger, "paper_trader": full_snap}}, now_iso="2026-12-29 01:30 UTC")
+        ql_md = build_quant_lab_md(dossier)
+        self.assertIn("06 🔬 Quant Lab", ql_md)
+        self.assertIn("Walk-Forward", ql_md)
+        self.assertIn("Shadow Arena", ql_md)
+        sb_md = build_scoreboard_md(now_iso="2026-12-29 01:30 UTC", ledger={}, setup_rows=[], learning_7d={}, paper_trader=full_snap)
+        self.assertIn("Shadow Arena", sb_md)
+        self.assertIn("Midcap Sniper", sb_md)
+
+        # 4. Worker JS Node VM check: ARENA rendered + merge preserves arena
+        js_check = (
+            "const fs = require('fs'); const vm = require('vm');\n"
+            "let src = fs.readFileSync('cloudflare-worker/src/index.js', 'utf8').replace(/export default \\{[\\s\\S]*$/, '');\n"
+            "const ctx = { URL, Date, Math, Number, String, Boolean, Array, Object, Map, Set, JSON, RegExp, console, TextEncoder, crypto: {}, fetch: () => {} };\n"
+            "vm.runInNewContext(src, ctx);\n"
+            "const pt = { state_ver: 4, updated_ts: 200, initial_usd: 50, label: 'Champion (v13.3)', portfolios: { memes: { initial_usd: 50, cash_usd: 52, wins: 1, losses: 0 }, hyperliquid: { initial_usd: 50, cash_usd: 50 }, polymarket: { initial_usd: 50, cash_usd: 50 } }, arena: { chal_a: { label: 'Midcap Sniper', portfolios: { memes: { initial_usd: 50, cash_usd: 55, wins: 2, losses: 0 }, hyperliquid: { initial_usd: 50, cash_usd: 50 }, polymarket: { initial_usd: 50, cash_usd: 50 } }, open_positions: {} } } };\n"
+            "const merged = ctx.mergeDedupStateForKv({ paper_trader: pt }, { paper_trader: { state_ver: 3, updated_ts: 100, portfolios: { memes: { initial_usd: 50, cash_usd: 49 } } } }, 300);\n"
+            "if (!merged.paper_trader.arena || !merged.paper_trader.arena.chal_a) throw new Error('Arena dropped');\n"
+            "const h = ctx.formatPaperDashboardHtml(merged.paper_trader);\n"
+            "if (!h.includes('ARENA') || !h.includes('Midcap Sniper')) throw new Error('Arena missing from dashboard HTML');\n"
+            "console.log('V134_ARENA_WORKER_OK');\n"
+        )
+        res_js = subprocess.run(["node", "-e", js_check], capture_output=True, text=True, check=False)
+        self.assertEqual(res_js.returncode, 0, msg=res_js.stdout + "\n" + res_js.stderr)
+        self.assertIn("V134_ARENA_WORKER_OK", res_js.stdout)
+
+        # 5. AST check for tribunal workflow (wrapped for top-level await) + Python 3.11 f-strings
+        wf_src = Path("tools/quant_tribunal_workflow.py").read_text(encoding="utf-8")
+        wrapped = "async def _wf_check():\n" + "\n".join("    " + ln for ln in wf_src.splitlines())
+        ast.parse(wrapped, filename="tools/quant_tribunal_workflow.py")
+        for fname in ("paper_trader.py", "tools/quant_lab.py", "tools/pull_learning_snapshot.py"):
+            src_f = Path(fname).read_text(encoding="utf-8")
+            tree_f = ast.parse(src_f, filename=fname)
+            for node in ast.walk(tree_f):
+                if isinstance(node, ast.JoinedStr):
+                    for part in node.values:
+                        if isinstance(part, ast.FormattedValue):
+                            seg = ast.get_source_segment(src_f, part.value) or ""
+                            self.assertNotIn("\\", seg, msg=f"Backslash in {fname} f-string: {seg}")
+
 
 if __name__ == "__main__":
     unittest.main()

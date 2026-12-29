@@ -884,6 +884,62 @@ def build_scoreboard_md(
                     f"| `{t_c}` | `{tr.get('market')}` | `{tr.get('symbol')}` | `{tr.get('setup')}` | "
                     f"${float(tr.get('stake_usd') or 0.0):.2f} | {tp_s} | {float(tr.get('roi_pct') or 0.0):+.1f}% | `{tr.get('reason')}` |"
                 )
+        arena_map = paper_trader.get("arena") if isinstance(paper_trader.get("arena"), dict) else {}
+        if arena_map:
+            def _arena_row(obj: dict[str, Any], lbl: str) -> str:
+                o_pfs = obj.get("portfolios") if isinstance(obj.get("portfolios"), dict) else {}
+                o_pos = obj.get("open_positions") if isinstance(obj.get("open_positions"), dict) else {}
+                ti = 0.0
+                te = 0.0
+                w_tot = 0
+                l_tot = 0
+                gw_t = 0.0
+                gl_t = 0.0
+                dd_m = 0.0
+                for mk in ("memes", "hyperliquid", "polymarket"):
+                    pfx = o_pfs.get(mk) if isinstance(o_pfs.get(mk), dict) else {}
+                    ti += float(pfx.get("initial_usd") or init_def)
+                    ov = 0.0
+                    for p in o_pos.values():
+                        if not isinstance(p, dict) or p.get("market") != mk:
+                            continue
+                        rm = float(p.get("remaining_stake_usd") or 0.0)
+                        if mk == "memes":
+                            en = float(p.get("entry_fill_mcap") or p.get("entry_mcap") or 0.0)
+                            cu = float(p.get("cur_mcap") or en)
+                            ov += max(0.0, rm * (cu / en)) if (en > 0 and cu > 0) else rm
+                        elif mk == "hyperliquid":
+                            en = float(p.get("entry_fill_px") or p.get("entry_px") or 0.0)
+                            cu = float(p.get("cur_px") or en)
+                            sg = 1.0 if str(p.get("side") or "LONG").upper() == "LONG" else -1.0
+                            lv = float(p.get("lev") or 2.0)
+                            ov += max(0.0, rm * (1.0 + ((cu - en) / en) * sg * lv)) if (en > 0 and cu > 0) else rm
+                        elif mk == "polymarket":
+                            ov += max(0.0, float(p.get("remaining_shares") or 0.0) * max(0.0, min(1.0, float(p.get("cur_px") or p.get("entry_fill_px") or 0.0))))
+                    te += max(0.0, float(pfx.get("cash_usd") or 0.0) + ov)
+                    w_tot += int(pfx.get("wins") or 0)
+                    l_tot += int(pfx.get("losses") or 0)
+                    gw_t += float(pfx.get("gross_win_usd") or 0.0)
+                    gl_t += float(pfx.get("gross_loss_usd") or 0.0)
+                    dd_m = max(dd_m, float(pfx.get("max_dd_pct") or 0.0))
+                pn = te - ti
+                ps = ("+" if pn >= 0 else "-") + f"${abs(pn):.2f}"
+                nt = w_tot + l_tot
+                wrp = (w_tot / nt * 100.0) if nt > 0 else 0.0
+                pfs = f"{gw_t / gl_t:.2f}" if gl_t > 0.0 else ("∞" if gw_t > 0.0 else "—")
+                return f"| `{lbl}` | ${te:.2f} | {ps} | {nt} | {wrp:.0f}% | {pfs} | {dd_m:.1f}% |"
+
+            lines.extend([
+                "",
+                "### ⚔️ Shadow Arena (Champion vs Challengers)",
+                "",
+                "| Профиль | Баланс | PnL | Сделок | WR | PF | Max DD |",
+                "|---|---:|---:|---:|---:|---:|---:|",
+                _arena_row(paper_trader, str(paper_trader.get("label") or "Champion")),
+            ])
+            for cid, ch_obj in arena_map.items():
+                if isinstance(ch_obj, dict) and isinstance(ch_obj.get("portfolios"), dict):
+                    lines.append(_arena_row(ch_obj, str(ch_obj.get("label") or cid)))
 
     lines.append("")
     return "\n".join(lines)
@@ -1698,6 +1754,15 @@ def main() -> int:
         trader_stats_fades=ts_fades,
     )
     graph_cnt = sync_connections_graph(vault=vault, now_iso=now_iso, private_state=private_state)
+    try:
+        import json as _json
+        from tools.quant_lab import build_quant_dossier, build_quant_lab_md
+
+        dossier = build_quant_dossier(state, learning_7d, private_state, now_iso=now_iso)
+        (vault / ".quant_dossier.json").write_text(_json.dumps(dossier, ensure_ascii=False, indent=2), encoding="utf-8")
+        (vault / "06 🔬 Quant Lab.md").write_text(build_quant_lab_md(dossier), encoding="utf-8")
+    except Exception:
+        pass
     cleanup_vault_junk(vault)
 
     if args.print_summary:

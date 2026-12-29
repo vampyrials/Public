@@ -862,9 +862,12 @@ function mergePaperTraderState(existingPt, incomingPt) {
   const inVer = Number(incomingPt.state_ver || 0);
   const exTs = Number(existingPt.updated_ts || 0);
   const inTs = Number(incomingPt.updated_ts || 0);
-  if (inVer > exVer) return incomingPt;
-  if (exVer > inVer) return existingPt;
-  return inTs >= exTs ? incomingPt : existingPt;
+  const pick = inVer > exVer ? incomingPt : (exVer > inVer ? existingPt : (inTs >= exTs ? incomingPt : existingPt));
+  const other = pick === incomingPt ? existingPt : incomingPt;
+  if (!pick.arena && other && other.arena && typeof other.arena === "object" && inVer === exVer) {
+    return Object.assign({}, pick, { arena: other.arena });
+  }
+  return pick;
 }
 
 function _ppSignedUsd(v) {
@@ -949,6 +952,32 @@ function formatPaperDashboardHtml(pt) {
       return `• <code>${mkt}</code> <b>${sym}</b> <code>$${val.toFixed(2)}</code> (${upct >= 0 ? "+" : ""}${upct.toFixed(1)}%)`;
     });
     lines.push("<b>Open</b>\n" + opLines.join("\n"));
+  }
+  if (pt.arena && typeof pt.arena === "object") {
+    const entries = Object.entries(pt.arena).filter(([, v]) => v && typeof v === "object" && v.portfolios);
+    if (entries.length > 0) {
+      const _totRow = (obj, name) => {
+        const iDef = Number(obj.initial_usd || initDef);
+        const oMap = obj.open_positions && typeof obj.open_positions === "object" ? obj.open_positions : {};
+        const oVals = Object.values(oMap).filter((p) => p && typeof p === "object");
+        let ti = 0; let te = 0; let ww = 0; let ll = 0;
+        for (const mk of ["memes", "hyperliquid", "polymarket"]) {
+          const pfx = obj.portfolios && typeof obj.portfolios[mk] === "object" ? obj.portfolios[mk] : {};
+          ti += Number(pfx.initial_usd || iDef);
+          const ov = oVals.filter((p) => p.market === mk).reduce((a, p) => a + _ppPositionValue(p), 0);
+          te += Math.max(0, Number(pfx.cash_usd || 0) + ov);
+          ww += Number(pfx.wins || 0);
+          ll += Number(pfx.losses || 0);
+        }
+        const tp = te - ti;
+        return `• <b>${escHtml(String(name).slice(0, 14))}</b> <code>$${te.toFixed(2)}</code> (${_ppSignedUsd(tp)}) · <code>${ww}W/${ll}L</code> · Open <code>${oVals.length}</code>`;
+      };
+      const aLines = [_totRow(pt, "Champ")];
+      for (const [cid, cObj] of entries) {
+        aLines.push(_totRow(cObj, String(cObj.label || cid)));
+      }
+      lines.push("⚔️ <b>ARENA</b>\n" + aLines.join("\n"));
+    }
   }
   lines.push("<i>DM tip: type <code>portfolio</code> anytime for instant stats.</i>");
   return lines.join("\n");

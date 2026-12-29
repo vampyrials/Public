@@ -57,6 +57,91 @@ PM_ALLOWED_KINDS: set[str] = {
     "conviction",
 }
 
+CHAMPION_PROFILE: dict[str, Any] = {
+    "profile_id": "champion",
+    "label": "Champion (v13.3)",
+    "meme_min_liq": 25_000.0,
+    "meme_high_liq": 40_000.0,
+    "meme_tp1_mult": 2.0,
+    "meme_tp1_frac": 0.50,
+    "meme_sl_ratio": 0.78,
+    "meme_weak5m_ratio": 0.85,
+    "meme_trail_trigger": 1.50,
+    "meme_trail_ratio": 0.78,
+    "meme_moonbag_trail": 0.75,
+    "meme_moonbag_floor": 1.05,
+    "meme_stake_pct_1x": 0.15,
+    "meme_stake_pct_05x": 0.08,
+    "meme_only_1x": False,
+    "hl_lev": 2.0,
+    "hl_sl_pct": -8.0,
+    "hl_tp1_pct": 12.0,
+    "hl_tp1_frac": 0.50,
+    "hl_be_pct": 0.5,
+    "hl_tp2_pct": 35.0,
+    "hl_trail_trigger_pct": 18.0,
+    "hl_trail_drop_pct": 5.0,
+    "hl_allow_whale_open": True,
+    "pm_min_odds": 0.10,
+    "pm_max_odds": 0.85,
+    "pm_tp_cents": 0.15,
+    "pm_sl_cents": 0.12,
+    "pm_allowed_kinds": sorted(PM_ALLOWED_KINDS),
+}
+
+DEFAULT_ARENA_CHALLENGERS: list[dict[str, Any]] = [
+    {
+        "profile_id": "chal_a",
+        "label": "Midcap Sniper",
+        "meme_min_liq": 45_000.0,
+        "meme_high_liq": 50_000.0,
+        "meme_tp1_mult": 1.75,
+        "meme_tp1_frac": 0.60,
+        "meme_sl_ratio": 0.82,
+        "meme_weak5m_ratio": 0.90,
+        "meme_trail_trigger": 1.40,
+        "meme_trail_ratio": 0.82,
+        "meme_moonbag_trail": 0.80,
+        "hl_lev": 2.5,
+        "hl_sl_pct": -6.0,
+        "hl_tp1_pct": 9.0,
+        "hl_tp1_frac": 0.60,
+        "hl_be_pct": 0.4,
+        "hl_trail_trigger_pct": 14.0,
+        "hl_trail_drop_pct": 4.0,
+        "pm_min_odds": 0.15,
+        "pm_max_odds": 0.75,
+        "pm_tp_cents": 0.12,
+        "pm_sl_cents": 0.10,
+    },
+    {
+        "profile_id": "chal_b",
+        "label": "Fast Scalp",
+        "meme_min_liq": 25_000.0,
+        "meme_high_liq": 35_000.0,
+        "meme_tp1_mult": 1.60,
+        "meme_tp1_frac": 0.65,
+        "meme_sl_ratio": 0.85,
+        "meme_weak5m_ratio": 0.92,
+        "meme_trail_trigger": 1.35,
+        "meme_trail_ratio": 0.84,
+        "meme_moonbag_trail": 0.82,
+        "hl_lev": 3.0,
+        "hl_sl_pct": -5.0,
+        "hl_tp1_pct": 8.0,
+        "hl_tp1_frac": 0.60,
+        "hl_be_pct": 0.4,
+        "hl_trail_trigger_pct": 12.0,
+        "hl_trail_drop_pct": 3.5,
+        "hl_allow_whale_open": False,
+        "pm_min_odds": 0.12,
+        "pm_max_odds": 0.80,
+        "pm_tp_cents": 0.10,
+        "pm_sl_cents": 0.09,
+        "pm_allowed_kinds": ["resonance", "niche_sniper", "insider"],
+    },
+]
+
 _MARKET_LABELS: dict[str, str] = {
     "memes": "MEMES",
     "hyperliquid": "HL",
@@ -176,8 +261,24 @@ def _portfolio_only_markup() -> dict[str, Any]:
 class PaperTraderEngine:
     """Autonomous dry-run execution & risk engine ($50 x 3: Memes, HL, PM)."""
 
-    def __init__(self, initial_usd: float = PAPER_INITIAL_USD) -> None:
+    def __init__(
+        self,
+        initial_usd: float = PAPER_INITIAL_USD,
+        *,
+        strategy_cfg: dict[str, Any] | None = None,
+        is_shadow: bool = False,
+        enable_arena: bool = True,
+    ) -> None:
         self.version = 1
+        merged_cfg = dict(CHAMPION_PROFILE)
+        if isinstance(strategy_cfg, dict):
+            merged_cfg.update(strategy_cfg)
+        self.strategy_cfg: dict[str, Any] = merged_cfg
+        self.profile_id: str = str(merged_cfg.get("profile_id") or "champion")
+        self.label: str = str(merged_cfg.get("label") or self.profile_id)
+        self.is_shadow: bool = bool(is_shadow)
+        self._closed_cap: int = 60 if self.is_shadow else 120
+        self._cooldown_cap: int = 50 if self.is_shadow else 100
         self.initial_usd = round(max(1.0, float(initial_usd or PAPER_INITIAL_USD)), 2)
         self.state_ver = 0
         self.updated_ts = 0.0
@@ -190,10 +291,36 @@ class PaperTraderEngine:
         self.open_positions: dict[str, dict[str, Any]] = {}
         self.closed_trades: list[dict[str, Any]] = []
         self.cooldowns: dict[str, float] = {}
+        self.challengers: dict[str, PaperTraderEngine] = {}
+        if not self.is_shadow and enable_arena:
+            for ch_cfg in DEFAULT_ARENA_CHALLENGERS:
+                cid = str(ch_cfg.get("profile_id") or "")
+                if cid:
+                    self.challengers[cid] = PaperTraderEngine(
+                        initial_usd=self.initial_usd,
+                        strategy_cfg=ch_cfg,
+                        is_shadow=True,
+                        enable_arena=False,
+                    )
 
     def _bump(self, now_ts: float) -> None:
         self.state_ver += 1
         self.updated_ts = round(float(now_ts), 3)
+
+    def _fan_out_shadow(self, now: float, fn_name: str, **kwargs: Any) -> None:
+        if self.is_shadow or not self.challengers:
+            return
+        any_changed = False
+        for child in self.challengers.values():
+            before_ver = child.state_ver
+            try:
+                getattr(child, fn_name)(now_ts=now, **kwargs)
+            except Exception:
+                continue
+            if child.state_ver != before_ver:
+                any_changed = True
+        if any_changed:
+            self._bump(now)
 
     def mark_welcomed(self, now_ts: float | None = None) -> None:
         if not self.welcomed:
@@ -203,9 +330,9 @@ class PaperTraderEngine:
     def _prune_cooldowns(self, now: float) -> None:
         cutoff = now - 24 * 3600.0
         kept = [(k, float(v)) for k, v in self.cooldowns.items() if float(v or 0.0) >= cutoff]
-        if len(kept) > 100:
+        if len(kept) > self._cooldown_cap:
             kept.sort(key=lambda kv: kv[1], reverse=True)
-            kept = kept[:100]
+            kept = kept[: self._cooldown_cap]
         self.cooldowns = dict(kept)
 
     def _on_cooldown(self, key: str, ttl_sec: float, now: float) -> bool:
@@ -216,21 +343,27 @@ class PaperTraderEngine:
         return sum(1 for p in self.open_positions.values() if isinstance(p, dict) and p.get("market") == market)
 
     def has_open_memes(self) -> bool:
-        return self._open_count("memes") > 0
+        if self._open_count("memes") > 0:
+            return True
+        return any(ch._open_count("memes") > 0 for ch in self.challengers.values())
 
     def get_open_meme_targets(self) -> list[tuple[str, str, str]]:
         out: list[tuple[str, str, str]] = []
         seen: set[str] = set()
-        for p in self.open_positions.values():
-            if not isinstance(p, dict) or p.get("market") != "memes":
-                continue
-            ca_raw = str(p.get("ca") or "").strip()
-            ca_l = ca_raw.lower()
-            if not ca_l or ca_l in seen:
-                continue
-            seen.add(ca_l)
-            ch = str(p.get("chain") or "solana").lower()
-            out.append((ch, ca_raw, ca_l))
+        engines: list[PaperTraderEngine] = [self]
+        if not self.is_shadow and self.challengers:
+            engines.extend(self.challengers.values())
+        for eng in engines:
+            for p in eng.open_positions.values():
+                if not isinstance(p, dict) or p.get("market") != "memes":
+                    continue
+                ca_raw = str(p.get("ca") or "").strip()
+                ca_l = ca_raw.lower()
+                if not ca_l or ca_l in seen:
+                    continue
+                seen.add(ca_l)
+                ch = str(p.get("chain") or "solana").lower()
+                out.append((ch, ca_raw, ca_l))
         return out
 
     def _ensure_daily_window(self, market: str, now: float) -> dict[str, Any]:
@@ -354,8 +487,8 @@ class PaperTraderEngine:
                 "closed_at": round(float(now), 1),
             }
         )
-        if len(self.closed_trades) > 120:
-            self.closed_trades = self.closed_trades[-120:]
+        if len(self.closed_trades) > self._closed_cap:
+            self.closed_trades = self.closed_trades[-self._closed_cap :]
 
     # ── Meme entries ──────────────────────────────────────────────────────────
 
@@ -374,8 +507,23 @@ class PaperTraderEngine:
         now_ts: float | None = None,
     ) -> tuple[dict[str, Any] | None, str, dict[str, Any] | None]:
         now = time.time() if now_ts is None else float(now_ts)
+        if not self.is_shadow and self.challengers:
+            self._fan_out_shadow(
+                now,
+                "open_meme_position",
+                chain=chain,
+                ca=ca,
+                symbol=symbol,
+                setup=setup,
+                entry_mcap=entry_mcap,
+                liq_usd=liq_usd,
+                conviction_tier=conviction_tier,
+                lead=lead,
+                whales=whales,
+            )
         if self.paused:
             return None, "", None
+        cfg = self.strategy_cfg
         ch = str(chain or "").strip().lower()
         ca_raw = str(ca or "").strip()
         ca_l = ca_raw.lower()
@@ -384,13 +532,17 @@ class PaperTraderEngine:
         em = float(entry_mcap or 0.0)
         liq = float(liq_usd or 0.0)
 
+        min_liq = float(cfg.get("meme_min_liq") or 25_000.0)
+        high_liq = float(cfg.get("meme_high_liq") or 40_000.0)
         if not ca_raw or ch not in MEME_ALLOWED_CHAINS:
             return None, "", None
         if conv == "wait_dip" or st not in MEME_ALLOWED_SETUPS:
             return None, "", None
-        if em < 45_000.0 or liq < 25_000.0:
+        if bool(cfg.get("meme_only_1x")) and conv != "buy_1x":
             return None, "", None
-        if st in MEME_HIGH_LIQ_SETUPS and liq < 40_000.0 and conv != "buy_1x":
+        if em < 45_000.0 or liq < min_liq:
+            return None, "", None
+        if st in MEME_HIGH_LIQ_SETUPS and liq < high_liq and conv != "buy_1x":
             return None, "", None
 
         pf = self._ensure_daily_window("memes", now)
@@ -414,10 +566,10 @@ class PaperTraderEngine:
         eq = self.compute_equity("memes")
         is_full = conv == "buy_1x" or (st in ("pre_pump", "ultra_solo", "core_whale") and liq >= 35_000.0)
         if is_full:
-            raw_stake = max(3.0, min(25.0, eq * 0.15))
+            raw_stake = max(3.0, min(25.0, eq * float(cfg.get("meme_stake_pct_1x") or 0.15)))
             size_lbl = "1×"
         else:
-            raw_stake = max(2.5, min(15.0, eq * 0.08))
+            raw_stake = max(2.5, min(15.0, eq * float(cfg.get("meme_stake_pct_05x") or 0.08)))
             size_lbl = "0.5×"
         stake = round(min(raw_stake, cash), 2)
         if stake < 2.50:
@@ -467,15 +619,22 @@ class PaperTraderEngine:
         self.open_positions[pos_id] = pos
         self.cooldowns[cd_key] = now
         self._bump(now)
+        if self.is_shadow:
+            return pos, "", None
 
         ch_tag = _CHAIN_TAGS.get(ch, ch.upper())
         slip_pct = slip * 100.0
+        tp1_m_s = float(cfg.get("meme_tp1_mult") or 2.0)
+        tp1_f_s = int(round(float(cfg.get("meme_tp1_frac") or 0.50) * 100.0))
+        sl_p_s = int(round((1.0 - float(cfg.get("meme_sl_ratio") or 0.78)) * 100.0))
+        w5_p_s = int(round((1.0 - float(cfg.get("meme_weak5m_ratio") or 0.85)) * 100.0))
+        tr_p_s = int(round((1.0 - float(cfg.get("meme_trail_ratio") or 0.78)) * 100.0))
         txt = (
             f"🤖 <b>PAPER BUY · ${html.escape(sym)}</b> · <code>{ch_tag}</code> · <code>{html.escape(st)}</code> ({size_lbl})\n"
             f"<blockquote>"
             f"<b>Stake</b> <code>${stake:.2f}</code> · <b>Fill MC</b> <code>{format_usd(entry_fill_mc)}</code> (<code>+{slip_pct:.1f}%</code> slip, fee <code>${entry_fee:.2f}</code>)\n"
             f"<b>Liq</b> <code>{format_usd(liq)}</code> · <b>Cash</b> <code>${float(pf['cash_usd']):.2f}</code>\n"
-            f"↳ <i>Rules: 5m -15% · SL -22% · TP1 ×2.0 (50%) · Trail -22% · Lead/LP exit</i>"
+            f"↳ <i>Rules: 5m -{w5_p_s}% · SL -{sl_p_s}% · TP1 ×{tp1_m_s:.1f} ({tp1_f_s}%) · Trail -{tr_p_s}% · Lead/LP exit</i>"
             f"</blockquote>"
         )
         return pos, txt, _close_markup(pos)
@@ -574,6 +733,15 @@ class PaperTraderEngine:
         now_ts: float | None = None,
     ) -> list[dict[str, Any]]:
         now = time.time() if now_ts is None else float(now_ts)
+        if not self.is_shadow and self.challengers:
+            self._fan_out_shadow(
+                now,
+                "evaluate_meme_tick",
+                ca=ca,
+                best_pair=best_pair,
+                cur_mcap=cur_mcap,
+                liq_usd=liq_usd,
+            )
         ca_l = str(ca or "").strip().lower()
         mc = float(cur_mcap or 0.0)
         liq = float(liq_usd or 0.0)
@@ -585,6 +753,15 @@ class PaperTraderEngine:
         ]
         if not matches:
             return []
+        cfg = self.strategy_cfg
+        tp1_mult = float(cfg.get("meme_tp1_mult") or 2.0)
+        tp1_frac = float(cfg.get("meme_tp1_frac") or 0.50)
+        sl_ratio = float(cfg.get("meme_sl_ratio") or 0.78)
+        w5_ratio = float(cfg.get("meme_weak5m_ratio") or 0.85)
+        trail_trig = float(cfg.get("meme_trail_trigger") or 1.50)
+        trail_ratio = float(cfg.get("meme_trail_ratio") or 0.78)
+        mb_trail = float(cfg.get("meme_moonbag_trail") or 0.75)
+        mb_floor = float(cfg.get("meme_moonbag_floor") or 1.05)
         out: list[dict[str, Any]] = []
         for pos in matches:
             pos["cur_mcap"] = round(mc, 2)
@@ -603,22 +780,23 @@ class PaperTraderEngine:
                 out.append(self._close_meme_leg(pos, frac_of_remaining=1.0, exit_mcap=mc, cur_liq=liq, reason="RUG", panic=True, now=now, loud=True))
                 continue
 
-            # 2. TP1 x2.0 (2-tick confirm, 50% body out)
-            if not tp1_taken and mc >= ent_fill * 2.0:
+            # 2. TP1 (2-tick confirm, body out)
+            if not tp1_taken and mc >= ent_fill * tp1_mult:
                 pos["tp1_hits"] = int(pos.get("tp1_hits") or 0) + 1
                 if pos["tp1_hits"] >= 2:
-                    out.append(self._close_meme_leg(pos, frac_of_remaining=0.5, exit_mcap=mc, cur_liq=liq, reason="TP1_2X", panic=False, now=now, loud=True))
+                    tp1_lbl = "TP1_2X" if abs(tp1_mult - 2.0) < 0.05 else f"TP1_{tp1_mult:.2g}X"
+                    out.append(self._close_meme_leg(pos, frac_of_remaining=tp1_frac, exit_mcap=mc, cur_liq=liq, reason=tp1_lbl, panic=False, now=now, loud=True))
                     continue
             elif not tp1_taken:
                 pos["tp1_hits"] = 0
 
             # 3. 5m time-stop
-            if not tp1_taken and 5.0 <= age_min <= 15.0 and mc <= ent_fill * 0.85:
+            if not tp1_taken and 5.0 <= age_min <= 15.0 and mc <= ent_fill * w5_ratio:
                 out.append(self._close_meme_leg(pos, frac_of_remaining=1.0, exit_mcap=mc, cur_liq=liq, reason="WEAK_5M_STOP", panic=False, now=now, loud=False))
                 continue
 
-            # 4. Hard SL -22% (2-tick confirm)
-            if not tp1_taken and mc <= ent_fill * 0.78:
+            # 4. Hard SL (2-tick confirm)
+            if not tp1_taken and mc <= ent_fill * sl_ratio:
                 pos["sl_hits"] = int(pos.get("sl_hits") or 0) + 1
                 if pos["sl_hits"] >= 2:
                     out.append(self._close_meme_leg(pos, frac_of_remaining=1.0, exit_mcap=mc, cur_liq=liq, reason="STOP_LOSS", panic=False, now=now, loud=True))
@@ -627,10 +805,10 @@ class PaperTraderEngine:
                 pos["sl_hits"] = 0
 
             # 5. Trailing peak / moonbag trail
-            if tp1_taken and mc <= max(peak_mc * 0.75, ent_fill * 1.05):
+            if tp1_taken and mc <= max(peak_mc * mb_trail, ent_fill * mb_floor):
                 out.append(self._close_meme_leg(pos, frac_of_remaining=1.0, exit_mcap=mc, cur_liq=liq, reason="MOONBAG_TRAIL", panic=False, now=now, loud=False))
                 continue
-            if not tp1_taken and peak_mc >= ent_fill * 1.50 and mc <= peak_mc * 0.78:
+            if not tp1_taken and peak_mc >= ent_fill * trail_trig and mc <= peak_mc * trail_ratio:
                 out.append(self._close_meme_leg(pos, frac_of_remaining=1.0, exit_mcap=mc, cur_liq=liq, reason="TRAILING_PEAK", panic=False, now=now, loud=False))
                 continue
 
@@ -638,7 +816,7 @@ class PaperTraderEngine:
             if (not tp1_taken and age_min >= 24 * 60.0 and mc < ent_fill * 1.25) or age_min >= 72 * 60.0:
                 out.append(self._close_meme_leg(pos, frac_of_remaining=1.0, exit_mcap=mc, cur_liq=liq, reason="TIME_STOP", panic=False, now=now, loud=False))
                 continue
-        return out
+        return [] if self.is_shadow else out
 
     def handle_meme_event(
         self,
@@ -651,6 +829,16 @@ class PaperTraderEngine:
         now_ts: float | None = None,
     ) -> list[dict[str, Any]]:
         now = time.time() if now_ts is None else float(now_ts)
+        if not self.is_shadow and self.challengers:
+            self._fan_out_shadow(
+                now,
+                "handle_meme_event",
+                ca=ca,
+                kind=kind,
+                detail=detail,
+                cur_mcap=cur_mcap,
+                liq_usd=liq_usd,
+            )
         ca_l = str(ca or "").strip().lower()
         ev_k = str(kind or "").strip().lower()
         matches = [
@@ -659,6 +847,7 @@ class PaperTraderEngine:
         ]
         if not matches:
             return []
+        trail_trig = float(self.strategy_cfg.get("meme_trail_trigger") or 1.50)
         out: list[dict[str, Any]] = []
         for pos in matches:
             mc = float(cur_mcap or pos.get("cur_mcap") or pos.get("entry_mcap") or 0.0)
@@ -671,11 +860,11 @@ class PaperTraderEngine:
                 out.append(self._close_meme_leg(pos, frac_of_remaining=1.0, exit_mcap=mc, cur_liq=liq, reason=ev_k.upper(), panic=True, now=now, loud=True))
             elif ev_k == "weak_5m" and not tp1_taken:
                 out.append(self._close_meme_leg(pos, frac_of_remaining=1.0, exit_mcap=mc, cur_liq=liq, reason="WEAK_5M", panic=False, now=now, loud=False))
-            elif ev_k == "fading_peak" and peak_mc >= ent_fill * 1.50:
+            elif ev_k == "fading_peak" and peak_mc >= ent_fill * trail_trig:
                 out.append(self._close_meme_leg(pos, frac_of_remaining=1.0, exit_mcap=mc, cur_liq=liq, reason="FADING_PEAK", panic=False, now=now, loud=True))
             elif ev_k == "lead_out" and (not tp1_taken or mc < peak_mc * 0.88):
                 out.append(self._close_meme_leg(pos, frac_of_remaining=1.0, exit_mcap=mc, cur_liq=liq, reason="LEAD_OUT", panic=False, now=now, loud=True))
-        return out
+        return [] if self.is_shadow else out
 
     # ── Hyperliquid entries & exits ───────────────────────────────────────────
 
@@ -692,8 +881,21 @@ class PaperTraderEngine:
         now_ts: float | None = None,
     ) -> tuple[dict[str, Any] | None, str, dict[str, Any] | None]:
         now = time.time() if now_ts is None else float(now_ts)
+        if not self.is_shadow and self.challengers:
+            self._fan_out_shadow(
+                now,
+                "open_hl_position",
+                coin=coin,
+                side=side,
+                entry_px=entry_px,
+                setup=setup,
+                notional_usd=notional_usd,
+                whale_addr=whale_addr,
+                whale_name=whale_name,
+            )
         if self.paused:
             return None, "", None
+        cfg = self.strategy_cfg
         cn = str(coin or "").strip().upper()
         sd = str(side or "").strip().upper()
         st = str(setup or "").strip().lower()
@@ -704,7 +906,7 @@ class PaperTraderEngine:
             return None, "", None
         if st not in HL_ALLOWED_SETUPS:
             return None, "", None
-        if st == "whale_open" and ntl_sig < 500_000.0:
+        if st == "whale_open" and (not bool(cfg.get("hl_allow_whale_open", True)) or ntl_sig < 500_000.0):
             return None, "", None
         if st in HL_SOLO_FRESH_SETUPS and cn in HL_MAJOR_COINS:
             return None, "", None
@@ -733,7 +935,7 @@ class PaperTraderEngine:
         if margin < 5.0:
             return None, "", None
 
-        lev = 2.0
+        lev = float(cfg.get("hl_lev") or 2.0)
         notional = round(margin * lev, 2)
         entry_fee = _hl_leg_fee(notional)
         slip = 0.001
@@ -769,14 +971,23 @@ class PaperTraderEngine:
         self.open_positions[pos_id] = pos
         self.cooldowns[cd_key] = now
         self._bump(now)
+        if self.is_shadow:
+            return pos, "", None
 
         ico = "🟢" if sd == "LONG" else "🔴"
+        lev_lbl = f"{lev:g}×"
+        sl_lbl = f"{float(cfg.get('hl_sl_pct') or -8.0):g}%"
+        tp1_lbl = f"+{float(cfg.get('hl_tp1_pct') or 12.0):g}%"
+        tp1_f_lbl = f"{int(round(float(cfg.get('hl_tp1_frac') or 0.50) * 100.0))}%"
+        be_lbl = f"+{float(cfg.get('hl_be_pct') or 0.5):g}%"
+        tp2_lbl = f"+{float(cfg.get('hl_tp2_pct') or 35.0):g}%"
+        td_lbl = f"-{float(cfg.get('hl_trail_drop_pct') or 5.0):g}%"
         txt = (
-            f"🤖 <b>PAPER {sd} · ${html.escape(cn)}</b> · <code>HL 2×</code> · <code>{html.escape(st)}</code>\n"
+            f"🤖 <b>PAPER {sd} · ${html.escape(cn)}</b> · <code>HL {lev_lbl}</code> · <code>{html.escape(st)}</code>\n"
             f"<blockquote>"
             f"{ico} <b>Margin</b> <code>${margin:.2f}</code> (ntl <code>${notional:.2f}</code>) @ <code>{_fmt_price(fill_px)}</code>\n"
             f"<b>Fee</b> <code>${entry_fee:.3f}</code> · <b>Cash</b> <code>${float(pf['cash_usd']):.2f}</code>\n"
-            f"↳ <i>Rules: SL -8% · TP1 +12% (50%, BE +0.5%) · TP2 +35% · Trail -5%</i>"
+            f"↳ <i>Rules: SL {sl_lbl} · TP1 {tp1_lbl} ({tp1_f_lbl}, BE {be_lbl}) · TP2 {tp2_lbl} · Trail {td_lbl}</i>"
             f"</blockquote>"
         )
         return pos, txt, _close_markup(pos)
@@ -867,8 +1078,18 @@ class PaperTraderEngine:
         now_ts: float | None = None,
     ) -> list[dict[str, Any]]:
         now = time.time() if now_ts is None else float(now_ts)
+        if not self.is_shadow and self.challengers:
+            self._fan_out_shadow(now, "evaluate_hl_ticks", mark_prices=mark_prices)
         if not mark_prices:
             return []
+        cfg = self.strategy_cfg
+        hl_sl = float(cfg.get("hl_sl_pct") or -8.0)
+        hl_tp1 = float(cfg.get("hl_tp1_pct") or 12.0)
+        hl_tp1_f = float(cfg.get("hl_tp1_frac") or 0.50)
+        hl_be = float(cfg.get("hl_be_pct") or 0.5)
+        hl_tp2 = float(cfg.get("hl_tp2_pct") or 35.0)
+        hl_tr_trig = float(cfg.get("hl_trail_trigger_pct") or 18.0)
+        hl_tr_drop = float(cfg.get("hl_trail_drop_pct") or 5.0)
         out: list[dict[str, Any]] = []
         for pos in list(self.open_positions.values()):
             if not isinstance(pos, dict) or pos.get("market") != "hyperliquid":
@@ -887,25 +1108,25 @@ class PaperTraderEngine:
             tp1_taken = bool(pos.get("tp1_taken"))
             age_hr = max(0.0, (now - float(pos.get("opened_at") or now)) / 3600.0)
 
-            if not tp1_taken and move_pct <= -8.0:
+            if not tp1_taken and move_pct <= hl_sl:
                 out.append(self._close_hl_leg(pos, frac_of_remaining=1.0, exit_px=mk, reason="HL_SL", now=now, loud=True))
                 continue
-            if tp1_taken and move_pct <= 0.5:
+            if tp1_taken and move_pct <= hl_be:
                 out.append(self._close_hl_leg(pos, frac_of_remaining=1.0, exit_px=mk, reason="HL_BE_STOP", now=now, loud=False))
                 continue
-            if not tp1_taken and move_pct >= 12.0:
-                out.append(self._close_hl_leg(pos, frac_of_remaining=0.5, exit_px=mk, reason="HL_TP1", now=now, loud=True))
+            if not tp1_taken and move_pct >= hl_tp1:
+                out.append(self._close_hl_leg(pos, frac_of_remaining=hl_tp1_f, exit_px=mk, reason="HL_TP1", now=now, loud=True))
                 continue
-            if move_pct >= 35.0:
+            if move_pct >= hl_tp2:
                 out.append(self._close_hl_leg(pos, frac_of_remaining=1.0, exit_px=mk, reason="HL_TP2", now=now, loud=True))
                 continue
-            if peak_mv >= 18.0 and move_pct <= peak_mv - 5.0:
+            if peak_mv >= hl_tr_trig and move_pct <= peak_mv - hl_tr_drop:
                 out.append(self._close_hl_leg(pos, frac_of_remaining=1.0, exit_px=mk, reason="HL_TRAIL", now=now, loud=False))
                 continue
             if age_hr >= 48.0 and abs(move_pct) < 4.0:
                 out.append(self._close_hl_leg(pos, frac_of_remaining=1.0, exit_px=mk, reason="HL_TIME_STOP", now=now, loud=False))
                 continue
-        return out
+        return [] if self.is_shadow else out
 
     def handle_hl_whale_close(
         self,
@@ -917,6 +1138,15 @@ class PaperTraderEngine:
         now_ts: float | None = None,
     ) -> list[dict[str, Any]]:
         now = time.time() if now_ts is None else float(now_ts)
+        if not self.is_shadow and self.challengers:
+            self._fan_out_shadow(
+                now,
+                "handle_hl_whale_close",
+                addr=addr,
+                coin=coin,
+                exit_px=exit_px,
+                reason=reason,
+            )
         addr_l = str(addr or "").strip().lower()
         cn = str(coin or "").strip().upper()
         out: list[dict[str, Any]] = []
@@ -931,7 +1161,7 @@ class PaperTraderEngine:
                 px = float(exit_px or pos.get("cur_px") or pos.get("entry_px") or 0.0)
                 if px > 0.0:
                     out.append(self._close_hl_leg(pos, frac_of_remaining=1.0, exit_px=px, reason=reason, now=now, loud=True))
-        return out
+        return [] if self.is_shadow else out
 
     # ── Polymarket entries & exits ────────────────────────────────────────────
 
@@ -951,8 +1181,24 @@ class PaperTraderEngine:
         now_ts: float | None = None,
     ) -> tuple[dict[str, Any] | None, str, dict[str, Any] | None]:
         now = time.time() if now_ts is None else float(now_ts)
+        if not self.is_shadow and self.challengers:
+            self._fan_out_shadow(
+                now,
+                "open_pm_position",
+                cond_id=cond_id,
+                token_id=token_id,
+                outcome=outcome,
+                entry_px=entry_px,
+                kind=kind,
+                bet_usd=bet_usd,
+                title=title,
+                slug=slug,
+                wallet=wallet,
+                trader_name=trader_name,
+            )
         if self.paused:
             return None, "", None
+        cfg = self.strategy_cfg
         cid = str(cond_id or "").strip()
         out_lbl = str(outcome or "Yes").strip()
         out_l = out_lbl.lower()
@@ -960,9 +1206,12 @@ class PaperTraderEngine:
         ep = float(entry_px or 0.0)
         b_usd = float(bet_usd or 0.0)
 
-        if not cid or knd not in PM_ALLOWED_KINDS:
+        allowed_pm = {str(x).lower() for x in (cfg.get("pm_allowed_kinds") or PM_ALLOWED_KINDS)}
+        min_odds = float(cfg.get("pm_min_odds") or 0.10)
+        max_odds = float(cfg.get("pm_max_odds") or 0.85)
+        if not cid or knd not in allowed_pm:
             return None, "", None
-        if ep < 0.10 or ep > 0.85:
+        if ep < min_odds or ep > max_odds:
             return None, "", None
         if knd in ("shark", "conviction") and b_usd < 15_000.0:
             return None, "", None
@@ -1025,13 +1274,17 @@ class PaperTraderEngine:
         self.open_positions[pos_id] = pos
         self.cooldowns[cd_key] = now
         self._bump(now)
+        if self.is_shadow:
+            return pos, "", None
 
+        tp_c_lbl = int(round(float(cfg.get("pm_tp_cents") or 0.15) * 100.0))
+        sl_c_lbl = int(round(float(cfg.get("pm_sl_cents") or 0.12) * 100.0))
         txt = (
             f"🤖 <b>PAPER BET · {html.escape(out_lbl.upper())}</b> · <code>PM</code> · <code>{html.escape(knd)}</code>\n"
             f"<b>{html.escape(clean_title)}</b>\n"
             f"<blockquote>"
             f"<b>Stake</b> <code>${stake:.2f}</code> @ <code>{int(round(fill_px * 100.0))}¢</code> (<code>+1.5¢</code> spread) · <b>Shares</b> <code>{shares:.2f}</code>\n"
-            f"<b>Cash</b> <code>${float(pf['cash_usd']):.2f}</code> · <i>Rules: TP +15¢ · SL -12¢ · SNIPER OUT</i>"
+            f"<b>Cash</b> <code>${float(pf['cash_usd']):.2f}</code> · <i>Rules: TP +{tp_c_lbl}¢ · SL -{sl_c_lbl}¢ · SNIPER OUT</i>"
             f"</blockquote>"
         )
         return pos, txt, _close_markup(pos)
@@ -1101,9 +1354,20 @@ class PaperTraderEngine:
         now_ts: float | None = None,
     ) -> list[dict[str, Any]]:
         now = time.time() if now_ts is None else float(now_ts)
+        if not self.is_shadow and self.challengers:
+            self._fan_out_shadow(
+                now,
+                "evaluate_pm_tick",
+                cond_id=cond_id,
+                outcome=outcome,
+                cur_px=cur_px,
+                resolved_won=resolved_won,
+            )
         cid = str(cond_id or "").strip()
         out_l = str(outcome or "").strip().lower()
         px = float(cur_px or 0.0)
+        tp_c = float(self.strategy_cfg.get("pm_tp_cents") or 0.15)
+        sl_c = float(self.strategy_cfg.get("pm_sl_cents") or 0.12)
         out: list[dict[str, Any]] = []
         for pos in list(self.open_positions.values()):
             if not isinstance(pos, dict) or pos.get("market") != "polymarket":
@@ -1119,11 +1383,11 @@ class PaperTraderEngine:
                 continue
             pos["cur_px"] = round(px, 4)
             ent_fill = float(pos.get("entry_fill_px") or pos.get("entry_px") or 0.5)
-            if px >= ent_fill + 0.15 or px >= 0.92:
+            if px >= ent_fill + tp_c or px >= 0.92:
                 out.append(self._close_pm_position(pos, exit_px=px, reason="PM_TP", resolved=False, now=now, loud=True))
-            elif px <= ent_fill - 0.12 or px <= 0.04:
+            elif px <= ent_fill - sl_c or px <= 0.04:
                 out.append(self._close_pm_position(pos, exit_px=px, reason="PM_SL", resolved=False, now=now, loud=True))
-        return out
+        return [] if self.is_shadow else out
 
     def handle_pm_sniper_out(
         self,
@@ -1135,6 +1399,15 @@ class PaperTraderEngine:
         now_ts: float | None = None,
     ) -> list[dict[str, Any]]:
         now = time.time() if now_ts is None else float(now_ts)
+        if not self.is_shadow and self.challengers:
+            self._fan_out_shadow(
+                now,
+                "handle_pm_sniper_out",
+                cond_id=cond_id,
+                outcome=outcome,
+                sell_px=sell_px,
+                trader_name=trader_name,
+            )
         cid = str(cond_id or "").strip()
         out_l = str(outcome or "").strip().lower()
         out: list[dict[str, Any]] = []
@@ -1145,7 +1418,7 @@ class PaperTraderEngine:
                 continue
             px = float(sell_px or pos.get("cur_px") or pos.get("entry_px") or 0.5)
             out.append(self._close_pm_position(pos, exit_px=px, reason="PM_SNIPER_OUT", resolved=False, now=now, loud=True))
-        return out
+        return [] if self.is_shadow else out
 
     # ── Controls & Persistence ────────────────────────────────────────────────
 
@@ -1173,8 +1446,12 @@ class PaperTraderEngine:
         return None
 
     def toggle_pause(self, now_ts: float | None = None) -> bool:
+        now = time.time() if now_ts is None else float(now_ts)
         self.paused = not self.paused
-        self._bump(time.time() if now_ts is None else now_ts)
+        for child in self.challengers.values():
+            child.paused = self.paused
+            child._bump(now)
+        self._bump(now)
         return self.paused
 
     def reset_all(self, initial_usd: float = PAPER_INITIAL_USD, now_ts: float | None = None) -> None:
@@ -1187,12 +1464,34 @@ class PaperTraderEngine:
         self.open_positions = {}
         self.closed_trades = []
         self.cooldowns = {}
+        for child in self.challengers.values():
+            child.reset_all(init, now_ts=now)
         self._bump(now)
+
+    def total_equity(self) -> float:
+        return round(sum(self.compute_equity(m) for m in PAPER_MARKETS), 2)
+
+    def total_initial(self) -> float:
+        return round(
+            sum(
+                float((self.portfolios.get(m) or {}).get("initial_usd") or self.initial_usd)
+                for m in PAPER_MARKETS
+            ),
+            2,
+        )
+
+    def _total_wl_open(self) -> tuple[int, int, int]:
+        wins = sum(int((self.portfolios.get(m) or {}).get("wins") or 0) for m in PAPER_MARKETS)
+        losses = sum(int((self.portfolios.get(m) or {}).get("losses") or 0) for m in PAPER_MARKETS)
+        n_open = len(self.open_positions)
+        return wins, losses, n_open
 
     def export_state(self) -> dict[str, Any]:
         self._prune_cooldowns(time.time())
-        return {
+        payload: dict[str, Any] = {
             "version": self.version,
+            "profile_id": self.profile_id,
+            "label": self.label,
             "state_ver": int(self.state_ver),
             "updated_ts": round(float(self.updated_ts), 3),
             "paused": bool(self.paused),
@@ -1200,16 +1499,19 @@ class PaperTraderEngine:
             "initial_usd": float(self.initial_usd),
             "portfolios": self.portfolios,
             "open_positions": self.open_positions,
-            "closed_trades": self.closed_trades[-120:],
+            "closed_trades": self.closed_trades[-self._closed_cap :],
             "cooldowns": self.cooldowns,
         }
+        if not self.is_shadow and self.challengers:
+            payload["arena"] = {cid: ch.export_state() for cid, ch in self.challengers.items()}
+        return payload
 
-    def merge_state(self, cloud: dict[str, Any]) -> bool:
+    def merge_state(self, cloud: dict[str, Any], *, force: bool = False) -> bool:
         if not isinstance(cloud, dict) or not isinstance(cloud.get("portfolios"), dict):
             return False
         c_ver = int(cloud.get("state_ver") or 0)
         c_ts = float(cloud.get("updated_ts") or 0.0)
-        if (c_ver, c_ts) <= (int(self.state_ver), float(self.updated_ts)):
+        if not force and (c_ver, c_ts) <= (int(self.state_ver), float(self.updated_ts)):
             return False
         self.version = int(cloud.get("version") or 1)
         self.state_ver = c_ver
@@ -1231,9 +1533,14 @@ class PaperTraderEngine:
         raw_op = cloud.get("open_positions")
         self.open_positions = dict(raw_op) if isinstance(raw_op, dict) else {}
         raw_ct = cloud.get("closed_trades")
-        self.closed_trades = list(raw_ct)[-120:] if isinstance(raw_ct, list) else []
+        self.closed_trades = list(raw_ct)[-self._closed_cap :] if isinstance(raw_ct, list) else []
         raw_cd = cloud.get("cooldowns")
         self.cooldowns = {str(k): float(v) for k, v in raw_cd.items()} if isinstance(raw_cd, dict) else {}
+        if not self.is_shadow and isinstance(cloud.get("arena"), dict):
+            for cid, ch_snap in cloud["arena"].items():
+                child = self.challengers.get(str(cid))
+                if child is not None and isinstance(ch_snap, dict):
+                    child.merge_state(ch_snap, force=True)
         return True
 
     def format_dashboard_html(self, now_ts: float | None = None) -> str:
@@ -1284,6 +1591,20 @@ class PaperTraderEngine:
                 upct = ((val - bas) / bas) * 100.0
                 op_lines.append(f"• <code>{mkt}</code> <b>{sym}</b> <code>${val:.2f}</code> ({upct:+.1f}%)")
             lines.append("<b>Open</b>\n" + "\n".join(op_lines))
+        if not self.is_shadow and self.challengers:
+            cw, cl, co = self._total_wl_open()
+            arena_lines = [
+                f"• <b>Champ</b> <code>${tot_eq:.2f}</code> ({_fmt_signed_usd(tot_pnl)}) · <code>{cw}W/{cl}L</code> · Open <code>{co}</code>"
+            ]
+            for cid, ch in self.challengers.items():
+                ce = ch.total_equity()
+                cp = ce - ch.total_initial()
+                w, l, o = ch._total_wl_open()
+                short_lbl = html.escape(str(ch.label or cid)[:14])
+                arena_lines.append(
+                    f"• <b>{short_lbl}</b> <code>${ce:.2f}</code> ({_fmt_signed_usd(cp)}) · <code>{w}W/{l}L</code> · Open <code>{o}</code>"
+                )
+            lines.append("⚔️ <b>ARENA</b>\n" + "\n".join(arena_lines))
         lines.append("<i>DM tip: type <code>portfolio</code> anytime for instant stats.</i>")
         return "\n".join(lines)
 
