@@ -3712,6 +3712,8 @@ class CalloutsEngine:
                     or rel_delta >= delta_thresh
                 )
                 hit_time = (age_min >= 15.0 and 15 not in marks) or (age_min >= 60.0 and 60 not in marks)
+                if rec.get("dead_msg"):
+                    continue
                 if not hit_time and (not hit_mult or (last_ui_ts > 0.0 and (now - last_ui_ts) < min_edit_cd)):
                     continue
                 ui_edit_tasks.append(
@@ -3785,6 +3787,7 @@ class CalloutsEngine:
                         if (cur_cap and "<blockquote>" in cur_cap)
                         else cur_cap
                     )
+                    r_ed = None
                     if rec.get("used_quote_card"):
                         png = await asyncio.to_thread(
                             render_callout_quote_card,
@@ -3810,7 +3813,7 @@ class CalloutsEngine:
                         if patched_cap:
                             media_obj["caption"] = patched_cap
                             media_obj["parse_mode"] = "HTML"
-                        await client.post(
+                        r_ed = await client.post(
                             f"https://api.telegram.org/bot{token}/editMessageMedia",
                             data={
                                 "chat_id": target_chat,
@@ -3823,7 +3826,7 @@ class CalloutsEngine:
                         )
                     elif cur_cap and "<blockquote>" in cur_cap:
                         if rec.get("is_photo"):
-                            await client.post(
+                            r_ed = await client.post(
                                 f"https://api.telegram.org/bot{token}/editMessageCaption",
                                 json={
                                     "chat_id": target_chat,
@@ -3835,7 +3838,7 @@ class CalloutsEngine:
                                 timeout=8.0,
                             )
                         else:
-                            await client.post(
+                            r_ed = await client.post(
                                 f"https://api.telegram.org/bot{token}/editMessageText",
                                 json={
                                     "chat_id": target_chat,
@@ -3848,7 +3851,7 @@ class CalloutsEngine:
                                 timeout=8.0,
                             )
                     else:
-                        await client.post(
+                        r_ed = await client.post(
                             f"https://api.telegram.org/bot{token}/editMessageReplyMarkup",
                             json={
                                 "chat_id": target_chat,
@@ -3857,6 +3860,11 @@ class CalloutsEngine:
                             },
                             timeout=8.0,
                         )
+                    if r_ed is not None and getattr(r_ed, "status_code", 200) == 400:
+                        low_ed = str(getattr(r_ed, "text", "") or "").lower()
+                        if any(k in low_ed for k in ("message to edit not found", "message_id_invalid", "chat not found")):
+                            rec["dead_msg"] = True
+                            return
                     if patched_cap:
                         rec["caption"] = patched_cap
                     if age_min >= 15.0:

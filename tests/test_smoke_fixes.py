@@ -11114,6 +11114,118 @@ vm.runInNewContext(src, ctx);
                             seg = ast.get_source_segment(src_f, part.value) or ""
                             self.assertNotIn("\\", seg, msg=f"Backslash in {fname} f-string: {seg}")
 
+    def test_v135_sync_tdz_dm_edit_dead_msg_and_fee_drag_fixes(self) -> None:
+        import asyncio
+        import subprocess
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, patch
+
+        import main as bot_main
+        import telegram_io
+        from tools.quant_lab import compute_loss_autopsy
+
+        # 1. Worker handleApiSync no longer throws TDZ ReferenceError when body.heartbeat is present
+        js_check = (
+            "const fs = require('fs'); const vm = require('vm');\n"
+            "let src = fs.readFileSync('cloudflare-worker/src/index.js', 'utf8').replace(/export default \\{[\\s\\S]*$/, '');\n"
+            "const ctx = { URL, Date, Math, Number, String, Boolean, Array, Object, Map, Set, JSON, RegExp, console, TextEncoder, Response, Request, Headers, crypto: {}, fetch: () => {} };\n"
+            "vm.runInNewContext(src, ctx);\n"
+            "(async () => {\n"
+            "  const kvMap = new Map();\n"
+            "  const env = {\n"
+            "    EDGE_KV: { get: async (k) => kvMap.get(k) || null, put: async (k, v) => { kvMap.set(k, v); } },\n"
+            "    DB: { prepare: (sql) => ({ bind: (...a) => ({ sql, a, first: async () => null }) }), batch: async (arr) => arr },\n"
+            "  };\n"
+            "  const req = new Request('https://example.com/api/sync', { method: 'POST', body: JSON.stringify({ heartbeat: { alerts_sent: 1 }, signals: [{ ca: '0x' + '1'.repeat(40), symbol: 'TEST' }] }) });\n"
+            "  const resp = await ctx.handleApiSync(req, env);\n"
+            "  const body = await resp.json();\n"
+            "  if (resp.status !== 200 || !body.ok || !body.kv_synced || body.applied < 2) throw new Error('handleApiSync failed: ' + JSON.stringify(body));\n"
+            "  console.log('V135_SYNC_TDZ_FIXED');\n"
+            "})().catch((e) => { console.error(e); process.exit(1); });\n"
+        )
+        res_js = subprocess.run(["node", "-e", js_check], capture_output=True, text=True, check=False)
+        self.assertEqual(res_js.returncode, 0, msg=res_js.stdout + "\n" + res_js.stderr)
+        self.assertIn("V135_SYNC_TDZ_FIXED", res_js.stdout)
+
+        # 2. pp:toggle calls edit_telegram_message with exact (client, cfg, chat_id, msg_id, text, ...) signature
+        cfg_mock = SimpleNamespace(telegram_chat_id="12345", telegram_bot_token="tok")
+        edit_mock = AsyncMock(return_value=True)
+        ans_mock = AsyncMock(return_value=True)
+        pers_mock = AsyncMock(return_value=True)
+        orig_paused = bot_main._PAPER_TRADER.paused
+        try:
+            with (
+                patch.object(bot_main, "edit_telegram_message", edit_mock),
+                patch.object(bot_main, "answer_callback_query", ans_mock),
+                patch.object(bot_main, "_persist_dedup_state_now", pers_mock),
+            ):
+                asyncio.run(
+                    bot_main.handle_callback_query(
+                        None,
+                        cfg_mock,
+                        {
+                            "id": "cb1",
+                            "data": "pp:toggle",
+                            "from": {"id": 12345},
+                            "message": {"chat": {"id": 12345}, "message_id": 777},
+                        },
+                    )
+                )
+            edit_mock.assert_awaited_once()
+            args_called = edit_mock.await_args.args
+            self.assertEqual(args_called[2], "12345")
+            self.assertEqual(args_called[3], 777)
+        finally:
+            bot_main._PAPER_TRADER.paused = orig_paused
+
+        # 3. Dead message registry stops repeat HTTP 400 calls after first 'message to edit not found'
+        call_cnt = 0
+
+        class _MockResp:
+            status_code = 400
+            text = '{"ok":false,"error_code":400,"description":"Bad Request: message to edit not found"}'
+            headers = {}
+
+            def json(self):
+                return {"ok": False, "error_code": 400}
+
+        class _MockClient:
+            async def request(self, *a, **kw):
+                nonlocal call_cnt
+                call_cnt += 1
+                return _MockResp()
+
+        dead_key = ("-100999", 88888)
+        telegram_io._DEAD_MSG_IDS.pop(dead_key, None)
+        ok1 = asyncio.run(telegram_io.edit_telegram_caption(_MockClient(), cfg_mock, "-100999", 88888, "hello"))
+        self.assertFalse(ok1)
+        self.assertTrue(telegram_io.is_dead_message("-100999", 88888))
+        self.assertEqual(call_cnt, 1)
+        ok2 = asyncio.run(telegram_io.edit_telegram_caption(_MockClient(), cfg_mock, "-100999", 88888, "hello2"))
+        self.assertFalse(ok2)
+        self.assertEqual(call_cnt, 1)
+        telegram_io._DEAD_MSG_IDS.pop(dead_key, None)
+
+        # 4. Exact FEE_SLIPPAGE_DRAG attribution on gross-positive / net-negative trades
+        drag_ledger = {
+            "solana:drag1": {
+                "chain": "solana",
+                "setup": "pre_pump",
+                "entry_mcap": 100_000.0,
+                "entry_liq": 30_000.0,
+                "liq_usd": 30_000.0,
+                "mc_5m": 103_000.0,
+                "min_mcap": 99_000.0,
+                "peak_mcap": 105_000.0,
+                "cur_mcap": 103_000.0,  # +3% gross move turned negative by 4% slip + fees
+                "max_mult": 1.05,
+                "outcome": "open",
+            }
+        }
+        aut = compute_loss_autopsy(drag_ledger, None)
+        self.assertEqual(aut["buckets"]["FEE_SLIPPAGE_DRAG"]["n"], 1)
+        self.assertGreater(aut["total_drag_usd"], 0.0)
+
 
 if __name__ == "__main__":
     unittest.main()

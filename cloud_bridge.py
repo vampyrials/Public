@@ -177,7 +177,7 @@ class CloudBridge:
                 if heartbeat is not None:
                     self.last_sync_mono = time.monotonic()
                 return True
-            logger.debug("CloudBridge push_sync HTTP %d", r.status_code)
+            logger.warning("CloudBridge push_sync HTTP %d: %s", r.status_code, (r.text or "")[:160])
         except Exception as exc:
             logger.debug("CloudBridge push_sync error: %s", exc)
         return False

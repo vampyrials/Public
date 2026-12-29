@@ -2093,13 +2093,13 @@ async function handleApiSync(request, env) {
   try { body = await request.json(); } catch { return jsonResp({ ok: false, error: "bad_json" }, 400); }
   const nowSec = Math.floor(Date.now() / 1000);
   const stmts = [];
+  let hotKvSynced = false;
 
   if (body.heartbeat && typeof body.heartbeat === "object") {
     const hbObj = { ...body.heartbeat, ts: nowSec };
     if (await putHotKv(env, "bot_heartbeat", hbObj, 3600)) hotKvSynced = true;
     stmts.push(env.DB.prepare("INSERT INTO kv_state (key, value_json, updated_at) VALUES ('bot_heartbeat', ?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at").bind(JSON.stringify(hbObj), nowSec));
   }
-  let hotKvSynced = false;
   if (body.kv && typeof body.kv === "object") {
     const kvWrites = [];
     for (const [k, v] of Object.entries(body.kv)) {
@@ -2737,14 +2737,15 @@ export default {
       const cardsProm = env.DB.prepare(
         "SELECT ca, chat_id, msg_id, thread_id, entry_mcap, updated_at FROM alert_cards WHERE updated_at >= ? ORDER BY updated_at DESC LIMIT 40"
       ).bind(cardsCutoff).all().then((r) => (r && Array.isArray(r.results) ? r.results : [])).catch(() => []);
-      const [mt, mtr, pv, ds, rc] = await Promise.all([
+      const [mt, mtr, pv, ds, hb, rc] = await Promise.all([
         getKvJson(env, "muted_tokens", {}),
         getKvJson(env, "muted_traders", {}),
         getKvJson(env, "pinned_vips", null),
         getFresherDedupState(env),
+        getKvJson(env, "bot_heartbeat", null),
         cardsProm,
       ]);
-      return jsonResp({ ok: true, muted_tokens: mt || {}, muted_traders: mtr || {}, pinned_vips: Array.isArray(pv) ? pv : null, dedup_state: ds && typeof ds === "object" ? ds : null, recent_cards: rc });
+      return jsonResp({ ok: true, muted_tokens: mt || {}, muted_traders: mtr || {}, pinned_vips: Array.isArray(pv) ? pv : null, dedup_state: ds && typeof ds === "object" ? ds : null, bot_heartbeat: hb && typeof hb === "object" ? hb : null, recent_cards: rc });
     }
     if (path === "/api/private/sync" && request.method === "POST") {
       if (!(await isApiAuthed(request, env))) return jsonResp({ ok: false, error: "unauthorized" }, 401);

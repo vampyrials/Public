@@ -150,9 +150,13 @@ async def request_json_safe(
                 continue
 
             if resp.status_code == 400 and ignore_not_modified:
-                if "message is not modified" in (resp.text or "").lower():
+                low_400 = (resp.text or "").lower()
+                if "message is not modified" in low_400:
                     logger.debug("Telegram 400 message is not modified на %s (no-op)", safe_url)
                     return {"ok": True, "not_modified": True}
+                if any(k in low_400 for k in ("message to edit not found", "message_id_invalid", "chat not found")):
+                    logger.debug("Telegram 400 message missing на %s: %s", safe_url, _redact_secrets(resp.text[:140]))
+                    return {"ok": False, "error_code": 400, "not_found": True}
 
             resp.raise_for_status()
             return resp.json()

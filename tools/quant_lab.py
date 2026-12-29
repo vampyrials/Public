@@ -205,7 +205,7 @@ def paired_arena_ab_test(
     }
 
 
-def _simulate_meme_record(
+def _simulate_meme_record_detailed(
     rec: dict[str, Any],
     *,
     min_liq: float = 25_000.0,
@@ -215,12 +215,12 @@ def _simulate_meme_record(
     w5_r: float = 0.85,
     trail_r: float = 0.75,
     ticket_usd: float = 7.50,
-) -> tuple[float | None, str]:
+) -> tuple[float | None, float | None, float, str]:
     em = float(rec.get("entry_mcap") or 0.0)
     liq = float(rec.get("entry_liq") or rec.get("liq_usd") or 0.0)
     ch = str(rec.get("chain") or "solana").lower()
     if em < 45_000.0 or liq < min_liq or ch == "ethereum":
-        return None, "filtered"
+        return None, None, 0.0, "filtered"
 
     slip = 0.015 if liq >= 100_000.0 else (0.025 if liq >= 50_000.0 else 0.04)
     gas_rt = 0.02 if ch == "base" else 0.10
@@ -236,27 +236,64 @@ def _simulate_meme_record(
 
     # 1. Early 5m weak stop
     if mc5 > 0.0 and mc5 <= ent_f * w5_r:
-        ex = mc5 * (1.0 - slip)
-        return ((ex / ent_f) - 1.0) * 100.0 - fee_rt_pct, "weak_5m"
+        net_roi = ((mc5 * (1.0 - slip) / ent_f) - 1.0) * 100.0 - fee_rt_pct
+        gross_roi = ((mc5 / em) - 1.0) * 100.0
+        return net_roi, gross_roi, max(0.0, gross_roi - net_roi), "weak_5m"
 
     # 2. Reached TP1
     if peak_mc >= ent_f * tp1_m:
         if min_mc <= ent_f * sl_r and mc5 > 0.0 and mc5 < em:
-            return (sl_r * (1.0 - slip) - 1.0) * 100.0 - fee_rt_pct, "sl_before_tp"
+            net_roi = (sl_r * (1.0 - slip) - 1.0) * 100.0 - fee_rt_pct
+            gross_roi = (sl_r - 1.0) * 100.0
+            return net_roi, gross_roi, max(0.0, gross_roi - net_roi), "sl_before_tp"
         leg1 = tp1_f * ((ent_f * tp1_m * (1.0 - slip)) / ent_f)
+        leg1_g = tp1_f * tp1_m
         if is_rug and cur_mc < ent_f * 0.20:
-            rem_ex = min(peak_mc * trail_r, ent_f * 1.05) * (1.0 - 0.10)
+            rem_raw = min(peak_mc * trail_r, ent_f * 1.05)
+            rem_ex = rem_raw * (1.0 - 0.10)
         else:
-            rem_ex = max(cur_mc, min(peak_mc * trail_r, peak_mc)) * (1.0 - slip)
+            rem_raw = max(cur_mc, min(peak_mc * trail_r, peak_mc))
+            rem_ex = rem_raw * (1.0 - slip)
         leg2 = (1.0 - tp1_f) * (rem_ex / ent_f)
-        return ((leg1 + leg2) - 1.0) * 100.0 - fee_rt_pct, "tp1_trail"
+        leg2_g = (1.0 - tp1_f) * (rem_raw / em)
+        net_roi = ((leg1 + leg2) - 1.0) * 100.0 - fee_rt_pct
+        gross_roi = ((leg1_g + leg2_g) - 1.0) * 100.0
+        return net_roi, gross_roi, max(0.0, gross_roi - net_roi), "tp1_trail"
 
     # 3. Rug or SL without TP1
     if is_rug or min_mc <= ent_f * sl_r:
         ex_m = ent_f * sl_r * (1.0 - (0.10 if is_rug else slip))
-        return ((ex_m / ent_f) - 1.0) * 100.0 - fee_rt_pct, ("rug" if is_rug else "sl")
+        net_roi = ((ex_m / ent_f) - 1.0) * 100.0 - fee_rt_pct
+        gross_roi = (sl_r - 1.0) * 100.0
+        return net_roi, gross_roi, max(0.0, gross_roi - net_roi), ("rug" if is_rug else "sl")
 
-    return ((cur_mc * (1.0 - slip) / ent_f) - 1.0) * 100.0 - fee_rt_pct, "mark"
+    net_roi = ((cur_mc * (1.0 - slip) / ent_f) - 1.0) * 100.0 - fee_rt_pct
+    gross_roi = ((cur_mc / em) - 1.0) * 100.0
+    return net_roi, gross_roi, max(0.0, gross_roi - net_roi), "mark"
+
+
+def _simulate_meme_record(
+    rec: dict[str, Any],
+    *,
+    min_liq: float = 25_000.0,
+    tp1_m: float = 2.0,
+    tp1_f: float = 0.50,
+    sl_r: float = 0.78,
+    w5_r: float = 0.85,
+    trail_r: float = 0.75,
+    ticket_usd: float = 7.50,
+) -> tuple[float | None, str]:
+    net_roi, _gross, _drag, tag = _simulate_meme_record_detailed(
+        rec,
+        min_liq=min_liq,
+        tp1_m=tp1_m,
+        tp1_f=tp1_f,
+        sl_r=sl_r,
+        w5_r=w5_r,
+        trail_r=trail_r,
+        ticket_usd=ticket_usd,
+    )
+    return net_roi, tag
 
 
 def walk_forward_meme_replay(
@@ -342,18 +379,20 @@ def compute_loss_autopsy(
     }
     closed_tr = (paper_trader or {}).get("closed_trades") if isinstance(paper_trader, dict) else None
     source = "paper_trades" if (isinstance(closed_tr, list) and len(closed_tr) >= 10) else "ledger_replay"
+    total_drag_usd = 0.0
     if source == "paper_trades":
         for tr in closed_tr or []:
             if not isinstance(tr, dict):
                 continue
+            fees = float(tr.get("fees_usd") or 0.0)
+            total_drag_usd += max(0.0, fees)
             pnl = float(tr.get("pnl_usd") or 0.0)
             if pnl >= 0.0:
                 continue
-            fees = float(tr.get("fees_usd") or 0.0)
             reason = str(tr.get("reason") or "").upper()
             if any(k in reason for k in ("RUG", "LP_DRAIN", "DEV_DUMP")):
                 b = "RUG_LP_TRAP"
-            elif abs(pnl) <= max(0.05, fees * 1.15):
+            elif (pnl + fees) > 0.0:
                 b = "FEE_SLIPPAGE_DRAG"
             elif any(k in reason for k in ("FADING", "TRAIL", "LEAD_OUT")):
                 b = "GREED_GIVEBACK"
@@ -367,14 +406,17 @@ def compute_loss_autopsy(
                 continue
             if str(rec.get("setup") or "").lower() == "thesis":
                 continue
-            roi, tag = _simulate_meme_record(rec, min_liq=25_000.0)
-            if roi is None or roi >= 0.0:
+            roi, gross_roi, drag_pct, tag = _simulate_meme_record_detailed(rec, min_liq=25_000.0)
+            if roi is None or gross_roi is None:
+                continue
+            total_drag_usd += 7.50 * (drag_pct / 100.0)
+            if roi >= 0.0:
                 continue
             loss_u = 7.50 * (abs(roi) / 100.0)
             mm = float(rec.get("max_mult") or 1.0)
             if tag == "rug" or str(rec.get("outcome") or "") == "rug":
                 b = "RUG_LP_TRAP"
-            elif abs(roi) <= 5.0:
+            elif gross_roi > 0.0 and roi < 0.0:
                 b = "FEE_SLIPPAGE_DRAG"
             elif mm >= 1.80:
                 b = "GREED_GIVEBACK"
@@ -382,7 +424,7 @@ def compute_loss_autopsy(
                 b = "BAD_ENTRY"
             buckets[b]["n"] += 1
             buckets[b]["loss_usd"] = round(buckets[b]["loss_usd"] + loss_u, 2)
-    return {"source": source, "buckets": buckets}
+    return {"source": source, "total_drag_usd": round(total_drag_usd, 2), "buckets": buckets}
 
 
 def compute_shadow_regret(ledger: dict[str, Any]) -> list[dict[str, Any]]:
@@ -629,6 +671,7 @@ def build_quant_lab_md(dossier: dict[str, Any], tribunal_md: str = "") -> str:
     ])
     for b_name, b_val in (aut.get("buckets") or {}).items():
         lines.append(f"| `{b_name}` | {int(b_val.get('n') or 0)} | ${float(b_val.get('loss_usd') or 0.0):.2f} |")
+    lines.append(f"\n- Суммарный drag от комиссий/слиппеджа (по всем сделкам): **`${float(aut.get('total_drag_usd') or 0.0):.2f}`**")
 
     regret = dossier.get("shadow_regret") or []
     if regret:
@@ -707,7 +750,14 @@ def main() -> int:
     if args.write_obsidian:
         args.vault.mkdir(parents=True, exist_ok=True)
         (args.vault / ".quant_dossier.json").write_text(json.dumps(dossier, ensure_ascii=False, indent=2), encoding="utf-8")
-        (args.vault / "06 🔬 Quant Lab.md").write_text(build_quant_lab_md(dossier), encoding="utf-8")
+        ql_out_path = args.vault / "06 🔬 Quant Lab.md"
+        preserved_trib = ""
+        if ql_out_path.exists():
+            old_ql = ql_out_path.read_text(encoding="utf-8", errors="ignore")
+            m_idx = old_ql.find("## ⚖️ Вердикт 4-агентного Адверсариал-Трибунала")
+            if m_idx >= 0:
+                preserved_trib = old_ql[m_idx:].strip()
+        ql_out_path.write_text(build_quant_lab_md(dossier, tribunal_md=preserved_trib), encoding="utf-8")
     if args.json:
         print(json.dumps(dossier, ensure_ascii=False, indent=2))
     else:

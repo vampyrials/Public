@@ -1760,7 +1760,14 @@ def main() -> int:
 
         dossier = build_quant_dossier(state, learning_7d, private_state, now_iso=now_iso)
         (vault / ".quant_dossier.json").write_text(_json.dumps(dossier, ensure_ascii=False, indent=2), encoding="utf-8")
-        (vault / "06 🔬 Quant Lab.md").write_text(build_quant_lab_md(dossier), encoding="utf-8")
+        ql_path = vault / "06 🔬 Quant Lab.md"
+        preserved_trib = ""
+        if ql_path.exists():
+            old_ql = ql_path.read_text(encoding="utf-8", errors="ignore")
+            m_idx = old_ql.find("## ⚖️ Вердикт 4-агентного Адверсариал-Трибунала")
+            if m_idx >= 0:
+                preserved_trib = old_ql[m_idx:].strip()
+        ql_path.write_text(build_quant_lab_md(dossier, tribunal_md=preserved_trib), encoding="utf-8")
     except Exception:
         pass
     cleanup_vault_junk(vault)

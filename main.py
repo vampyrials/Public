@@ -153,6 +153,7 @@ from telegram_io import (
     edit_telegram_message,
     answer_callback_query,
     edit_telegram_reply_markup,
+    is_dead_message,
 )
 from digest_ui import bind_digest_ui_providers, format_digest_tab_caption
 
@@ -269,7 +270,11 @@ def _on_bg_done(task: asyncio.Task[Any]) -> None:
 
 def _spawn_bg(coro: Any) -> asyncio.Task[Any]:
     """Запускает фоновую задачу с сильной ссылкой и логированием неперехваченных ошибок."""
-    task = asyncio.create_task(coro)
+    try:
+        task = asyncio.create_task(coro)
+    except RuntimeError:
+        coro.close()
+        raise
     _BACKGROUND_TASKS.add(task)
     task.add_done_callback(_on_bg_done)
     return task
@@ -1982,10 +1987,9 @@ async def handle_callback_query(
                 await _persist_dedup_state_now(client, _FOMO_RADAR_REF)
                 if msg_id:
                     await edit_telegram_message(
-                        client, cfg, msg_id,
+                        client, cfg, chat_id, msg_id,
                         _PAPER_TRADER.format_dashboard_html(),
                         reply_markup=_PAPER_TRADER.build_dashboard_keyboard(),
-                        chat_id=chat_id,
                     )
                 await answer_callback_query(
                     client, cfg, cb_id,
@@ -1997,10 +2001,9 @@ async def handle_callback_query(
                 await _persist_dedup_state_now(client, _FOMO_RADAR_REF)
                 if msg_id:
                     await edit_telegram_message(
-                        client, cfg, msg_id,
+                        client, cfg, chat_id, msg_id,
                         _PAPER_TRADER.format_dashboard_html(),
                         reply_markup=_PAPER_TRADER.build_dashboard_keyboard(),
-                        chat_id=chat_id,
                     )
                 await answer_callback_query(client, cfg, cb_id, "🔄 Paper Trader reset to $50 × 3")
                 return
@@ -2034,10 +2037,9 @@ async def handle_callback_query(
                     await _persist_dedup_state_now(client, _FOMO_RADAR_REF)
                     if msg_id:
                         await edit_telegram_message(
-                            client, cfg, msg_id,
+                            client, cfg, chat_id, msg_id,
                             ev_c["text"],
                             reply_markup=ev_c.get("reply_markup"),
-                            chat_id=chat_id,
                         )
                     await answer_callback_query(client, cfg, cb_id, "✂️ Paper position closed")
                 else:
@@ -4644,7 +4646,11 @@ async def process_fomo_radar_milestones(
             sec_j = job["sec_text"]
             async with edit_sem:
                 any_ok = False
-                for t_chat, t_msg_id, t_thread in rec_j["targets"]:
+                dead_targets: list[tuple[str, int, int | None]] = []
+                for t_chat, t_msg_id, t_thread in list(rec_j["targets"]):
+                    if is_dead_message(t_chat, t_msg_id):
+                        dead_targets.append((t_chat, t_msg_id, t_thread))
+                        continue
                     async with _get_msg_lock(t_chat, t_msg_id):
                         cached_h, cached_mk, c_is_photo, d1_entry_mc = await _hydrate_alert_cache_from_edge(
                             client, t_chat, t_msg_id
@@ -4688,14 +4694,24 @@ async def process_fomo_radar_milestones(
                                             "active_tab": "overview",
                                         }
                                     )
+                                elif is_dead_message(t_chat, t_msg_id):
+                                    dead_targets.append((t_chat, t_msg_id, t_thread))
                             else:
                                 _cache_alert_html(t_chat, t_msg_id, upd_h, upd_mk, active_tab=active_tab)
                                 if upd_mk and await edit_telegram_reply_markup(client, cfg, t_chat, t_msg_id, upd_mk):
                                     any_ok = True
+                                elif is_dead_message(t_chat, t_msg_id):
+                                    dead_targets.append((t_chat, t_msg_id, t_thread))
                         elif cached_mk:
                             upd_mk = _patch_keyboard_action_row(cached_mk, raw_ca_j, new_mc_btn=new_mc_btn)
                             if upd_mk and await edit_telegram_reply_markup(client, cfg, t_chat, t_msg_id, upd_mk):
                                 any_ok = True
+                            elif is_dead_message(t_chat, t_msg_id):
+                                dead_targets.append((t_chat, t_msg_id, t_thread))
+                if dead_targets:
+                    dead_set = {(str(c), int(m)) for c, m, _ in dead_targets}
+                    rec_j["targets"] = [t for t in rec_j["targets"] if (str(t[0]), int(t[1])) not in dead_set]
+                    state_dirty = True
                 if any_ok:
                     rec_j["last_btn_mcap"] = cur_mc_j
                     rec_j["last_ui_edit_ts"] = time.time()

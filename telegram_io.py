@@ -23,9 +23,26 @@ _ALERT_TAB_CACHE: dict[tuple[str, int], str] = {}
 _ALERT_MARKUP_CACHE: dict[tuple[str, int], dict[str, Any]] = {}
 _ALERT_IS_PHOTO_CACHE: dict[tuple[str, int], bool] = {}
 _ALERT_META_CACHE: dict[tuple[str, int], dict[str, Any]] = {}
+_DEAD_MSG_IDS: dict[tuple[str, int], float] = {}
 _MSG_LOCKS: dict[tuple[str, int], asyncio.Lock] = {}
 _TOKEN_LOCKS: dict[str, asyncio.Lock] = {}
 _FOMO_RADAR: Any = None
+
+
+def mark_dead_message(chat_id: str, message_id: int) -> None:
+    """Remembers deleted/missing Telegram messages so edit loops stop hitting HTTP 400."""
+    key = (str(chat_id), int(message_id))
+    _DEAD_MSG_IDS[key] = time.time()
+    _ALERT_RENDERED_TEXT_CACHE.pop(key, None)
+    _ALERT_MARKUP_CACHE.pop(key, None)
+    if len(_DEAD_MSG_IDS) > 500:
+        oldest = sorted(_DEAD_MSG_IDS.items(), key=lambda kv: kv[1])[:100]
+        for ok_k, _ in oldest:
+            _DEAD_MSG_IDS.pop(ok_k, None)
+
+
+def is_dead_message(chat_id: str, message_id: int) -> bool:
+    return (str(chat_id), int(message_id)) in _DEAD_MSG_IDS
 
 _PRIORITY_ALERT_MARKERS: tuple[str, ...] = (
     "APEX ·",
@@ -462,6 +479,8 @@ async def edit_telegram_caption(
     active_tab: str | None = None,
 ) -> bool:
     """Мгновенно обновляет подпись и кнопки у фото-карточки (без перезагрузки картинки)."""
+    if is_dead_message(chat_id, message_id):
+        return False
     key = (str(chat_id), int(message_id))
     safe_cap = _trim_caption_html(caption)
     if safe_cap == _ALERT_RENDERED_TEXT_CACHE.get(key) and (
@@ -484,6 +503,9 @@ async def edit_telegram_caption(
     resp = await request_json_safe(
         client, "POST", url, json_body=payload, timeout=10.0, max_retries=1, ignore_not_modified=True
     )
+    if isinstance(resp, dict) and resp.get("not_found"):
+        mark_dead_message(chat_id, message_id)
+        return False
     ok = bool(resp and resp.get("ok"))
     if ok:
         _cache_alert_html(
@@ -511,6 +533,8 @@ async def _edit_telegram_media_photo_ex(
     active_tab: str | None = None,
 ) -> str:
     """Возвращает 'ok' | 'not_modified' | 'abort' (фатальный 400 — не дублировать) | 'fallback'."""
+    if is_dead_message(chat_id, message_id):
+        return "abort"
     url = f"https://api.telegram.org/bot{cfg.telegram_bot_token}/editMessageMedia"
     safe_cap = _trim_caption_html(caption)
     media_obj = {
@@ -557,8 +581,12 @@ async def _edit_telegram_media_photo_ex(
                         active_tab=active_tab,
                     )
                     return "not_modified"
+                if any(k in low_txt for k in ("message to edit not found", "message_id_invalid", "chat not found")):
+                    mark_dead_message(chat_id, message_id)
+                    logger.debug("editMessageMedia 400 message missing (%s:%s)", chat_id, message_id)
+                    return "abort"
                 logger.warning("editMessageMedia HTTP 400: %s", _redact_secrets(r.text[:200]))
-                if any(k in low_txt for k in ("parse entities", "message to edit not found", "caption is too long")):
+                if any(k in low_txt for k in ("parse entities", "caption is too long")):
                     return "abort"
                 return "fallback"
             res = r.json() if r.status_code == 200 else None
@@ -601,6 +629,8 @@ async def edit_alert_smart(
     Универсальный редактор карточки: выбирает editMessageMedia / editMessageCaption / editMessageText.
     Гарантирует, что reply_markup=None никогда не сотрёт кнопки с алерта!
     """
+    if is_dead_message(chat_id, message_id):
+        return False
     eff_markup = reply_markup if isinstance(reply_markup, dict) else _get_cached_alert_markup(chat_id, message_id)
     if require_markup and not isinstance(eff_markup, dict):
         logger.debug("edit_alert_smart пропущен для %s:%s — нет reply_markup в кэше (защита кнопок)", chat_id, message_id)
@@ -660,6 +690,8 @@ async def edit_telegram_message(
     active_tab: str | None = None,
 ) -> bool:
     """Тихо обновляет уже отправленное текстовое сообщение в Telegram (с pre-check и ignore_not_modified)."""
+    if is_dead_message(chat_id, message_id):
+        return False
     key = (str(chat_id), int(message_id))
     if text == _ALERT_RENDERED_TEXT_CACHE.get(key) and (
         reply_markup is None or reply_markup == _ALERT_MARKUP_CACHE.get(key)
@@ -682,6 +714,9 @@ async def edit_telegram_message(
     resp = await request_json_safe(
         client, "POST", url, json_body=payload, timeout=10.0, max_retries=1, ignore_not_modified=True
     )
+    if isinstance(resp, dict) and resp.get("not_found"):
+        mark_dead_message(chat_id, message_id)
+        return False
     ok = bool(resp and resp.get("ok"))
     if ok:
         _cache_alert_html(
@@ -723,6 +758,8 @@ async def edit_telegram_reply_markup(
     message_id: int,
     reply_markup: dict[str, Any],
 ) -> bool:
+    if is_dead_message(chat_id, message_id):
+        return False
     key = (str(chat_id), int(message_id))
     if reply_markup == _ALERT_MARKUP_CACHE.get(key):
         return True
@@ -735,6 +772,9 @@ async def edit_telegram_reply_markup(
     resp = await request_json_safe(
         client, "POST", url, json_body=payload, timeout=8.0, max_retries=1, ignore_not_modified=True
     )
+    if isinstance(resp, dict) and resp.get("not_found"):
+        mark_dead_message(chat_id, message_id)
+        return False
     ok = bool(resp and resp.get("ok"))
     if ok:
         _cache_alert_html(chat_id, message_id, None, reply_markup)
