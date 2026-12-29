@@ -21,6 +21,35 @@ MULTICHAIN_IGNORED_SYMBOLS = {
     "OKB", "WOKB", "USDG", "USDT0", "USD₮0", "XETH", "XBTC", "WETH.E", "USDC.E",
 }
 
+BLOCKED_KOL_HANDLES: frozenset[str] = frozenset({
+    "cented",
+    "decu",
+    "orangie",
+    "ansem",
+    "blknoiz06",
+})
+BLOCKED_KOL_WALLETS: frozenset[str] = frozenset({
+    "83b2lmf12alec92kur3dura8vvuklaxutml31acczncm",  # orangie SOL
+    "0x0eb6f8e5c8bc7d5c920d485b7b3d52e56cdef21f",   # orangie EVM
+})
+_BLOCKED_KOL_RE = re.compile(r"^(?:cented|decu|orangie|ansem|blknoiz06)(?:[_.-]|\d|$)", re.IGNORECASE)
+
+
+def is_blocked_kol_handle(handle: str, display_name: str = "") -> bool:
+    """Permanent owner blocklist for noisy/farm KOLs (cented, decu, orangie, ansem)."""
+    for raw in (handle, display_name):
+        s = str(raw or "").strip().lstrip("@").lower()
+        if not s:
+            continue
+        if s in BLOCKED_KOL_HANDLES or _BLOCKED_KOL_RE.match(s):
+            return True
+    return False
+
+
+def is_blocked_kol_wallet(wallet: str) -> bool:
+    w = str(wallet or "").strip().lower()
+    return bool(w and w in BLOCKED_KOL_WALLETS)
+
 _SOL_MINT_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
 _KEY_QS_RE = re.compile(r"([?&](?:key|api_key|api-key|apikey|token)=)[^&\s'\"]+", re.IGNORECASE)
 _BEARER_RE = re.compile(r"(Bearer\s+)[A-Za-z0-9._\-]+", re.IGNORECASE)
@@ -873,6 +902,10 @@ class FomoDirectory:
             for item in items:
                 if not isinstance(item, dict) or not item.get("handle"):
                     continue
+                if is_blocked_kol_handle(str(item.get("handle") or ""), str(item.get("displayName") or "")):
+                    continue
+                if is_blocked_kol_wallet(str(item.get("solana") or "")) or is_blocked_kol_wallet(str(item.get("evm") or "")):
+                    continue
                 self._index_item(item)
             logger.info(
                 "Загружена база FOMO: %d трейдеров (%d EVM, %d Solana)",
@@ -918,74 +951,137 @@ class FomoDirectory:
             if "elysium_holders" in (it.get("windows") or [])
         )
 
-    def merge_external_solana_kols(self, entries: list[dict[str, Any]]) -> int:
-        """Merges runtime-only external Solana KOL wallets (e.g. kolscan.io) without overwriting FOMO profiles or Git JSON."""
+    def merge_social_trading_traders(self, entries: list[dict[str, Any]], *, source: str = "") -> int:
+        """
+        Merges live social-trading rosters (FOMO v2 REST leaderboard & Pump.fun official paid callouts)
+        in memory without overwriting Git fomo_kols.json, enforcing the permanent KOL blocklist.
+        """
         if not isinstance(entries, list):
             return 0
-        ordered: list[dict[str, Any]] = []
-        seen_sol: set[str] = set()
+        src_tag = str(source or "").strip().lower()
+        keep_other = [
+            it
+            for it in self.external_sol_kols
+            if isinstance(it, dict)
+            and (not src_tag or str(it.get("external_source") or "").strip().lower() != src_tag)
+            and not is_blocked_kol_handle(str(it.get("handle") or ""), str(it.get("displayName") or ""))
+            and not is_blocked_kol_wallet(str(it.get("solana") or ""))
+            and not is_blocked_kol_wallet(str(it.get("evm") or ""))
+        ]
+        ordered_new: list[dict[str, Any]] = []
+        seen_keys: set[str] = {str(x.get("solana") or "") for x in keep_other if x.get("solana")}
         added = 0
+
         for raw in entries:
             if not isinstance(raw, dict):
                 continue
-            sol = str(raw.get("solana") or "").strip()
+            eff_src = str(src_tag or raw.get("external_source") or "").strip().lower()
             h_raw = str(raw.get("handle") or "").strip().lstrip("@")
-            if len(sol) < 32 or not h_raw or sol in seen_sol:
+            disp_raw = str(raw.get("displayName") or "").strip()
+            sol = str(raw.get("solana") or "").strip()
+            evm = str(raw.get("evm") or "").strip().lower()
+            if not h_raw:
                 continue
-            seen_sol.add(sol)
+            if is_blocked_kol_handle(h_raw, disp_raw):
+                continue
+            if is_blocked_kol_wallet(sol) or is_blocked_kol_wallet(evm):
+                continue
+            has_sol = len(sol) >= 32 and not sol.startswith("0x")
+            has_evm = evm.startswith("0x") and len(evm) == 42
+            if not has_sol and not has_evm:
+                continue
+
+            if eff_src == "fomo_live":
+                cur = (
+                    (self.by_solana.get(sol) if has_sol else None)
+                    or (self.by_evm.get(evm) if has_evm else None)
+                    or self.by_handle.get(h_raw.lower())
+                )
+                if isinstance(cur, dict):
+                    if cur.get("external_source") not in ("pumpfun",):
+                        cur["fomo_verified"] = True
+                    for fk in ("pnl_24h", "pnl_7d", "pnl_30d", "followers", "trades", "fomo_live_rank", "x_url"):
+                        if raw.get(fk) is not None and raw.get(fk) != "":
+                            cur[fk] = raw[fk]
+                    if has_sol and not cur.get("solana"):
+                        cur["solana"] = sol
+                        self.by_solana[sol] = cur
+                    if has_evm and not cur.get("evm"):
+                        cur["evm"] = evm
+                        self.by_evm[evm] = cur
+                    if has_sol and sol not in seen_keys:
+                        seen_keys.add(sol)
+                        ordered_new.append(cur)
+                    continue
+
+                item_f: dict[str, Any] = {
+                    "handle": h_raw,
+                    "displayName": disp_raw or h_raw,
+                    "userId": str(raw.get("userId") or ""),
+                    "solana": sol if has_sol else "",
+                    "evm": evm if has_evm else "",
+                    "followers": int(raw.get("followers") or 0),
+                    "trades": int(raw.get("trades") or 0),
+                    "pnl_24h": float(raw.get("pnl_24h") or 0.0) if raw.get("pnl_24h") is not None else None,
+                    "pnl_7d": float(raw.get("pnl_7d") or 0.0) if raw.get("pnl_7d") is not None else None,
+                    "pnl_30d": float(raw.get("pnl_30d") or 0.0) if raw.get("pnl_30d") is not None else None,
+                    "fomo_live_rank": int(raw.get("fomo_live_rank") or 0),
+                    "fomo_verified": True,
+                    "external_source": "fomo_live",
+                }
+                self._index_item(item_f)
+                if has_sol and sol not in seen_keys:
+                    seen_keys.add(sol)
+                    ordered_new.append(item_f)
+                added += 1
+                continue
+
+            if not has_sol or sol in seen_keys:
+                continue
             cur_sol = self.by_solana.get(sol)
             if isinstance(cur_sol, dict):
-                if cur_sol.get("external_source") == "kolscan":
-                    for fk in (
-                        "pnl_24h",
-                        "pnl_7d",
-                        "pnl_30d",
-                        "kolscan_profit_sol",
-                        "kolscan_wr",
-                        "kolscan_wins",
-                        "kolscan_losses",
-                        "kolscan_tf",
-                        "x_url",
-                    ):
-                        if fk in raw:
-                            cur_sol[fk] = raw[fk]
-                    ordered.append(cur_sol)
+                if cur_sol.get("external_source") == "pumpfun":
+                    for pk in ("pumpfun_paid_usdc", "pumpfun_payouts", "pumpfun_score", "pumpfun_callouts", "x_url"):
+                        if pk in raw and raw[pk] not in (None, ""):
+                            cur_sol[pk] = raw[pk]
                 else:
-                    if not cur_sol.get("x_url") and raw.get("x_url"):
-                        cur_sol["x_url"] = str(raw["x_url"]).strip()
-                    ordered.append(cur_sol)
+                    cur_sol["pumpfun_verified"] = True
+                    for pk in ("pumpfun_paid_usdc", "pumpfun_payouts", "pumpfun_score", "pumpfun_callouts"):
+                        if raw.get(pk) is not None:
+                            cur_sol[pk] = raw[pk]
+                seen_keys.add(sol)
+                ordered_new.append(cur_sol)
                 continue
+
             cand_handle = h_raw
             h_key = cand_handle.lower()
             existing_h = self.by_handle.get(h_key)
             if isinstance(existing_h, dict) and str(existing_h.get("solana") or "").strip() != sol:
-                cand_handle = f"{h_raw}_ks"
+                cand_handle = f"{h_raw}_pf"
                 h_key = cand_handle.lower()
                 existing_h2 = self.by_handle.get(h_key)
                 if isinstance(existing_h2, dict) and str(existing_h2.get("solana") or "").strip() != sol:
                     cand_handle = f"{h_raw}_{sol[:4]}"
                     h_key = cand_handle.lower()
-            item: dict[str, Any] = {
+            item_pf: dict[str, Any] = {
                 "handle": cand_handle,
                 "x_url": str(raw.get("x_url") or "").strip(),
                 "solana": sol,
-                "pnl_24h": float(raw.get("pnl_24h") or 0.0),
-                "pnl_7d": float(raw.get("pnl_7d") or 0.0),
-                "pnl_30d": float(raw.get("pnl_30d") or 0.0),
-                "kolscan_profit_sol": float(raw.get("kolscan_profit_sol") or 0.0),
-                "kolscan_wr": float(raw.get("kolscan_wr") or 0.0),
-                "kolscan_wins": int(raw.get("kolscan_wins") or 0),
-                "kolscan_losses": int(raw.get("kolscan_losses") or 0),
-                "kolscan_tf": int(raw.get("kolscan_tf") or 30),
+                "pumpfun_paid_usdc": float(raw.get("pumpfun_paid_usdc") or 0.0),
+                "pumpfun_payouts": int(raw.get("pumpfun_payouts") or 0),
+                "pumpfun_score": float(raw.get("pumpfun_score") or 0.0),
+                "pumpfun_callouts": int(raw.get("pumpfun_callouts") or 0),
                 "fomo_verified": False,
-                "kolscan_verified": True,
-                "external_source": "kolscan",
+                "pumpfun_verified": True,
+                "external_source": "pumpfun",
             }
-            self.by_handle[h_key] = item
-            self.by_solana[sol] = item
-            ordered.append(item)
+            self.by_handle[h_key] = item_pf
+            self.by_solana[sol] = item_pf
+            seen_keys.add(sol)
+            ordered_new.append(item_pf)
             added += 1
-        self.external_sol_kols = ordered
+
+        self.external_sol_kols = ordered_new + keep_other
         return added
 
     def save(self) -> None:
@@ -995,7 +1091,9 @@ class FomoDirectory:
                 (
                     x
                     for x in self.by_handle.values()
-                    if isinstance(x, dict) and x.get("external_source") != "kolscan"
+                    if isinstance(x, dict)
+                    and x.get("external_source") not in ("pumpfun", "fomo_live")
+                    and not is_blocked_kol_handle(str(x.get("handle") or ""), str(x.get("displayName") or ""))
                 ),
                 key=lambda x: _safe_int(x.get("followers"), 0),
                 reverse=True,

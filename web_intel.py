@@ -995,158 +995,263 @@ async def call_llm_with_fallback(
     return "⚠️ AI audit unavailable (all models temporarily offline)."
 
 
-_KOLSCAN_RESERVED_TW = {"home", "i", "search", "explore", "intent", "share", "status"}
-_KOLSCAN_HEADERS = {
-    "User-Agent": (
-        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
-        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36"
-    ),
-    "Accept": "text/html",
-}
+_SOL_ADDR_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
 
 
-def parse_kolscan_leaderboard_html(
-    html_text: str,
+def parse_fomo_leaderboard_payload(
+    payload: Any,
     *,
-    max_wallets: int = 60,
-    sol_usd: float = 140.0,
+    window: str = "7d",
+    max_traders: int = 80,
 ) -> list[dict[str, Any]]:
-    """Parses live kolscan.io/leaderboard SSR payload into filtered profitable Solana KOL profiles."""
-    if not html_text:
+    """Parses FOMO API v2 leaderboard JSON (GET /v2/leaderboard/{window}) and enforces KOL blocklist."""
+    from fomo_tracker import is_blocked_kol_handle, is_blocked_kol_wallet
+
+    if not isinstance(payload, dict):
         return []
-    unesc = html_text.replace('\\"', '"')
-    by_w: dict[str, dict[str, Any]] = {}
-    for m in re.finditer(
-        r'\{[^{}]*"wallet_address"\s*:\s*"[1-9A-HJ-NP-Za-km-z]{32,44}"[^{}]*\}',
-        unesc,
-    ):
-        try:
-            obj = json.loads(m.group(0))
-        except Exception:
+    rows = payload.get("traders") if isinstance(payload.get("traders"), list) else payload.get("data")
+    if not isinstance(rows, list):
+        return []
+    win_l = str(window or "7d").strip().lower()
+    pnl_field = "pnl_24h" if win_l == "24h" else ("pnl_30d" if win_l == "30d" else "pnl_7d")
+    out: list[dict[str, Any]] = []
+    seen_h: set[str] = set()
+    for row in rows:
+        if not isinstance(row, dict):
             continue
-        if not isinstance(obj, dict):
+        handle = str(row.get("handle") or "").strip().lstrip("@")
+        disp = str(row.get("displayName") or handle).strip()
+        if not handle or handle.lower() in seen_h:
+            continue
+        if is_blocked_kol_handle(handle, disp):
             continue
         try:
-            tf = int(obj.get("timeframe") or 0)
+            pnl_usd = float(row.get("pnlUsd") or 0.0)
         except (TypeError, ValueError):
+            pnl_usd = 0.0
+        if pnl_usd <= 0.0:
             continue
-        if tf not in (1, 7, 30):
+        if row.get("trades") is not None:
+            try:
+                if int(row.get("trades") or 0) < 3:
+                    continue
+            except (TypeError, ValueError):
+                pass
+        wallets = row.get("wallets") if isinstance(row.get("wallets"), dict) else {}
+        if "verified" in wallets and wallets.get("verified") is False:
             continue
-        wallet = str(obj.get("wallet_address") or "").strip()
-        if not wallet or len(wallet) < 32 or len(wallet) > 44:
+        sol = str(wallets.get("solana") or "").strip()
+        evm = str(wallets.get("evm") or "").strip().lower()
+        if is_blocked_kol_wallet(sol) or is_blocked_kol_wallet(evm):
             continue
-        rec = by_w.setdefault(
-            wallet,
-            {
-                "wallet": wallet,
-                "name": str(obj.get("name") or "").strip(),
-                "twitter": str(obj.get("twitter") or "").strip(),
-                "tfs": {},
-            },
-        )
-        if not rec["name"] and obj.get("name"):
-            rec["name"] = str(obj.get("name") or "").strip()
-        if not rec["twitter"] and obj.get("twitter"):
-            rec["twitter"] = str(obj.get("twitter") or "").strip()
-        try:
-            prof = float(obj.get("profit") or 0.0)
-        except (TypeError, ValueError):
-            prof = 0.0
-        try:
-            wins = max(0, int(obj.get("wins") or 0))
-            losses = max(0, int(obj.get("losses") or 0))
-        except (TypeError, ValueError):
-            wins, losses = 0, 0
-        prev_tf = rec["tfs"].get(tf)
-        if prev_tf is None or prof > float(prev_tf["profit"]):
-            rec["tfs"][tf] = {"profit": prof, "wins": wins, "losses": losses}
-
-    sol_px = max(20.0, float(sol_usd or 140.0))
-    scored: list[tuple[float, dict[str, Any]]] = []
-    for wallet, rec in by_w.items():
-        tfs = rec["tfs"]
-        best_tf = 30 if 30 in tfs else (7 if 7 in tfs else 1)
-        st = tfs.get(best_tf) or {}
-        best_profit = float(st.get("profit") or 0.0)
-        wins = int(st.get("wins") or 0)
-        losses = int(st.get("losses") or 0)
-        tot = wins + losses
-        wr = (wins / tot) if tot > 0 else 0.0
-        if best_profit < 5.0 or tot < 3:
+        valid_sol = sol if _SOL_ADDR_RE.match(sol) else ""
+        valid_evm = evm if (evm.startswith("0x") and len(evm) == 42) else ""
+        if not valid_sol and not valid_evm:
             continue
-        if not (wr >= 0.40 or (best_profit >= 50.0 and wr >= 0.35)):
-            continue
-        tw_url = rec["twitter"]
-        clean_handle = ""
-        verified_x_url = ""
-        if tw_url:
-            m_tw = re.search(
-                r"https?://(?:x\.com|twitter\.com)/([A-Za-z0-9_]{2,24})(?:[/?#]|$)",
-                tw_url,
-                re.I,
-            )
-            if m_tw and m_tw.group(1).lower() not in _KOLSCAN_RESERVED_TW:
-                clean_handle = m_tw.group(1)
-                verified_x_url = f"https://x.com/{clean_handle}"
-        if not clean_handle:
-            clean_handle = re.sub(r"[^A-Za-z0-9_]", "", rec["name"])[:24]
-        if not clean_handle:
-            clean_handle = f"ks_{wallet[:6]}"
-        p1 = float((tfs.get(1) or {}).get("profit") or 0.0)
-        p7 = float((tfs.get(7) or {}).get("profit") or 0.0)
-        p30 = float((tfs.get(30) or {}).get("profit") or 0.0)
-        tf_bonus = 1.5 if (7 in tfs and 30 in tfs) else (1.2 if best_tf in (7, 30) else 0.8)
-        score = best_profit * wr * tf_bonus
-        scored.append(
-            (
-                score,
-                {
-                    "handle": clean_handle,
-                    "x_url": verified_x_url,
-                    "solana": wallet,
-                    "pnl_24h": round(p1 * sol_px, 2),
-                    "pnl_7d": round(p7 * sol_px, 2),
-                    "pnl_30d": round(p30 * sol_px, 2),
-                    "kolscan_profit_sol": round(best_profit, 2),
-                    "kolscan_wr": round(wr, 3),
-                    "kolscan_wins": wins,
-                    "kolscan_losses": losses,
-                    "kolscan_tf": best_tf,
-                    "fomo_verified": False,
-                    "kolscan_verified": True,
-                    "external_source": "kolscan",
-                },
-            )
-        )
-    scored.sort(key=lambda item: item[0], reverse=True)
-    return [item for _sc, item in scored[: max(1, int(max_wallets))]]
+        seen_h.add(handle.lower())
+        item: dict[str, Any] = {
+            "handle": handle,
+            "displayName": disp or handle,
+            "userId": str(row.get("userId") or ""),
+            "solana": valid_sol,
+            "evm": valid_evm,
+            "followers": int(row.get("followers") or 0),
+            "trades": int(row.get("trades") or 0),
+            pnl_field: round(pnl_usd, 2),
+            "fomo_live_rank": int(row.get("rank") or 0),
+            "fomo_verified": True,
+            "external_source": "fomo_live",
+        }
+        out.append(item)
+        if len(out) >= max(1, int(max_traders)):
+            break
+    return out
 
 
-async def fetch_kolscan_solana_kols(
+async def fetch_fomo_social_leaders(
     client: httpx.AsyncClient,
+    api_key: str,
     *,
-    max_wallets: int = 60,
-    sol_usd: float = 140.0,
+    windows: tuple[str, ...] = ("7d", "24h"),
+    limit: int = 100,
     timeout: float = 10.0,
 ) -> list[dict[str, Any]]:
-    """Fetches profitable Solana KOL wallets from kolscan.io/leaderboard (free, keyless, fail-open)."""
-    try:
-        r = await client.get(
-            "https://kolscan.io/leaderboard",
-            headers=_KOLSCAN_HEADERS,
-            follow_redirects=True,
-            timeout=timeout,
-        )
-        if r.status_code != 200 or not r.text:
-            return []
-        return parse_kolscan_leaderboard_html(
-            r.text,
-            max_wallets=max_wallets,
-            sol_usd=sol_usd,
-        )
-    except Exception as exc:
-        logger.debug("fetch_kolscan_solana_kols error: %s", _redact_secrets(exc))
+    """Fetches FOMO v2 REST leaderboard (12h throttle friendly, zero WS dependency, fail-open)."""
+    key = str(api_key or "").strip()
+    if not key:
         return []
+    merged: dict[str, dict[str, Any]] = {}
+    headers = {"Authorization": f"Bearer {key}", "Accept": "application/json"}
+    for win in windows:
+        try:
+            r = await client.get(
+                f"https://api.fomoapi.io/v2/leaderboard/{win}",
+                params={"limit": max(1, min(150, int(limit)))},
+                headers=headers,
+                timeout=timeout,
+            )
+            if r.status_code != 200:
+                continue
+            rows = parse_fomo_leaderboard_payload(r.json(), window=win, max_traders=limit)
+            for item in rows:
+                hk = item["handle"].lower()
+                cur = merged.get(hk)
+                if cur is None:
+                    merged[hk] = dict(item)
+                else:
+                    for fk in ("pnl_24h", "pnl_7d", "pnl_30d", "solana", "evm", "followers", "trades", "fomo_live_rank"):
+                        if item.get(fk) not in (None, "", 0):
+                            cur[fk] = item[fk]
+        except Exception as exc:
+            logger.debug("fetch_fomo_social_leaders (%s) error: %s", win, _redact_secrets(exc))
+            continue
+    return sorted(
+        merged.values(),
+        key=lambda x: (
+            max(0.0, float(x.get("pnl_7d") or 0.0)),
+            max(0.0, float(x.get("pnl_24h") or 0.0)),
+            int(x.get("followers") or 0),
+        ),
+        reverse=True,
+    )
+
+
+def parse_pumpfun_social_leaders(
+    payouts_payload: Any,
+    callouts_payload: Any = None,
+    *,
+    max_wallets: int = 60,
+) -> list[dict[str, Any]]:
+    """Parses official Pump.fun v1 paid-callout & callout leaderboards, enforcing the KOL blocklist."""
+    from fomo_tracker import is_blocked_kol_handle, is_blocked_kol_wallet
+
+    by_w: dict[str, dict[str, Any]] = {}
+
+    def _pick_sol(entry: dict[str, Any]) -> str:
+        w0 = str(entry.get("walletAddress") or "").strip()
+        if _SOL_ADDR_RE.match(w0):
+            return w0
+        wl = entry.get("wallets")
+        if isinstance(wl, list):
+            for cand in wl:
+                cs = str(cand or "").strip()
+                if _SOL_ADDR_RE.match(cs):
+                    return cs
+        return ""
+
+    p_entries = (payouts_payload.get("entries") if isinstance(payouts_payload, dict) else payouts_payload) or []
+    if isinstance(p_entries, list):
+        for e in p_entries:
+            if not isinstance(e, dict):
+                continue
+            uname = str(e.get("username") or "").strip().lstrip("@")
+            sol = _pick_sol(e)
+            if not sol or is_blocked_kol_handle(uname) or is_blocked_kol_wallet(sol):
+                continue
+            try:
+                paid_u = float(e.get("totalPaidUsdc") or 0.0)
+                cnt = int(e.get("payoutCount") or 0)
+            except (TypeError, ValueError):
+                paid_u, cnt = 0.0, 0
+            rec = by_w.setdefault(
+                sol,
+                {
+                    "handle": re.sub(r"[^A-Za-z0-9_]", "", uname)[:24] or f"pf_{sol[:6]}",
+                    "solana": sol,
+                    "pumpfun_paid_usdc": 0.0,
+                    "pumpfun_payouts": 0,
+                    "pumpfun_score": 0.0,
+                    "pumpfun_callouts": 0,
+                    "fomo_verified": False,
+                    "pumpfun_verified": True,
+                    "external_source": "pumpfun",
+                },
+            )
+            rec["pumpfun_paid_usdc"] = max(float(rec["pumpfun_paid_usdc"]), round(paid_u, 2))
+            rec["pumpfun_payouts"] = max(int(rec["pumpfun_payouts"]), max(0, cnt))
+
+    c_entries = (callouts_payload.get("entries") if isinstance(callouts_payload, dict) else callouts_payload) or []
+    if isinstance(c_entries, list):
+        for e in c_entries:
+            if not isinstance(e, dict):
+                continue
+            uname = str(e.get("username") or "").strip().lstrip("@")
+            sol = _pick_sol(e)
+            if not sol or is_blocked_kol_handle(uname) or is_blocked_kol_wallet(sol):
+                continue
+            try:
+                score_v = float(e.get("score") or 0.0)
+                tot_co = int(e.get("totalCallouts") or 0)
+                two_x_pct = float(e.get("twoXPercent") or 0.0)
+            except (TypeError, ValueError):
+                score_v, tot_co, two_x_pct = 0.0, 0, 0.0
+            if tot_co < 3 or (score_v <= 0.0 and two_x_pct < 35.0):
+                continue
+            rec = by_w.setdefault(
+                sol,
+                {
+                    "handle": re.sub(r"[^A-Za-z0-9_]", "", uname)[:24] or f"pf_{sol[:6]}",
+                    "solana": sol,
+                    "pumpfun_paid_usdc": 0.0,
+                    "pumpfun_payouts": 0,
+                    "pumpfun_score": 0.0,
+                    "pumpfun_callouts": 0,
+                    "fomo_verified": False,
+                    "pumpfun_verified": True,
+                    "external_source": "pumpfun",
+                },
+            )
+            rec["pumpfun_score"] = max(float(rec["pumpfun_score"]), round(score_v, 2))
+            rec["pumpfun_callouts"] = max(int(rec["pumpfun_callouts"]), max(0, tot_co))
+
+    qualified: list[tuple[float, dict[str, Any]]] = []
+    for rec in by_w.values():
+        paid_u = float(rec["pumpfun_paid_usdc"])
+        cnt = int(rec["pumpfun_payouts"])
+        sc = float(rec["pumpfun_score"])
+        co_n = int(rec["pumpfun_callouts"])
+        if not (paid_u > 0.0 or cnt >= 1 or (co_n >= 3 and sc > 0.0)):
+            continue
+        if is_blocked_kol_handle(str(rec.get("handle") or "")):
+            continue
+        rank_sc = paid_u * 2.0 + sc + cnt * 100.0
+        qualified.append((rank_sc, rec))
+    qualified.sort(key=lambda kv: kv[0], reverse=True)
+    return [item for _rs, item in qualified[: max(1, int(max_wallets))]]
+
+
+async def fetch_pumpfun_social_leaders(
+    client: httpx.AsyncClient,
+    api_key: str,
+    *,
+    max_wallets: int = 60,
+    timeout: float = 10.0,
+) -> list[dict[str, Any]]:
+    """Fetches official Pump.fun v1 paid-callout & caller leaderboards (requires pf_live_... key, fail-open)."""
+    key = str(api_key or "").strip()
+    if not key:
+        return []
+    headers = {"Authorization": f"Bearer {key}", "Accept": "application/json"}
+    payouts_data: Any = None
+    callouts_data: Any = None
+    for idx, url in enumerate(
+        (
+            "https://api.pump.fun/v1/payouts/leaderboard?period=1w&pageSize=100",
+            "https://api.pump.fun/v1/callout-leaderboard?pageSize=100",
+        )
+    ):
+        try:
+            r = await client.get(url, headers=headers, timeout=timeout)
+            if r.status_code != 200:
+                continue
+            if idx == 0:
+                payouts_data = r.json()
+            else:
+                callouts_data = r.json()
+        except Exception as exc:
+            logger.debug("fetch_pumpfun_social_leaders error: %s", _redact_secrets(exc))
+            continue
+    return parse_pumpfun_social_leaders(payouts_data, callouts_data, max_wallets=max_wallets)
 
 
 

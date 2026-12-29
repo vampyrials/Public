@@ -12313,61 +12313,83 @@ vm.runInNewContext(src, ctx);
             bot_main._LEARNING_LEDGER.clear()
             bot_main._LEARNING_LEDGER.update(orig_ledger)
 
-        # 3. parse_kolscan_leaderboard_html parses RSC JSON, filters trash, prefers 30d/7d, derives clean handle
-        w_good = "5YRgrP3mjGzrzirYYN5HAQH19cTYREYwGxW6XRJQUzij"
-        w_zero = "6HJetMbd999999999999999999999999999999999999"
-        w_null = "7HJetMbd999999999999999999999999999999999999"
-        w_bad_wr = "8HJetMbd999999999999999999999999999999999999"
-        w_name = "9HJetMbd999999999999999999999999999999999999"
-        sample_objs = [
-            {"wallet_address": w_good, "name": "GoodGuy", "twitter": "https://x.com/goodguy_sol?ref=1", "profit": 25.0, "wins": 10, "losses": 5, "timeframe": 7},
-            {"wallet_address": w_good, "name": "GoodGuy", "twitter": "https://x.com/goodguy_sol", "profit": 120.0, "wins": 40, "losses": 20, "timeframe": 30},
-            {"wallet_address": w_zero, "name": "ZeroTrades", "twitter": "https://x.com/zero", "profit": 500.0, "wins": 0, "losses": 0, "timeframe": 30},
-            {"wallet_address": w_null, "name": "NullTf", "twitter": "https://x.com/nulltf", "profit": 500.0, "wins": 20, "losses": 2, "timeframe": None},
-            {"wallet_address": w_bad_wr, "name": "LowWr", "twitter": "https://x.com/lowwr", "profit": 20.0, "wins": 2, "losses": 18, "timeframe": 30},
-            {"wallet_address": w_name, "name": "Alpha! Bot$", "twitter": "https://x.com/home", "profit": 30.0, "wins": 6, "losses": 4, "timeframe": 1},
-        ]
-        fake_html = "RSC:" + _json.dumps(sample_objs).replace('"', '\\"')
-        parsed = web_intel.parse_kolscan_leaderboard_html(fake_html, max_wallets=10, sol_usd=150.0)
-        self.assertEqual([x["solana"] for x in parsed], [w_good, w_name])
-        self.assertEqual(parsed[0]["handle"], "goodguy_sol")
-        self.assertEqual(parsed[0]["kolscan_tf"], 30)
-        self.assertAlmostEqual(parsed[0]["pnl_30d"], 18000.0, places=1)
-        self.assertEqual(parsed[1]["handle"], "AlphaBot")
-        self.assertEqual(len(web_intel.parse_kolscan_leaderboard_html(fake_html, max_wallets=1, sol_usd=150.0)), 1)
+        # 3. ZERO kolscan anywhere in runtime modules + FOMO v2 & Pump.fun social-trading parsers + permanent blocklist
+        for rfile in ("web_intel.py", "formatting_ui.py", "fomo_tracker.py", "main.py"):
+            self.assertNotIn("kolscan", Path(rfile).read_text(encoding="utf-8").lower(), msg=f"kolscan leaked in {rfile}")
 
-        # 4. FomoDirectory.merge_external_solana_kols preserves FOMO profiles, disambiguates handle, and never writes to Git JSON
+        w_good = "5YRgrP3mjGzrzirYYN5HAQH19cTYREYwGxW6XRJQUzij"
+        w_pf = "6YRgrP3mjGzrzirYYN5HAQH19cTYREYwGxW6XRJQUzik"
+        w_new_fomo = "7YRgrP3mjGzrzirYYN5HAQH19cTYREYwGxW6XRJQUzim"
+        w_orangie = "83b2LMf12aLec92kur3duRA8VvUkLaXUtML31aCcZNCM"
+        evm_fomo = "0x" + "c" * 40
+        evm_orangie = "0x0eb6f8e5c8bc7d5c920d485b7b3d52e56cdef21f"
+
+        fomo_payload = {
+            "window": "7d",
+            "traders": [
+                {"rank": 1, "handle": "ansem", "displayName": "Ansem", "pnlUsd": 900000, "trades": 50, "followers": 99999, "wallets": {"solana": w_pf, "evm": "", "verified": True}},
+                {"rank": 2, "handle": "Cented_alt", "displayName": "Cented", "pnlUsd": 800000, "trades": 40, "followers": 50000, "wallets": {"solana": w_pf, "evm": "", "verified": True}},
+                {"rank": 3, "handle": "goodguy_sol", "displayName": "GoodGuy", "pnlUsd": 120000, "trades": 25, "followers": 10000, "wallets": {"solana": w_good, "evm": evm_fomo, "verified": True}},
+                {"rank": 4, "handle": "fresh_fomo", "displayName": "FreshFomo", "pnlUsd": 50000, "trades": 12, "followers": 5000, "wallets": {"solana": w_new_fomo, "evm": "", "verified": True}},
+                {"rank": 5, "handle": "alias_o", "displayName": "Sneaky", "pnlUsd": 40000, "trades": 10, "followers": 100, "wallets": {"solana": w_orangie, "evm": evm_orangie, "verified": True}},
+            ],
+        }
+        parsed_f = web_intel.parse_fomo_leaderboard_payload(fomo_payload, window="7d", max_traders=10)
+        self.assertEqual([x["handle"] for x in parsed_f], ["goodguy_sol", "fresh_fomo"])
+        self.assertEqual(parsed_f[0]["pnl_7d"], 120000.0)
+        self.assertTrue(parsed_f[0]["fomo_verified"])
+
+        pf_payouts = {
+            "entries": [
+                {"username": "decu", "walletAddress": w_pf, "totalPaidUsdc": 9999, "payoutCount": 5},
+                {"username": "orangie", "walletAddress": w_orangie, "totalPaidUsdc": 8888, "payoutCount": 4},
+                {"username": "pf_caller", "walletAddress": w_pf, "totalPaidUsdc": 4200, "payoutCount": 3},
+            ]
+        }
+        pf_callouts = {
+            "entries": [
+                {"username": "ansem", "walletAddress": w_pf, "score": 999, "totalCallouts": 20, "twoXPercent": 80},
+                {"username": "pf_caller", "walletAddress": w_pf, "score": 250, "totalCallouts": 12, "twoXPercent": 58},
+                {"username": "noise_low", "walletAddress": "9YRgrP3mjGzrzirYYN5HAQH19cTYREYwGxW6XRJQUzin", "score": 0, "totalCallouts": 1, "twoXPercent": 0},
+            ]
+        }
+        parsed_pf = web_intel.parse_pumpfun_social_leaders(pf_payouts, pf_callouts, max_wallets=10)
+        self.assertEqual([x["handle"] for x in parsed_pf], ["pf_caller"])
+        self.assertEqual(parsed_pf[0]["pumpfun_paid_usdc"], 4200.0)
+        self.assertEqual(parsed_pf[0]["external_source"], "pumpfun")
+
+        # 4. FomoDirectory purges blocked KOLs on load, preserves both fomo_live & pumpfun rosters in memory, never writes runtime entries to Git JSON
         with tempfile.TemporaryDirectory() as td:
             p_json = Path(td) / "fomo_kols.json"
-            existing_fomo = [{
-                "handle": "goodguy_sol", "solana": "Fam1111111111111111111111111111111111111111",
-                "evm": "0x" + "a" * 40, "fomo_verified": True, "followers": 999,
-            }]
+            existing_fomo = [
+                {"handle": "orangie", "solana": w_orangie, "evm": evm_orangie, "fomo_verified": True, "followers": 9999},
+                {"handle": "goodguy_sol", "solana": w_good, "evm": evm_fomo, "fomo_verified": True, "followers": 999},
+            ]
             p_json.write_text(_json.dumps(existing_fomo), encoding="utf-8")
             fd = fomo_tracker.FomoDirectory(p_json)
-            added = fd.merge_external_solana_kols([
-                {"handle": "other", "solana": existing_fomo[0]["solana"], "kolscan_profit_sol": 99.0},
-                {"handle": "goodguy_sol", "solana": w_good, "kolscan_profit_sol": 120.0},
-                {"handle": "alphabot", "solana": w_name, "kolscan_profit_sol": 30.0},
-            ])
-            self.assertEqual(added, 2)
-            # Existing FOMO profile untouched
-            self.assertTrue(fd.by_solana[existing_fomo[0]["solana"]]["fomo_verified"])
-            # Collision disambiguated with _ks
-            self.assertEqual(fd.by_solana[w_good]["handle"], "goodguy_sol_ks")
-            self.assertIn("goodguy_sol_ks", fd.by_handle)
-            # save() must NOT persist external kolscan wallets
+            self.assertNotIn("orangie", fd.by_handle)
+            self.assertNotIn(w_orangie, fd.by_solana)
+            self.assertNotIn(evm_orangie, fd.by_evm)
+            added_f = fd.merge_social_trading_traders(parsed_f, source="fomo_live")
+            added_pf = fd.merge_social_trading_traders(parsed_pf, source="pumpfun")
+            self.assertEqual(added_f, 1)  # fresh_fomo added, goodguy_sol updated in place
+            self.assertEqual(added_pf, 1)
+            self.assertEqual(fd.by_solana[w_good]["pnl_7d"], 120000.0)
+            self.assertEqual(fd.by_solana[w_pf]["external_source"], "pumpfun")
+            # Re-syncing fomo_live preserves pumpfun entries
+            fd.merge_social_trading_traders(parsed_f, source="fomo_live")
+            self.assertTrue(any(x.get("solana") == w_pf for x in fd.external_sol_kols))
+            # save() must NOT persist runtime fomo_live/pumpfun wallets or orangie
             fd.save()
             saved_rows = _json.loads(p_json.read_text(encoding="utf-8"))
-            self.assertEqual(len(saved_rows), 1)
-            self.assertEqual(saved_rows[0]["solana"], existing_fomo[0]["solana"])
+            self.assertEqual([r["handle"] for r in saved_rows], ["goodguy_sol"])
 
-            # 5. _get_watched_sol_wallets includes qualified Kolscan wallets and excludes faded ones
+            # 5. _get_watched_sol_wallets includes both fomo_live & pumpfun and hard-blocks cented/decu/orangie/ansem
             fake_ts = SimpleNamespace(
                 sol_traders={},
                 get_leaderboard=lambda min_calls=3, chain_id="solana": ([], []),
                 get_tier=lambda *a, **kw: "normal",
-                is_cross_chain_fade=lambda h: str(h).lower() == "alphabot",
+                is_cross_chain_fade=lambda h: False,
             )
             with (
                 patch.object(bot_main, "_FOMO_DIR", fd),
@@ -12377,8 +12399,11 @@ vm.runInNewContext(src, ctx);
                 patch.object(bot_main, "_GROUP_UI", None),
             ):
                 ws_map = bot_main._get_watched_sol_wallets(limit=10)
+                for bad_h in ("cented", "decu", "orangie", "ansem", "blknoiz06"):
+                    self.assertTrue(bot_main._is_sol_muted_handle(bad_h))
             self.assertIn(w_good, ws_map)
-            self.assertNotIn(w_name, ws_map)
+            self.assertIn(w_pf, ws_map)
+            self.assertNotIn(w_orangie, ws_map)
 
         # 6. Worker JS Node VM: mergeLearningLedger cap 800 + 6h D1 dedup_state backup
         js_check = (
@@ -12436,32 +12461,25 @@ vm.runInNewContext(src, ctx);
         sol_w = "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin"
         evm_w = "0x1111111111111111111111111111111111111111"
 
-        # 1. Kolscan x_url parsing + FomoDirectory preservation (keeps FOMO profile intact, attaches x_url)
-        fake_html = (
-            '{\\"wallet_address\\":\\"' + sol_w + '\\",\\"name\\":\\"SolGuy\\",\\"twitter\\":\\"https://x.com/real_solguy\\",\\"profit\\":120.5,\\"wins\\":10,\\"losses\\":2,\\"timeframe\\":7}'
-        )
-        parsed = web_intel.parse_kolscan_leaderboard_html(fake_html, max_wallets=10, sol_usd=150.0)
-        self.assertEqual(len(parsed), 1)
-        self.assertEqual(parsed[0]["x_url"], "https://x.com/real_solguy")
-
+        # 1. Pump.fun social-trading profile primary link + permanent blocklist in CalloutsEngine
+        sol_w2 = "7xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin"
         with tempfile.TemporaryDirectory() as td:
             kp = Path(td) / "kols.json"
             kp.write_text('[{"handle":"fomo_guy","solana":"' + sol_w + '","fomo_verified":true}]', encoding="utf-8")
             fd = FomoDirectory(kp)
-            fd.merge_external_solana_kols(parsed)
-            self.assertEqual(fd.by_solana[sol_w]["handle"], "fomo_guy")
-            self.assertEqual(fd.by_solana[sol_w]["x_url"], "https://x.com/real_solguy")
-            # Second merge for new wallet preserves external_source=kolscan + x_url
-            sol_w2 = "7xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin"
-            fd.merge_external_solana_kols([{"handle": "new_ks", "solana": sol_w2, "x_url": "https://x.com/new_ks", "external_source": "kolscan"}])
-            self.assertEqual(fd.by_solana[sol_w2]["x_url"], "https://x.com/new_ks")
-            self.assertEqual(_profile_url("new_ks", fomo_dir=fd, chain="solana"), f"https://kolscan.io/account/{sol_w2}")
+            fd.merge_social_trading_traders([{"handle": "pf_star", "solana": sol_w2, "pumpfun_paid_usdc": 2500.0, "external_source": "pumpfun"}], source="pumpfun")
+            self.assertEqual(_profile_url("pf_star", fomo_dir=fd, chain="solana"), f"https://pump.fun/profile/{sol_w2}")
+            ce_blk = CalloutsEngine()
+            for bad_h in ("cented", "decu", "orangie", "ansem"):
+                self.assertFalse(ce_blk.evaluate_trigger(chain="solana", ca="So1111pump", handle=bad_h, alert_type="buy", usd_val=5000.0, liq_usd=80_000.0, is_muted=False, mcap_usd=150_000.0, is_clean_swing=True)[0])
 
         # 2. Smart link router across all chains/roles + strict anti-fabrication
-        p_ks, s_ks = resolve_trader_links("solana", sol_w, handle="new_ks", verified_x_url="https://x.com/new_ks", source="kolscan")
-        self.assertEqual(p_ks, f"https://kolscan.io/account/{sol_w}")
-        self.assertEqual(s_ks[0], ("𝕏", "https://x.com/new_ks"))
-        self.assertEqual(s_ks[1][0], "Cielo")
+        p_pf, s_pf = resolve_trader_links("solana", sol_w, handle="pf_star", source="pumpfun")
+        self.assertEqual(p_pf, f"https://pump.fun/profile/{sol_w}")
+        self.assertEqual([lbl for lbl, _ in s_pf], ["Cielo", "GMGN"])
+        p_pfx, s_pfx = resolve_trader_links("solana", sol_w, handle="pf_star", verified_x_url="https://x.com/pf_star", source="pumpfun")
+        self.assertEqual(p_pfx, f"https://pump.fun/profile/{sol_w}")
+        self.assertEqual(s_pfx[0], ("𝕏", "https://x.com/pf_star"))
 
         p_ins, s_ins = resolve_trader_links("solana", sol_w, handle="Shadow AbCd")
         self.assertEqual(p_ins, f"https://solscan.io/account/{sol_w}")

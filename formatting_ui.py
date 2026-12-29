@@ -2112,10 +2112,9 @@ def resolve_trader_links(
     pf_u = f"https://pump.fun/profile/{w}"
 
     if slug == "sol":
-        if src_l == "kolscan":
-            primary = f"https://kolscan.io/account/{w}"
+        if src_l == "pumpfun":
             secondary = [("𝕏", x_clean), ("Cielo", cielo_u)] if x_clean else [("Cielo", cielo_u), ("GMGN", gmgn_u)]
-            return primary, secondary
+            return pf_u, secondary
         if is_ins:
             return solscan_u, [("ArkM", arkm_u), ("Cielo", cielo_u)]
         if x_clean:
@@ -2153,7 +2152,7 @@ def format_buyer_links_html(
     Zero-fabrication buyer link formatter:
     - NEVER links to fomo.family or unverified legacy profile_url / guessed x.com/{handle} URLs.
     - Synthetic on-chain labels never get '@'.
-    - Valid on-chain wallet -> smart chain/role router (Kolscan/Solscan/DeBank/ArkM/Cielo/GMGN/𝕏).
+    - Valid on-chain wallet -> smart chain/role router (Pump.fun/Solscan/DeBank/ArkM/Cielo/GMGN/𝕏).
     - No verified wallet -> plain text (no broken/fabricated link!).
     """
     _ = profile_url

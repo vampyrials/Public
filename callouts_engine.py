@@ -2267,6 +2267,12 @@ class CalloutsEngine:
         h_low = _norm_handle(handle)
         if not h_low or is_muted or self.is_auto_kicked(h_low):
             return (False, False, "", 0)
+        try:
+            from fomo_tracker import is_blocked_kol_handle
+            if is_blocked_kol_handle(handle):
+                return (False, False, "", 0)
+        except Exception:
+            pass
         is_vip = h_low in self.pinned_vips
         # Core vs Archive: late_kol never spams solo CALLOUTS cards (kept strictly for CROWD TOP + PrivateInsiderHunter)
         if trader_class == "late_kol" and not is_vip:

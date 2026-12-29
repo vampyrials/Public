@@ -90,6 +90,7 @@ class Config:
     cloud_bridge_secret: str = ""
     helius_api_key: str = ""
     pump_api_key: str = ""
+    fomo_api_key: str = ""
     macro_radar_state_file: Path = Path("macro_radar_state.json")
     enable_macro_radars: bool = True
     enable_elysium_rpc: bool = False
@@ -183,6 +184,7 @@ class Config:
             cloud_bridge_secret=os.getenv("CLOUD_BRIDGE_SECRET", "").strip(),
             helius_api_key=os.getenv("HELIUS_API_KEY", "").strip(),
             pump_api_key=os.getenv("PUMP_API_KEY", "").strip(),
+            fomo_api_key=os.getenv("FOMO_API_KEY", "").strip(),
             macro_radar_state_file=macro_state_path,
             enable_macro_radars=_get_bool("ENABLE_MACRO_RADARS", True),
             enable_elysium_rpc=_get_bool("ENABLE_ELYSIUM_RPC", False),

@@ -33,6 +33,8 @@ from fomo_tracker import (
     check_evm_multichain_security,
     explorer_address_url,
     explorer_tx_url,
+    is_blocked_kol_handle,
+    is_blocked_kol_wallet,
     is_ignored_token,
 )
 from group_ui import DEFAULT_EMOJI_FALLBACKS, GroupUIConfig
@@ -118,7 +120,8 @@ from web_intel import (
     get_cached_live_pair,
     put_cached_live_pair,
     fetch_jupiter_v3_prices,
-    fetch_kolscan_solana_kols,
+    fetch_fomo_social_leaders,
+    fetch_pumpfun_social_leaders,
     fetch_solana_roundtrip_quote_impact,
     fetch_twitter_info,
     call_llm_with_fallback,
@@ -5423,7 +5426,8 @@ def _bump_telemetry(bucket: str, key: str, delta: int = 1) -> None:
 # ── 24/7 Setup EV & Outcome Learning Ledger (persisted privately in EDGE_KV, zero group noise) ──
 _LEARNING_LEDGER: dict[str, dict[str, Any]] = {}
 _LEARNING_LEDGER_CAP: int = 800
-_LAST_KOLSCAN_SYNC_MONO: float = 0.0
+_LAST_FOMO_LB_SYNC_MONO: float = 0.0
+_LAST_PUMPFUN_LB_SYNC_MONO: float = 0.0
 _PRE_CHART = PreChartEventEngine()
 _PAPER_TRADER = PaperTraderEngine(initial_usd=50.0)
 _FOMO_RADAR_REF: Any = None
@@ -6018,25 +6022,38 @@ def _reconcile_learning_ledger_outcomes(now_ts: float | None = None) -> int:
     return fixed
 
 
-async def _sync_kolscan_solana_kols(client: httpx.AsyncClient, *, force: bool = False) -> int:
-    """Refreshes profitable Solana KOL wallets from kolscan.io/leaderboard (throttled to 6h, keyless)."""
-    global _LAST_KOLSCAN_SYNC_MONO
+async def _sync_social_trading_rosters(
+    client: httpx.AsyncClient,
+    cfg: Config | None = None,
+    *,
+    force: bool = False,
+) -> int:
+    """Refreshes live FOMO v2 REST (12h) and Pump.fun official paid-callout (6h) social-trading rosters."""
+    global _LAST_FOMO_LB_SYNC_MONO, _LAST_PUMPFUN_LB_SYNC_MONO
     if _FOMO_DIR is None:
         return 0
     now_m = time.monotonic()
-    if not force and _LAST_KOLSCAN_SYNC_MONO > 0.0 and (now_m - _LAST_KOLSCAN_SYNC_MONO) < 6 * 3600.0:
-        return 0
-    _LAST_KOLSCAN_SYNC_MONO = now_m
-    sol_usd = float((getattr(_MACRO_RADARS, "_hl_mark_prices", None) or {}).get("SOL") or 140.0)
-    entries = await fetch_kolscan_solana_kols(client, max_wallets=60, sol_usd=sol_usd, timeout=10.0)
-    if entries:
-        added = _FOMO_DIR.merge_external_solana_kols(entries)
-        logger.info(
-            "🐋 Kolscan SOL KOL sync: %d qualified (%d new wallets added to Helius WS pool)",
-            len(entries),
-            added,
-        )
-    return len(entries)
+    total_q = 0
+
+    fomo_key = str(getattr(cfg, "fomo_api_key", "") or "").strip() if cfg is not None else ""
+    if fomo_key and (force or _LAST_FOMO_LB_SYNC_MONO <= 0.0 or (now_m - _LAST_FOMO_LB_SYNC_MONO) >= 12 * 3600.0):
+        _LAST_FOMO_LB_SYNC_MONO = now_m
+        fomo_entries = await fetch_fomo_social_leaders(client, fomo_key, windows=("7d", "24h"), limit=100, timeout=10.0)
+        if fomo_entries:
+            added_f = _FOMO_DIR.merge_social_trading_traders(fomo_entries, source="fomo_live")
+            logger.info("🔥 FOMO v2 REST leaderboard sync: %d live leaders (+%d new profiles)", len(fomo_entries), added_f)
+            total_q += len(fomo_entries)
+
+    pump_key = str(getattr(cfg, "pump_api_key", "") or "").strip() if cfg is not None else ""
+    if pump_key and (force or _LAST_PUMPFUN_LB_SYNC_MONO <= 0.0 or (now_m - _LAST_PUMPFUN_LB_SYNC_MONO) >= 6 * 3600.0):
+        _LAST_PUMPFUN_LB_SYNC_MONO = now_m
+        pf_entries = await fetch_pumpfun_social_leaders(client, pump_key, max_wallets=60, timeout=10.0)
+        if pf_entries:
+            added_pf = _FOMO_DIR.merge_social_trading_traders(pf_entries, source="pumpfun")
+            logger.info("💊 Pump.fun paid-callouts sync: %d qualified callers (+%d new SOL wallets)", len(pf_entries), added_pf)
+            total_q += len(pf_entries)
+
+    return total_q
 
 
 # One-time hints for cards that are still tracked but were lost from ledger before a74b538.
@@ -6467,7 +6484,7 @@ def _is_sol_ultra_handle(handle: str) -> bool:
 
 
 def _is_sol_muted_handle(handle: str) -> bool:
-    return _get_sol_tier(handle) == "muted"
+    return is_blocked_kol_handle(handle) or _get_sol_tier(handle) == "muted"
 
 
 async def _send_solana_alert_card(
@@ -9042,23 +9059,23 @@ def _get_watched_sol_wallets(limit: int = 320) -> dict[str, dict[str, Any]]:
             if _is_valid_sol_ws_pubkey(sol_pk_t) and sol_pk_t not in watched and disp_t:
                 watched[sol_pk_t] = {"label": f"@{disp_t}", "handle": disp_t, "is_shadow": False}
 
-    # 3.8) Top profitable Kolscan Solana KOLs (<=60 slots, auto-demoted if fade/muted)
+    # 3.8) Live FOMO + Pump.fun social-trading leaders (<=60 slots, auto-demoted if blocked/fade/muted)
     if _FOMO_DIR is not None and len(watched) < cap:
-        ks_added = 0
-        for prof_ks in (getattr(_FOMO_DIR, "external_sol_kols", None) or []):
-            if len(watched) >= cap or ks_added >= 60:
+        st_added = 0
+        for prof_st in (getattr(_FOMO_DIR, "external_sol_kols", None) or []):
+            if len(watched) >= cap or st_added >= 60:
                 break
-            if not isinstance(prof_ks, dict):
+            if not isinstance(prof_st, dict):
                 continue
-            sol_pk_ks = str(prof_ks.get("solana") or "").strip()
-            h_ks = str(prof_ks.get("handle") or "").strip().lstrip("@")
-            if not h_ks or _is_sol_muted_handle(h_ks):
+            sol_pk_st = str(prof_st.get("solana") or "").strip()
+            h_st = str(prof_st.get("handle") or "").strip().lstrip("@")
+            if not h_st or _is_sol_muted_handle(h_st) or is_blocked_kol_wallet(sol_pk_st):
                 continue
-            if _TRADER_STATS is not None and hasattr(_TRADER_STATS, "is_cross_chain_fade") and _TRADER_STATS.is_cross_chain_fade(h_ks):
+            if _TRADER_STATS is not None and hasattr(_TRADER_STATS, "is_cross_chain_fade") and _TRADER_STATS.is_cross_chain_fade(h_st):
                 continue
-            if _is_valid_sol_ws_pubkey(sol_pk_ks) and sol_pk_ks not in watched:
-                watched[sol_pk_ks] = {"label": f"@{h_ks}", "handle": h_ks, "is_shadow": False}
-                ks_added += 1
+            if _is_valid_sol_ws_pubkey(sol_pk_st) and sol_pk_st not in watched:
+                watched[sol_pk_st] = {"label": f"@{h_st}", "handle": h_st, "is_shadow": False}
+                st_added += 1
 
     # 4) Golden Core verified positive-PnL Solana FOMO traders (excludes cross-chain fades; allows balance_usd=None!)
     if _FOMO_DIR is not None and len(watched) < cap:
@@ -10398,7 +10415,7 @@ async def _maintenance_loop(
                 except Exception as exc:
                     logger.warning("Ошибка Morning Brief / Arena Ready: %s", _redact_secrets(exc))
 
-                _spawn_bg(_sync_kolscan_solana_kols(client))
+                _spawn_bg(_sync_social_trading_rosters(client, cfg))
 
                 if _CLOUD_BRIDGE is not None and _CLOUD_BRIDGE.is_enabled:
                     now_m = time.monotonic()
@@ -11104,7 +11121,7 @@ async def main() -> None:
 
             def _is_blocked_evm_h(handle_s: str) -> bool:
                 hl = handle_s.strip().lower().lstrip("@")
-                if not hl:
+                if not hl or is_blocked_kol_handle(hl):
                     return True
                 if _GROUP_UI is not None and _GROUP_UI.is_trader_muted(hl):
                     return True
@@ -11243,7 +11260,7 @@ async def main() -> None:
                 for wl, prof in evm_cands:
                     if len(out) >= cap:
                         break
-                    if not (wl.startswith("0x") and len(wl) == 42) or wl in out:
+                    if not (wl.startswith("0x") and len(wl) == 42) or wl in out or is_blocked_kol_wallet(wl):
                         continue
                     h = str(prof.get("handle") or "").strip().lstrip("@")
                     if _is_blocked_evm_h(h):
@@ -11331,9 +11348,9 @@ async def main() -> None:
             return (tr_mints, tr_wallets)
 
         try:
-            await _sync_kolscan_solana_kols(client, force=True)
+            await _sync_social_trading_rosters(client, cfg, force=True)
         except Exception as exc:
-            logger.debug("Initial Kolscan SOL KOL sync error: %s", _redact_secrets(exc))
+            logger.debug("Initial social-trading roster sync error: %s", _redact_secrets(exc))
 
         sol_shadow_ws_task = (
             asyncio.create_task(
