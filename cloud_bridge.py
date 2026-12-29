@@ -79,7 +79,10 @@ class CloudBridge:
             return False
         d1_backoff = time.monotonic() < self._quota_backoff_until
         if d1_backoff:
-            # During D1 daily write backoff, still allow hot `kv` keys to sync into EDGE_KV.
+            # During D1 daily write backoff, still allow hot `kv` keys (including heartbeat) to sync into EDGE_KV.
+            if heartbeat is not None:
+                kv = dict(kv or {})
+                kv.setdefault("bot_heartbeat", heartbeat)
             if not kv:
                 return False
             heartbeat = None

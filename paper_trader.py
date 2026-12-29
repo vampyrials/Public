@@ -919,7 +919,11 @@ class PaperTraderEngine:
             p for p in list(self.open_positions.values())
             if isinstance(p, dict) and p.get("market") == "memes" and str(p.get("ca_low") or "") == ca_l
         ]
-        if not matches:
+        manual_matches = [] if self.is_shadow else [
+            p for p in list(self.manual_positions.values())
+            if isinstance(p, dict) and str(p.get("ca_low") or "") == ca_l
+        ]
+        if not matches and not manual_matches:
             return []
         cfg = self.strategy_cfg
         tp1_mult = float(cfg.get("meme_tp1_mult") or 2.0)
@@ -985,7 +989,7 @@ class PaperTraderEngine:
                 out.append(self._close_meme_leg(pos, frac_of_remaining=1.0, exit_mcap=mc, cur_liq=liq, reason="TIME_STOP", panic=False, now=now, loud=False))
                 continue
         # Also update manual sandbox positions (100% isolated from Champion & Arena)
-        for mpos in [p for p in list(self.manual_positions.values()) if isinstance(p, dict) and str(p.get("ca_low") or "") == ca_l]:
+        for mpos in manual_matches:
             mpos["cur_mcap"] = round(mc, 2)
             mpos["cur_liq"] = round(liq, 2)
             if mc > float(mpos.get("peak_mcap") or 0.0):
@@ -993,14 +997,20 @@ class PaperTraderEngine:
             ent_fm = max(1.0, float(mpos.get("entry_fill_mcap") or mpos.get("entry_mcap") or 1.0))
             if (liq > 0.0 and liq < 1500.0) or mc <= ent_fm * 0.12:
                 out.append(self._close_manual_meme_pos(mpos, exit_mcap=mc, cur_liq=liq, reason="RUG", panic=True, now=now))
-            elif mc <= ent_fm * sl_ratio:
+                continue
+            if mc <= ent_fm * sl_ratio:
                 mpos["sl_hits"] = int(mpos.get("sl_hits") or 0) + 1
+                mpos["tp1_hits"] = 0
                 if mpos["sl_hits"] >= 2:
                     out.append(self._close_manual_meme_pos(mpos, exit_mcap=mc, cur_liq=liq, reason="STOP_LOSS", panic=False, now=now))
             elif mc >= ent_fm * tp1_mult:
                 mpos["tp1_hits"] = int(mpos.get("tp1_hits") or 0) + 1
+                mpos["sl_hits"] = 0
                 if mpos["tp1_hits"] >= 2:
                     out.append(self._close_manual_meme_pos(mpos, exit_mcap=mc, cur_liq=liq, reason="TP_TARGET", panic=False, now=now))
+            else:
+                mpos["sl_hits"] = 0
+                mpos["tp1_hits"] = 0
         return [] if self.is_shadow else out
 
     def handle_meme_event(
@@ -1030,7 +1040,11 @@ class PaperTraderEngine:
             p for p in list(self.open_positions.values())
             if isinstance(p, dict) and p.get("market") == "memes" and str(p.get("ca_low") or "") == ca_l
         ]
-        if not matches:
+        manual_matches = [] if self.is_shadow else [
+            p for p in list(self.manual_positions.values())
+            if isinstance(p, dict) and str(p.get("ca_low") or "") == ca_l
+        ]
+        if not matches and not manual_matches:
             return []
         trail_trig = float(self.strategy_cfg.get("meme_trail_trigger") or 1.50)
         out: list[dict[str, Any]] = []
@@ -1049,23 +1063,11 @@ class PaperTraderEngine:
                 out.append(self._close_meme_leg(pos, frac_of_remaining=1.0, exit_mcap=mc, cur_liq=liq, reason="FADING_PEAK", panic=False, now=now, loud=True))
             elif ev_k == "lead_out" and (not tp1_taken or mc < peak_mc * 0.88):
                 out.append(self._close_meme_leg(pos, frac_of_remaining=1.0, exit_mcap=mc, cur_liq=liq, reason="LEAD_OUT", panic=False, now=now, loud=True))
-        # Also update manual sandbox positions (100% isolated from Champion & Arena)
-        for mpos in [p for p in list(self.manual_positions.values()) if isinstance(p, dict) and str(p.get("ca_low") or "") == ca_l]:
-            mpos["cur_mcap"] = round(mc, 2)
-            mpos["cur_liq"] = round(liq, 2)
-            if mc > float(mpos.get("peak_mcap") or 0.0):
-                mpos["peak_mcap"] = round(mc, 2)
-            ent_fm = max(1.0, float(mpos.get("entry_fill_mcap") or mpos.get("entry_mcap") or 1.0))
-            if (liq > 0.0 and liq < 1500.0) or mc <= ent_fm * 0.12:
-                out.append(self._close_manual_meme_pos(mpos, exit_mcap=mc, cur_liq=liq, reason="RUG", panic=True, now=now))
-            elif mc <= ent_fm * sl_ratio:
-                mpos["sl_hits"] = int(mpos.get("sl_hits") or 0) + 1
-                if mpos["sl_hits"] >= 2:
-                    out.append(self._close_manual_meme_pos(mpos, exit_mcap=mc, cur_liq=liq, reason="STOP_LOSS", panic=False, now=now))
-            elif mc >= ent_fm * tp1_mult:
-                mpos["tp1_hits"] = int(mpos.get("tp1_hits") or 0) + 1
-                if mpos["tp1_hits"] >= 2:
-                    out.append(self._close_manual_meme_pos(mpos, exit_mcap=mc, cur_liq=liq, reason="TP_TARGET", panic=False, now=now))
+        if ev_k in ("lp_drain", "dev_dump"):
+            for mpos in manual_matches:
+                mm_mc = float(cur_mcap or mpos.get("cur_mcap") or mpos.get("entry_mcap") or 0.0)
+                mm_liq = float(liq_usd or mpos.get("cur_liq") or 0.0)
+                out.append(self._close_manual_meme_pos(mpos, exit_mcap=mm_mc, cur_liq=mm_liq, reason=ev_k.upper(), panic=True, now=now))
         return [] if self.is_shadow else out
 
     # ── Hyperliquid entries & exits ───────────────────────────────────────────
@@ -1328,23 +1330,6 @@ class PaperTraderEngine:
             if age_hr >= 48.0 and abs(move_pct) < 4.0:
                 out.append(self._close_hl_leg(pos, frac_of_remaining=1.0, exit_px=mk, reason="HL_TIME_STOP", now=now, loud=False))
                 continue
-        # Also update manual sandbox positions (100% isolated from Champion & Arena)
-        for mpos in [p for p in list(self.manual_positions.values()) if isinstance(p, dict) and str(p.get("ca_low") or "") == ca_l]:
-            mpos["cur_mcap"] = round(mc, 2)
-            mpos["cur_liq"] = round(liq, 2)
-            if mc > float(mpos.get("peak_mcap") or 0.0):
-                mpos["peak_mcap"] = round(mc, 2)
-            ent_fm = max(1.0, float(mpos.get("entry_fill_mcap") or mpos.get("entry_mcap") or 1.0))
-            if (liq > 0.0 and liq < 1500.0) or mc <= ent_fm * 0.12:
-                out.append(self._close_manual_meme_pos(mpos, exit_mcap=mc, cur_liq=liq, reason="RUG", panic=True, now=now))
-            elif mc <= ent_fm * sl_ratio:
-                mpos["sl_hits"] = int(mpos.get("sl_hits") or 0) + 1
-                if mpos["sl_hits"] >= 2:
-                    out.append(self._close_manual_meme_pos(mpos, exit_mcap=mc, cur_liq=liq, reason="STOP_LOSS", panic=False, now=now))
-            elif mc >= ent_fm * tp1_mult:
-                mpos["tp1_hits"] = int(mpos.get("tp1_hits") or 0) + 1
-                if mpos["tp1_hits"] >= 2:
-                    out.append(self._close_manual_meme_pos(mpos, exit_mcap=mc, cur_liq=liq, reason="TP_TARGET", panic=False, now=now))
         return [] if self.is_shadow else out
 
     def handle_hl_whale_close(
@@ -1380,23 +1365,6 @@ class PaperTraderEngine:
                 px = float(exit_px or pos.get("cur_px") or pos.get("entry_px") or 0.0)
                 if px > 0.0:
                     out.append(self._close_hl_leg(pos, frac_of_remaining=1.0, exit_px=px, reason=reason, now=now, loud=True))
-        # Also update manual sandbox positions (100% isolated from Champion & Arena)
-        for mpos in [p for p in list(self.manual_positions.values()) if isinstance(p, dict) and str(p.get("ca_low") or "") == ca_l]:
-            mpos["cur_mcap"] = round(mc, 2)
-            mpos["cur_liq"] = round(liq, 2)
-            if mc > float(mpos.get("peak_mcap") or 0.0):
-                mpos["peak_mcap"] = round(mc, 2)
-            ent_fm = max(1.0, float(mpos.get("entry_fill_mcap") or mpos.get("entry_mcap") or 1.0))
-            if (liq > 0.0 and liq < 1500.0) or mc <= ent_fm * 0.12:
-                out.append(self._close_manual_meme_pos(mpos, exit_mcap=mc, cur_liq=liq, reason="RUG", panic=True, now=now))
-            elif mc <= ent_fm * sl_ratio:
-                mpos["sl_hits"] = int(mpos.get("sl_hits") or 0) + 1
-                if mpos["sl_hits"] >= 2:
-                    out.append(self._close_manual_meme_pos(mpos, exit_mcap=mc, cur_liq=liq, reason="STOP_LOSS", panic=False, now=now))
-            elif mc >= ent_fm * tp1_mult:
-                mpos["tp1_hits"] = int(mpos.get("tp1_hits") or 0) + 1
-                if mpos["tp1_hits"] >= 2:
-                    out.append(self._close_manual_meme_pos(mpos, exit_mcap=mc, cur_liq=liq, reason="TP_TARGET", panic=False, now=now))
         return [] if self.is_shadow else out
 
     # ── Polymarket entries & exits ────────────────────────────────────────────
@@ -1623,23 +1591,6 @@ class PaperTraderEngine:
                 out.append(self._close_pm_position(pos, exit_px=px, reason="PM_TP", resolved=False, now=now, loud=True))
             elif px <= ent_fill - sl_c or px <= 0.04:
                 out.append(self._close_pm_position(pos, exit_px=px, reason="PM_SL", resolved=False, now=now, loud=True))
-        # Also update manual sandbox positions (100% isolated from Champion & Arena)
-        for mpos in [p for p in list(self.manual_positions.values()) if isinstance(p, dict) and str(p.get("ca_low") or "") == ca_l]:
-            mpos["cur_mcap"] = round(mc, 2)
-            mpos["cur_liq"] = round(liq, 2)
-            if mc > float(mpos.get("peak_mcap") or 0.0):
-                mpos["peak_mcap"] = round(mc, 2)
-            ent_fm = max(1.0, float(mpos.get("entry_fill_mcap") or mpos.get("entry_mcap") or 1.0))
-            if (liq > 0.0 and liq < 1500.0) or mc <= ent_fm * 0.12:
-                out.append(self._close_manual_meme_pos(mpos, exit_mcap=mc, cur_liq=liq, reason="RUG", panic=True, now=now))
-            elif mc <= ent_fm * sl_ratio:
-                mpos["sl_hits"] = int(mpos.get("sl_hits") or 0) + 1
-                if mpos["sl_hits"] >= 2:
-                    out.append(self._close_manual_meme_pos(mpos, exit_mcap=mc, cur_liq=liq, reason="STOP_LOSS", panic=False, now=now))
-            elif mc >= ent_fm * tp1_mult:
-                mpos["tp1_hits"] = int(mpos.get("tp1_hits") or 0) + 1
-                if mpos["tp1_hits"] >= 2:
-                    out.append(self._close_manual_meme_pos(mpos, exit_mcap=mc, cur_liq=liq, reason="TP_TARGET", panic=False, now=now))
         return [] if self.is_shadow else out
 
     def handle_pm_sniper_out(
@@ -1671,23 +1622,6 @@ class PaperTraderEngine:
                 continue
             px = float(sell_px or pos.get("cur_px") or pos.get("entry_px") or 0.5)
             out.append(self._close_pm_position(pos, exit_px=px, reason="PM_SNIPER_OUT", resolved=False, now=now, loud=True))
-        # Also update manual sandbox positions (100% isolated from Champion & Arena)
-        for mpos in [p for p in list(self.manual_positions.values()) if isinstance(p, dict) and str(p.get("ca_low") or "") == ca_l]:
-            mpos["cur_mcap"] = round(mc, 2)
-            mpos["cur_liq"] = round(liq, 2)
-            if mc > float(mpos.get("peak_mcap") or 0.0):
-                mpos["peak_mcap"] = round(mc, 2)
-            ent_fm = max(1.0, float(mpos.get("entry_fill_mcap") or mpos.get("entry_mcap") or 1.0))
-            if (liq > 0.0 and liq < 1500.0) or mc <= ent_fm * 0.12:
-                out.append(self._close_manual_meme_pos(mpos, exit_mcap=mc, cur_liq=liq, reason="RUG", panic=True, now=now))
-            elif mc <= ent_fm * sl_ratio:
-                mpos["sl_hits"] = int(mpos.get("sl_hits") or 0) + 1
-                if mpos["sl_hits"] >= 2:
-                    out.append(self._close_manual_meme_pos(mpos, exit_mcap=mc, cur_liq=liq, reason="STOP_LOSS", panic=False, now=now))
-            elif mc >= ent_fm * tp1_mult:
-                mpos["tp1_hits"] = int(mpos.get("tp1_hits") or 0) + 1
-                if mpos["tp1_hits"] >= 2:
-                    out.append(self._close_manual_meme_pos(mpos, exit_mcap=mc, cur_liq=liq, reason="TP_TARGET", panic=False, now=now))
         return [] if self.is_shadow else out
 
     # ── Controls & Persistence ────────────────────────────────────────────────
@@ -1741,7 +1675,6 @@ class PaperTraderEngine:
         self.manual_positions = {}
         self.manual_closed_trades = []
         self.cooldowns = {}
-        self.last_brief_day = ""
         self.last_brief_eq = {}
         self.arena_ready_notified = False
         for child in self.challengers.values():
@@ -1884,6 +1817,19 @@ class PaperTraderEngine:
                 upct = ((val - bas) / bas) * 100.0
                 op_lines.append(f"• <code>{mkt}</code> <b>{sym}</b> <code>${val:.2f}</code> ({upct:+.1f}%)")
             lines.append("<b>Open</b>\n" + "\n".join(op_lines))
+        if self.manual_positions:
+            mp_lines = []
+            for p in list(self.manual_positions.values())[:4]:
+                if not isinstance(p, dict):
+                    continue
+                ch_tag = _CHAIN_TAGS.get(str(p.get("chain") or "").lower(), str(p.get("chain") or "?").upper()[:6])
+                sym = html.escape(str(p.get("symbol") or "TOKEN")[:16])
+                val = self._position_current_value(p)
+                bas = max(0.01, float(p.get("remaining_stake_usd") or p.get("initial_stake_usd") or 1.0))
+                upct = ((val - bas) / bas) * 100.0
+                mp_lines.append(f"• <code>{html.escape(ch_tag)}</code> <b>{sym}</b> <code>${val:.2f}</code> ({upct:+.1f}%)")
+            if mp_lines:
+                lines.append("<b>Manual Sandbox</b>\n" + "\n".join(mp_lines))
         if not self.is_shadow and self.challengers:
             cw, cl, co = self._total_wl_open()
             arena_lines = [
@@ -1955,13 +1901,13 @@ class PaperTraderEngine:
         lines.append(f"<b>Tribunal Progress:</b> <code>{prog}/{min_target}</code> auto-trades per profile")
         return "\n".join(lines)
 
-    def should_send_morning_brief(self, now_ts: float | None = None, target_msk_hour: int = 9) -> bool:
+    def should_send_morning_brief(self, now_ts: float | None = None, target_msk_hour: int = 9, max_msk_hour: int = 12) -> bool:
         if not self.welcomed:
             return False
         now = time.time() if now_ts is None else float(now_ts)
         msk_ts = now + 3 * 3600.0
         dt_msk = datetime.fromtimestamp(msk_ts, tz=timezone.utc)
-        if dt_msk.hour < int(target_msk_hour):
+        if not (int(target_msk_hour) <= dt_msk.hour <= int(max_msk_hour)):
             return False
         return dt_msk.strftime("%Y-%m-%d") != str(self.last_brief_day or "")
 

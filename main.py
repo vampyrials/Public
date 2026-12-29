@@ -2044,6 +2044,7 @@ async def handle_callback_query(
     client: httpx.AsyncClient,
     cfg: Config,
     cb: dict[str, Any],
+    edge_answered: bool = False,
 ) -> None:
     """Обрабатывает живые кнопки под алертами (MC, Обзор/Холдеры/Поток, Мут, Кит) и вкладки дайджеста."""
     cb_id = str(cb.get("id") or "")
@@ -2053,6 +2054,10 @@ async def handle_callback_query(
     msg_id = int(msg.get("message_id") or 0)
     from_uid = str((cb.get("from") or {}).get("id") or "")
     msg_is_photo = bool(msg.get("photo")) or (bool(msg_id) and _is_cached_alert_photo(chat_id, msg_id))
+
+    async def _reply_cb(text: str = "") -> None:
+        if not edge_answered:
+            await answer_callback_query(client, cfg, cb_id, text)
 
     is_owner = bool(from_uid and from_uid == cfg.telegram_chat_id)
     is_group = bool(_GROUP_UI and _GROUP_UI.group_chat_id and chat_id == _GROUP_UI.group_chat_id)
@@ -2064,21 +2069,25 @@ async def handle_callback_query(
     async with lock:
         if data.startswith("pp:"):
             if not is_owner:
-                await answer_callback_query(client, cfg, cb_id, "Owner only")
+                await _reply_cb("Owner only")
                 return
             if data == "pp:toggle":
                 now_paused = _PAPER_TRADER.toggle_pause()
                 await _persist_dedup_state_now(client, _FOMO_RADAR_REF)
                 if msg_id:
+                    cur_txt = str(msg.get("text") or "")
+                    cur_tab = "trades" if "RECENT PAPER TRADES" in cur_txt else ("arena" if "SHADOW ARENA" in cur_txt else "overview")
+                    tab_html = (
+                        _PAPER_TRADER.format_trades_html()
+                        if cur_tab == "trades"
+                        else (_PAPER_TRADER.format_arena_html() if cur_tab == "arena" else _PAPER_TRADER.format_dashboard_html())
+                    )
                     await edit_telegram_message(
                         client, cfg, chat_id, msg_id,
-                        _PAPER_TRADER.format_dashboard_html(),
-                        reply_markup=_PAPER_TRADER.build_dashboard_keyboard(),
+                        tab_html,
+                        reply_markup=_PAPER_TRADER.build_dashboard_keyboard(active_tab=cur_tab),
                     )
-                await answer_callback_query(
-                    client, cfg, cb_id,
-                    "⏸ Paper Auto-Trader paused" if now_paused else "▶️ Paper Auto-Trader resumed",
-                )
+                await _reply_cb("⏸ Paper Auto-Trader paused" if now_paused else "▶️ Paper Auto-Trader resumed")
                 return
             if data == "pp:reset_yes":
                 _PAPER_TRADER.reset_all(50.0)
@@ -2089,13 +2098,13 @@ async def handle_callback_query(
                         _PAPER_TRADER.format_dashboard_html(),
                         reply_markup=_PAPER_TRADER.build_dashboard_keyboard(),
                     )
-                await answer_callback_query(client, cfg, cb_id, "🔄 Paper Trader reset to $50 × 3")
+                await _reply_cb("🔄 Paper Trader reset to $50 × 3")
                 return
             if data.startswith("pp:close:"):
                 pos_id = data[9:].strip()
                 pos_obj = _PAPER_TRADER.open_positions.get(pos_id) or _PAPER_TRADER.manual_positions.get(pos_id)
                 if not isinstance(pos_obj, dict):
-                    await answer_callback_query(client, cfg, cb_id, "Position already closed")
+                    await _reply_cb("Position already closed")
                     return
                 mark_val: float | None = None
                 pmkt = str(pos_obj.get("market") or "")
@@ -2116,6 +2125,22 @@ async def handle_callback_query(
                     mk_h = float(hl_m.get(cn_h) or 0.0)
                     if mk_h > 0.0:
                         mark_val = mk_h
+                elif pmkt == "polymarket":
+                    tok_pm = str(pos_obj.get("token_id") or "").strip()
+                    if tok_pm and client is not None:
+                        try:
+                            mid_r = await client.get(
+                                "https://clob.polymarket.com/midpoint",
+                                params={"token_id": tok_pm},
+                                timeout=4.0,
+                            )
+                            if mid_r.status_code == 200:
+                                mid_d = mid_r.json() if hasattr(mid_r, "json") else {}
+                                mk_pm = float((mid_d or {}).get("mid") or 0.0)
+                                if 0.0 < mk_pm < 1.0:
+                                    mark_val = mk_pm
+                        except Exception:
+                            pass
                 ev_c = _PAPER_TRADER.manual_close_position(pos_id, mark_val=mark_val)
                 if ev_c is not None:
                     await _persist_dedup_state_now(client, _FOMO_RADAR_REF)
@@ -2125,9 +2150,9 @@ async def handle_callback_query(
                             ev_c["text"],
                             reply_markup=ev_c.get("reply_markup"),
                         )
-                    await answer_callback_query(client, cfg, cb_id, "✂️ Paper position closed")
+                    await _reply_cb("✂️ Paper position closed")
                 else:
-                    await answer_callback_query(client, cfg, cb_id, "Could not close")
+                    await _reply_cb("Could not close")
                 return
             if data.startswith("pp:mbuy:"):
                 rest_mb = data[8:].strip()
@@ -2135,7 +2160,10 @@ async def handle_callback_query(
                 ch_mb = {"sol": "solana", "base": "base", "bsc": "bsc", "xlayer": "xlayer", "ink": "ink"}.get(ch_short.strip().lower(), "")
                 ca_mb = ca_mb.strip()
                 if not ch_mb or not ca_mb:
-                    await answer_callback_query(client, cfg, cb_id, "Unsupported chain")
+                    if edge_answered:
+                        await _paper_send_owner_dm(client, cfg, "⚠️ <b>Paper Buy skipped:</b> unsupported chain.", disable_notification=True)
+                    else:
+                        await _reply_cb("Unsupported chain")
                     return
                 bp_mb = get_cached_live_pair(ch_mb, ca_mb, max_age_sec=30.0)
                 if not isinstance(bp_mb, dict):
@@ -2144,7 +2172,10 @@ async def handle_callback_query(
                     if isinstance(rps_mb, list) and rps_mb:
                         bp_mb = select_best_pair(rps_mb, ch_mb, ca_mb)
                 if not isinstance(bp_mb, dict):
-                    await answer_callback_query(client, cfg, cb_id, "No active DEX pair found")
+                    if edge_answered:
+                        await _paper_send_owner_dm(client, cfg, f"⚠️ <b>Paper Buy skipped:</b> no active DEX pair found for <code>{html.escape(ca_mb)}</code>.", disable_notification=True)
+                    else:
+                        await _reply_cb("No active DEX pair found")
                     return
                 mc_mb = float(bp_mb.get("marketCap") or bp_mb.get("fdv") or 0.0)
                 liq_mb = float((bp_mb.get("liquidity") or {}).get("usd") or 0.0)
@@ -2159,11 +2190,14 @@ async def handle_callback_query(
                     chain=ch_mb, ca=ca_mb, symbol=sym_mb, entry_mcap=mc_mb, liq_usd=liq_mb, jup_quote=jq_mb,
                 )
                 if pos_mb is None or not txt_mb:
-                    await answer_callback_query(client, cfg, cb_id, "Skipped (already open / low liq / cash)")
+                    if edge_answered:
+                        await _paper_send_owner_dm(client, cfg, f"⚠️ <b>Paper Buy skipped:</b> <b>${html.escape(sym_mb)}</b> (already open, low liq, or cap reached).", disable_notification=True)
+                    else:
+                        await _reply_cb("Skipped (already open / low liq / cash)")
                     return
                 await _persist_dedup_state_now(client, _FOMO_RADAR_REF)
                 await _paper_send_owner_dm(client, cfg, txt_mb, reply_markup=kb_mb, disable_notification=True)
-                await answer_callback_query(client, cfg, cb_id, f"🤖 Manual Paper Buy: ${sym_mb}"[:120])
+                await _reply_cb(f"🤖 Manual Paper Buy: ${sym_mb}"[:120])
                 return
 
         if data.startswith("lt:") and _CALLOUTS is not None:
@@ -10217,26 +10251,30 @@ async def _maintenance_loop(
                                 _TRADER_STATS.mark_digest_sent()
                                 await _TRADER_STATS.sync_to_github(client)
                                 logger.info("📰 Ежедневный PNG-дайджест FOMO (09:00 МСК) отправлен, закреплён и сохранён!")
-                        global _DEDUP_PUSH_URGENT
-                        if _PAPER_TRADER.should_send_morning_brief(target_msk_hour=9):
-                            brief_html = _PAPER_TRADER.build_morning_brief_html(stream_health=_STREAM_HEALTH)
-                            brief_kb = {"inline_keyboard": [[
-                                {"text": "📊 Portfolio", "callback_data": "pp:dash"},
-                                {"text": "🩺 Status", "callback_data": "wd:status"},
-                            ]]}
-                            if await _paper_send_owner_dm(client, cfg, brief_html, reply_markup=brief_kb, disable_notification=True):
-                                _PAPER_TRADER.mark_morning_brief_sent()
-                                _DEDUP_PUSH_URGENT = True
-                        ready_html = _PAPER_TRADER.check_arena_ready_alert(min_trades=30)
-                        if ready_html:
-                            _DEDUP_PUSH_URGENT = True
-                            await _paper_send_owner_dm(
-                                client, cfg, ready_html,
-                                reply_markup={"inline_keyboard": [[{"text": "⚔️ Arena", "callback_data": "pp:tab:arena"}]]},
-                                disable_notification=False,
-                            )
                     except Exception as exc:
                         logger.warning("Ошибка авто-оценки статистики / дайджеста: %s", _redact_secrets(exc), exc_info=True)
+
+                try:
+                    global _DEDUP_PUSH_URGENT
+                    if _PAPER_TRADER.should_send_morning_brief(target_msk_hour=9, max_msk_hour=12):
+                        brief_html = _PAPER_TRADER.build_morning_brief_html(stream_health=_STREAM_HEALTH)
+                        brief_kb = {"inline_keyboard": [[
+                            {"text": "📊 Portfolio", "callback_data": "pp:dash"},
+                            {"text": "🩺 Status", "callback_data": "wd:status"},
+                        ]]}
+                        if await _paper_send_owner_dm(client, cfg, brief_html, reply_markup=brief_kb, disable_notification=True):
+                            _PAPER_TRADER.mark_morning_brief_sent()
+                            _DEDUP_PUSH_URGENT = True
+                    ready_html = _PAPER_TRADER.check_arena_ready_alert(min_trades=30)
+                    if ready_html:
+                        _DEDUP_PUSH_URGENT = True
+                        await _paper_send_owner_dm(
+                            client, cfg, ready_html,
+                            reply_markup={"inline_keyboard": [[{"text": "⚔️ Arena", "callback_data": "pp:tab:arena"}]]},
+                            disable_notification=False,
+                        )
+                except Exception as exc:
+                    logger.warning("Ошибка Morning Brief / Arena Ready: %s", _redact_secrets(exc))
 
                 if _CLOUD_BRIDGE is not None and _CLOUD_BRIDGE.is_enabled:
                     now_m = time.monotonic()
@@ -10249,8 +10287,16 @@ async def _maintenance_loop(
                         _CLOUD_BRIDGE.last_dedup_push_mono = now_m
                         _DEDUP_PUSH_URGENT = False
                         dedup_kv = _build_dedup_kv_payload(fomo_radar)
+                        hb_kv = {
+                            "last_block": getattr(fomo_radar, "last_block", None) if fomo_radar else None,
+                            "cycles": int(getattr(stats, "cycles", 0) or 0),
+                            "alerts_sent": int(getattr(stats, "alerts_sent", 0) or 0),
+                            "paused": bool(getattr(stats, "paused", False)),
+                            "fomo_db_count": len(_FOMO_DIR.by_handle) if _FOMO_DIR is not None else 0,
+                            "ts": int(time.time()),
+                        }
                         if dedup_kv:
-                            _spawn_bg(_CLOUD_BRIDGE.push_sync(client, kv={"dedup_state": dedup_kv}))
+                            _spawn_bg(_CLOUD_BRIDGE.push_sync(client, kv={"dedup_state": dedup_kv, "bot_heartbeat": hb_kv}))
                     if (now_m - _CLOUD_BRIDGE.last_sync_mono) >= 600.0:
                         _CLOUD_BRIDGE.last_sync_mono = now_m
                         sync_payload = build_full_sync_payload(
@@ -10490,6 +10536,20 @@ async def _macro_radars_loop(
             pass
 
 
+def _extract_dm_solana_mint(text: str) -> str | None:
+    t = str(text or "").strip()
+    if not t:
+        return None
+    if _VALID_SOL_MINT_RE.fullmatch(t):
+        return t
+    m = re.search(
+        r"(?:gmgn\.ai/sol/token|dexscreener\.com/solana|solscan\.io/token|pump\.fun(?:/coin)?|birdeye\.so/token)/([1-9A-HJ-NP-Za-km-z]{32,44})(?:[/?#\s]|$)",
+        t,
+        re.I,
+    )
+    return m.group(1) if m else None
+
+
 async def telegram_commands_loop(
     client: httpx.AsyncClient,
     cfg: Config,
@@ -10597,7 +10657,10 @@ async def telegram_commands_loop(
                 if "update_id" in upd:
                     offset = max(offset, int(upd["update_id"]) + 1)
                 if upd.get("callback_query"):
-                    cb_coro = handle_callback_query(client, cfg, upd["callback_query"])
+                    cb_obj = upd["callback_query"]
+                    cb_data = str(cb_obj.get("data") or "")
+                    cb_pre_answered = bool(cid) and cb_data.startswith(("pp:", "hld:", "ref:"))
+                    cb_coro = handle_callback_query(client, cfg, cb_obj, edge_answered=cb_pre_answered)
                     _spawn_bg(_exec_edge_cmd_and_ack(cid, cb_coro) if cid else cb_coro)
                     continue
                 # Пассивная проверка голого адреса 0x... в личке владельца (без slash-команд)
@@ -10625,11 +10688,12 @@ async def telegram_commands_loop(
                         )
                         _spawn_bg(_exec_edge_cmd_and_ack(cid, lc_coro) if cid else lc_coro)
                         continue
-                    if _VALID_SOL_MINT_RE.fullmatch(text):
+                    sol_mint_dm = _extract_dm_solana_mint(text)
+                    if sol_mint_dm:
                         sol_coro = run_and_reply_solana_dm_check(
                             client=client,
                             cfg=cfg,
-                            mint=text,
+                            mint=sol_mint_dm,
                             reply_to_message_id=msg_id,
                             chat_id=chat_id,
                             message_thread_id=thread_id,

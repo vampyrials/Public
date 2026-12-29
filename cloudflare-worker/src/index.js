@@ -1051,6 +1051,20 @@ function formatPaperDashboardHtml(pt) {
     });
     lines.push("<b>Open</b>\n" + opLines.join("\n"));
   }
+  const manMap = pt.manual_positions && typeof pt.manual_positions === "object" ? pt.manual_positions : {};
+  const manVals = Object.values(manMap).filter((p) => p && typeof p === "object");
+  if (manVals.length > 0) {
+    const chTags = { solana: "SOL", base: "BASE", bsc: "BSC", ethereum: "ETH", xlayer: "XLAYER", ink: "INK" };
+    const mpLines = manVals.slice(0, 4).map((p) => {
+      const chTag = chTags[String(p.chain || "").toLowerCase()] || String(p.chain || "?").toUpperCase().slice(0, 6);
+      const sym = escHtml(String(p.symbol || "TOKEN").slice(0, 16));
+      const val = _ppPositionValue(p);
+      const bas = Math.max(0.01, Number(p.remaining_stake_usd || p.initial_stake_usd || 1));
+      const upct = ((val - bas) / bas) * 100;
+      return `• <code>${escHtml(chTag)}</code> <b>${sym}</b> <code>$${val.toFixed(2)}</code> (${upct >= 0 ? "+" : ""}${upct.toFixed(1)}%)`;
+    });
+    lines.push("<b>Manual Sandbox</b>\n" + mpLines.join("\n"));
+  }
   if (pt.arena && typeof pt.arena === "object") {
     const entries = Object.entries(pt.arena).filter(([, v]) => v && typeof v === "object" && v.portfolios);
     if (entries.length > 0) {
@@ -2708,7 +2722,9 @@ async function handleTelegramWebhook(request, env, ctx) {
       return jsonResp({ ok: true });
     }
     const isEvmAddr = /\b0x[0-9a-fA-F]{40}\b/.test(txt);
-    const isSolMint = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(txt);
+    const isSolMint =
+      /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(txt) ||
+      /(?:gmgn\.ai\/sol\/token|dexscreener\.com\/solana|solscan\.io\/token|pump\.fun(?:\/coin)?|birdeye\.so\/token)\/([1-9A-HJ-NP-Za-km-z]{32,44})(?:[/?#\s]|$)/i.test(txt);
     if (txt && !txt.startsWith("/") && (isEvmAddr || isSolMint)) {
       await enqueueCommand(env, "message", update);
     }
@@ -2744,6 +2760,19 @@ async function handleApiSync(request, env) {
             env.DB.prepare(
               "INSERT INTO kv_state (key, value_json, updated_at) VALUES ('dedup_state', ?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at"
             ).bind(JSON.stringify(mergedD1), nowSec)
+          );
+        }
+        continue;
+      }
+      if (k === "bot_heartbeat") {
+        const hbObj = v && typeof v === "object" ? { ...v, ts: nowSec } : { ts: nowSec };
+        if (await putHotKv(env, "bot_heartbeat", hbObj, 3600)) {
+          hotKvSynced = true;
+        } else {
+          stmts.push(
+            env.DB.prepare(
+              "INSERT INTO kv_state (key, value_json, updated_at) VALUES ('bot_heartbeat', ?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at"
+            ).bind(JSON.stringify(hbObj), nowSec)
           );
         }
         continue;
@@ -3336,13 +3365,14 @@ async function handleScheduledWatchdog(env, nowSec = Math.floor(Date.now() / 100
   const dispatched = Boolean(dispRes.dispatched);
   let notified = false;
   // Silent owner-only DM at >=25m stale (NEVER message GROUP_CHAT_ID)
-  if (ageSec >= 1500 && env.OWNER_CHAT_ID && env.TELEGRAM_BOT_TOKEN && env.EDGE_KV) {
+  const ownerCid = String(env.OWNER_CHAT_ID || "").trim();
+  if (ageSec >= 1500 && ownerCid && env.TELEGRAM_BOT_TOKEN && env.EDGE_KV) {
     const lastDm = Number((await env.EDGE_KV.get("kv:watchdog_dm_ts")) || 0);
     if (!lastDm || (nowSec - lastDm) >= 3600) {
       const mins = Math.round(ageSec / 60);
       const dispTxt = dispatched ? "auto-restart triggered" : "check GitHub Actions";
       await tgCall(env, "sendMessage", {
-        chat_id: String(env.OWNER_CHAT_ID),
+        chat_id: ownerCid,
         text: `⚠️ <b>HEX // WATCHDOG</b> · scanner heartbeat stale <code>${mins}m</code> · ${dispTxt}`,
         parse_mode: "HTML",
         disable_notification: true,

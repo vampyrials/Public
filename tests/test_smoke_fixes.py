@@ -12028,6 +12028,216 @@ vm.runInNewContext(src, ctx);
         self.assertAlmostEqual(b30[0][1], 1.0, places=4)
         self.assertAlmostEqual(b30[0][4], 1.2, places=4)
 
+    def test_v1310_dm_paper_manual_positions_brief_window_and_heartbeat(self) -> None:
+        import ast
+        import asyncio
+        import subprocess
+        import time as _t
+        from datetime import datetime, timezone
+        from pathlib import Path
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, patch
+
+        import cloud_bridge
+        import main as bot_main
+        from paper_trader import PaperTraderEngine
+
+        t0 = datetime(2026, 12, 29, 6, 5, tzinfo=timezone.utc).timestamp()  # 09:05 MSK
+
+        # 1. Manual sandbox positions: evaluated without auto open_positions & zero NameError in HL/PM/meme event hooks
+        eng = PaperTraderEngine(initial_usd=50.0)
+        eng.mark_welcomed(now_ts=t0 - 3600.0)
+        ca_m = "SoMan11111111111111111111111111111111111111"
+        p_man, _, _ = eng.open_manual_meme_position(
+            chain="solana", ca=ca_m, symbol="SOLBOX",
+            entry_mcap=100_000.0, liq_usd=40_000.0, now_ts=t0,
+        )
+        self.assertIsNotNone(p_man)
+        self.assertEqual(len(eng.open_positions), 0)
+        # Dashboard renders open manual position
+        self.assertIn("Manual Sandbox", eng.format_dashboard_html())
+        self.assertIn("SOLBOX", eng.format_dashboard_html())
+
+        # HL & PM hooks must NOT crash with NameError when manual_positions is non-empty
+        self.assertEqual(eng.evaluate_hl_ticks({"UNI": 4.8}, now_ts=t0 + 5.0), [])
+        self.assertEqual(eng.handle_hl_whale_close(addr="0x" + "1" * 40, coin="UNI", exit_px=4.8, now_ts=t0 + 6.0), [])
+        self.assertEqual(eng.evaluate_pm_tick(cond_id="cid1", outcome="Yes", cur_px=0.55, now_ts=t0 + 7.0), [])
+        self.assertEqual(eng.handle_pm_sniper_out(cond_id="cid1", outcome="Yes", sell_px=0.55, now_ts=t0 + 8.0), [])
+
+        # 2-tick confirm + reset on evaluate_meme_tick (with ZERO auto open_positions)
+        ent_fm = float(p_man["entry_fill_mcap"])
+        self.assertEqual(eng.evaluate_meme_tick(ca=ca_m, cur_mcap=ent_fm * 2.1, liq_usd=45_000.0, now_ts=t0 + 10.0), [])
+        self.assertEqual(eng.manual_positions[p_man["id"]]["tp1_hits"], 1)
+        self.assertEqual(eng.evaluate_meme_tick(ca=ca_m, cur_mcap=ent_fm * 1.1, liq_usd=45_000.0, now_ts=t0 + 15.0), [])
+        self.assertEqual(eng.manual_positions[p_man["id"]]["tp1_hits"], 0)
+        self.assertEqual(eng.evaluate_meme_tick(ca=ca_m, cur_mcap=ent_fm * 2.2, liq_usd=45_000.0, now_ts=t0 + 20.0), [])
+        evs_tp = eng.evaluate_meme_tick(ca=ca_m, cur_mcap=ent_fm * 2.25, liq_usd=45_000.0, now_ts=t0 + 25.0)
+        self.assertEqual(len(evs_tp), 1)
+        self.assertIn("TP_TARGET", evs_tp[0]["text"])
+        self.assertEqual(len(eng.manual_positions), 0)
+        self.assertEqual(len(eng.manual_closed_trades), 1)
+
+        # STOP_LOSS (2-tick) & handle_meme_event dev_dump
+        p_sl, _, _ = eng.open_manual_meme_position(
+            chain="base", ca="0x" + "2" * 40, symbol="SLTEST",
+            entry_mcap=100_000.0, liq_usd=40_000.0, now_ts=t0 + 30.0,
+        )
+        ent_sl = float(p_sl["entry_fill_mcap"])
+        self.assertEqual(eng.evaluate_meme_tick(ca=p_sl["ca"], cur_mcap=ent_sl * 0.70, liq_usd=35_000.0, now_ts=t0 + 35.0), [])
+        evs_sl = eng.evaluate_meme_tick(ca=p_sl["ca"], cur_mcap=ent_sl * 0.69, liq_usd=35_000.0, now_ts=t0 + 40.0)
+        self.assertEqual(len(evs_sl), 1)
+        self.assertIn("STOP_LOSS", evs_sl[0]["text"])
+
+        p_ev, _, _ = eng.open_manual_meme_position(
+            chain="bsc", ca="0x" + "3" * 40, symbol="EVTEST",
+            entry_mcap=100_000.0, liq_usd=40_000.0, now_ts=t0 + 50.0,
+        )
+        evs_dd = eng.handle_meme_event(ca=p_ev["ca"], kind="dev_dump", cur_mcap=80_000.0, liq_usd=12_000.0, now_ts=t0 + 55.0)
+        self.assertEqual(len(evs_dd), 1)
+        self.assertIn("DEV_DUMP", evs_dd[0]["text"])
+        self.assertEqual(len(eng.manual_positions), 0)
+
+        # 2. Morning Brief window (09:00..12:59 MSK inclusive) + reset_all preserves last_brief_day
+        eng_b = PaperTraderEngine(initial_usd=50.0)
+        eng_b.mark_welcomed(now_ts=t0 - 3600.0)
+        ts_0859_msk = datetime(2026, 12, 29, 5, 59, tzinfo=timezone.utc).timestamp()
+        ts_0905_msk = datetime(2026, 12, 29, 6, 5, tzinfo=timezone.utc).timestamp()
+        ts_1230_msk = datetime(2026, 12, 29, 9, 30, tzinfo=timezone.utc).timestamp()
+        ts_1300_msk = datetime(2026, 12, 29, 10, 0, tzinfo=timezone.utc).timestamp()
+        ts_1612_msk = datetime(2026, 12, 29, 13, 12, tzinfo=timezone.utc).timestamp()
+        self.assertFalse(eng_b.should_send_morning_brief(now_ts=ts_0859_msk, target_msk_hour=9))
+        self.assertTrue(eng_b.should_send_morning_brief(now_ts=ts_0905_msk, target_msk_hour=9))
+        self.assertTrue(eng_b.should_send_morning_brief(now_ts=ts_1230_msk, target_msk_hour=9))
+        self.assertFalse(eng_b.should_send_morning_brief(now_ts=ts_1300_msk, target_msk_hour=9))
+        self.assertFalse(eng_b.should_send_morning_brief(now_ts=ts_1612_msk, target_msk_hour=9))
+        eng_b.mark_morning_brief_sent(now_ts=ts_0905_msk)
+        self.assertEqual(eng_b.last_brief_day, "2026-12-29")
+        eng_b.reset_all(50.0, now_ts=ts_0905_msk + 60.0)
+        self.assertEqual(eng_b.last_brief_day, "2026-12-29")
+        self.assertFalse(eng_b.should_send_morning_brief(now_ts=ts_0905_msk + 120.0, target_msk_hour=9))
+
+        # 3. CloudBridge promotes heartbeat into kv.bot_heartbeat during D1 backoff
+        cb = cloud_bridge.CloudBridge("https://edge.example", "sec")
+        cb._quota_backoff_until = _t.monotonic() + 300.0
+        posted = []
+
+        class _MockCbResp:
+            status_code = 200
+            content = b'{"ok":true,"kv_synced":true,"applied":0}'
+            text = '{"ok":true,"kv_synced":true,"applied":0}'
+
+            def json(self):
+                return {"ok": True, "kv_synced": True, "applied": 0}
+
+        class _MockCbClient:
+            async def post(self, url, json=None, headers=None, timeout=10.0):
+                posted.append(json)
+                return _MockCbResp()
+
+        ok_hb = asyncio.run(cb.push_sync(_MockCbClient(), heartbeat={"cycles": 3, "alerts_sent": 1, "ts": 12345}))
+        self.assertTrue(ok_hb)
+        self.assertEqual(len(posted), 1)
+        self.assertNotIn("heartbeat", posted[0])
+        self.assertEqual(posted[0]["kv"]["bot_heartbeat"]["cycles"], 3)
+
+        # 4. Worker JS Node VM: Manual Sandbox dashboard + kv.bot_heartbeat (0 D1 writes) + Solana URL regex
+        js_check = (
+            "const fs = require('fs'); const vm = require('vm');\n"
+            "let src = fs.readFileSync('cloudflare-worker/src/index.js', 'utf8').replace(/export default \\{[\\s\\S]*$/, '');\n"
+            "const ctx = { URL, Date, Math, Number, String, Boolean, Array, Object, Map, Set, JSON, RegExp, console, TextEncoder, Response, Request, Headers, crypto: {}, fetch: () => {} };\n"
+            "vm.runInNewContext(src, ctx);\n"
+            "(async () => {\n"
+            "  const pt = { initial_usd: 50, portfolios: { memes: { initial_usd: 50, cash_usd: 50 }, hyperliquid: { initial_usd: 50, cash_usd: 50 }, polymarket: { initial_usd: 50, cash_usd: 50 } }, manual_positions: { mm1: { market: 'memes', chain: 'solana', symbol: 'SOLBOX', entry_fill_mcap: 100000, cur_mcap: 120000, remaining_stake_usd: 5.9, initial_stake_usd: 6 } } };\n"
+            "  const dash = ctx.formatPaperDashboardHtml(pt);\n"
+            "  if (!dash.includes('Manual Sandbox') || !dash.includes('SOLBOX')) throw new Error('Manual Sandbox missing: ' + dash);\n"
+            "  const kvMap = new Map();\n"
+            "  const env = {\n"
+            "    EDGE_KV: { get: async (k) => kvMap.get(k) || null, put: async (k, v) => { kvMap.set(k, v); } },\n"
+            "    DB: { prepare: () => { throw new Error('D1 should not be called for kv.bot_heartbeat'); }, batch: async (arr) => arr },\n"
+            "  };\n"
+            "  const req = new Request('https://example.com/api/sync', { method: 'POST', body: JSON.stringify({ kv: { bot_heartbeat: { cycles: 9, alerts_sent: 2 } } }) });\n"
+            "  const resp = await ctx.handleApiSync(req, env);\n"
+            "  const body = await resp.json();\n"
+            "  if (resp.status !== 200 || !body.ok || !body.kv_synced || body.applied !== 0) throw new Error('kv.bot_heartbeat sync bad: ' + JSON.stringify(body));\n"
+            "  const savedHb = JSON.parse(kvMap.get('kv:bot_heartbeat') || '{}');\n"
+            "  if (savedHb.cycles !== 9 || !savedHb.ts) throw new Error('Saved hb missing ts/cycles');\n"
+            "  const solRx = /(?:gmgn\\.ai\\/sol\\/token|dexscreener\\.com\\/solana|solscan\\.io\\/token|pump\\.fun(?:\\/coin)?|birdeye\\.so\\/token)\\/([1-9A-HJ-NP-Za-km-z]{32,44})(?:[/?#\\s]|$)/i;\n"
+            "  const sampleMint = 'DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263';\n"
+            "  if (!solRx.test('https://gmgn.ai/sol/token/' + sampleMint + '?tab=holders')) throw new Error('Worker sol URL rx failed');\n"
+            "  if (!solRx.test('https://pump.fun/coin/' + sampleMint)) throw new Error('Worker pump.fun/coin rx failed');\n"
+            "  if (!solRx.test('https://pump.fun/' + sampleMint)) throw new Error('Worker pump.fun rx failed');\n"
+            "  console.log('V1310_WORKER_OK');\n"
+            "})().catch((e) => { console.error(e); process.exit(1); });\n"
+        )
+        res_js = subprocess.run(["node", "-e", js_check], capture_output=True, text=True, check=False)
+        self.assertEqual(res_js.returncode, 0, msg=res_js.stdout + "\n" + res_js.stderr)
+        self.assertIn("V1310_WORKER_OK", res_js.stdout)
+
+        # 5. Callback UX: pp:toggle preserves active tab, skips duplicate answerCallbackQuery when edge_answered=True, and pp:mbuy failure sends DM
+        cfg_mock = SimpleNamespace(telegram_chat_id="12345", telegram_bot_token="tok")
+        edit_mock = AsyncMock(return_value=True)
+        ans_mock = AsyncMock(return_value=True)
+        pers_mock = AsyncMock(return_value=True)
+        dm_mock = AsyncMock(return_value=111)
+        orig_paused = bot_main._PAPER_TRADER.paused
+        try:
+            with (
+                patch.object(bot_main, "edit_telegram_message", edit_mock),
+                patch.object(bot_main, "answer_callback_query", ans_mock),
+                patch.object(bot_main, "_persist_dedup_state_now", pers_mock),
+                patch.object(bot_main, "_paper_send_owner_dm", dm_mock),
+            ):
+                asyncio.run(
+                    bot_main.handle_callback_query(
+                        None, cfg_mock,
+                        {
+                            "id": "cb_t", "data": "pp:toggle", "from": {"id": 12345},
+                            "message": {"chat": {"id": 12345}, "message_id": 778, "text": "⚔️ SHADOW ARENA · 50 × 3"},
+                        },
+                        edge_answered=True,
+                    )
+                )
+                ans_mock.assert_not_awaited()
+                self.assertIn("SHADOW ARENA", edit_mock.await_args.args[4])
+                kb_used = edit_mock.await_args.kwargs["reply_markup"]
+                self.assertIn("• ⚔️ Arena", kb_used["inline_keyboard"][0][2]["text"])
+
+                asyncio.run(
+                    bot_main.handle_callback_query(
+                        None, cfg_mock,
+                        {
+                            "id": "cb_m", "data": "pp:mbuy:eth:0x" + "4" * 40, "from": {"id": 12345},
+                            "message": {"chat": {"id": 12345}, "message_id": 779},
+                        },
+                        edge_answered=True,
+                    )
+                )
+                ans_mock.assert_not_awaited()
+                dm_mock.assert_awaited_once()
+                self.assertIn("Paper Buy skipped", dm_mock.await_args.args[2])
+        finally:
+            bot_main._PAPER_TRADER.paused = orig_paused
+
+        # 6. Python _extract_dm_solana_mint handles bare mints and URLs
+        mint_s = "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263"
+        self.assertEqual(bot_main._extract_dm_solana_mint(mint_s), mint_s)
+        self.assertEqual(bot_main._extract_dm_solana_mint(f"https://gmgn.ai/sol/token/{mint_s}?ref=x"), mint_s)
+        self.assertEqual(bot_main._extract_dm_solana_mint(f"https://dexscreener.com/solana/{mint_s}"), mint_s)
+        self.assertEqual(bot_main._extract_dm_solana_mint(f"https://pump.fun/coin/{mint_s}"), mint_s)
+        self.assertEqual(bot_main._extract_dm_solana_mint(f"https://solscan.io/token/{mint_s}#holders"), mint_s)
+        self.assertIsNone(bot_main._extract_dm_solana_mint("hello world status"))
+
+        # 7. Python 3.11 f-string backslash AST check
+        for fname in ("paper_trader.py", "main.py", "cloud_bridge.py"):
+            src_f = Path(fname).read_text(encoding="utf-8")
+            tree_f = ast.parse(src_f, filename=fname)
+            for node in ast.walk(tree_f):
+                if isinstance(node, ast.JoinedStr):
+                    for part in node.values:
+                        if isinstance(part, ast.FormattedValue):
+                            seg = ast.get_source_segment(src_f, part.value) or ""
+                            self.assertNotIn("\\", seg, msg=f"Backslash in {fname} f-string: {seg}")
+
 
 if __name__ == "__main__":
     unittest.main()
