@@ -11360,6 +11360,8 @@ vm.runInNewContext(src, ctx);
             "  const d1 = await ctx.triggerGitHubBotWorkflow(env, 2000, { minCooldownSec: 600 });\n"
             "  const d2 = await ctx.triggerGitHubBotWorkflow(env, 2100, { minCooldownSec: 600 });\n"
             "  if (!d1.dispatched || d2.dispatched || d2.reason !== 'cooldown' || fetchCalls !== 1) throw new Error('Watchdog cooldown failed');\n"
+            "  const dmNorm = (s) => s.replace(/^\\/+/, '').split('@')[0].trim();\n"
+            "  if (!/^(?:s|status|health|статус|здоровье)$/i.test(dmNorm('/status')) || !/^(?:p|paper|portfolio|портфель|баланс)$/i.test(dmNorm('/portfolio@HexBot'))) throw new Error('DM slash normalization failed');\n"
             "  console.log('V136_WORKER_CMD_CENTER_OK');\n"
             "})().catch((e) => { console.error(e); process.exit(1); });\n"
         )

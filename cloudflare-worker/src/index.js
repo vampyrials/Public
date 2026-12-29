@@ -2247,9 +2247,10 @@ async function handleTelegramWebhook(request, env, ctx) {
       });
       return jsonResp({ ok: true });
     }
-    // Все slash-команды удалены: в личке владельца пропускаем голый EVM 0x... или Solana mint для авто-чека
+    // В личке владельца принимаем status/portfolio как без слэша, так и с привычным / (UI остаётся без меню слэш-команд)
     if (!ownerId || chatId !== ownerId || fromId !== ownerId) return jsonResp({ ok: true });
-    if (txt && !txt.startsWith("/") && /^(?:p|paper|portfolio|портфель|баланс)$/i.test(txt)) {
+    const dmCmd = txt.replace(/^\/+/, "").split("@")[0].trim();
+    if (dmCmd && /^(?:p|paper|portfolio|портфель|баланс)$/i.test(dmCmd)) {
       const ds = await getFresherDedupState(env);
       const pt = ds && typeof ds === "object" ? ds.paper_trader : null;
       await tgCall(env, "sendMessage", {
@@ -2262,7 +2263,7 @@ async function handleTelegramWebhook(request, env, ctx) {
       });
       return jsonResp({ ok: true });
     }
-    if (txt && !txt.startsWith("/") && /^(?:s|status|health|статус|здоровье)$/i.test(txt)) {
+    if (dmCmd && /^(?:s|status|health|статус|здоровье)$/i.test(dmCmd)) {
       const [hb, ds] = await Promise.all([
         getKvJson(env, "bot_heartbeat", null),
         getFresherDedupState(env),
