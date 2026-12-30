@@ -11158,6 +11158,28 @@ async def main() -> None:
                     if any(_TRADER_STATS.get_edge_tier(h, chain_id=ch_e) == "proven" for ch_e in _EVM_ALL_CHAINS):
                         out[wl] = h
 
+            # 2.5) Live FOMO v2 leaderboard EVM wallets (precedes static fomo_kols.json so active Base/BSC traders always fit in 600 slots)
+            if _FOMO_DIR is not None and len(out) < cap:
+                live_evm_rows: list[tuple[tuple[float, int], str, str]] = []
+                for w_addr, prof in (_FOMO_DIR.by_evm or {}).items():
+                    if not isinstance(prof, dict):
+                        continue
+                    live_rk = int(prof.get("fomo_live_rank") or 0)
+                    if prof.get("external_source") != "fomo_live" and live_rk <= 0:
+                        continue
+                    wl = str(w_addr or "").strip().lower()
+                    h = str(prof.get("handle") or "").strip().lstrip("@")
+                    if not (wl.startswith("0x") and len(wl) == 42) or wl in out or is_blocked_kol_wallet(wl) or _is_blocked_evm_h(h):
+                        continue
+                    pnl_s = max(0.0, float(prof.get("pnl_7d") or 0.0)) + max(0.0, float(prof.get("pnl_24h") or 0.0))
+                    live_evm_rows.append(((pnl_s, -live_rk if live_rk > 0 else -9999), wl, h))
+                live_evm_rows.sort(reverse=True)
+                for _rk, wl, h in live_evm_rows:
+                    if len(out) >= cap:
+                        return out
+                    if wl not in out:
+                        out[wl] = h
+
             # 3) Active non-fade EVM traders from evm_chain_traders (total_calls>=1, rug_rate<=0.30), sorted by (wins_2x, -rugs, total_calls)
             if _TRADER_STATS is not None and _FOMO_DIR is not None and len(out) < cap:
                 evm_seen_h: set[str] = set()

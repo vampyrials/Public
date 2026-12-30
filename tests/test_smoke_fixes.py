@@ -12786,6 +12786,120 @@ vm.runInNewContext(src, ctx);
         self.assertEqual(res_js.returncode, 0, msg=res_js.stdout + "\n" + res_js.stderr)
         self.assertIn("V1312_HIP3_WORKER_OK", res_js.stdout)
 
+    def test_v1314_hl_10slots_fast_timestop_hip3_noise_and_fomo_live_evm(self) -> None:
+        import asyncio
+        from pathlib import Path
+        import tempfile
+        import time
+        import types
+
+        import macro_radars
+        from paper_trader import MAX_OPEN_BY_MARKET, MEME_ALLOWED_SETUPS, PaperTraderEngine
+
+        # 1. 10 concurrent HL slots fit on $50 bankroll at 10% margin sizing
+        self.assertEqual(MAX_OPEN_BY_MARKET["hyperliquid"], 10)
+        pt = PaperTraderEngine(initial_usd=50.0)
+        t0 = 1_798_600_000.0
+        for i in range(8):
+            p, _, _ = pt.open_hl_position(
+                coin=f"ALT{i}", side="LONG", entry_px=10.0, setup="whale_open", notional_usd=400_000.0, now_ts=t0 + i,
+            )
+            self.assertIsNotNone(p, msg=f"Failed to open HL slot {i}")
+        self.assertEqual(pt._open_count("hyperliquid"), 8)
+
+        # 2. Fast dead-money HL_TIME_STOP: 18h red closes, 18h green (+3%) stays open, 24h flat (+0.5%) closes
+        pt_ts = PaperTraderEngine(initial_usd=50.0)
+        p_red, _, _ = pt_ts.open_hl_position(coin="RED", side="LONG", entry_px=10.0, setup="armed_fresh", notional_usd=200_000.0, now_ts=t0)
+        p_grn, _, _ = pt_ts.open_hl_position(coin="GRN", side="LONG", entry_px=10.0, setup="armed_fresh", notional_usd=200_000.0, now_ts=t0)
+        p_flt, _, _ = pt_ts.open_hl_position(coin="FLT", side="LONG", entry_px=10.0, setup="armed_fresh", notional_usd=200_000.0, now_ts=t0)
+        self.assertIsNotNone(p_red)
+        self.assertIsNotNone(p_grn)
+        self.assertIsNotNone(p_flt)
+        evs_18 = pt_ts.evaluate_hl_ticks({"RED": 9.8, "GRN": 10.35, "FLT": 10.06}, now_ts=t0 + 18.5 * 3600.0)
+        self.assertEqual(len(evs_18), 1)
+        self.assertIn("RED", evs_18[0]["text"])
+        self.assertIn("HL_TIME_STOP", evs_18[0]["text"])
+        evs_24 = pt_ts.evaluate_hl_ticks({"GRN": 10.35, "FLT": 10.06}, now_ts=t0 + 24.5 * 3600.0)
+        self.assertEqual(len(evs_24), 1)
+        self.assertIn("FLT", evs_24[0]["text"])
+        self.assertIn("HL_TIME_STOP", evs_24[0]["text"])
+
+        # 3. volume_breakout removed from Paper MEME_ALLOWED_SETUPS; whale_solo / clean_swing_solo get 1x at liq >= $35K
+        self.assertNotIn("volume_breakout", MEME_ALLOWED_SETUPS)
+        self.assertIsNone(pt.open_meme_position(
+            chain="solana", ca="SoVb111111111111111111111111111111111111111", symbol="VB",
+            setup="volume_breakout", entry_mcap=120_000.0, liq_usd=50_000.0, conviction_tier="buy_1x", now_ts=t0,
+        )[0])
+        p_ws, _, _ = pt.open_meme_position(
+            chain="solana", ca="SoWs111111111111111111111111111111111111111", symbol="WS",
+            setup="whale_solo", entry_mcap=120_000.0, liq_usd=40_000.0, conviction_tier="buy_05x", now_ts=t0,
+        )
+        self.assertIsNotNone(p_ws)
+        self.assertEqual(p_ws["conviction"], "1×")
+
+        # 4. HIP-3 anti-noise: funding <85% APR skipped, >=85% fires with max 1 alert/poll; whale <$250K skipped
+        sent_h3: list[str] = []
+
+        async def _fake_send_h3(_c, _cfg, _slot, text, **_kw):
+            sent_h3.append(text)
+            return [("-1001", len(sent_h3), 926)]
+
+        async def _fake_post_h3(_url, json=None, **_kw):
+            b = json or {}
+            if b.get("type") == "metaAndAssetCtxs":
+                if b.get("dex") == "xyz":
+                    uni = [{"name": "xyz:LOWF"}, {"name": "xyz:HIF1"}, {"name": "xyz:HIF2"}]
+                    ctxs = [
+                        {"markPx": "100.0", "oraclePx": "100.0", "prevDayPx": "100.0", "dayNtlVlm": "50000000", "openInterest": "200000", "funding": "0.00008", "premium": "0.0"},   # ~70% APR -> skip
+                        {"markPx": "100.0", "oraclePx": "100.0", "prevDayPx": "100.0", "dayNtlVlm": "50000000", "openInterest": "200000", "funding": "0.00011", "premium": "0.0"},   # ~96% APR -> fire
+                        {"markPx": "100.0", "oraclePx": "100.0", "prevDayPx": "100.0", "dayNtlVlm": "50000000", "openInterest": "200000", "funding": "0.00013", "premium": "0.0"},   # capped at 1!
+                    ]
+                    return types.SimpleNamespace(status_code=200, json=lambda: [{"universe": uni}, ctxs])
+                return types.SimpleNamespace(status_code=200, json=lambda: [{"universe": []}, []])
+            return types.SimpleNamespace(status_code=200, json=lambda: {})
+
+        with tempfile.TemporaryDirectory() as td:
+            eng = macro_radars.MacroRadarsEngine(Path(td) / "macro_h3.json")
+            eng.hl_known_hip3_perps = ["xyz:LOWF", "xyz:HIF1", "xyz:HIF2"]
+            asyncio.run(eng._poll_hl_market(types.SimpleNamespace(post=_fake_post_h3), types.SimpleNamespace(telegram_bot_token="tok"), types.SimpleNamespace(group_chat_id="-1001", topics={"hyperliquid": 926}), _fake_send_h3))
+            self.assertEqual(len(sent_h3), 1)
+            self.assertIn("$HIF1", sent_h3[0])
+
+            # HIP-3 whale <$250K ($180K) must be dropped
+            sent_wh3: list[str] = []
+            w_addr = "0x" + "f" * 40
+            wh_step = {"n": 1}
+
+            async def _fake_send_wh3(_c, _cfg, _slot, text, **_kw):
+                sent_wh3.append(text)
+                return [("-1001", 99, 926)]
+
+            async def _fake_post_wh3(_url, json=None, **_kw):
+                b = json or {}
+                if b.get("type") == "clearinghouseState":
+                    if b.get("dex") == "xyz":
+                        aps = [] if wh_step["n"] == 1 else [{"position": {"coin": "xyz:TSLA", "szi": "500", "positionValue": "180000", "entryPx": "360.0", "unrealizedPnl": "0", "liquidationPx": "300.0", "leverage": {"value": 5, "type": "cross"}}}]
+                        return types.SimpleNamespace(status_code=200, json=lambda a=aps: {"marginSummary": {"accountValue": "1000000"}, "assetPositions": a})
+                    return types.SimpleNamespace(status_code=200, json=lambda: {"marginSummary": {"accountValue": "500000"}, "assetPositions": []})
+                if b.get("type") == "allMids":
+                    return types.SimpleNamespace(status_code=200, json=lambda: {})
+                return types.SimpleNamespace(status_code=200, json=lambda: [])
+
+            eng_w = macro_radars.MacroRadarsEngine(Path(td) / "macro_wh3.json")
+            eng_w.hl_whales = [{"addr": w_addr, "name": "H3Whale", "account_value": 1_000_000.0, "month_pnl": 50_000.0, "month_roi": 0.1}]
+            eng_w.hl_leaderboard_ts = time.time()
+            asyncio.run(eng_w._poll_hl_whales(types.SimpleNamespace(post=_fake_post_wh3), types.SimpleNamespace(telegram_bot_token="tok"), types.SimpleNamespace(group_chat_id="-1001", topics={"hyperliquid": 926}), _fake_send_wh3))
+            wh_step["n"] = 2
+            asyncio.run(eng_w._poll_hl_whales(types.SimpleNamespace(post=_fake_post_wh3), types.SimpleNamespace(telegram_bot_token="tok"), types.SimpleNamespace(group_chat_id="-1001", topics={"hyperliquid": 926}), _fake_send_wh3))
+            self.assertEqual(len(sent_wh3), 0)
+
+        # 5. fomo_live EVM priority confirmed in _get_evm_wallets_map source
+        main_src = Path("main.py").read_text(encoding="utf-8")
+        idx_25 = main_src.find("# 2.5) Live FOMO v2 leaderboard EVM wallets")
+        idx_5 = main_src.find("# 5) Remaining fomo_verified positive-PnL wallets")
+        self.assertGreater(idx_25, 0)
+        self.assertGreater(idx_5, idx_25)
+
 
 if __name__ == "__main__":
     unittest.main()

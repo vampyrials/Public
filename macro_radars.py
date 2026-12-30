@@ -115,6 +115,9 @@ HL_HIP3_WHALE_DEXS: tuple[str, ...] = ("xyz",)
 HL_HIP3_MIN_VOL24_USD = 5_000_000.0
 HL_HIP3_MIN_OI_USD = 5_000_000.0
 HL_HIP3_OI_SURGE_MIN_DELTA_USD = 5_000_000.0
+HL_HIP3_WHALE_MIN_USD = 250_000.0
+HL_HIP3_EXTREME_FUNDING_APR = 85.0
+HL_HIP3_POS_COOLDOWN_SEC = 6 * 3600.0
 HL_EXTREME_FUNDING_APR = 60.0
 HL_FUNDING_COOLDOWN_SEC = 6 * 3600.0
 HL_OI_SURGE_RATIO = 1.25
@@ -2717,6 +2720,7 @@ class MacroRadarsEngine:
             self._emit_paper_event({"type": "hl_ticks", "mark_prices": dict(self._hl_mark_prices)})
 
         alerts_sent = 0
+        hip3_whale_alerts = 0
         for whale_idx, (whale, margin_av, curr_positions) in enumerate(parsed_whales, 1):
             addr = whale["addr"]
             if addr not in self.hl_whale_positions:
@@ -2818,8 +2822,12 @@ class MacroRadarsEngine:
 
             # 1. Detect NEW / FLIP / ADD positions
             for coin, cur in curr_positions.items():
+                is_hip3_c = bool(hl_coin_dex(coin))
+                min_pos_u = HL_HIP3_WHALE_MIN_USD if is_hip3_c else HL_POS_MIN_USD
+                pos_cd_ttl = HL_HIP3_POS_COOLDOWN_SEC if is_hip3_c else HL_POS_COOLDOWN_SEC
+                coin_solo_ttl = HL_HIP3_POS_COOLDOWN_SEC if is_hip3_c else (3 * 3600.0)
                 notional = float(cur["notional"])
-                if notional < HL_POS_MIN_USD:
+                if notional < min_pos_u:
                     continue
                 side = cur["side"]
                 prev = prev_positions.get(coin)
@@ -2830,7 +2838,7 @@ class MacroRadarsEngine:
                     action_tag = "FLIP"
                 else:
                     prev_ntl = float(prev.get("notional") or 0.0)
-                    if prev_ntl > 0 and notional >= prev_ntl * 1.5 and (notional - prev_ntl) >= HL_POS_MIN_USD:
+                    if prev_ntl > 0 and notional >= prev_ntl * 1.5 and (notional - prev_ntl) >= min_pos_u:
                         action_tag = "ADD"
 
                 if not action_tag:
@@ -2862,7 +2870,7 @@ class MacroRadarsEngine:
                 self.hl_recent_opens[conf_key] = entries
                 self._dirty = True
 
-                if alerts_sent >= 3:
+                if alerts_sent >= 3 or (is_hip3_c and hip3_whale_alerts >= 1):
                     continue
 
                 topic_ok = await self._ensure_slot_topic(client, cfg, group_ui, HL_TOPIC_SLOT, HL_TOPIC_TITLE)
@@ -2946,6 +2954,8 @@ class MacroRadarsEngine:
                             setup="whale_flip",
                         )
                         alerts_sent += 1
+                        if is_hip3_c:
+                            hip3_whale_alerts += 1
                         continue
                     if not self._on_cooldown(f"hl_flip:{addr}:{coin}", HL_FLIP_WINDOW_SEC, now):
                         self.cooldowns[f"hl_flip:{addr}:{coin}"] = now
@@ -2986,9 +2996,11 @@ class MacroRadarsEngine:
                             setup="whale_flip",
                         )
                         alerts_sent += 1
+                        if is_hip3_c:
+                            hip3_whale_alerts += 1
                         continue
 
-                if len(entries) >= 2 and not self._on_cooldown(f"hl_conf:{conf_key}", HL_POS_COOLDOWN_SEC, now):
+                if len(entries) >= 2 and not self._on_cooldown(f"hl_conf:{conf_key}", pos_cd_ttl, now):
                     self.cooldowns[f"hl_conf:{conf_key}"] = now
                     total_ntl = sum(float(e.get("notional") or 0.0) for e in entries)
                     side_icon = "🟢" if side == "LONG" else "🔴"
@@ -3034,6 +3046,8 @@ class MacroRadarsEngine:
                         setup="whale_cluster",
                     )
                     alerts_sent += 1
+                    if is_hip3_c:
+                        hip3_whale_alerts += 1
                     continue
 
                 # v10: For solo $150K-$250K positions require >=10% account conviction
@@ -3048,10 +3062,10 @@ class MacroRadarsEngine:
                     continue
                 if self._on_cooldown(whale_global_cd, HL_WHALE_GLOBAL_COOLDOWN_SEC, now):
                     continue
-                if self._on_cooldown(coin_solo_cd, 3 * 3600.0, now):
+                if self._on_cooldown(coin_solo_cd, coin_solo_ttl, now):
                     continue
                 pos_cd_key = f"hl_pos:{addr}:{coin}:{side}"
-                if self._on_cooldown(pos_cd_key, HL_POS_COOLDOWN_SEC, now):
+                if self._on_cooldown(pos_cd_key, pos_cd_ttl, now):
                     continue
                 self.cooldowns[pos_cd_key] = now
                 self.cooldowns[whale_coin_cd] = now
@@ -3177,6 +3191,8 @@ class MacroRadarsEngine:
                         )
                     self._dirty = True
                 alerts_sent += 1
+                if is_hip3_c:
+                    hip3_whale_alerts += 1
 
             # 1b. Silent Profit Milestones (+35% / +75% ROE or +5% / +10% move) on tracked open alerts
             for coin, cur in curr_positions.items():
@@ -3620,10 +3636,11 @@ class MacroRadarsEngine:
             universe = data[0].get("universe") or []
             ctxs = data[1]
             alerts_sent = 0
-            max_alerts = 2 if is_hip3 else 3
+            max_alerts = 1 if is_hip3 else 3
             min_vol = HL_HIP3_MIN_VOL24_USD if is_hip3 else HL_MARKET_MIN_VOL24_USD
             min_oi = HL_HIP3_MIN_OI_USD if is_hip3 else HL_MARKET_MIN_OI_USD
             min_oi_delta = HL_HIP3_OI_SURGE_MIN_DELTA_USD if is_hip3 else HL_OI_SURGE_MIN_DELTA_USD
+            min_fund_apr = HL_HIP3_EXTREME_FUNDING_APR if is_hip3 else HL_EXTREME_FUNDING_APR
 
             # Active non-delisted coins + listing check
             active_coins: list[str] = []
@@ -3706,7 +3723,7 @@ class MacroRadarsEngine:
                 oi_usd = oi_coins * mark_px
                 if mark_px <= 0.0 or vol24 < min_vol or oi_usd < min_oi:
                     continue
-                if is_hip3 and hip3_alerts_sent >= 2:
+                if is_hip3 and hip3_alerts_sent >= 1:
                     continue
 
                 funding_apr = funding_hr * 24.0 * 365.0 * 100.0
@@ -3723,7 +3740,7 @@ class MacroRadarsEngine:
                 w_long_pct = (whales_lu / whales_tot * 100.0) if whales_tot >= 500_000.0 else 50.0
 
                 # 1. Extreme Funding / Squeeze Radar (with Cross-Venue APR for native + Perfect Setup detector)
-                if abs(funding_apr) >= HL_EXTREME_FUNDING_APR and alerts_sent < max_alerts:
+                if abs(funding_apr) >= min_fund_apr and alerts_sent < max_alerts:
                     f_dir = "pos" if funding_apr > 0 else "neg"
                     cd_key = f"hl_fund:{coin}:{f_dir}"
                     if not self._on_cooldown(cd_key, HL_FUNDING_COOLDOWN_SEC, now):
@@ -3803,7 +3820,7 @@ class MacroRadarsEngine:
                                 hip3_alerts_sent += 1
 
                 # 2. Mark-Oracle Basis / Premium Dislocation
-                if abs(prem_pct) >= HL_PREMIUM_DISLOC_PCT and alerts_sent < max_alerts and (not is_hip3 or hip3_alerts_sent < 2):
+                if abs(prem_pct) >= HL_PREMIUM_DISLOC_PCT and alerts_sent < max_alerts and (not is_hip3 or hip3_alerts_sent < 1):
                     p_dir = "pos" if prem_pct > 0 else "neg"
                     cd_key = f"hl_prem:{coin}:{p_dir}"
                     if not self._on_cooldown(cd_key, HL_PREMIUM_COOLDOWN_SEC, now):
@@ -3883,7 +3900,7 @@ class MacroRadarsEngine:
                     mins = max(1, int(round(age / 60.0)))
                     snap_px = float(snap.get("mark_px") or 0.0)
                     px_move = ((mark_px - snap_px) / snap_px * 100.0) if snap_px > 0 else chg24
-                    if oi_usd >= snap_oi * HL_OI_SURGE_RATIO and oi_delta >= min_oi_delta and alerts_sent < max_alerts and (not is_hip3 or hip3_alerts_sent < 2):
+                    if oi_usd >= snap_oi * HL_OI_SURGE_RATIO and oi_delta >= min_oi_delta and alerts_sent < max_alerts and (not is_hip3 or hip3_alerts_sent < 1):
                         cd_key = f"hl_oi:{coin}"
                         if not self._on_cooldown(cd_key, HL_OI_COOLDOWN_SEC, now):
                             topic_ok = await self._ensure_slot_topic(client, cfg, group_ui, HL_TOPIC_SLOT, HL_TOPIC_TITLE)
@@ -3915,7 +3932,7 @@ class MacroRadarsEngine:
                         and abs(px_move) <= 1.5
                         and abs(funding_apr) >= 30.0
                         and alerts_sent < max_alerts
-                        and (not is_hip3 or hip3_alerts_sent < 2)
+                        and (not is_hip3 or hip3_alerts_sent < 1)
                     ):
                         div_cd = f"hl_oidiv:{coin}"
                         if not self._on_cooldown(div_cd, HL_OI_COOLDOWN_SEC, now) and not self._on_cooldown(f"hl_oi:{coin}", HL_OI_COOLDOWN_SEC, now):
@@ -3956,7 +3973,7 @@ class MacroRadarsEngine:
                         continue
                     self.hl_known_hip3_perps.append(coin)
                     self._dirty = True
-                    if hip3_alerts_sent >= 2:
+                    if hip3_alerts_sent >= 1:
                         continue
                     d_name, u_rec, c_rec = hip3_ctx_map[coin]
                     try:

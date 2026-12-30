@@ -13,7 +13,7 @@ PAPER_INITIAL_USD = 50.0
 PAPER_MARKETS: tuple[str, ...] = ("memes", "hyperliquid", "polymarket")
 MAX_OPEN_BY_MARKET: dict[str, int] = {
     "memes": 3,
-    "hyperliquid": 3,
+    "hyperliquid": 10,
     "polymarket": 4,
 }
 DAILY_LOSS_LIMIT_PCT = 15.0
@@ -26,7 +26,6 @@ MEME_ALLOWED_SETUPS: set[str] = {
     "midcap_accum",
     "clean_swing_solo",
     "shadow_swing_combo",
-    "volume_breakout",
     "whale_solo",
     "god",
     "vip2",
@@ -773,7 +772,7 @@ class PaperTraderEngine:
         if cash < 2.50:
             return None, "", None
         eq = self.compute_equity("memes")
-        is_full = conv == "buy_1x" or (st in ("pre_pump", "ultra_solo", "core_whale") and liq >= 35_000.0)
+        is_full = conv == "buy_1x" or (st in ("pre_pump", "whale_solo", "core_whale", "ultra_solo", "clean_swing_solo") and liq >= 35_000.0)
         if is_full:
             raw_stake = max(3.0, min(25.0, eq * float(cfg.get("meme_stake_pct_1x") or 0.15)))
             size_lbl = "1×"
@@ -1182,11 +1181,11 @@ class PaperTraderEngine:
             return None, "", None
 
         cash = float(pf.get("cash_usd") or 0.0)
-        if cash < 5.0:
+        if cash < 3.50:
             return None, "", None
         eq = self.compute_equity("hyperliquid")
-        margin = round(min(max(5.0, min(40.0, eq * 0.20)), cash), 2)
-        if margin < 5.0:
+        margin = round(min(max(3.50, min(25.0, eq * 0.10)), cash), 2)
+        if margin < 3.50:
             return None, "", None
 
         lev = float(cfg.get("hl_lev") or 2.0)
@@ -1382,7 +1381,11 @@ class PaperTraderEngine:
             if peak_mv >= hl_tr_trig and move_pct <= peak_mv - hl_tr_drop:
                 out.append(self._close_hl_leg(pos, frac_of_remaining=1.0, exit_px=mk, reason="HL_TRAIL", now=now, loud=False))
                 continue
-            if age_hr >= 48.0 and abs(move_pct) < 4.0:
+            if (
+                (age_hr >= 18.0 and not tp1_taken and move_pct <= 0.0)
+                or (age_hr >= 24.0 and not tp1_taken and move_pct <= 1.0)
+                or (age_hr >= 48.0 and abs(move_pct) < 4.0)
+            ):
                 out.append(self._close_hl_leg(pos, frac_of_remaining=1.0, exit_px=mk, reason="HL_TIME_STOP", now=now, loud=False))
                 continue
         return [] if self.is_shadow else out
