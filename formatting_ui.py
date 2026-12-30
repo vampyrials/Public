@@ -1265,13 +1265,18 @@ def evaluate_midcap_accumulation(
     age_min: float | None,
     *,
     now_ts: float | None = None,
+    chain: str = "",
 ) -> dict[str, Any] | None:
-    """Detects 24h multi-wave stealth whale accumulation on liquid midcaps ($200K-$10M, Liq >= $50K)."""
+    """Detects 24h multi-wave stealth whale accumulation on liquid midcaps (L2: $100K+/$20K+, Core: $200K+/$50K+)."""
     if not isinstance(accum_rec, dict) or not isinstance(best_pair, dict):
         return None
+    ch_l = str(chain or best_pair.get("chainId") or "").strip().lower()
+    is_l2 = ch_l in ("xlayer", "x-layer", "ink")
     mc_f = float(mcap_val or 0.0)
     liq_f = float(liq_usd or 0.0)
-    if not (200_000.0 <= mc_f <= 10_000_000.0) or liq_f < 50_000.0:
+    min_mc = 100_000.0 if is_l2 else 200_000.0
+    min_liq = 20_000.0 if is_l2 else 50_000.0
+    if not (min_mc <= mc_f <= 10_000_000.0) or liq_f < min_liq:
         return None
     if age_min is not None and float(age_min) < 30.0:
         return None
@@ -1308,7 +1313,7 @@ def evaluate_midcap_accumulation(
     whale_cnt = len(fresh_buyers)
     proven_cnt = sum(1 for b in fresh_buyers if b.get("is_proven"))
     total_usd = sum(float(b.get("usd") or 0.0) for b in fresh_buyers)
-    if not ((whale_cnt >= 3 and total_usd >= 10_000.0) or (proven_cnt >= 2 and total_usd >= 8_000.0)):
+    if not ((whale_cnt >= 3 and total_usd >= 4_000.0) or (proven_cnt >= 2 and total_usd >= 2_500.0)):
         return None
     w_mc_num = sum(float(b.get("usd") or 0.0) * float(b.get("entry_mcap") or 0.0) for b in fresh_buyers if float(b.get("entry_mcap") or 0.0) > 0.0)
     w_mc_den = sum(float(b.get("usd") or 0.0) for b in fresh_buyers if float(b.get("entry_mcap") or 0.0) > 0.0)
@@ -2436,6 +2441,7 @@ class PreChartEventEngine:
                 pc_m5 = float((best_pair.get("priceChange") or {}).get("m5") or 0.0)
             except (TypeError, ValueError):
                 pc_m5 = 0.0
+        min_liq_pc = 15_000.0 if ch in ("xlayer", "x-layer", "ink") else 20_000.0
         vetoed = bool(
             is_rugger
             or is_fade_lead
@@ -2443,7 +2449,7 @@ class PreChartEventEngine:
             or (top10_pct > 30.0)
             or (lp_locked_pct is not None and float(lp_locked_pct) < 80.0)
             or pc_m5 >= 80.0
-            or (liq_usd > 0.0 and liq_usd < 20_000.0)
+            or (liq_usd > 0.0 and liq_usd < min_liq_pc)
         )
         conviction_tier = "conviction" if float(liq_usd or 0.0) >= 40_000.0 else ("standard" if float(liq_usd or 0.0) >= 20_000.0 else "thin")
         ready = bool(

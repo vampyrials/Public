@@ -2301,10 +2301,14 @@ class CalloutsEngine:
             return (True, is_vip, "vip_thesis" if is_vip else "thesis", max(1, co_cnt))
         if alert_type == "buy":
             # Fail-closed Dead-LP & microcap shield for NEW callout cards (zero VIP LP bypass!)
+            ch_l_lp = str(chain or "").strip().lower()
+            is_l2_co = ch_l_lp in ("xlayer", "x-layer", "ink")
+            min_co_liq = 15_000.0 if is_l2_co else 25_000.0
+            min_co_mc = 35_000.0 if is_l2_co else 55_000.0
             if not has_active_callout:
-                if liq_usd <= 0.0 or liq_usd < 25_000.0:
+                if liq_usd <= 0.0 or liq_usd < min_co_liq:
                     return (False, False, "", co_cnt)
-                if mcap_usd > 0.0 and mcap_usd < 55_000.0:
+                if mcap_usd > 0.0 and mcap_usd < min_co_mc:
                     return (False, False, "", co_cnt)
             # v12.3 + v13.12: NEW CALLOUTS cards allow Thesis, Pinned VIP solo, Proven/Clean Swing solo,
             # whale rotation (sold >=$500 elsewhere within 30m -> bought here), and repeat accumulation.

@@ -964,10 +964,13 @@ function mergePaperTraderState(existingPt, incomingPt) {
   const inVer = Number(incomingPt.state_ver || 0);
   const exTs = Number(existingPt.updated_ts || 0);
   const inTs = Number(incomingPt.updated_ts || 0);
-  const pick = inVer > exVer ? incomingPt : (exVer > inVer ? existingPt : (inTs >= exTs ? incomingPt : existingPt));
+  let pick = inVer > exVer ? incomingPt : (exVer > inVer ? existingPt : (inTs >= exTs ? incomingPt : existingPt));
   const other = pick === incomingPt ? existingPt : incomingPt;
   if (!pick.arena && other && other.arena && typeof other.arena === "object" && inVer === exVer) {
-    return Object.assign({}, pick, { arena: other.arena });
+    pick = Object.assign({}, pick, { arena: other.arena });
+  }
+  if (!pick.pending_dip_entries && other && other.pending_dip_entries && typeof other.pending_dip_entries === "object" && inVer === exVer) {
+    return Object.assign({}, pick, { pending_dip_entries: other.pending_dip_entries });
   }
   return pick;
 }
@@ -1069,6 +1072,12 @@ function formatPaperDashboardHtml(pt) {
     });
     lines.push("<b>Manual Sandbox</b>\n" + mpLines.join("\n"));
   }
+  const dipMap = pt.pending_dip_entries && typeof pt.pending_dip_entries === "object" ? pt.pending_dip_entries : {};
+  const dipVals = Object.values(dipMap).filter((p) => p && typeof p === "object");
+  if (dipVals.length > 0) {
+    const dwNames = dipVals.slice(0, 4).map((p) => `$${escHtml(String(p.symbol || "TOKEN").slice(0, 12))}`);
+    lines.push("⏳ <b>Watching dips:</b> " + dwNames.join(", "));
+  }
   if (pt.arena && typeof pt.arena === "object") {
     const entries = Object.entries(pt.arena).filter(([, v]) => v && typeof v === "object" && v.portfolios);
     if (entries.length > 0) {
@@ -1135,6 +1144,12 @@ function formatPaperArenaHtml(pt, minTarget = 30) {
   }
   const initDef = Number(pt.initial_usd || 50);
   const profiles = [[String(pt.label || "Champion"), pt]];
+  const dipMap = pt.pending_dip_entries && typeof pt.pending_dip_entries === "object" ? pt.pending_dip_entries : {};
+  const dipVals = Object.values(dipMap).filter((p) => p && typeof p === "object");
+  if (dipVals.length > 0) {
+    const dwNames = dipVals.slice(0, 4).map((p) => `$${escHtml(String(p.symbol || "TOKEN").slice(0, 12))}`);
+    lines.push("⏳ <b>Watching dips:</b> " + dwNames.join(", "));
+  }
   if (pt.arena && typeof pt.arena === "object") {
     for (const [cid, cObj] of Object.entries(pt.arena)) {
       if (cObj && typeof cObj === "object" && cObj.portfolios) {
@@ -2417,12 +2432,17 @@ async function handleTelegramWebhook(request, env, ctx) {
         `↳ Entry <code>${fmtUsd(entryMc)}</code>${liqBit}\n` +
         `<i>Guard active: ×2.0 TP · Fading Peak · LP Drain · Lead/Dev Exit</i>\n` +
         `<code>${escHtml(caRaw)}</code>`;
-      const dmMarkup = {
-        inline_keyboard: [[
-          { text: "⚡ GMGN", url: gmgnTokenUrl(chain, caRaw) },
-          { text: "✅ Close", callback_data: `posc:${caRaw}` },
-        ]],
-      };
+      const dmRows = [[
+        { text: "⚡ GMGN", url: gmgnTokenUrl(chain, caRaw) },
+        { text: "✅ Close", callback_data: `posc:${caRaw}` },
+      ]];
+      if (isOwner) {
+        const chShortTrk = { solana: "sol", base: "base", bsc: "bsc", xlayer: "xlayer", ink: "ink" }[String(chain || "").toLowerCase()];
+        if (chShortTrk) {
+          dmRows.push([{ text: "🤖 Paper Buy", callback_data: `pp:mbuy:${chShortTrk}:${caRaw}` }]);
+        }
+      }
+      const dmMarkup = { inline_keyboard: dmRows };
       const dmRes = await tgCall(env, "sendMessage", {
         chat_id: fromId,
         text: dmText,

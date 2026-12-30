@@ -136,7 +136,13 @@ from market_pulse import (
     maybe_send_market_pulse,
     select_bot_top_signals,
 )
-from paper_trader import PaperTraderEngine, MEME_ALLOWED_SETUPS as _PAPER_MEME_SETUPS
+from paper_trader import (
+    PaperTraderEngine,
+    MAX_OPEN_BY_MARKET as _PAPER_MAX_OPEN,
+    MEME_ALLOWED_CHAINS as _PAPER_MEME_CHAINS,
+    MEME_ALLOWED_SETUPS as _PAPER_MEME_SETUPS,
+    MEME_TIER1_SETUPS as _PAPER_TIER1_SETUPS,
+)
 from telegram_io import (
     _ALERT_RENDERED_TEXT_CACHE,
     _ALERT_META_CACHE,
@@ -252,6 +258,7 @@ def _merge_last_digest_day(day_str: str) -> None:
     if _TRADER_STATS is not None and d > str(getattr(_TRADER_STATS, "last_digest_day", "") or ""):
         _TRADER_STATS.last_digest_day = d
         _TRADER_STATS._dirty = True
+_VOL_RADAR_SOL_IDX: int = 0
 _VOL_RADAR_EVM_IDX: int = 0
 _VOL_RADAR_L2_IDX: int = 0
 _VOL_RADAR_SEEN: dict[str, float] = {}
@@ -3637,14 +3644,14 @@ async def _evaluate_and_send_volume_breakout(
                 logger.info("🛡 Volume Breakout aborted (post-hold m5 faded): %s $%s", ch, sym_raw)
                 return False
 
-        # Rolling 1h anti-spam cap: separate bucket per topic
+        # Rolling 1h anti-spam cap: separate bucket per topic (breakouts capped at 2/h so high-WR setups lead)
         now_w = time.time()
         if is_l2_vb:
-            sent_bucket, sent_cap = _L2_VOL_RADAR_SENT_TS, 3
+            sent_bucket, sent_cap = _L2_VOL_RADAR_SENT_TS, 2
         elif ch == "solana":
-            sent_bucket, sent_cap = _VOL_RADAR_SENT_TS, 4
+            sent_bucket, sent_cap = _VOL_RADAR_SENT_TS, 2
         else:
-            sent_bucket, sent_cap = _EVM_VOL_RADAR_SENT_TS, 4
+            sent_bucket, sent_cap = _EVM_VOL_RADAR_SENT_TS, 2
         sent_bucket[:] = [t for t in sent_bucket if (now_w - t) < 3600.0]
         if len(sent_bucket) >= sent_cap:
             return False
@@ -3722,6 +3729,13 @@ async def _evaluate_and_send_volume_breakout(
         async with t_lock:
             if (fomo_radar.tracked_alerts.get(ca_l) or {}).get("targets"):
                 return False
+            pc_vb = _PRE_CHART.evaluate(
+                ch, ca_l,
+                best_pair=best_pair, liq_usd=liq_usd,
+                top10_pct=top10_vb, bundle_pct=bundle_pct_vb,
+                is_fade_lead=False, now_ts=now_w,
+            )
+            eff_setup_vb = "pre_pump" if pc_vb.get("ready") else "volume_breakout"
             ch_lbl = "SOL" if ch == "solana" else ("ETH" if ch == "ethereum" else ch.upper())
             accel_v = float(cand.get("accel") or 1.4)
             v5_v = float(cand.get("vol_5m") or 0.0)
@@ -3736,12 +3750,17 @@ async def _evaluate_and_send_volume_breakout(
             if org_v > 0:
                 sub_bits.append(f"<code>Org {org_v:.0f}</code>")
             sub_line_vb = " · ".join(sub_bits)
+            vb_title = (
+                f"⚡ <b>PRE-PUMP · ${sym_esc}</b> · <code>{ch_lbl}</code>{extra_vb_s}"
+                if eff_setup_vb == "pre_pump"
+                else f"🚀 <b>VOLUME BREAKOUT · ${sym_esc}</b> · <code>{ch_lbl}</code>{extra_vb_s}"
+            )
             lines = [
-                f"🚀 <b>VOLUME BREAKOUT · ${sym_esc}</b> · <code>{ch_lbl}</code>{extra_vb_s}",
+                vb_title,
                 f"↳ {sub_line_vb}",
             ]
             vb_conv_ev = evaluate_conviction_entry_badge(
-                setup="volume_breakout",
+                setup=eff_setup_vb,
                 mcap_val=mcap_val,
                 liq_usd=liq_usd,
                 best_pair=best_pair,
@@ -3787,8 +3806,8 @@ async def _evaluate_and_send_volume_breakout(
             fomo_radar.register_alert_for_exit_tracking(
                 token_address=ca, symbol=sym_raw, entry_mcap=mcap_val, targets=targets,
                 buyer_wallet="", handle="vol_radar", pool_address=str(best_pair.get("pairAddress") or ""),
-                chain=ch, creator_wallet=creator_vb, alpha_score=70,
-                setup="volume_breakout", source=branch, lead="vol_radar",
+                chain=ch, creator_wallet=creator_vb, alpha_score=(78 if eff_setup_vb == "pre_pump" else 70),
+                setup=eff_setup_vb, source=branch, lead="vol_radar",
                 buyers_wallets_map={}, is_solo_entry=False,
                 entry_liq=liq_usd,
             )
@@ -3797,17 +3816,18 @@ async def _evaluate_and_send_volume_breakout(
                 rec_vb["sec_text"] = sec_text_vb
             fomo_radar.save_state()
             _record_learning_alert(
-                chain=ch, ca=ca, symbol=sym_raw, source=branch, setup="volume_breakout",
-                entry_mcap=mcap_val, liq_usd=liq_usd, alpha_score=70, whales=1,
+                chain=ch, ca=ca, symbol=sym_raw, source=branch, setup=eff_setup_vb,
+                entry_mcap=mcap_val, liq_usd=liq_usd, alpha_score=(78 if eff_setup_vb == "pre_pump" else 70), whales=1,
                 lead="vol_radar", msg_id=int(targets[0][1]), thread_id=targets[0][2],
             )
             _spawn_bg(_paper_try_open_meme(
-                client, cfg, chain=ch, ca=ca, symbol=sym_raw, setup="volume_breakout",
+                client, cfg, chain=ch, ca=ca, symbol=sym_raw, setup=eff_setup_vb,
                 entry_mcap=mcap_val, liq_usd=liq_usd,
                 conviction_tier=str((vb_conv_ev or {}).get("tier") or "buy_05x"),
                 lead="vol_radar", whales=1,
+                signal_url=_build_group_signal_url(targets[0][0], int(targets[0][1]), targets[0][2]),
             ))
-            logger.info("🚀 VOLUME BREAKOUT (%s): $%s (MC %s, Liq %s, 5m %s, %.1fx)", ch, sym_raw, format_usd(mcap_val), format_usd(liq_usd), format_usd(v5_v), accel_v)
+            logger.info("🚀 %s (%s): $%s (MC %s, Liq %s, 5m %s, %.1fx)", eff_setup_vb.upper(), ch, sym_raw, format_usd(mcap_val), format_usd(liq_usd), format_usd(v5_v), accel_v)
             return True
     except asyncio.CancelledError:
         raise
@@ -3896,7 +3916,7 @@ async def _evaluate_and_send_smart_dip_reclaim(
         now_w = time.time()
         sd_bucket = _L2_SMART_DIP_SENT_TS if is_l2_sd else (_SMART_DIP_SENT_TS if ch == "solana" else _EVM_SMART_DIP_SENT_TS)
         sd_bucket[:] = [t for t in sd_bucket if (now_w - t) < 3600.0]
-        if len(sd_bucket) >= 2:
+        if len(sd_bucket) >= 3:
             return False
 
         pool_addr = str(best_pair.get("pairAddress") or "").strip()
@@ -4042,6 +4062,7 @@ async def _evaluate_and_send_smart_dip_reclaim(
                 entry_mcap=mcap_val, liq_usd=liq_usd,
                 conviction_tier=str((sd_conv_ev or {}).get("tier") or "buy_05x"),
                 lead="dip_radar", whales=1,
+                signal_url=_build_group_signal_url(targets[0][0], int(targets[0][1]), targets[0][2]),
             ))
             logger.info("🟢 SMART DIP RECLAIM (%s): $%s (-%.0f%% dip, MC %s, Liq %s)", ch, sym_raw, sd_ev["drawdown_pct"], format_usd(mcap_val), format_usd(liq_usd))
             return True
@@ -4065,7 +4086,7 @@ async def process_volume_breakout_radar(
     - Solana: Jupiter Tokens API v2 (toporganicscore/5m + toptrending/5m).
     - EVM: staggered 1 chain/tick (bsc -> base -> ethereum) GeckoTerminal trending_pools (5m).
     """
-    global _LAST_VOL_RADAR_MONO, _VOL_RADAR_EVM_IDX, _VOL_RADAR_L2_IDX
+    global _LAST_VOL_RADAR_MONO, _VOL_RADAR_SOL_IDX, _VOL_RADAR_EVM_IDX, _VOL_RADAR_L2_IDX
     if stats.paused or not cfg.enable_fomo_radar:
         return
     now_m = time.monotonic()
@@ -4082,12 +4103,12 @@ async def process_volume_breakout_radar(
     _SMART_DIP_SENT_TS[:] = [t for t in _SMART_DIP_SENT_TS if (now_w - t) < 3600.0]
     _EVM_SMART_DIP_SENT_TS[:] = [t for t in _EVM_SMART_DIP_SENT_TS if (now_w - t) < 3600.0]
     _L2_SMART_DIP_SENT_TS[:] = [t for t in _L2_SMART_DIP_SENT_TS if (now_w - t) < 3600.0]
-    sol_vol_open = len(_VOL_RADAR_SENT_TS) < 4
-    evm_vol_open = len(_EVM_VOL_RADAR_SENT_TS) < 4
-    l2_vol_open = len(_L2_VOL_RADAR_SENT_TS) < 3
-    sol_dip_open = len(_SMART_DIP_SENT_TS) < 2
-    evm_dip_open = len(_EVM_SMART_DIP_SENT_TS) < 2
-    l2_dip_open = len(_L2_SMART_DIP_SENT_TS) < 2
+    sol_vol_open = len(_VOL_RADAR_SENT_TS) < 2
+    evm_vol_open = len(_EVM_VOL_RADAR_SENT_TS) < 2
+    l2_vol_open = len(_L2_VOL_RADAR_SENT_TS) < 2
+    sol_dip_open = len(_SMART_DIP_SENT_TS) < 3
+    evm_dip_open = len(_EVM_SMART_DIP_SENT_TS) < 3
+    l2_dip_open = len(_L2_SMART_DIP_SENT_TS) < 3
     if not (sol_vol_open or evm_vol_open or l2_vol_open or sol_dip_open or evm_dip_open or l2_dip_open):
         return
 
@@ -4100,10 +4121,17 @@ async def process_volume_breakout_radar(
     l2_cands_all: list[tuple[float, dict[str, Any], dict[str, Any] | None]] = []
     l2_dip_cands_all: list[tuple[float, dict[str, Any], dict[str, Any] | None]] = []
 
-    # 1. Solana leg via Jupiter v2 organic/trending 5m
+    # 1. Solana leg via Jupiter v2 organic/trending (alternates 1h organic feed on odd ticks for dip reclaim & pre_chart)
     if (sol_vol_open or sol_dip_open) and "solana" in cfg.chains:
+        sol_slot = _VOL_RADAR_SOL_IDX
+        _VOL_RADAR_SOL_IDX += 1
+        jup_org_url = (
+            "https://lite-api.jup.ag/tokens/v2/toporganicscore/1h?limit=50"
+            if (sol_slot % 2 == 1)
+            else "https://lite-api.jup.ag/tokens/v2/toporganicscore/5m?limit=50"
+        )
         r_org, r_tr = await asyncio.gather(
-            request_json_safe(client, "GET", "https://lite-api.jup.ag/tokens/v2/toporganicscore/5m?limit=50", timeout=5.0, max_retries=0),
+            request_json_safe(client, "GET", jup_org_url, timeout=5.0, max_retries=0),
             request_json_safe(client, "GET", "https://lite-api.jup.ag/tokens/v2/toptrending/5m?limit=50", timeout=5.0, max_retries=0),
             return_exceptions=True,
         )
@@ -4118,6 +4146,15 @@ async def process_volume_breakout_radar(
                 if not tid or tid in seen_sol_id:
                     continue
                 seen_sol_id.add(tid)
+                t_org_s = float(tok.get("organicScore") or 0.0)
+                t_liq_s = float(tok.get("liquidity") or 0.0)
+                t_s5 = tok.get("stats5m") if isinstance(tok.get("stats5m"), dict) else {}
+                t_v5 = float(t_s5.get("buyVolume") or 0.0) + float(t_s5.get("sellVolume") or 0.0)
+                if t_org_s >= 50.0 and t_liq_s >= 20_000.0:
+                    if t_v5 >= max(5_000.0, t_liq_s * 0.12):
+                        _PRE_CHART.record_event("solana", tid.lower(), "vol_ignition", "Vol Ignition", ts=now_w)
+                    elif int(t_s5.get("numOrganicBuyers") or 0) >= 8:
+                        _PRE_CHART.record_event("solana", tid.lower(), "holder_surge", "Breadth", ts=now_w)
                 c_sol = evaluate_jupiter_volume_candidate(tok)
                 if not c_sol:
                     if sol_dip_open:
@@ -4182,6 +4219,9 @@ async def process_volume_breakout_radar(
                 bp = select_best_pair(ps, evm_ch, addr)
                 if not bp:
                     continue
+                liq_e_pre = float((bp.get("liquidity") or {}).get("usd") or 0.0)
+                if liq_e_pre >= 15_000.0 and detect_pre_chart_vol_ignition(bp, liq_e_pre):
+                    _PRE_CHART.record_event(evm_ch, addr, "vol_ignition", "Vol Ignition", ts=now_w)
                 c_evm = evaluate_evm_volume_candidate(evm_ch, addr, bp)
                 if not c_evm:
                     sk_sd = f"{evm_ch}:{addr}"
@@ -4228,6 +4268,9 @@ async def process_volume_breakout_radar(
                     sk_xl = f"xlayer:{addr_xl}"
                     if sk_xl in _VOL_RADAR_SEEN or addr_xl in fomo_radar.tracked_alerts or fomo_radar.is_security_blocked("xlayer", addr_xl):
                         continue
+                    liq_xl_pre = float((bp_xl.get("liquidity") or {}).get("usd") or 0.0)
+                    if liq_xl_pre >= 15_000.0 and detect_pre_chart_vol_ignition(bp_xl, liq_xl_pre):
+                        _PRE_CHART.record_event("xlayer", addr_xl, "vol_ignition", "Vol Ignition", ts=now_w)
                     c_xl = evaluate_evm_volume_candidate("xlayer", addr_xl, bp_xl)
                     if c_xl and l2_vol_open:
                         sc_xl = 65.0 * (c_xl["vol_5m"] / max(c_xl["liq"], 1.0)) * c_xl["accel"]
@@ -4270,6 +4313,9 @@ async def process_volume_breakout_radar(
                         bp = select_best_pair(ps, "ink", addr)
                         if not bp:
                             continue
+                        liq_ink_pre = float((bp.get("liquidity") or {}).get("usd") or 0.0)
+                        if liq_ink_pre >= 15_000.0 and detect_pre_chart_vol_ignition(bp, liq_ink_pre):
+                            _PRE_CHART.record_event("ink", addr, "vol_ignition", "Vol Ignition", ts=now_w)
                         c_ink = evaluate_evm_volume_candidate("ink", addr, bp)
                         if c_ink and l2_vol_open:
                             sc_ink = 65.0 * (c_ink["vol_5m"] / max(c_ink["liq"], 1.0)) * c_ink["accel"]
@@ -5454,6 +5500,25 @@ async def _paper_send_owner_dm(
     )
 
 
+def _build_group_signal_url(chat_id: str, msg_id: int, thread_id: int | None = None) -> str:
+    cid = str(chat_id or "").strip()
+    try:
+        mid = int(msg_id or 0)
+    except (TypeError, ValueError):
+        return ""
+    if not cid.startswith("-100") or len(cid) <= 4 or mid <= 0:
+        return ""
+    url = f"https://t.me/c/{cid[4:]}/{mid}"
+    if thread_id is not None:
+        try:
+            tid = int(thread_id)
+            if tid > 0:
+                url += f"?thread={tid}"
+        except (TypeError, ValueError):
+            pass
+    return url
+
+
 async def _paper_try_open_meme(
     client: httpx.AsyncClient,
     cfg: Config,
@@ -5467,16 +5532,22 @@ async def _paper_try_open_meme(
     conviction_tier: str = "buy_05x",
     lead: str = "",
     whales: int = 1,
+    signal_url: str = "",
 ) -> None:
     global _DEDUP_PUSH_URGENT
     try:
+        ch_l = str(chain or "").strip().lower()
+        st_l = str(setup or "").strip().lower()
+        conv_l = str(conviction_tier or "buy_05x").strip().lower()
+        slots_full_before = _PAPER_TRADER._open_count("memes") >= _PAPER_MAX_OPEN["memes"]
         pos, txt, kb = _PAPER_TRADER.open_meme_position(
             chain=chain, ca=ca, symbol=symbol, setup=setup,
             entry_mcap=entry_mcap, liq_usd=liq_usd,
             conviction_tier=conviction_tier, lead=lead, whales=whales,
+            signal_url=signal_url,
         )
         if pos is not None and txt:
-            if str(chain or "").lower() == "solana" and client is not None:
+            if ch_l == "solana" and client is not None:
                 try:
                     sol_usd_q = float((getattr(_MACRO_RADARS, "_hl_mark_prices", None) or {}).get("SOL") or 150.0)
                     jq = await fetch_solana_roundtrip_quote_impact(
@@ -5493,7 +5564,41 @@ async def _paper_try_open_meme(
                 except Exception:
                     pass
             _DEDUP_PUSH_URGENT = True
-            await _paper_send_owner_dm(client, cfg, txt, reply_markup=kb, disable_notification=True)
+            loud_open = bool(pos.get("conviction") == "1×" and st_l in _PAPER_TIER1_SETUPS)
+            await _paper_send_owner_dm(client, cfg, txt, reply_markup=kb, disable_notification=not loud_open)
+            return
+        # Smart owner DM handoff for skipped Tier-1 high-WR setups (WAIT DIP or slots full)
+        if st_l not in _PAPER_TIER1_SETUPS or ch_l not in _PAPER_MEME_CHAINS or _PAPER_TRADER.paused:
+            return
+        if conv_l == "wait_dip":
+            dw_rec, dw_txt, dw_kb = _PAPER_TRADER.queue_meme_dip_watch(
+                chain=ch_l, ca=ca, symbol=symbol, setup=st_l,
+                signal_mcap=entry_mcap, signal_liq=liq_usd,
+                lead=lead, whales=whales, signal_url=signal_url,
+            )
+            if dw_rec is not None and dw_txt:
+                _DEDUP_PUSH_URGENT = True
+                await _paper_send_owner_dm(client, cfg, dw_txt, reply_markup=dw_kb, disable_notification=True)
+            return
+        min_liq_h = 18_000.0 if ch_l in ("xlayer", "ink") else 25_000.0
+        ca_l = str(ca or "").strip().lower()
+        already_open = any(
+            isinstance(p, dict) and p.get("market") == "memes" and str(p.get("ca_low") or "") == ca_l
+            for p in _PAPER_TRADER.open_positions.values()
+        )
+        if slots_full_before and float(liq_usd or 0.0) >= min_liq_h and not already_open and not _PAPER_TRADER._on_cooldown(f"m:{ch_l}:{ca_l}", 6 * 3600.0, time.time()):
+            ch_short = {"solana": "sol", "base": "base", "bsc": "bsc", "xlayer": "xlayer", "ink": "ink"}.get(ch_l, "sol")
+            ch_tag = ch_short.upper() if ch_short != "sol" else "SOL"
+            row0 = [{"text": "🤖 Paper Buy", "callback_data": f"pp:mbuy:{ch_short}:{ca}"}]
+            if signal_url.startswith("https://t.me/"):
+                row0.append({"text": "🔎 Signal", "url": signal_url})
+            row0.append({"text": "📊 Portfolio", "callback_data": "pp:dash"})
+            sym_esc = html.escape(str(symbol or "TOKEN").strip().lstrip("$")[:24])
+            handoff_txt = (
+                f"📌 <b>HIGH-WR SIGNAL (3/3 slots full) · ${sym_esc}</b> · <code>{ch_tag}</code> · <code>{html.escape(st_l)}</code>\n"
+                f"<blockquote><b>MC</b> <code>{format_usd(entry_mcap)}</code> · <b>Liq</b> <code>{format_usd(liq_usd)}</code> · <code>{max(1, int(whales or 1))}w</code></blockquote>"
+            )
+            await _paper_send_owner_dm(client, cfg, handoff_txt, reply_markup={"inline_keyboard": [row0]}, disable_notification=True)
     except Exception as exc:
         logger.debug("Paper meme open error: %s", _redact_secrets(exc))
 
@@ -5536,18 +5641,22 @@ async def _handle_macro_paper_event(
     try:
         et = str(ev.get("type") or "")
         if et == "hl_open":
+            hl_st = str(ev.get("setup") or "whale_open")
+            hl_sig_url = _build_group_signal_url(str(ev.get("chat_id") or ""), int(ev.get("msg_id") or 0), ev.get("thread_id"))
             pos, txt, kb = _PAPER_TRADER.open_hl_position(
                 coin=str(ev.get("coin") or ""),
                 side=str(ev.get("side") or ""),
                 entry_px=float(ev.get("entry_px") or 0.0),
-                setup=str(ev.get("setup") or "whale_open"),
+                setup=hl_st,
                 notional_usd=float(ev.get("notional") or 0.0),
                 whale_addr=str(ev.get("addr") or ""),
                 whale_name=str(ev.get("whale_name") or ""),
+                signal_url=hl_sig_url,
             )
             if pos is not None and txt:
                 _DEDUP_PUSH_URGENT = True
-                await _paper_send_owner_dm(client, cfg, txt, reply_markup=kb, disable_notification=True)
+                loud_hl = hl_st.lower() in ("whale_cluster", "fresh_cluster", "whale_flip", "fresh_insider")
+                await _paper_send_owner_dm(client, cfg, txt, reply_markup=kb, disable_notification=not loud_hl)
         elif et == "hl_ticks":
             evs = _PAPER_TRADER.evaluate_hl_ticks(ev.get("mark_prices") or {})
             if evs:
@@ -5574,21 +5683,25 @@ async def _handle_macro_paper_event(
                         disable_notification=not bool(item.get("loud", True)),
                     )
         elif et == "pm_open":
+            pm_kind = str(ev.get("kind") or "")
+            pm_sig_url = _build_group_signal_url(str(ev.get("chat_id") or ""), int(ev.get("msg_id") or 0), ev.get("thread_id"))
             pos, txt, kb = _PAPER_TRADER.open_pm_position(
                 cond_id=str(ev.get("cond_id") or ""),
                 token_id=str(ev.get("token_id") or ""),
                 outcome=str(ev.get("outcome") or "Yes"),
                 entry_px=float(ev.get("entry_px") or 0.0),
-                kind=str(ev.get("kind") or ""),
+                kind=pm_kind,
                 bet_usd=float(ev.get("usd") or 0.0),
                 title=str(ev.get("title") or ""),
                 slug=str(ev.get("slug") or ""),
                 wallet=str(ev.get("wallet") or ""),
                 trader_name=str(ev.get("trader_name") or ""),
+                signal_url=pm_sig_url,
             )
             if pos is not None and txt:
                 _DEDUP_PUSH_URGENT = True
-                await _paper_send_owner_dm(client, cfg, txt, reply_markup=kb, disable_notification=True)
+                loud_pm = pm_kind.lower() in ("resonance", "niche_sniper")
+                await _paper_send_owner_dm(client, cfg, txt, reply_markup=kb, disable_notification=not loud_pm)
         elif et == "pm_tick":
             evs = _PAPER_TRADER.evaluate_pm_tick(
                 cond_id=str(ev.get("cond_id") or ""),
@@ -7173,11 +7286,16 @@ async def _handle_solana_ws_event(
                 sol_ms = 1
                 trigger_kind = "whale_solo"
 
+        # Unconditionally feed 24h midcap accumulation tracker for non-muted buys >= $300 on $150K-$10M
+        sol_acc_rec_pre: dict[str, Any] | None = None
+        if cur_tier != "muted" and usd_val >= 300.0 and 150_000.0 <= mcap_val <= 10_000_000.0:
+            sol_acc_rec_pre = fomo_radar.record_midcap_accum_buy("solana", mint, handle, usd_val, mcap_val, is_proven=is_high_wr_sol, ts=now_ts)
+
         # Mode 1 Pre-Chart Ready lane (>=3 distinct pre-chart signals, score >= 60, clean flow)
         sol_pc_pre = _PRE_CHART.evaluate("solana", t_key, best_pair=best_pair, liq_usd=liq_usd, is_fade_lead=(cur_tier == "muted"), now_ts=now_ts)
         if (
             not has_card
-            and sol_ms is None
+            and (sol_ms is None or trigger_kind == "whale_solo")
             and not sent_milestones
             and in_entry_range
             and not conv["is_dust"]
@@ -7189,8 +7307,8 @@ async def _handle_solana_ws_event(
 
         sol_acc_ev: dict[str, Any] | None = None
         if sol_ms is None and not has_card and cur_tier != "muted" and f"solana:{t_key}" not in getattr(fomo_radar, "midcap_accum_alerted_set", set()):
-            sol_acc_rec = fomo_radar.record_midcap_accum_buy("solana", mint, handle, usd_val, mcap_val, is_proven=is_high_wr_sol, ts=now_ts)
-            sol_acc_ev = evaluate_midcap_accumulation(sol_acc_rec, best_pair, mcap_val, liq_usd, age_min, now_ts=now_ts)
+            if sol_acc_rec_pre is not None:
+                sol_acc_ev = evaluate_midcap_accumulation(sol_acc_rec_pre, best_pair, mcap_val, liq_usd, age_min, now_ts=now_ts, chain="solana")
             if sol_acc_ev is not None:
                 sol_ms = 2
                 trigger_kind = "midcap_accum"
@@ -7665,6 +7783,7 @@ async def _handle_solana_ws_event(
                 entry_mcap=mcap_val, liq_usd=liq_usd,
                 conviction_tier=str((sol_conv_ev or {}).get("tier") or "buy_05x"),
                 lead=handle, whales=max(combo_count, 1),
+                signal_url=_build_group_signal_url(targets[0][0], int(targets[0][1]), targets[0][2]),
             ))
             logger.info("🔥 Solana %s: $%s (MC %s, Liq %s, Top10 %.1f%%, Bundle %.1f%%)", trigger_kind.upper(), sym_raw, format_usd(mcap_val), format_usd(liq_usd), float(snap.get("people_top10_pct") or 0.0), float(bundle.get("pct") or 0.0))
             sol_proven_cnt = sum(1 for h in non_muted_buyers if buyer_tiers.get(h) in ("ultra", "vip"))
@@ -8104,17 +8223,29 @@ async def _handle_multichain_evm_ws_event(
         sent_milestones = fomo_radar.alerted_milestones.setdefault(ca, set())
         last_combo = float(fomo_radar.last_combo_ts.get(ca, 0.0))
 
+        mc_lead_tier_pre = buyer_tiers.get(handle, "normal")
+        mc_is_hw_pre = bool(
+            mc_lead_tier_pre in ("ultra", "vip")
+            or (is_pinned_vip_mc and mc_lead_tier_pre != "muted")
+            or _is_clean_swing_trader(handle, chain)
+            or bool(_TRADER_STATS and combo_count >= 2 and _TRADER_STATS.get_best_synergy(list(non_muted_buyers.keys()), chain_id=chain))
+        )
+        # Unconditionally feed 24h midcap accumulation tracker for non-muted buys >= $300 ($100K+ L2 / $150K+ core)
+        mc_acc_min_mcap = 100_000.0 if chain in _L2_ALPHA_CHAINS else 150_000.0
+        mc_acc_rec_pre: dict[str, Any] | None = None
+        if mc_lead_tier_pre != "muted" and usd_val >= 300.0 and mc_acc_min_mcap <= mcap_val <= 10_000_000.0:
+            mc_acc_rec_pre = fomo_radar.record_midcap_accum_buy(
+                chain, ca, handle, usd_val, mcap_val,
+                is_proven=(mc_is_hw_pre or is_shadow_evm),
+                ts=now_ts,
+            )
+
         # Для новых карточек режем тяжёлые монеты >$3.5M MC (24ч midcap_accum разрешён до $10M)
         if not has_card and mcap_val > 3_500_000.0:
-            if mcap_val <= 10_000_000.0 and buyer_tiers.get(handle, "normal") != "muted":
-                mc_hi_acc = fomo_radar.record_midcap_accum_buy(
-                    chain, ca, handle, usd_val, mcap_val,
-                    is_proven=(buyer_tiers.get(handle) in ("ultra", "vip") or is_shadow_evm),
-                    ts=now_ts,
-                )
+            if mcap_val <= 10_000_000.0 and mc_lead_tier_pre != "muted":
                 if f"{chain}:{ca}" in getattr(fomo_radar, "midcap_accum_alerted_set", set()):
                     return
-                if evaluate_midcap_accumulation(mc_hi_acc, best_pair, mcap_val, liq_usd, age_min, now_ts=now_ts) is None:
+                if evaluate_midcap_accumulation(mc_acc_rec_pre, best_pair, mcap_val, liq_usd, age_min, now_ts=now_ts, chain=chain) is None:
                     return
             else:
                 return
@@ -8123,13 +8254,6 @@ async def _handle_multichain_evm_ws_event(
             best_pair, age_min, liq_usd, total_combo_u, usd_val
         )
         # Feed silent Pre-Chart Event Engine on EVM (Mode 1: high precision, zero spam)
-        mc_lead_tier_pre = buyer_tiers.get(handle, "normal")
-        mc_is_hw_pre = bool(
-            mc_lead_tier_pre in ("ultra", "vip")
-            or (is_pinned_vip_mc and mc_lead_tier_pre != "muted")
-            or _is_clean_swing_trader(handle, chain)
-            or bool(_TRADER_STATS and combo_count >= 2 and _TRADER_STATS.get_best_synergy(list(non_muted_buyers.keys()), chain_id=chain))
-        )
         if mc_lead_tier_pre != "muted":
             if is_insider_mc:
                 _PRE_CHART.record_event(chain, ca, "insider_buy", "Insider", ts=now_ts)
@@ -8247,14 +8371,14 @@ async def _handle_multichain_evm_ws_event(
                         trigger_kind = "combo"
 
         if (
-            mc_ms is None
+            (mc_ms is None or trigger_kind == "whale_solo")
             and not has_card
             and not sent_milestones
             and not conv["is_dust"]
-            and 45_000.0 <= mcap_val <= 600_000.0
-            and liq_usd >= 20_000.0
+            and (35_000.0 if chain in _L2_ALPHA_CHAINS else 45_000.0) <= mcap_val <= 600_000.0
+            and liq_usd >= (15_000.0 if chain in _L2_ALPHA_CHAINS else 20_000.0)
             and mc_pc_pre["ready"]
-            and usd_val >= 400.0
+            and usd_val >= 300.0
         ):
             mc_ms = 1
             trigger_kind = "pre_pump"
@@ -8266,8 +8390,8 @@ async def _handle_multichain_evm_ws_event(
             and mc_lead_tier_pre != "muted"
             and f"{chain}:{ca}" not in getattr(fomo_radar, "midcap_accum_alerted_set", set())
         ):
-            mc_acc_rec = fomo_radar.record_midcap_accum_buy(chain, ca, handle, usd_val, mcap_val, is_proven=mc_is_hw_pre, ts=now_ts)
-            mc_acc_ev = evaluate_midcap_accumulation(mc_acc_rec, best_pair, mcap_val, liq_usd, age_min, now_ts=now_ts)
+            if mc_acc_rec_pre is not None:
+                mc_acc_ev = evaluate_midcap_accumulation(mc_acc_rec_pre, best_pair, mcap_val, liq_usd, age_min, now_ts=now_ts, chain=chain)
             if mc_acc_ev is not None:
                 mc_ms = 2
                 trigger_kind = "midcap_accum"
@@ -8758,6 +8882,7 @@ async def _handle_multichain_evm_ws_event(
                 entry_mcap=mcap_val, liq_usd=liq_usd,
                 conviction_tier=str((mc_conv_ev or {}).get("tier") or "buy_05x"),
                 lead=handle, whales=max(combo_count, 1),
+                signal_url=_build_group_signal_url(targets[0][0], int(targets[0][1]), targets[0][2]),
             ))
             mc_proven_cnt = sum(1 for h in non_muted_buyers if buyer_tiers.get(h) in ("ultra", "vip"))
             evm_apex = passes_apex_midcap_conviction_gate(
@@ -9629,6 +9754,7 @@ async def _handle_solana_shadow_ws_buy(
                 entry_mcap=mcap_val, liq_usd=liq_usd,
                 conviction_tier=str((sh_conv_ev or {}).get("tier") or "buy_05x"),
                 lead=sh_label, whales=max(1, len(shadow_buyers)),
+                signal_url=_build_group_signal_url(sh_targets[0][0], int(sh_targets[0][1]), sh_targets[0][2]),
             ))
         if sh_targets and passes_apex_midcap_conviction_gate(
             mcap_val=mcap_val,
@@ -10009,8 +10135,11 @@ async def _dispatch_callout_ws_event(
         whale_entry_mcap_co = mcap_v
         whale_entry_ts_co = time.time()
         hold_60s_co = False
+        is_l2_co_m = ch in _L2_ALPHA_CHAINS
+        min_co_mc_m = 35_000.0 if is_l2_co_m else 55_000.0
+        min_co_liq_m = 15_000.0 if is_l2_co_m else 25_000.0
         if is_new_co_card and bp is not None and (
-            (alert_type == "buy" and is_eligible_co and mcap_v >= 55_000.0 and liq_v >= 25_000.0)
+            (alert_type == "buy" and is_eligible_co and mcap_v >= min_co_mc_m and liq_v >= min_co_liq_m)
             or (alert_type == "thesis" and thesis_text.strip() and not _is_low_effort_thesis(thesis_text) and liq_v >= 15_000.0)
         ):
             if alert_type == "buy" and is_eligible_co:
@@ -10028,7 +10157,7 @@ async def _dispatch_callout_ws_event(
                     ok_h_co, fresh_bp_co, fresh_pairs_co = await _incubate_early_token(
                         client, cfg, fomo_radar, None,
                         chain=ch, ca=ca, sym_raw=sym_h,
-                        entry_mcap=mcap_v, entry_liq=liq_v, min_liq=25_000.0,
+                        entry_mcap=mcap_v, entry_liq=liq_v, min_liq=min_co_liq_m,
                         watch_handles=[handle], watch_wallets=([wallet] if wallet else None),
                         min_mc_ratio=0.90, min_buys_ratio=0.50,
                     )
@@ -10044,9 +10173,9 @@ async def _dispatch_callout_ws_event(
             if ch == "solana":
                 p_addrs_co = {str(p.get("pairAddress") or "").strip() for p in pairs_co if isinstance(p, dict) and p.get("pairAddress")}
                 snap_co = await fetch_solana_deep_snapshot(client, ca, p_addrs_co, cfg.helius_api_key, _FOMO_DIR)
-                max_t10_co = 30.0 if (alert_type == "thesis" and mcap_v >= 300_000.0) else 24.0
-                max_b_co = 18.0 if (alert_type == "thesis" and mcap_v >= 300_000.0) else 12.0
-                max_t1_co = 8.0 if (alert_type == "thesis" and mcap_v >= 300_000.0) else 6.0
+                max_t10_co = 30.0 if (alert_type == "thesis" and mcap_v >= 300_000.0) else 26.0
+                max_b_co = 18.0 if (alert_type == "thesis" and mcap_v >= 300_000.0) else 16.0
+                max_t1_co = 8.0
                 bundle_co = await detect_solana_bundles(client, ca, snap_co, cfg.helius_api_key, bp.get("pairCreatedAt"), early_stop_pct=max_b_co)
                 snap_co["bundle"] = bundle_co
                 ok_fw_co, fw_r_co = evaluate_solana_firewall(
@@ -10229,6 +10358,7 @@ async def _dispatch_callout_ws_event(
                     entry_mcap=mcap_v, liq_usd=liq_v,
                     conviction_tier=str((_co_conv_ev or {}).get("tier") or "buy_05x"),
                     lead=handle, whales=max(int(res.get("co_cnt") or 1), 1),
+                    signal_url=_build_group_signal_url(str(res["chat_id"]), int(res["msg_id"]), res.get("thread_id")),
                 ))
             cid_s = str(res["chat_id"])
             mid_i = int(res["msg_id"])
@@ -10325,7 +10455,7 @@ async def _maintenance_loop(
                         _on_winner_cb = _make_on_winner_cb(client, cfg)
                         now_gt_m = time.monotonic()
                         evm_chains_gt = tuple(c for c in _EVM_ALL_CHAINS if c in cfg.chains)
-                        if evm_chains_gt and (now_gt_m - _ALPHA_HUNTER._last_evm_gt_trending_mono) >= 1800.0:
+                        if evm_chains_gt and (now_gt_m - _ALPHA_HUNTER._last_evm_gt_trending_mono) >= 900.0:
                             _ALPHA_HUNTER._last_evm_gt_trending_mono = now_gt_m
                             _spawn_bg(
                                 _ALPHA_HUNTER.discover_evm_from_geckoterminal_trending(
@@ -11213,11 +11343,19 @@ async def main() -> None:
                     if wl_e not in out:
                         out[wl_e] = disp_e
 
-            # 4) Promoted / shadow EVM insiders (prioritize mined X Layer / Ink wallets)
+            # 4) Promoted / shadow EVM insiders (L2 first, then active EVM chains ahead of legacy chain=None)
             if _ALPHA_HUNTER is not None and len(out) < cap:
+                def _sw_sort_key(kv: tuple[str, Any]) -> int:
+                    ch_sw = str((kv[1] or {}).get("chain") or "").lower()
+                    if ch_sw in _L2_ALPHA_CHAINS:
+                        return 0
+                    if ch_sw in _EVM_ALL_CHAINS:
+                        return 1
+                    return 2
+
                 shadow_items = sorted(
                     (_ALPHA_HUNTER.shadow_wallets or {}).items(),
-                    key=lambda kv: 0 if str((kv[1] or {}).get("chain") or "").lower() in _L2_ALPHA_CHAINS else 1,
+                    key=_sw_sort_key,
                 )
                 for w_addr, _sw_meta in shadow_items:
                     if len(out) >= cap:
@@ -11239,21 +11377,24 @@ async def main() -> None:
                         vref = str((meta or {}).get("matched_vip") or "").strip()
                         out[wl] = f"Alt_{vref}" if (meta or {}).get("is_confirmed_alt") and vref else f"Insider_{wl[2:6]}"
 
-            # 4.5) Fresh non-pruned EVM early_candidates (<=60 slots, 2+ confluence / pre_chart ONLY — never solo insider!)
+            # 4.5) Fresh non-pruned EVM evm_early_candidates (<=80 slots, L2 first, 2+ confluence / pre_chart ONLY)
             if _ALPHA_HUNTER is not None and len(out) < cap:
-                def _cand_sort_key(kv: tuple[str, Any]) -> tuple[float, int]:
-                    wins_c = [w for w in ((kv[1] or {}).get("wins") or []) if isinstance(w, dict)]
-                    max_ts = max((float(w.get("ts") or 0.0) for w in wins_c), default=0.0)
-                    return (max_ts, len(wins_c))
+                def _cand_sort_key(kv: tuple[str, Any]) -> tuple[int, float, int]:
+                    meta_c = kv[1] or {}
+                    ch_c = str(meta_c.get("chain") or "").lower()
+                    wins_c = [w for w in (meta_c.get("wins") or []) if isinstance(w, dict)]
+                    max_ts = max((float(w.get("ts") or 0.0) for w in wins_c), default=float(meta_c.get("updated_at") or 0.0))
+                    is_l2_rank = 1 if ch_c in _L2_ALPHA_CHAINS else 0
+                    return (is_l2_rank, max_ts, len(wins_c))
 
                 cand_items = sorted(
-                    (_ALPHA_HUNTER.early_candidates or {}).items(),
+                    (getattr(_ALPHA_HUNTER, "evm_early_candidates", None) or {}).items(),
                     key=_cand_sort_key,
                     reverse=True,
                 )
                 added_cands = 0
                 for w_addr, _cw_meta in cand_items:
-                    if len(out) >= cap or added_cands >= 60:
+                    if len(out) >= cap or added_cands >= 80:
                         break
                     wl = str(w_addr or "").strip().lower()
                     if wl.startswith("0x") and len(wl) == 42 and wl not in out:

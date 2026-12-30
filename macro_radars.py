@@ -152,6 +152,23 @@ def hl_coin_display(coin: str) -> tuple[str, str]:
 def hl_trade_url(coin: str) -> str:
     return f"https://app.hyperliquid.xyz/trade/{quote(hl_api_coin(coin), safe=':')}"
 
+
+def select_hl_timeframe(coin: str, badge: str = "", notional_usd: float = 0.0) -> tuple[str, int]:
+    """Selects adaptive Hyperliquid chart timeframe: 4h (8d) for swings/majors/clusters, 1h (2d) otherwise."""
+    b_up = str(badge or "").strip().upper()
+    c_disp, _ = hl_coin_display(coin)
+    c_up = c_disp.upper()
+    is_non_fresh_cluster = "CLUSTER" in b_up and "FRESH CLUSTER" not in b_up
+    if (
+        is_non_fresh_cluster
+        or "FLIP" in b_up
+        or "ADD" in b_up
+        or c_up in ("BTC", "ETH", "SOL")
+        or float(notional_usd or 0.0) >= 1_500_000.0
+    ):
+        return ("4h", 192)
+    return ("1h", 48)
+
 HL_FRESH_MIN_DEPOSIT_USD = 15_000.0
 HL_FRESH_ALT_MIN_NOTIONAL_USD = 35_000.0
 HL_FRESH_ALT_STRONG_NOTIONAL_USD = 75_000.0
@@ -2207,6 +2224,25 @@ class MacroRadarsEngine:
         except Exception:
             return []
 
+    async def _fetch_hl_candles_adaptive(
+        self,
+        client: httpx.AsyncClient,
+        coin: str,
+        *,
+        badge: str = "",
+        notional_usd: float = 0.0,
+    ) -> tuple[list[list[float]], str]:
+        pref_iv, _pref_h = select_hl_timeframe(coin, badge=badge, notional_usd=notional_usd)
+        cascade = [("4h", 192), ("1h", 48), ("15m", 12)] if pref_iv == "4h" else [("1h", 48), ("15m", 12)]
+        best_short: tuple[list[list[float]], str] = ([], pref_iv)
+        for iv, hrs in cascade:
+            rows = await self._fetch_hl_candles(client, coin, interval=iv, hours=hrs)
+            if len(rows) >= 8:
+                return (rows, iv)
+            if len(rows) >= 4 and len(rows) > len(best_short[0]):
+                best_short = (rows, iv)
+        return best_short
+
     async def _fetch_pm_odds_series(
         self,
         client: httpx.AsyncClient,
@@ -2382,10 +2418,20 @@ class MacroRadarsEngine:
         now: float,
         setup: str = "whale_open",
     ) -> None:
-        chosen = _extract_primary_msg_target(targets)
-        if chosen is None:
+        chosen_full = None
+        if isinstance(targets, list):
+            for t in targets:
+                if isinstance(t, (tuple, list)) and len(t) >= 2 and int(t[1] or 0) > 0:
+                    if len(t) >= 3 and t[2] is not None:
+                        chosen_full = t
+                        break
+                    if chosen_full is None:
+                        chosen_full = t
+        if chosen_full is None:
             return
-        chat_id, msg_id = chosen
+        chat_id = str(chosen_full[0])
+        msg_id = int(chosen_full[1])
+        thread_id = int(chosen_full[2]) if (len(chosen_full) >= 3 and chosen_full[2] is not None) else None
         api_coin = hl_api_coin(coin)
         key = f"{str(addr).lower()}:{api_coin}"
         self.hl_closed_keys.pop(key, None)
@@ -2421,6 +2467,9 @@ class MacroRadarsEngine:
                 "notional": float(notional or 0.0),
                 "addr": str(addr or "").lower(),
                 "whale_name": str(whale_name or "")[:32],
+                "chat_id": chat_id,
+                "msg_id": msg_id,
+                "thread_id": thread_id,
             }
         )
 
@@ -2933,7 +2982,7 @@ class MacroRadarsEngine:
                         )
                         sf_png = None
                         try:
-                            sf_candles = await self._fetch_hl_candles(client, coin, interval="15m", hours=12)
+                            sf_candles, sf_tf = await self._fetch_hl_candles_adaptive(client, coin, badge="SYNC WHALE FLIP", notional_usd=tot_fl)
                             if sf_candles:
                                 sf_mag = compute_hl_liq_magnet_zone(self.hl_whale_positions, coin, float(self._hl_mark_prices.get(coin) or sf_candles[-1][4]))
                                 sf_png = await asyncio.to_thread(
@@ -2943,6 +2992,7 @@ class MacroRadarsEngine:
                                     notional_usd=tot_fl, leverage=int(cur.get("lev") or 1),
                                     badge="SYNC WHALE FLIP",
                                     liq_magnet_px=(float(sf_mag["liq_px"]) if sf_mag else 0.0),
+                                    tf_label=sf_tf,
                                 )
                         except Exception:
                             sf_png = None
@@ -2973,7 +3023,7 @@ class MacroRadarsEngine:
                         )
                         fl_png = None
                         try:
-                            fl_candles = await self._fetch_hl_candles(client, coin, interval="15m", hours=12)
+                            fl_candles, fl_tf = await self._fetch_hl_candles_adaptive(client, coin, badge="WHALE FLIP", notional_usd=notional)
                             if fl_candles:
                                 fl_mag = compute_hl_liq_magnet_zone(self.hl_whale_positions, coin, float(self._hl_mark_prices.get(coin) or fl_candles[-1][4]))
                                 fl_png = await asyncio.to_thread(
@@ -2985,6 +3035,7 @@ class MacroRadarsEngine:
                                     equity_pct=float((notional / max(total_acct_eq, 1.0)) * 100.0) if total_acct_eq > 0.0 else 0.0,
                                     badge="WHALE FLIP",
                                     liq_magnet_px=(float(fl_mag["liq_px"]) if fl_mag else 0.0),
+                                    tf_label=fl_tf,
                                 )
                         except Exception:
                             fl_png = None
@@ -3019,7 +3070,7 @@ class MacroRadarsEngine:
                     )
                     cl_png = None
                     try:
-                        cl_candles = await self._fetch_hl_candles(client, coin, interval="15m", hours=12)
+                        cl_candles, cl_tf = await self._fetch_hl_candles_adaptive(client, coin, badge="WHALE CLUSTER", notional_usd=total_ntl)
                         if cl_candles:
                             cl_mag = compute_hl_liq_magnet_zone(self.hl_whale_positions, coin, float(self._hl_mark_prices.get(coin) or cl_candles[-1][4]))
                             cl_png = await asyncio.to_thread(
@@ -3029,6 +3080,7 @@ class MacroRadarsEngine:
                                 notional_usd=total_ntl, leverage=int(cur.get("lev") or 1),
                                 badge="WHALE CLUSTER",
                                 liq_magnet_px=(float(cl_mag["liq_px"]) if cl_mag else 0.0),
+                                tf_label=cl_tf,
                             )
                     except Exception:
                         cl_png = None
@@ -3145,7 +3197,7 @@ class MacroRadarsEngine:
                 )
                 hl_png = None
                 try:
-                    hl_candles = await self._fetch_hl_candles(client, coin, interval="15m", hours=12)
+                    hl_candles, hl_tf = await self._fetch_hl_candles_adaptive(client, coin, badge=short_act, notional_usd=notional)
                     if hl_candles:
                         bias_plain = re.sub(r"<[^>]+>", "", bias_line).strip() if bias_line else ""
                         hl_png = await asyncio.to_thread(
@@ -3161,6 +3213,7 @@ class MacroRadarsEngine:
                             badge=short_act,
                             bias_text=bias_plain,
                             liq_magnet_px=(float(hl_mag["liq_px"]) if hl_mag else 0.0),
+                            tf_label=hl_tf,
                         )
                 except Exception:
                     hl_png = None
@@ -5375,6 +5428,7 @@ class MacroRadarsEngine:
             return
         chat_id = str(chosen[0])
         msg_id = int(chosen[1])
+        thread_id = int(chosen[2]) if (len(chosen) >= 3 and chosen[2] is not None) else None
         key = f"{chat_id}:{msg_id}"
         if key in self.pm_resolved_keys:
             return
@@ -5420,6 +5474,9 @@ class MacroRadarsEngine:
                 "slug": str(slug or ""),
                 "wallet": str(wallet or "").lower(),
                 "trader_name": str(trader_name or "")[:32],
+                "chat_id": chat_id,
+                "msg_id": msg_id,
+                "thread_id": thread_id,
             }
         )
 
@@ -5968,7 +6025,7 @@ class MacroRadarsEngine:
             cl_txt, cl_kb = format_hl_fresh_cluster_card(coin, side, bucket, oi_usd=oi_u)
             cl_f_png = None
             try:
-                cl_f_c = await self._fetch_hl_candles(client, coin, interval="15m", hours=12)
+                cl_f_c, cl_f_tf = await self._fetch_hl_candles_adaptive(client, coin, badge="FRESH CLUSTER", notional_usd=total_ntl)
                 if cl_f_c:
                     cl_f_png = await asyncio.to_thread(
                         render_hl_perp_card_png, coin, side, cl_f_c,
@@ -5976,6 +6033,7 @@ class MacroRadarsEngine:
                         cur_px=float(self._hl_mark_prices.get(coin) or cl_f_c[-1][4]),
                         notional_usd=total_ntl, leverage=lev_v,
                         badge="FRESH CLUSTER",
+                        tf_label=cl_f_tf,
                     )
             except Exception:
                 cl_f_png = None
@@ -6007,7 +6065,8 @@ class MacroRadarsEngine:
         txt, kb = format_hl_fresh_insider_card(res, badge=badge, armed_delay_min=armed_delay_min, bias_line=bias_ln)
         fr_png = None
         try:
-            fr_candles = await self._fetch_hl_candles(client, coin, interval="15m", hours=12)
+            fr_badge = badge or res.verdict.replace("_", " ")
+            fr_candles, fr_tf = await self._fetch_hl_candles_adaptive(client, coin, badge=fr_badge, notional_usd=ntl)
             if fr_candles:
                 fr_liq_px = float(getattr(top_pos, "liq_px", 0.0) or 0.0) if top_pos else 0.0
                 fr_oi_pct = float(res.top_oi_impact_pct or 0.0)
@@ -6016,9 +6075,10 @@ class MacroRadarsEngine:
                     entry_px=(ent_px if ent_px > 0.0 else fr_candles[-1][4]),
                     cur_px=float(self._hl_mark_prices.get(coin) or fr_candles[-1][4]),
                     liq_px=fr_liq_px, notional_usd=ntl, leverage=lev_v,
-                    badge=(badge or res.verdict.replace("_", " ")),
+                    badge=fr_badge,
                     oi_pct=(fr_oi_pct if fr_oi_pct > 0.0 else None),
                     bias_text=(re.sub(r"<[^>]+>", "", bias_ln).strip() if bias_ln else ""),
+                    tf_label=fr_tf,
                 )
         except Exception:
             fr_png = None

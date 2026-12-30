@@ -1415,10 +1415,10 @@ class AlphaHunter:
         pm_f = float(peak_mult or 0.0)
         cm_f = float(cur_mcap or 0.0)
         cl_f = float(cur_liq or 0.0)
-        min_pk = 150_000.0 if is_l2 else 250_000.0
-        min_pm = 3.0 if is_l2 else 4.0
-        min_liq_w = 15_000.0 if is_l2 else 20_000.0
-        min_cur_mc = 60_000.0 if is_l2 else 100_000.0
+        min_pk = 80_000.0 if is_l2 else 120_000.0
+        min_pm = 1.8
+        min_liq_w = 12_000.0 if is_l2 else 18_000.0
+        min_cur_mc = 40_000.0 if is_l2 else 60_000.0
         if (
             is_rug
             or pk_f < min_pk
@@ -1478,7 +1478,10 @@ class AlphaHunter:
             if not (pool_addr.startswith("0x") and len(pool_addr) == 42):
                 return 0
 
+            from web_intel import gt_rate_limit_wait
+
             try:
+                await gt_rate_limit_wait(1.6)
                 tr_r = await client.get(
                     f"https://api.geckoterminal.com/api/v2/networks/{gt_slug}/pools/{pool_addr}/trades",
                     params={"trade_volume_in_usd_greater_than": 250},

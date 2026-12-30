@@ -12731,7 +12731,8 @@ vm.runInNewContext(src, ctx);
             cb_val = sent_wh[0][2]["inline_keyboard"][0][1]["callback_data"]
             self.assertEqual(cb_val, f"hlpnl:{w_addr}:xyz:ANT")
             self.assertEqual(sent_wh[0][2]["inline_keyboard"][0][0]["url"], "https://app.hyperliquid.xyz/trade/xyz:ANT")
-            self.assertEqual(candle_coins, ["xyz:ANT"])
+            self.assertTrue(candle_coins)
+            self.assertEqual(set(candle_coins), {"xyz:ANT"})
 
         # 4. PaperTraderEngine handles xyz:ANT open, tick, and close cleanly
         pt = PaperTraderEngine(initial_usd=50.0)
@@ -12899,6 +12900,196 @@ vm.runInNewContext(src, ctx);
         idx_5 = main_src.find("# 5) Remaining fomo_verified positive-PnL wallets")
         self.assertGreater(idx_25, 0)
         self.assertGreater(idx_5, idx_25)
+
+    def test_v1315_png_labels_multi_tf_high_wr_setups_and_smart_paper_trader(self) -> None:
+        import asyncio
+        import io
+        from pathlib import Path
+        import tempfile
+        import time
+        import types
+
+        from PIL import Image
+
+        from alpha_hunter import AlphaHunter
+        import chart_renderer as cr
+        from formatting_ui import PreChartEventEngine, evaluate_midcap_accumulation
+        import macro_radars as mr_mod
+        from paper_trader import PaperTraderEngine, _close_markup
+
+        # 1. HL adaptive timeframes (1h/4h)
+        self.assertEqual(mr_mod.select_hl_timeframe("xyz:TSLA", "WHALE OPEN", 1_946_721.0), ("4h", 192))
+        self.assertEqual(mr_mod.select_hl_timeframe("ARB", "WHALE CLUSTER", 400_000.0), ("4h", 192))
+        self.assertEqual(mr_mod.select_hl_timeframe("OP", "WHALE FLIP", 600_000.0), ("4h", 192))
+        self.assertEqual(mr_mod.select_hl_timeframe("BTC", "WHALE OPEN", 350_000.0), ("4h", 192))
+        self.assertEqual(mr_mod.select_hl_timeframe("HYPE", "WHALE OPEN", 400_000.0), ("1h", 48))
+        self.assertEqual(mr_mod.select_hl_timeframe("HYPE", "FRESH INSIDER", 200_000.0), ("1h", 48))
+        self.assertEqual(mr_mod.select_hl_timeframe("HYPE", "FRESH CLUSTER", 300_000.0), ("1h", 48))
+
+        # 2. Monochrome Liquid Chrome PNGs across all timeframes (15m, 1h, 4h, 1d, 30s)
+        self.assertEqual(cr.select_adaptive_timeframe(400_000.0, 2000.0), ("hour", 1, "1h"))
+        t0 = 1_798_500_000.0
+        for tf_s, step_s in (("15m", 900.0), ("1h", 3600.0), ("4h", 14400.0), ("1d", 86400.0)):
+            cs = [
+                [t0 + i * step_s, 380.0 + (i % 5) * 2.0 + i * 0.25, 384.0 + i * 0.25, 377.5 + i * 0.25, 381.2 + i * 0.25, 12000.0 + i * 350.0]
+                for i in range(48)
+            ]
+            raw_hl = cr.render_hl_perp_card_png(
+                "xyz:TSLA", "LONG", cs,
+                entry_px=386.88, cur_px=390.10, liq_px=351.20,
+                notional_usd=1_946_721.98, leverage=10, equity_pct=28.0,
+                badge="WHALE OPEN", bias_text="Whales 64% LONG", tf_label=tf_s,
+            )
+            self.assertIsNotNone(raw_hl)
+            im_hl = Image.open(io.BytesIO(raw_hl)).convert("RGB")
+            self.assertEqual(im_hl.size, (960, 480))
+            for y in range(0, im_hl.height, 12):
+                for x in range(0, im_hl.width, 12):
+                    r, g, b = im_hl.getpixel((x, y))
+                    self.assertLessEqual(max(r, g, b) - min(r, g, b), 18)
+
+        for tf_m, step_m in (("30s", 30.0), ("1m", 60.0), ("5m", 300.0), ("15m", 900.0), ("1h", 3600.0)):
+            cm = [
+                [t0 + i * step_m, 0.001 + i * 0.00002, 0.00105 + i * 0.00002, 0.00097 + i * 0.00002, 0.00102 + i * 0.00002, 5000.0 + i * 100.0]
+                for i in range(52)
+            ]
+            raw_m = cr.render_token_chart_png(
+                "CHROME", tf_m, cm, 420_000.0, cm[-1][4],
+                entry_mcap=320_000.0, network="ink", liq_usd=65_000.0, age_min=2000.0,
+            )
+            self.assertIsNotNone(raw_m)
+            im_m = Image.open(io.BytesIO(raw_m)).convert("RGB")
+            self.assertEqual(im_m.size, (960, 480))
+            for y in range(0, im_m.height, 12):
+                for x in range(0, im_m.width, 12):
+                    r, g, b = im_m.getpixel((x, y))
+                    self.assertLessEqual(max(r, g, b) - min(r, g, b), 18)
+
+        # 3. AlphaHunter aligned EVM thresholds ($120K/2.0x core, $90K/2.0x L2) + evm_early_candidates wiring
+        with tempfile.TemporaryDirectory() as td:
+            ah = AlphaHunter(Path(td) / "aw.json")
+            w_eoa = "0x" + "a" * 40
+            ca_core = "0x" + "1" * 40
+            ca_l2 = "0x" + "2" * 40
+            pool_c = "0x" + "3" * 40
+
+            async def _fake_get_ah(url, params=None, **_kw):
+                return types.SimpleNamespace(
+                    status_code=200,
+                    json=lambda: {"data": [{"attributes": {"kind": "buy", "tx_from_address": w_eoa, "block_timestamp": "2026-12-30T00:00:00Z"}}]},
+                )
+
+            async def _fake_eoa(_client, _rpc, addrs):
+                return {a: True for a in addrs}
+
+            ah._batch_is_eoa_rpc = _fake_eoa  # type: ignore[method-assign]
+            fc = types.SimpleNamespace(get=_fake_get_ah)
+            asyncio.run(ah.analyze_evm_winner_token(fc, "base", ca_core, "CORE2X", 120_000.0, 2.0, pool_address=pool_c, cur_mcap=120_000.0, cur_liq=18_000.0))
+            self.assertIn(f"base:{ca_core}", ah.evm_analyzed_winners)
+            asyncio.run(ah.analyze_evm_winner_token(fc, "xlayer", ca_l2, "L2X", 90_000.0, 2.0, pool_address=pool_c, cur_mcap=90_000.0, cur_liq=12_000.0))
+            self.assertIn(f"xlayer:{ca_l2}", ah.evm_analyzed_winners)
+            self.assertIn(w_eoa, ah.shadow_wallets)
+
+        main_src = Path("main.py").read_text(encoding="utf-8")
+        self.assertIn('getattr(_ALPHA_HUNTER, "evm_early_candidates", None)', main_src)
+        self.assertIn("discover_evm_from_geckoterminal_trending", main_src)
+        self.assertIn(") >= 900.0:", main_src)
+
+        # 4. PreChartEventEngine L2 $16K Liq + Midcap Accumulation calibrated USD/L2 floors
+        pce = PreChartEventEngine()
+        now_t = 1_798_600_000.0
+        pce.record_event("xlayer", "0x" + "5" * 40, "proven_buy", "Proven", ts=now_t)
+        pce.record_event("xlayer", "0x" + "5" * 40, "vol_ignition", "Vol Ignition", ts=now_t)
+        pce.record_event("xlayer", "0x" + "5" * 40, "holder_surge", "Breadth", ts=now_t)
+        self.assertTrue(pce.evaluate("xlayer", "0x" + "5" * 40, liq_usd=16_000.0, now_ts=now_t)["ready"])
+        self.assertFalse(pce.evaluate("solana", "0x" + "5" * 40, liq_usd=16_000.0, now_ts=now_t)["ready"])
+
+        pair_ok = {"priceChange": {"h1": 10.0, "m5": 4.0}}
+        rec_3w = {"buyers": {
+            "w1": {"handle": "w1", "usd": 1500.0, "first_ts": now_t - 3600, "last_ts": now_t - 3600, "entry_mcap": 250_000.0},
+            "w2": {"handle": "w2", "usd": 1500.0, "first_ts": now_t - 1800, "last_ts": now_t - 1800, "entry_mcap": 250_000.0},
+            "w3": {"handle": "w3", "usd": 1500.0, "first_ts": now_t, "last_ts": now_t, "entry_mcap": 250_000.0},
+        }}
+        self.assertIsNotNone(evaluate_midcap_accumulation(rec_3w, pair_ok, 250_000.0, 55_000.0, 90.0, now_ts=now_t, chain="base"))
+        self.assertIsNone(evaluate_midcap_accumulation(rec_3w, pair_ok, 150_000.0, 55_000.0, 90.0, now_ts=now_t, chain="base"))
+        self.assertIsNotNone(evaluate_midcap_accumulation(rec_3w, pair_ok, 120_000.0, 22_000.0, 90.0, now_ts=now_t, chain="xlayer"))
+        rec_2p = {"buyers": {
+            "p1": {"handle": "p1", "usd": 1500.0, "is_proven": True, "first_ts": now_t - 1200, "last_ts": now_t - 1200, "entry_mcap": 300_000.0},
+            "p2": {"handle": "p2", "usd": 1500.0, "is_proven": True, "first_ts": now_t, "last_ts": now_t, "entry_mcap": 300_000.0},
+        }}
+        self.assertIsNotNone(evaluate_midcap_accumulation(rec_2p, pair_ok, 300_000.0, 55_000.0, 90.0, now_ts=now_t, chain="solana"))
+
+        # 5. Smart Paper Auto-Trader: L2 probe, BE_PROTECT, Dip Watch auto-fill, HIP-3 cap 4, HL_BE_PROTECT, Signal row
+        pt = PaperTraderEngine(initial_usd=50.0)
+        p_l2, txt_l2, _ = pt.open_meme_position(
+            chain="xlayer", ca="0x" + "c" * 40, symbol="L2DOG", setup="smart_dip_reclaim",
+            entry_mcap=90_000.0, liq_usd=21_000.0, conviction_tier="buy_05x",
+            signal_url="https://t.me/c/6018703691/4289?thread=2080", now_ts=now_t,
+        )
+        self.assertIsNotNone(p_l2)
+        self.assertEqual(p_l2["conviction"], "0.4×")
+        self.assertIn("Targets", txt_l2)
+        kb_l2 = _close_markup(p_l2)
+        self.assertEqual(kb_l2["inline_keyboard"][0][1]["callback_data"], f"pp:close:{p_l2['id']}")
+        self.assertEqual(kb_l2["inline_keyboard"][1][0]["text"], "🔎 Signal")
+        self.assertIsNone(pt.open_meme_position(
+            chain="solana", ca="SoThin1111111111111111111111111111111111111", symbol="THIN", setup="smart_dip_reclaim",
+            entry_mcap=90_000.0, liq_usd=18_000.0, conviction_tier="buy_05x", now_ts=now_t,
+        )[0])
+
+        # BE_PROTECT on meme (peak 1.40x -> 1.01x)
+        ent_l2 = p_l2["entry_fill_mcap"]
+        pt.evaluate_meme_tick(ca="0x" + "c" * 40, cur_mcap=ent_l2 * 1.40, liq_usd=25_000.0, now_ts=now_t + 300.0)
+        be_evs = pt.evaluate_meme_tick(ca="0x" + "c" * 40, cur_mcap=ent_l2 * 1.01, liq_usd=25_000.0, now_ts=now_t + 400.0)
+        self.assertEqual(len(be_evs), 1)
+        self.assertIn("BE_PROTECT", be_evs[0]["text"])
+
+        # Pending Dip Watch queue + persistence + auto-fill on -12% dip & +3.5% bounce
+        ca_dw = "SoDip11111111111111111111111111111111111111"
+        dw_r, dw_txt, dw_kb = pt.queue_meme_dip_watch(
+            chain="solana", ca=ca_dw, symbol="DIPME", setup="pre_pump",
+            signal_mcap=100_000.0, signal_liq=40_000.0, lead="vip1",
+            signal_url="https://t.me/c/6018703691/5000?thread=2062", now_ts=now_t,
+        )
+        self.assertIsNotNone(dw_r)
+        self.assertIn("DIP WATCH", dw_txt)
+        self.assertEqual(dw_kb["inline_keyboard"][0][0]["callback_data"], f"pp:mbuy:sol:{ca_dw}")
+        snap = pt.export_state()
+        pt_rt = PaperTraderEngine(initial_usd=50.0)
+        self.assertTrue(pt_rt.merge_state(snap))
+        self.assertIn(ca_dw.lower(), pt_rt.pending_dip_entries)
+        self.assertEqual(pt_rt.evaluate_meme_tick(ca=ca_dw, cur_mcap=88_000.0, liq_usd=38_000.0, now_ts=now_t + 120.0), [])
+        fill_evs = pt_rt.evaluate_meme_tick(ca=ca_dw, cur_mcap=91_500.0, liq_usd=39_000.0, now_ts=now_t + 180.0)
+        self.assertEqual(len(fill_evs), 1)
+        self.assertIn("DIP FILL", fill_evs[0]["text"])
+        self.assertNotIn(ca_dw.lower(), pt_rt.pending_dip_entries)
+
+        # HL HIP-3 sector cap <= 4 while allowing 8+ native crypto perps + HL_BE_PROTECT
+        pt_hl = PaperTraderEngine(initial_usd=50.0)
+        for i in range(5):
+            ps, _, _ = pt_hl.open_hl_position(
+                coin=f"xyz:STK{i}", side="LONG", entry_px=100.0, setup="whale_open", notional_usd=500_000.0, now_ts=now_t + i,
+            )
+            if i < 4:
+                self.assertIsNotNone(ps)
+            else:
+                self.assertIsNone(ps)
+        p_be_hl, _, _ = pt_hl.open_hl_position(
+            coin="ARB", side="LONG", entry_px=1.0, setup="whale_open", notional_usd=600_000.0, now_ts=now_t + 10,
+        )
+        self.assertIsNotNone(p_be_hl)
+        ent_hl = p_be_hl["entry_fill_px"]
+        self.assertEqual(pt_hl.evaluate_hl_ticks({"ARB": ent_hl * 1.075}, now_ts=now_t + 60.0), [])
+        hl_be_evs = pt_hl.evaluate_hl_ticks({"ARB": ent_hl * 1.003}, now_ts=now_t + 120.0)
+        self.assertEqual(len(hl_be_evs), 1)
+        self.assertIn("HL_BE_PROTECT", hl_be_evs[0]["text"])
+
+        # Worker source checks: trk: adds pp:mbuy: strictly under isOwner & mergePaperTraderState uses let pick
+        worker_src = Path("cloudflare-worker/src/index.js").read_text(encoding="utf-8")
+        self.assertIn("let pick = inVer > exVer", worker_src)
+        self.assertIn("if (isOwner) {", worker_src)
+        self.assertIn("pp:mbuy:${chShortTrk}:${caRaw}", worker_src)
+        self.assertIn("Watching dips:", worker_src)
 
 
 if __name__ == "__main__":

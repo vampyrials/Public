@@ -18,6 +18,16 @@ MAX_OPEN_BY_MARKET: dict[str, int] = {
 }
 DAILY_LOSS_LIMIT_PCT = 15.0
 
+MEME_TIER1_SETUPS: set[str] = {
+    "pre_pump",
+    "core_whale",
+    "ultra_solo",
+    "whale_solo",
+    "smart_dip_reclaim",
+    "midcap_accum",
+    "clean_swing_solo",
+    "shadow_swing_combo",
+}
 MEME_ALLOWED_SETUPS: set[str] = {
     "pre_pump",
     "ultra_solo",
@@ -35,6 +45,7 @@ MEME_ALLOWED_SETUPS: set[str] = {
 }
 MEME_HIGH_LIQ_SETUPS: set[str] = {"combo", "god", "pinned_vip_solo"}
 MEME_ALLOWED_CHAINS: set[str] = {"solana", "base", "bsc", "xlayer", "ink"}
+MEME_L2_CHAINS: set[str] = {"xlayer", "ink"}
 
 HL_ALLOWED_SETUPS: set[str] = {
     "fresh_cluster",
@@ -276,7 +287,20 @@ def _close_markup(pos: dict[str, Any]) -> dict[str, Any]:
     if pos_id:
         row.append({"text": "✂️ Close", "callback_data": f"pp:close:{pos_id}"})
     row.append({"text": "📊 Portfolio", "callback_data": "pp:dash"})
-    return {"inline_keyboard": [row]}
+    rows: list[list[dict[str, str]]] = [row]
+    sig_url = str(pos.get("signal_url") or "").strip()
+    if sig_url.startswith("https://t.me/"):
+        rows.append([{"text": "🔎 Signal", "url": sig_url}])
+    return {"inline_keyboard": rows}
+
+
+def _dip_watch_markup(chain: str, ca: str, signal_url: str = "") -> dict[str, Any]:
+    ch_short = {"solana": "sol", "base": "base", "bsc": "bsc", "xlayer": "xlayer", "ink": "ink"}.get(str(chain or "").lower(), "sol")
+    row0: list[dict[str, str]] = [{"text": "🤖 Paper Buy", "callback_data": f"pp:mbuy:{ch_short}:{ca}"}]
+    if signal_url and signal_url.startswith("https://t.me/"):
+        row0.append({"text": "🔎 Signal", "url": signal_url})
+    row0.append({"text": "📊 Portfolio", "callback_data": "pp:dash"})
+    return {"inline_keyboard": [row0]}
 
 
 def _portfolio_only_markup() -> dict[str, Any]:
@@ -320,6 +344,7 @@ class PaperTraderEngine:
         self.closed_trades: list[dict[str, Any]] = []
         self.manual_positions: dict[str, dict[str, Any]] = {}
         self.manual_closed_trades: list[dict[str, Any]] = []
+        self.pending_dip_entries: dict[str, dict[str, Any]] = {}
         self.cooldowns: dict[str, float] = {}
         self.challengers: dict[str, PaperTraderEngine] = {}
         if not self.is_shadow and enable_arena:
@@ -373,9 +398,9 @@ class PaperTraderEngine:
         return sum(1 for p in self.open_positions.values() if isinstance(p, dict) and p.get("market") == market)
 
     def has_open_memes(self) -> bool:
-        if self._open_count("memes") > 0 or bool(self.manual_positions):
+        if self._open_count("memes") > 0 or bool(self.manual_positions) or bool(self.pending_dip_entries):
             return True
-        return any(ch._open_count("memes") > 0 for ch in self.challengers.values())
+        return any(ch._open_count("memes") > 0 or bool(ch.pending_dip_entries) for ch in self.challengers.values())
 
     def get_open_meme_targets(self) -> list[tuple[str, str, str]]:
         out: list[tuple[str, str, str]] = []
@@ -393,6 +418,16 @@ class PaperTraderEngine:
                     continue
                 seen.add(ca_l)
                 ch = str(p.get("chain") or "solana").lower()
+                out.append((ch, ca_raw, ca_l))
+            for dw in list(eng.pending_dip_entries.values()):
+                if not isinstance(dw, dict):
+                    continue
+                ca_raw = str(dw.get("ca") or "").strip()
+                ca_l = ca_raw.lower()
+                if not ca_l or ca_l in seen:
+                    continue
+                seen.add(ca_l)
+                ch = str(dw.get("chain") or "solana").lower()
                 out.append((ch, ca_raw, ca_l))
         return out
 
@@ -700,6 +735,99 @@ class PaperTraderEngine:
         )
         return {"text": txt, "reply_markup": _portfolio_only_markup(), "loud": True, "urgent": True}
 
+    def queue_meme_dip_watch(
+        self,
+        *,
+        chain: str,
+        ca: str,
+        symbol: str,
+        setup: str,
+        signal_mcap: float,
+        signal_liq: float,
+        lead: str = "",
+        whales: int = 1,
+        signal_url: str = "",
+        now_ts: float | None = None,
+    ) -> tuple[dict[str, Any] | None, str, dict[str, Any] | None]:
+        """Queues a smart 30m pullback limit-watch for WAIT DIP Tier-1 setups (auto-fills on -10% dip + 3% bounce)."""
+        now = time.time() if now_ts is None else float(now_ts)
+        if not self.is_shadow and self.challengers:
+            self._fan_out_shadow(
+                now,
+                "queue_meme_dip_watch",
+                chain=chain,
+                ca=ca,
+                symbol=symbol,
+                setup=setup,
+                signal_mcap=signal_mcap,
+                signal_liq=signal_liq,
+                lead=lead,
+                whales=whales,
+                signal_url=signal_url,
+            )
+        if self.paused:
+            return None, "", None
+        ch = str(chain or "").strip().lower()
+        ca_raw = str(ca or "").strip()
+        ca_l = ca_raw.lower()
+        st = str(setup or "").strip().lower()
+        mc = float(signal_mcap or 0.0)
+        liq = float(signal_liq or 0.0)
+        min_liq_w = 18_000.0 if ch in MEME_L2_CHAINS else float(self.strategy_cfg.get("meme_min_liq") or 25_000.0)
+        if not ca_raw or ch not in MEME_ALLOWED_CHAINS or st not in MEME_TIER1_SETUPS:
+            return None, "", None
+        if mc < 45_000.0 or liq < min_liq_w:
+            return None, "", None
+        pf = self._ensure_daily_window("memes", now)
+        if pf.get("daily_locked"):
+            return None, "", None
+        if any(
+            isinstance(p, dict) and p.get("market") == "memes" and str(p.get("ca_low") or "") == ca_l
+            for p in self.open_positions.values()
+        ):
+            return None, "", None
+        self._prune_cooldowns(now)
+        if self._on_cooldown(f"m:{ch}:{ca_l}", 6 * 3600.0, now):
+            return None, "", None
+        for dk in [k for k, v in self.pending_dip_entries.items() if float((v or {}).get("expires_at") or 0.0) <= now]:
+            self.pending_dip_entries.pop(dk, None)
+        if ca_l in self.pending_dip_entries:
+            return None, "", None
+        if len(self.pending_dip_entries) >= 6:
+            oldest_k = min(self.pending_dip_entries.items(), key=lambda kv: float((kv[1] or {}).get("queued_at") or 0.0))[0]
+            self.pending_dip_entries.pop(oldest_k, None)
+        sym = str(symbol or "TOKEN").strip().lstrip("$")[:24] or "TOKEN"
+        rec: dict[str, Any] = {
+            "chain": ch,
+            "ca": ca_raw,
+            "ca_low": ca_l,
+            "symbol": sym,
+            "setup": st,
+            "lead": str(lead or "").strip().lstrip("@")[:24],
+            "whales": max(1, int(whales or 1)),
+            "signal_mcap": round(mc, 2),
+            "min_seen_mcap": round(mc, 2),
+            "target_max_mcap": round(mc * 0.90, 2),
+            "abort_mcap": round(mc * 0.65, 2),
+            "signal_liq": round(liq, 2),
+            "signal_url": str(signal_url or "")[:200],
+            "queued_at": round(now, 1),
+            "expires_at": round(now + 1800.0, 1),
+        }
+        self.pending_dip_entries[ca_l] = rec
+        self._bump(now)
+        if self.is_shadow:
+            return rec, "", None
+        ch_tag = _CHAIN_TAGS.get(ch, ch.upper())
+        txt = (
+            f"⏳ <b>DIP WATCH · ${html.escape(sym)}</b> · <code>{ch_tag}</code> · <code>{html.escape(st)}</code>\n"
+            f"<blockquote>"
+            f"<b>Signal MC</b> <code>{format_usd(mc)}</code> · <b>Target</b> <code>&lt;={format_usd(mc * 0.90)}</code> + <code>+3%</code> bounce\n"
+            f"<b>Abort</b> <code>&lt;{format_usd(mc * 0.65)}</code> · <b>TTL</b> <code>30m</code>"
+            f"</blockquote>"
+        )
+        return rec, txt, _dip_watch_markup(ch, ca_raw, str(signal_url or ""))
+
     def open_meme_position(
         self,
         *,
@@ -712,6 +840,8 @@ class PaperTraderEngine:
         conviction_tier: str = "buy_05x",
         lead: str = "",
         whales: int = 1,
+        signal_url: str = "",
+        entry_reason: str = "",
         now_ts: float | None = None,
     ) -> tuple[dict[str, Any] | None, str, dict[str, Any] | None]:
         now = time.time() if now_ts is None else float(now_ts)
@@ -728,6 +858,8 @@ class PaperTraderEngine:
                 conviction_tier=conviction_tier,
                 lead=lead,
                 whales=whales,
+                signal_url=signal_url,
+                entry_reason=entry_reason,
             )
         if self.paused:
             return None, "", None
@@ -748,7 +880,8 @@ class PaperTraderEngine:
             return None, "", None
         if bool(cfg.get("meme_only_1x")) and conv != "buy_1x":
             return None, "", None
-        if em < 45_000.0 or liq < min_liq:
+        is_l2_probe = bool(ch in MEME_L2_CHAINS and st in MEME_TIER1_SETUPS and 18_000.0 <= liq < min_liq and em >= 45_000.0)
+        if em < 45_000.0 or (liq < min_liq and not is_l2_probe):
             return None, "", None
         if st in MEME_HIGH_LIQ_SETUPS and liq < high_liq and conv != "buy_1x":
             return None, "", None
@@ -757,6 +890,13 @@ class PaperTraderEngine:
         if pf.get("daily_locked"):
             return None, "", None
         if self._open_count("memes") >= MAX_OPEN_BY_MARKET["memes"]:
+            return None, "", None
+        same_chain_open = sum(
+            1
+            for p in self.open_positions.values()
+            if isinstance(p, dict) and p.get("market") == "memes" and str(p.get("chain") or "").lower() == ch
+        )
+        if same_chain_open >= 2:
             return None, "", None
         if any(
             isinstance(p, dict) and p.get("market") == "memes" and str(p.get("ca_low") or "") == ca_l
@@ -768,12 +908,29 @@ class PaperTraderEngine:
         if self._on_cooldown(cd_key, 6 * 3600.0, now):
             return None, "", None
 
+        force_probe_throttle = False
+        if st not in MEME_TIER1_SETUPS:
+            s_rec = (pf.get("setup_stats") or {}).get(st) if isinstance(pf.get("setup_stats"), dict) else None
+            if isinstance(s_rec, dict):
+                s_n = int(s_rec.get("n") or 0)
+                s_w = int(s_rec.get("wins") or 0)
+                s_pnl = float(s_rec.get("pnl_usd") or 0.0)
+                if s_n >= 6 and (s_w / s_n) < 0.20 and s_pnl < -3.0:
+                    return None, "", None
+                if s_n >= 4 and (s_w / s_n) < 0.25 and s_pnl < 0.0:
+                    force_probe_throttle = True
+
         cash = float(pf.get("cash_usd") or 0.0)
         if cash < 2.50:
             return None, "", None
         eq = self.compute_equity("memes")
-        is_full = conv == "buy_1x" or (st in ("pre_pump", "whale_solo", "core_whale", "ultra_solo", "clean_swing_solo") and liq >= 35_000.0)
-        if is_full:
+        is_full = (not is_l2_probe and not force_probe_throttle) and (
+            conv == "buy_1x" or (st in ("pre_pump", "whale_solo", "core_whale", "ultra_solo", "clean_swing_solo") and liq >= 35_000.0)
+        )
+        if is_l2_probe:
+            raw_stake = max(2.50, min(8.0, eq * 0.06))
+            size_lbl = "0.4×"
+        elif is_full:
             raw_stake = max(3.0, min(25.0, eq * float(cfg.get("meme_stake_pct_1x") or 0.15)))
             size_lbl = "1×"
         else:
@@ -803,6 +960,7 @@ class PaperTraderEngine:
             "conviction": size_lbl,
             "lead": str(lead or "").strip().lstrip("@")[:24],
             "whales": max(1, int(whales or 1)),
+            "signal_url": str(signal_url or "")[:200],
             "entry_mcap": round(em, 2),
             "entry_fill_mcap": round(entry_fill_mc, 2),
             "cur_mcap": round(em, 2),
@@ -819,6 +977,7 @@ class PaperTraderEngine:
             "tp1_taken": False,
             "tp1_hits": 0,
             "sl_hits": 0,
+            "w5_hits": 0,
             "opened_at": round(now, 1),
         }
         pf["cash_usd"] = round(max(0.0, cash - stake), 4)
@@ -833,17 +992,17 @@ class PaperTraderEngine:
 
         ch_tag = _CHAIN_TAGS.get(ch, ch.upper())
         slip_pct = slip * 100.0
-        tp1_m_s = float(cfg.get("meme_tp1_mult") or 2.0)
+        tp1_m_v = float(cfg.get("meme_tp1_mult") or 2.0)
         tp1_f_s = int(round(float(cfg.get("meme_tp1_frac") or 0.50) * 100.0))
-        sl_p_s = int(round((1.0 - float(cfg.get("meme_sl_ratio") or 0.78)) * 100.0))
-        w5_p_s = int(round((1.0 - float(cfg.get("meme_weak5m_ratio") or 0.85)) * 100.0))
-        tr_p_s = int(round((1.0 - float(cfg.get("meme_trail_ratio") or 0.78)) * 100.0))
+        sl_r_v = float(cfg.get("meme_sl_ratio") or 0.78)
+        sl_p_s = int(round((1.0 - sl_r_v) * 100.0))
+        why_txt = str(entry_reason or "").strip() or f"{st} · {max(1, int(whales or 1))}w" + (f" · @{str(lead).strip().lstrip('@')[:16]}" if lead else "")
         txt = (
             f"🤖 <b>PAPER BUY · ${html.escape(sym)}</b> · <code>{ch_tag}</code> · <code>{html.escape(st)}</code> ({size_lbl})\n"
             f"<blockquote>"
             f"<b>Stake</b> <code>${stake:.2f}</code> · <b>Fill MC</b> <code>{format_usd(entry_fill_mc)}</code> (<code>+{slip_pct:.1f}%</code> slip, fee <code>${entry_fee:.2f}</code>)\n"
-            f"<b>Liq</b> <code>{format_usd(liq)}</code> · <b>Cash</b> <code>${float(pf['cash_usd']):.2f}</code>\n"
-            f"↳ <i>Rules: 5m -{w5_p_s}% · SL -{sl_p_s}% · TP1 ×{tp1_m_s:.1f} ({tp1_f_s}%) · Trail -{tr_p_s}% · Lead/LP exit</i>"
+            f"<b>Targets</b> SL <code>{format_usd(entry_fill_mc * sl_r_v)}</code> (-{sl_p_s}%) · BE @ <code>{format_usd(entry_fill_mc * 1.35)}</code> · TP1 <code>{format_usd(entry_fill_mc * tp1_m_v)}</code> ({tp1_f_s}%)\n"
+            f"<b>Why</b> <i>{html.escape(why_txt[:72])}</i> · <b>Liq</b> <code>{format_usd(liq)}</code> · <b>Cash</b> <code>${float(pf['cash_usd']):.2f}</code>"
             f"</blockquote>"
         )
         return pos, txt, _close_markup(pos)
@@ -967,7 +1126,8 @@ class PaperTraderEngine:
             p for p in list(self.manual_positions.values())
             if isinstance(p, dict) and str(p.get("ca_low") or "") == ca_l
         ]
-        if not matches and not manual_matches:
+        dip_watch = self.pending_dip_entries.get(ca_l)
+        if not matches and not manual_matches and not isinstance(dip_watch, dict):
             return []
         cfg = self.strategy_cfg
         tp1_mult = float(cfg.get("meme_tp1_mult") or 2.0)
@@ -1006,10 +1166,17 @@ class PaperTraderEngine:
             elif not tp1_taken:
                 pos["tp1_hits"] = 0
 
-            # 3. 5m time-stop
+            # 3. 5m time-stop (immediate on deep <=0.80x dump; 2-tick confirm on mild wicks)
             if not tp1_taken and 5.0 <= age_min <= 15.0 and mc <= ent_fill * w5_ratio:
-                out.append(self._close_meme_leg(pos, frac_of_remaining=1.0, exit_mcap=mc, cur_liq=liq, reason="WEAK_5M_STOP", panic=False, now=now, loud=False))
-                continue
+                if mc <= ent_fill * 0.80:
+                    out.append(self._close_meme_leg(pos, frac_of_remaining=1.0, exit_mcap=mc, cur_liq=liq, reason="WEAK_5M_STOP", panic=False, now=now, loud=False))
+                    continue
+                pos["w5_hits"] = int(pos.get("w5_hits") or 0) + 1
+                if pos["w5_hits"] >= 2:
+                    out.append(self._close_meme_leg(pos, frac_of_remaining=1.0, exit_mcap=mc, cur_liq=liq, reason="WEAK_5M_STOP", panic=False, now=now, loud=False))
+                    continue
+            elif not tp1_taken:
+                pos["w5_hits"] = 0
 
             # 4. Hard SL (2-tick confirm)
             if not tp1_taken and mc <= ent_fill * sl_ratio:
@@ -1020,12 +1187,15 @@ class PaperTraderEngine:
             elif not tp1_taken:
                 pos["sl_hits"] = 0
 
-            # 5. Trailing peak / moonbag trail
+            # 5. Progressive profit protection: BE shield (1.35x -> 1.02x), Trailing peak floor, Moonbag trail
             if tp1_taken and mc <= max(peak_mc * mb_trail, ent_fill * mb_floor):
                 out.append(self._close_meme_leg(pos, frac_of_remaining=1.0, exit_mcap=mc, cur_liq=liq, reason="MOONBAG_TRAIL", panic=False, now=now, loud=False))
                 continue
-            if not tp1_taken and peak_mc >= ent_fill * trail_trig and mc <= peak_mc * trail_ratio:
+            if not tp1_taken and peak_mc >= ent_fill * trail_trig and mc <= max(peak_mc * trail_ratio, ent_fill * 1.12):
                 out.append(self._close_meme_leg(pos, frac_of_remaining=1.0, exit_mcap=mc, cur_liq=liq, reason="TRAILING_PEAK", panic=False, now=now, loud=False))
+                continue
+            if not tp1_taken and peak_mc >= ent_fill * 1.35 and mc <= ent_fill * 1.02:
+                out.append(self._close_meme_leg(pos, frac_of_remaining=1.0, exit_mcap=mc, cur_liq=liq, reason="BE_PROTECT", panic=False, now=now, loud=False))
                 continue
 
             # 6. Max hold time-stop
@@ -1055,6 +1225,46 @@ class PaperTraderEngine:
             else:
                 mpos["sl_hits"] = 0
                 mpos["tp1_hits"] = 0
+        if isinstance(dip_watch, dict):
+            exp_ts = float(dip_watch.get("expires_at") or 0.0)
+            sig_mc = float(dip_watch.get("signal_mcap") or 0.0)
+            sig_liq = float(dip_watch.get("signal_liq") or 0.0)
+            abort_mc = float(dip_watch.get("abort_mcap") or (sig_mc * 0.65))
+            if now > exp_ts or sig_mc <= 0.0 or mc < abort_mc or (liq > 0.0 and sig_liq > 0.0 and liq < sig_liq * 0.75):
+                self.pending_dip_entries.pop(ca_l, None)
+                self._bump(now)
+            else:
+                prev_min = float(dip_watch.get("min_seen_mcap") or sig_mc)
+                if mc < prev_min:
+                    dip_watch["min_seen_mcap"] = round(mc, 2)
+                    prev_min = mc
+                    self._bump(now)
+                if (
+                    prev_min <= sig_mc * 0.90
+                    and mc >= prev_min * 1.03
+                    and mc <= sig_mc * 0.96
+                    and (sig_liq <= 0.0 or liq >= sig_liq * 0.85)
+                ):
+                    dw_rec = self.pending_dip_entries.pop(ca_l, None)
+                    self._bump(now)
+                    if isinstance(dw_rec, dict):
+                        dp_pos, dp_txt, dp_kb = self.open_meme_position(
+                            chain=str(dw_rec.get("chain") or "solana"),
+                            ca=str(dw_rec.get("ca") or ca_l),
+                            symbol=str(dw_rec.get("symbol") or "TOKEN"),
+                            setup=str(dw_rec.get("setup") or "pre_pump"),
+                            entry_mcap=mc,
+                            liq_usd=max(liq, sig_liq),
+                            conviction_tier="buy_05x",
+                            lead=str(dw_rec.get("lead") or ""),
+                            whales=int(dw_rec.get("whales") or 1),
+                            signal_url=str(dw_rec.get("signal_url") or ""),
+                            entry_reason=f"dip fill (-{int(round((1.0 - mc / sig_mc) * 100.0))}% vs signal)",
+                            now_ts=now,
+                        )
+                        if dp_pos is not None and dp_txt and not self.is_shadow:
+                            fill_hdr = dp_txt.replace("PAPER BUY", "DIP FILL", 1)
+                            out.append({"text": "🎯 " + fill_hdr.lstrip("🤖 "), "reply_markup": dp_kb, "loud": True, "urgent": True})
         return [] if self.is_shadow else out
 
     def handle_meme_event(
@@ -1126,6 +1336,7 @@ class PaperTraderEngine:
         notional_usd: float,
         whale_addr: str = "",
         whale_name: str = "",
+        signal_url: str = "",
         now_ts: float | None = None,
     ) -> tuple[dict[str, Any] | None, str, dict[str, Any] | None]:
         now = time.time() if now_ts is None else float(now_ts)
@@ -1140,6 +1351,7 @@ class PaperTraderEngine:
                 notional_usd=notional_usd,
                 whale_addr=whale_addr,
                 whale_name=whale_name,
+                signal_url=signal_url,
             )
         if self.paused:
             return None, "", None
@@ -1169,6 +1381,14 @@ class PaperTraderEngine:
             return None, "", None
         if self._open_count("hyperliquid") >= MAX_OPEN_BY_MARKET["hyperliquid"]:
             return None, "", None
+        if ":" in cn:
+            hip3_open = sum(
+                1
+                for p in self.open_positions.values()
+                if isinstance(p, dict) and p.get("market") == "hyperliquid" and ":" in str(p.get("coin") or "")
+            )
+            if hip3_open >= 4:
+                return None, "", None
         if any(
             isinstance(p, dict) and p.get("market") == "hyperliquid" and _hl_api_coin(str(p.get("coin") or "")) == cn
             for p in self.open_positions.values()
@@ -1184,7 +1404,13 @@ class PaperTraderEngine:
         if cash < 3.50:
             return None, "", None
         eq = self.compute_equity("hyperliquid")
-        margin = round(min(max(3.50, min(25.0, eq * 0.10)), cash), 2)
+        if st in ("whale_cluster", "fresh_cluster", "whale_flip") or ntl_sig >= 1_500_000.0:
+            margin_pct = 0.12
+        elif st in ("fresh_insider", "dormant_insider", "armed_fresh") or (st == "whale_open" and ntl_sig >= 500_000.0):
+            margin_pct = 0.10
+        else:
+            margin_pct = 0.075
+        margin = round(min(max(3.50, min(25.0, eq * margin_pct)), cash), 2)
         if margin < 3.50:
             return None, "", None
 
@@ -1209,6 +1435,7 @@ class PaperTraderEngine:
             "peak_move_pct": 0.0,
             "whale_addr": str(whale_addr or "").strip().lower(),
             "whale_name": str(whale_name or "")[:24],
+            "signal_url": str(signal_url or "")[:200],
             "initial_stake_usd": margin,
             "remaining_stake_usd": margin,
             "remaining_frac": 1.0,
@@ -1230,18 +1457,21 @@ class PaperTraderEngine:
 
         ico = "🟢" if sd == "LONG" else "🔴"
         lev_lbl = f"{lev:g}×"
-        sl_lbl = f"{float(cfg.get('hl_sl_pct') or -8.0):g}%"
-        tp1_lbl = f"+{float(cfg.get('hl_tp1_pct') or 12.0):g}%"
+        sl_pct_v = float(cfg.get("hl_sl_pct") or -8.0)
+        tp1_pct_v = float(cfg.get("hl_tp1_pct") or 12.0)
+        sgn_hl = 1.0 if sd == "LONG" else -1.0
+        sl_px_est = fill_px * (1.0 + sgn_hl * (sl_pct_v / 100.0))
+        tp1_px_est = fill_px * (1.0 + sgn_hl * (tp1_pct_v / 100.0))
+        sl_lbl = f"{sl_pct_v:g}%"
+        tp1_lbl = f"+{tp1_pct_v:g}%"
         tp1_f_lbl = f"{int(round(float(cfg.get('hl_tp1_frac') or 0.50) * 100.0))}%"
-        be_lbl = f"+{float(cfg.get('hl_be_pct') or 0.5):g}%"
-        tp2_lbl = f"+{float(cfg.get('hl_tp2_pct') or 35.0):g}%"
-        td_lbl = f"-{float(cfg.get('hl_trail_drop_pct') or 5.0):g}%"
+        why_hl = f"{st} · sig {_fmt_price(ntl_sig) if ntl_sig < 1000 else format_usd(ntl_sig)}" + (f" · {whale_name}" if whale_name else "")
         txt = (
             f"🤖 <b>PAPER {sd} · ${html.escape(disp_cn)}</b> · <code>{hl_badge} {lev_lbl}</code> · <code>{html.escape(st)}</code>\n"
             f"<blockquote>"
             f"{ico} <b>Margin</b> <code>${margin:.2f}</code> (ntl <code>${notional:.2f}</code>) @ <code>{_fmt_price(fill_px)}</code>\n"
-            f"<b>Fee</b> <code>${entry_fee:.3f}</code> · <b>Cash</b> <code>${float(pf['cash_usd']):.2f}</code>\n"
-            f"↳ <i>Rules: SL {sl_lbl} · TP1 {tp1_lbl} ({tp1_f_lbl}, BE {be_lbl}) · TP2 {tp2_lbl} · Trail {td_lbl}</i>"
+            f"<b>Targets</b> SL <code>{_fmt_price(sl_px_est)}</code> ({sl_lbl}) · BE @ +7% · TP1 <code>{_fmt_price(tp1_px_est)}</code> ({tp1_lbl}, {tp1_f_lbl})\n"
+            f"<b>Why</b> <i>{html.escape(why_hl[:68])}</i> · <b>Fee</b> <code>${entry_fee:.3f}</code> · <b>Cash</b> <code>${float(pf['cash_usd']):.2f}</code>"
             f"</blockquote>"
         )
         return pos, txt, _close_markup(pos)
@@ -1369,6 +1599,9 @@ class PaperTraderEngine:
             if not tp1_taken and move_pct <= hl_sl:
                 out.append(self._close_hl_leg(pos, frac_of_remaining=1.0, exit_px=mk, reason="HL_SL", now=now, loud=True))
                 continue
+            if not tp1_taken and peak_mv >= 7.0 and move_pct <= hl_be:
+                out.append(self._close_hl_leg(pos, frac_of_remaining=1.0, exit_px=mk, reason="HL_BE_PROTECT", now=now, loud=False))
+                continue
             if tp1_taken and move_pct <= hl_be:
                 out.append(self._close_hl_leg(pos, frac_of_remaining=1.0, exit_px=mk, reason="HL_BE_STOP", now=now, loud=False))
                 continue
@@ -1440,6 +1673,7 @@ class PaperTraderEngine:
         slug: str = "",
         wallet: str = "",
         trader_name: str = "",
+        signal_url: str = "",
         now_ts: float | None = None,
     ) -> tuple[dict[str, Any] | None, str, dict[str, Any] | None]:
         now = time.time() if now_ts is None else float(now_ts)
@@ -1457,6 +1691,7 @@ class PaperTraderEngine:
                 slug=slug,
                 wallet=wallet,
                 trader_name=trader_name,
+                signal_url=signal_url,
             )
         if self.paused:
             return None, "", None
@@ -1489,7 +1724,6 @@ class PaperTraderEngine:
             isinstance(p, dict)
             and p.get("market") == "polymarket"
             and str(p.get("cond_id") or "") == cid
-            and str(p.get("outcome") or "").lower() == out_l
             for p in self.open_positions.values()
         ):
             return None, "", None
@@ -1503,7 +1737,13 @@ class PaperTraderEngine:
         if cash < 3.0:
             return None, "", None
         eq = self.compute_equity("polymarket")
-        stake = round(min(max(3.0, min(25.0, eq * 0.16)), cash), 2)
+        if knd in ("resonance", "niche_sniper") and 0.20 <= ep <= 0.65:
+            pm_pct = 0.18
+        elif knd == "big_pos" or ep < 0.20 or ep > 0.70:
+            pm_pct = 0.12
+        else:
+            pm_pct = 0.15
+        stake = round(min(max(3.0, min(25.0, eq * pm_pct)), cash), 2)
         if stake < 3.0:
             return None, "", None
 
@@ -1523,6 +1763,7 @@ class PaperTraderEngine:
             "setup": knd,
             "wallet": str(wallet or "").strip().lower(),
             "trader_name": str(trader_name or "")[:24],
+            "signal_url": str(signal_url or "")[:200],
             "entry_px": round(ep, 4),
             "entry_fill_px": round(fill_px, 4),
             "cur_px": round(ep, 4),
@@ -1738,6 +1979,7 @@ class PaperTraderEngine:
         self.closed_trades = []
         self.manual_positions = {}
         self.manual_closed_trades = []
+        self.pending_dip_entries = {}
         self.cooldowns = {}
         self.last_brief_eq = {}
         self.arena_ready_notified = False
@@ -1782,6 +2024,7 @@ class PaperTraderEngine:
             "closed_trades": self.closed_trades[-self._closed_cap :],
             "manual_positions": self.manual_positions,
             "manual_closed_trades": self.manual_closed_trades[-80:],
+            "pending_dip_entries": self.pending_dip_entries,
             "cooldowns": self.cooldowns,
         }
         if not self.is_shadow and self.challengers:
@@ -1824,6 +2067,8 @@ class PaperTraderEngine:
         self.manual_positions = dict(raw_mp) if isinstance(raw_mp, dict) else {}
         raw_mct = cloud.get("manual_closed_trades")
         self.manual_closed_trades = list(raw_mct)[-80:] if isinstance(raw_mct, list) else []
+        raw_pde = cloud.get("pending_dip_entries")
+        self.pending_dip_entries = dict(raw_pde) if isinstance(raw_pde, dict) else {}
         raw_cd = cloud.get("cooldowns")
         self.cooldowns = {str(k): float(v) for k, v in raw_cd.items()} if isinstance(raw_cd, dict) else {}
         if not self.is_shadow and isinstance(cloud.get("arena"), dict):
@@ -1894,6 +2139,14 @@ class PaperTraderEngine:
                 mp_lines.append(f"• <code>{html.escape(ch_tag)}</code> <b>{sym}</b> <code>${val:.2f}</code> ({upct:+.1f}%)")
             if mp_lines:
                 lines.append("<b>Manual Sandbox</b>\n" + "\n".join(mp_lines))
+        if self.pending_dip_entries:
+            dw_names = [
+                f"${html.escape(str(dw.get('symbol') or 'TOKEN')[:12])}"
+                for dw in list(self.pending_dip_entries.values())[:4]
+                if isinstance(dw, dict)
+            ]
+            if dw_names:
+                lines.append("⏳ <b>Watching dips:</b> " + ", ".join(dw_names))
         if not self.is_shadow and self.challengers:
             cw, cl, co = self._total_wl_open()
             arena_lines = [
